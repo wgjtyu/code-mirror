@@ -46,6 +46,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/revoke", s.requireAuth(s.handleRevokeDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
+	s.mux.HandleFunc("POST /api/devices/{id}/opencode", s.requireAuth(s.handleDeviceOpencode))
 	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
 }
 

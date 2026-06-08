@@ -1,0 +1,21 @@
+package protocol
+
+import "strings"
+
+func IsAllowedOpencodeRequest(method string, path string) bool {
+	switch method {
+	case "GET":
+		return path == "/global/health" ||
+			path == "/project/current" ||
+			path == "/session" ||
+			path == "/file/status" ||
+			path == "/event" ||
+			strings.HasPrefix(path, "/session/") ||
+			path == "/file" ||
+			path == "/file/content"
+	case "POST":
+		return strings.HasPrefix(path, "/session/") &&
+			(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort"))
+	}
+	return false
+}

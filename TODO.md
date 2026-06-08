@@ -10,7 +10,7 @@
 - [x] Implement request/response RPC routing between Cloud and Agent.
 - [ ] Implement Agent-side opencode process management.
 - [x] Implement Agent-side project instance management for multiple local projects.
-- [ ] Proxy the initial opencode API allowlist through Agent.
+- [x] Proxy the initial opencode API allowlist through Agent.
 - [ ] Implement Web UI login, device list, project list, session list, and chat view.
 - [x] Add development, VPS deployment, and Agent setup documentation.
 
@@ -20,8 +20,8 @@
 - [ ] Require HTTPS for Cloud in production.
 - [x] Use per-device tokens for Agent registration and tunnel authentication.
 - [x] Support device token revocation from Cloud.
-- [ ] Restrict Cloud-to-Agent calls to an explicit opencode API allowlist.
-- [ ] Add request size limits and RPC timeouts.
+- [x] Restrict Cloud-to-Agent calls to an explicit opencode API allowlist.
+- [x] Add request size limits and RPC timeouts.
 - [ ] Add workspace allowlist enforcement on Agent.
 - [ ] Require confirmation for high-risk actions such as shell execution, permission approval, and file writes.
 - [ ] Avoid storing prompt, code, and file content on Cloud by default.

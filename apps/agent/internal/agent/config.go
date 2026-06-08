@@ -7,6 +7,7 @@ import (
 
 type Config struct {
 	CloudURL     string
+	DeviceID     string
 	DeviceToken  string
 	OpencodePath string
 	OpencodeHost string
@@ -16,6 +17,7 @@ type Config struct {
 func LoadConfig() Config {
 	return Config{
 		CloudURL:     os.Getenv("CODE_MIRROR_CLOUD_URL"),
+		DeviceID:     os.Getenv("CODE_MIRROR_DEVICE_ID"),
 		DeviceToken:  os.Getenv("CODE_MIRROR_DEVICE_TOKEN"),
 		OpencodePath: getenv("CODE_MIRROR_OPENCODE_PATH", "opencode"),
 		OpencodeHost: "127.0.0.1",
