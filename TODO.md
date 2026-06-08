@@ -7,7 +7,7 @@
 - [x] Implement user authentication for the cloud server.
 - [x] Implement device registration and device token revocation.
 - [x] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
-- [ ] Implement request/response RPC routing between Cloud and Agent.
+- [x] Implement request/response RPC routing between Cloud and Agent.
 - [ ] Implement Agent-side opencode process management.
 - [x] Implement Agent-side project instance management for multiple local projects.
 - [ ] Proxy the initial opencode API allowlist through Agent.

@@ -12,6 +12,7 @@ type Server struct {
 	config  Config
 	auth    *authStore
 	devices *deviceStore
+	tunnels *tunnelRegistry
 	mux     *http.ServeMux
 }
 
@@ -20,6 +21,7 @@ func NewServer(config Config) *Server {
 		config:  config,
 		auth:    newAuthStore(config),
 		devices: newDeviceStore(),
+		tunnels: newTunnelRegistry(),
 		mux:     http.NewServeMux(),
 	}
 	server.routes()
@@ -43,6 +45,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/revoke", s.requireAuth(s.handleRevokeDevice))
+	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
 	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
 }
 

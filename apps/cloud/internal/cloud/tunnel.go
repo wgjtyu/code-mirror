@@ -23,22 +23,30 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	tunnel := newAgentTunnel(conn)
 
+	s.tunnels.set(deviceID, tunnel)
+	defer s.tunnels.remove(deviceID, tunnel)
 	s.devices.setOnline(deviceID, true)
 	defer s.devices.setOnline(deviceID, false)
 
-	s.serveAgentTunnel(r.Context(), conn)
+	s.serveAgentTunnel(r.Context(), tunnel)
 }
 
-func (s *Server) serveAgentTunnel(ctx context.Context, conn *websocket.Conn) {
+func (s *Server) serveAgentTunnel(ctx context.Context, tunnel *agentTunnel) {
 	for {
 		var message protocol.Envelope
-		if err := wsjson.Read(ctx, conn, &message); err != nil {
+		if err := wsjson.Read(ctx, tunnel.conn, &message); err != nil {
 			return
 		}
 
 		if message.Type == protocol.MessageTypeHeartbeat {
-			_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeHeartbeatAck})
+			_ = tunnel.write(ctx, protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeHeartbeatAck})
+			continue
+		}
+
+		if message.Type == protocol.MessageTypeResponse {
+			tunnel.deliver(message)
 		}
 	}
 }

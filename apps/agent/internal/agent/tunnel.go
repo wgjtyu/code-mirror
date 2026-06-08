@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"code-mirror/packages/protocol"
@@ -19,7 +21,10 @@ type TunnelClient struct {
 	HTTPClient  *http.Client
 	Reconnect   time.Duration
 	Heartbeat   time.Duration
+	Handler     RequestHandler
 }
+
+type RequestHandler func(context.Context, protocol.Envelope) (protocol.Envelope, error)
 
 func (c *TunnelClient) Run(ctx context.Context) error {
 	if c.Reconnect == 0 {
@@ -56,10 +61,62 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
-	return c.heartbeatLoop(ctx, conn)
+	return c.messageLoop(ctx, conn)
 }
 
-func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn) error {
+func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) error {
+	var writeMu sync.Mutex
+	done := make(chan error, 1)
+	go func() {
+		done <- c.readLoop(ctx, conn, &writeMu)
+	}()
+	go func() {
+		done <- c.heartbeatLoop(ctx, conn, &writeMu)
+	}()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
+
+func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {
+	for {
+		var message protocol.Envelope
+		if err := wsjson.Read(ctx, conn, &message); err != nil {
+			return err
+		}
+		if message.Type != protocol.MessageTypeRequest {
+			continue
+		}
+
+		response := protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+		if c.Handler != nil {
+			handled, err := c.Handler(ctx, message)
+			response = handled
+			response.ID = message.ID
+			response.Type = protocol.MessageTypeResponse
+			if err != nil {
+				response.OK = false
+				response.Status = http.StatusInternalServerError
+				response.Error = err.Error()
+			}
+		} else {
+			response.Body = json.RawMessage(`{"ok":true}`)
+		}
+
+		writeMu.Lock()
+		err := wsjson.Write(ctx, conn, response)
+		writeMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {
 	interval := c.Heartbeat
 	if interval == 0 {
 		interval = 15 * time.Second
@@ -74,7 +131,10 @@ func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn) 
 			return ctx.Err()
 		case <-ticker.C:
 			message := protocol.Envelope{ID: fmt.Sprintf("hb_%d", time.Now().UnixNano()), Type: protocol.MessageTypeHeartbeat}
-			if err := wsjson.Write(ctx, conn, message); err != nil {
+			writeMu.Lock()
+			err := wsjson.Write(ctx, conn, message)
+			writeMu.Unlock()
+			if err != nil {
 				return err
 			}
 		}
