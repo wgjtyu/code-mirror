@@ -3,7 +3,7 @@
 ## Current MVP
 
 - [x] Initialize repository scaffold for Go cloud, Wails agent, React web, and shared protocol.
-- [ ] Implement cloud server health endpoint and configuration loading.
+- [x] Implement cloud server health endpoint and configuration loading.
 - [ ] Implement user authentication for the cloud server.
 - [ ] Implement device registration and device token revocation.
 - [ ] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
