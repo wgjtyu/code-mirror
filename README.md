@@ -1,0 +1,24 @@
+# Code Mirror
+
+Code Mirror is a remote control plane for opencode. A Go Cloud service runs on a VPS, and a Go/Wails Agent runs on the productivity device. The Agent connects outbound to Cloud and proxies an allowlisted subset of local `opencode serve` APIs.
+
+## Architecture
+
+```txt
+Browser / Mobile PWA
+  -> HTTPS Cloud
+  -> WebSocket tunnel
+  -> Wails Agent
+  -> localhost opencode serve
+```
+
+`opencode serve` must stay bound to `127.0.0.1`. Cloud should never directly expose a raw opencode port.
+
+## Workspace
+
+- `apps/cloud`: Go Cloud server for auth, devices, WebSocket tunnels, and API routing.
+- `apps/agent`: Go/Wails Agent for desktop devices.
+- `apps/web`: React/Vite Web UI and mobile PWA.
+- `packages/protocol`: Shared Go protocol types for Cloud-Agent RPC.
+- `deploy`: VPS deployment examples.
+- `docs`: Project design and operating notes.
