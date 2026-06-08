@@ -1,0 +1,14 @@
+[Unit]
+Description=Code Mirror Cloud
+After=network.target
+
+[Service]
+Type=simple
+User=code-mirror
+Environment=CODE_MIRROR_CLOUD_ADDR=127.0.0.1:8080
+ExecStart=/usr/local/bin/code-mirror-cloud
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

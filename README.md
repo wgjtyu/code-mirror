@@ -22,3 +22,7 @@ Browser / Mobile PWA
 - `packages/protocol`: Shared Go protocol types for Cloud-Agent RPC.
 - `deploy`: VPS deployment examples.
 - `docs`: Project design and operating notes.
+
+## Development
+
+See `docs/development.md` for local commands and `docs/deployment.md` for the initial VPS shape.
