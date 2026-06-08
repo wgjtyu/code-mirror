@@ -8,9 +8,10 @@ import (
 
 func TestInstanceForProjectAllocatesStableLocalPorts(t *testing.T) {
 	manager := NewOpencodeManager(Config{
-		OpencodePath: "opencode",
-		OpencodeHost: "127.0.0.1",
-		PortBase:     4100,
+		OpencodePath:   "opencode",
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"."},
 	})
 
 	first, err := manager.InstanceForProject(".")
@@ -35,9 +36,10 @@ func TestInstanceForProjectAllocatesStableLocalPorts(t *testing.T) {
 
 func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
 	manager := NewOpencodeManager(Config{
-		OpencodePath: "opencode",
-		OpencodeHost: "127.0.0.1",
-		PortBase:     4100,
+		OpencodePath:   "opencode",
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"."},
 	})
 	instance, err := manager.InstanceForProject(".")
 	if err != nil {
@@ -63,9 +65,10 @@ func TestEnsureRunningStartsAndReusesProcess(t *testing.T) {
 	}
 
 	manager := NewOpencodeManager(Config{
-		OpencodePath: os.Args[0],
-		OpencodeHost: "127.0.0.1",
-		PortBase:     4100,
+		OpencodePath:   os.Args[0],
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"."},
 	})
 	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
 	t.Cleanup(manager.StopAll)
@@ -80,5 +83,19 @@ func TestEnsureRunningStartsAndReusesProcess(t *testing.T) {
 	}
 	if first != second {
 		t.Fatal("expected running process to reuse project instance")
+	}
+}
+
+func TestInstanceForProjectRejectsOutsideWorkspace(t *testing.T) {
+	manager := NewOpencodeManager(Config{
+		OpencodePath:   "opencode",
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"/tmp/code-mirror-allowed"},
+	})
+
+	_, err := manager.InstanceForProject("/tmp/code-mirror-denied/project")
+	if err == nil {
+		t.Fatal("expected outside workspace path to be rejected")
 	}
 }

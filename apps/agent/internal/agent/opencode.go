@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -35,6 +36,9 @@ func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstan
 	if err != nil {
 		return nil, fmt.Errorf("resolve project path: %w", err)
 	}
+	if !m.isWorkspaceAllowed(absolutePath) {
+		return nil, fmt.Errorf("project path is outside allowed workspace roots")
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -50,6 +54,26 @@ func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstan
 	}
 	m.instances[absolutePath] = instance
 	return instance, nil
+}
+
+func (m *OpencodeManager) isWorkspaceAllowed(projectPath string) bool {
+	if len(m.config.WorkspaceRoots) == 0 {
+		return false
+	}
+	for _, root := range m.config.WorkspaceRoots {
+		absoluteRoot, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		relative, err := filepath.Rel(absoluteRoot, projectPath)
+		if err != nil {
+			continue
+		}
+		if relative == "." || (!strings.HasPrefix(relative, "..") && !filepath.IsAbs(relative)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *OpencodeManager) BuildServeCommand(ctx context.Context, instance *ProjectInstance) *exec.Cmd {

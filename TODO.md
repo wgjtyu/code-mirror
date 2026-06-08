@@ -22,7 +22,7 @@
 - [x] Support device token revocation from Cloud.
 - [x] Restrict Cloud-to-Agent calls to an explicit opencode API allowlist.
 - [x] Add request size limits and RPC timeouts.
-- [ ] Add workspace allowlist enforcement on Agent.
+- [x] Add workspace allowlist enforcement on Agent.
 - [ ] Require confirmation for high-risk actions such as shell execution, permission approval, and file writes.
 - [ ] Avoid storing prompt, code, and file content on Cloud by default.
 - [ ] Add audit logs for user, device, action, status, and timestamp.

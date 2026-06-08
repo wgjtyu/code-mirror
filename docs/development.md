@@ -29,6 +29,14 @@ Run the Agent placeholder locally:
 CODE_MIRROR_CLOUD_URL=https://example.com CODE_MIRROR_DEVICE_TOKEN=dev go run ./apps/agent/cmd/agent
 ```
 
+Set `CODE_MIRROR_WORKSPACE_ROOTS` to the local project roots the Agent may access. Use the OS path-list separator (`:` on macOS/Linux, `;` on Windows):
+
+```sh
+CODE_MIRROR_WORKSPACE_ROOTS="$HOME/work:$HOME/src"
+```
+
+If unset, the Agent only allows the directory it was started from.
+
 The Agent is designed to start per-project opencode instances with:
 
 ```sh
