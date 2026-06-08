@@ -4,7 +4,7 @@
 
 - [x] Initialize repository scaffold for Go cloud, Wails agent, React web, and shared protocol.
 - [x] Implement cloud server health endpoint and configuration loading.
-- [ ] Implement user authentication for the cloud server.
+- [x] Implement user authentication for the cloud server.
 - [ ] Implement device registration and device token revocation.
 - [ ] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
 - [ ] Implement request/response RPC routing between Cloud and Agent.

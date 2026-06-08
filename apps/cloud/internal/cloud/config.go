@@ -3,7 +3,9 @@ package cloud
 import "os"
 
 type Config struct {
-	Addr string
+	Addr     string
+	Username string
+	Password string
 }
 
 func LoadConfig() Config {
@@ -12,5 +14,14 @@ func LoadConfig() Config {
 		addr = ":8080"
 	}
 
-	return Config{Addr: addr}
+	username := os.Getenv("CODE_MIRROR_CLOUD_USERNAME")
+	if username == "" {
+		username = "admin"
+	}
+
+	return Config{
+		Addr:     addr,
+		Username: username,
+		Password: os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
+	}
 }
