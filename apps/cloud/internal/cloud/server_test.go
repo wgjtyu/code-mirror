@@ -79,3 +79,56 @@ func TestLoginRejectsInvalidCredentials(t *testing.T) {
 		t.Fatalf("expected status %d, got %d", http.StatusUnauthorized, recorder.Code)
 	}
 }
+
+func TestCreateListAndRevokeDevice(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+
+	createRecorder := httptest.NewRecorder()
+	createRequest := httptest.NewRequest(http.MethodPost, "/api/devices", bytes.NewBufferString(`{"name":"macbook"}`))
+	createRequest.AddCookie(cookie)
+	server.Handler().ServeHTTP(createRecorder, createRequest)
+
+	if createRecorder.Code != http.StatusCreated {
+		t.Fatalf("expected create status %d, got %d", http.StatusCreated, createRecorder.Code)
+	}
+
+	var createResponse createDeviceResponse
+	if err := json.NewDecoder(createRecorder.Body).Decode(&createResponse); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	if createResponse.Device.ID == "" || createResponse.Token == "" {
+		t.Fatalf("expected device and token, got %#v", createResponse)
+	}
+
+	listRecorder := httptest.NewRecorder()
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/devices", nil)
+	listRequest.AddCookie(cookie)
+	server.Handler().ServeHTTP(listRecorder, listRequest)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("expected list status %d, got %d", http.StatusOK, listRecorder.Code)
+	}
+
+	revokeRecorder := httptest.NewRecorder()
+	revokeRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+createResponse.Device.ID+"/revoke", nil)
+	revokeRequest.AddCookie(cookie)
+	server.Handler().ServeHTTP(revokeRecorder, revokeRequest)
+
+	if revokeRecorder.Code != http.StatusOK {
+		t.Fatalf("expected revoke status %d, got %d", http.StatusOK, revokeRecorder.Code)
+	}
+}
+
+func login(t *testing.T, server *Server) *http.Cookie {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"secret"}`))
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("login status: %d", recorder.Code)
+	}
+	return recorder.Result().Cookies()[0]
+}

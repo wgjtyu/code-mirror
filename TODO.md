@@ -5,7 +5,7 @@
 - [x] Initialize repository scaffold for Go cloud, Wails agent, React web, and shared protocol.
 - [x] Implement cloud server health endpoint and configuration loading.
 - [x] Implement user authentication for the cloud server.
-- [ ] Implement device registration and device token revocation.
+- [x] Implement device registration and device token revocation.
 - [ ] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
 - [ ] Implement request/response RPC routing between Cloud and Agent.
 - [ ] Implement Agent-side opencode process management.
@@ -19,7 +19,7 @@
 - [ ] Keep `opencode serve` bound to `127.0.0.1` only.
 - [ ] Require HTTPS for Cloud in production.
 - [ ] Use per-device tokens for Agent registration and tunnel authentication.
-- [ ] Support device token revocation from Cloud.
+- [x] Support device token revocation from Cloud.
 - [ ] Restrict Cloud-to-Agent calls to an explicit opencode API allowlist.
 - [ ] Add request size limits and RPC timeouts.
 - [ ] Add workspace allowlist enforcement on Agent.

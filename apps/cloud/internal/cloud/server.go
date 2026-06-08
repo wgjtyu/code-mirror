@@ -9,16 +9,18 @@ import (
 const Version = "dev"
 
 type Server struct {
-	config Config
-	auth   *authStore
-	mux    *http.ServeMux
+	config  Config
+	auth    *authStore
+	devices *deviceStore
+	mux     *http.ServeMux
 }
 
 func NewServer(config Config) *Server {
 	server := &Server{
-		config: config,
-		auth:   newAuthStore(config),
-		mux:    http.NewServeMux(),
+		config:  config,
+		auth:    newAuthStore(config),
+		devices: newDeviceStore(),
+		mux:     http.NewServeMux(),
 	}
 	server.routes()
 	return server
@@ -38,6 +40,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
+	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
+	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
+	s.mux.HandleFunc("POST /api/devices/{id}/revoke", s.requireAuth(s.handleRevokeDevice))
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +107,38 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list()})
+}
+
+func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
+	var request createDeviceRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid device request")
+		return
+	}
+
+	device, token, err := s.devices.create(request.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_device", err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, createDeviceResponse{
+		Device: publicDevice(device),
+		Token:  token,
+	})
+}
+
+func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.devices.revoke(id) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {
