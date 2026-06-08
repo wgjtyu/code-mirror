@@ -1,0 +1,79 @@
+export type Device = {
+  id: string;
+  name: string;
+  revoked: boolean;
+  online: boolean;
+  createdAt: string;
+};
+
+export type Session = {
+  id: string;
+  title?: string;
+  updatedAt?: string;
+};
+
+export type MessageBundle = {
+  info: { id: string; role?: string; time?: number };
+  parts: Array<{ id?: string; type?: string; text?: string; content?: string }>;
+};
+
+export async function login(username: string, password: string) {
+  return request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function me() {
+  return request<{ username: string }>("/api/me");
+}
+
+export async function listDevices() {
+  return request<{ devices: Device[] }>("/api/devices");
+}
+
+export async function registerDevice(name: string) {
+  return request<{ device: Device; token: string }>("/api/devices", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function opencode<T>(deviceId: string, payload: {
+  method: string;
+  path: string;
+  query?: string;
+  projectPath?: string;
+  body?: unknown;
+}) {
+  const response = await request<{ ok: boolean; status: number; body: T; error?: string }>(`/api/devices/${deviceId}/opencode`, {
+    method: "POST",
+    body: JSON.stringify({
+      ...payload,
+      body: payload.body === undefined ? undefined : payload.body,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(response.error || `opencode returned ${response.status}`);
+  }
+  return response.body;
+}
+
+async function request<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...init.headers,
+    },
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = data?.error?.message || `request failed: ${response.status}`;
+    throw new Error(message);
+  }
+  return data as T;
+}

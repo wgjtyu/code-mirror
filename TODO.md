@@ -11,7 +11,7 @@
 - [x] Implement Agent-side opencode process management.
 - [x] Implement Agent-side project instance management for multiple local projects.
 - [x] Proxy the initial opencode API allowlist through Agent.
-- [ ] Implement Web UI login, device list, project list, session list, and chat view.
+- [x] Implement Web UI login, device list, project list, session list, and chat view.
 - [x] Add development, VPS deployment, and Agent setup documentation.
 
 ## Security Requirements
