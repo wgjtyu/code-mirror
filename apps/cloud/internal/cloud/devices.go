@@ -85,6 +85,25 @@ func (s *deviceStore) revoke(id string) bool {
 	return true
 }
 
+func (s *deviceStore) authenticate(id string, token string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	device, ok := s.devices[id]
+	return ok && !device.Revoked && device.Token == token && token != ""
+}
+
+func (s *deviceStore) setOnline(id string, online bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	device, ok := s.devices[id]
+	if !ok || device.Revoked {
+		return
+	}
+	device.Online = online
+}
+
 func publicDevice(device *Device) Device {
 	return Device{
 		ID:        device.ID,

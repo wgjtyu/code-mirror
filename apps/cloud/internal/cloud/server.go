@@ -43,6 +43,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/revoke", s.requireAuth(s.handleRevokeDevice))
+	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
