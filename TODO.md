@@ -9,7 +9,7 @@
 - [ ] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
 - [ ] Implement request/response RPC routing between Cloud and Agent.
 - [ ] Implement Agent-side opencode process management.
-- [ ] Implement Agent-side project instance management for multiple local projects.
+- [x] Implement Agent-side project instance management for multiple local projects.
 - [ ] Proxy the initial opencode API allowlist through Agent.
 - [ ] Implement Web UI login, device list, project list, session list, and chat view.
 - [ ] Add development, VPS deployment, and Agent setup documentation.

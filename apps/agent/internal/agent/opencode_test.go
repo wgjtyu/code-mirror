@@ -1,0 +1,57 @@
+package agent
+
+import (
+	"context"
+	"testing"
+)
+
+func TestInstanceForProjectAllocatesStableLocalPorts(t *testing.T) {
+	manager := NewOpencodeManager(Config{
+		OpencodePath: "opencode",
+		OpencodeHost: "127.0.0.1",
+		PortBase:     4100,
+	})
+
+	first, err := manager.InstanceForProject(".")
+	if err != nil {
+		t.Fatalf("first instance: %v", err)
+	}
+	second, err := manager.InstanceForProject(".")
+	if err != nil {
+		t.Fatalf("second instance: %v", err)
+	}
+
+	if first != second {
+		t.Fatal("expected same project path to reuse the same instance")
+	}
+	if first.Host != "127.0.0.1" {
+		t.Fatalf("expected opencode to bind localhost, got %q", first.Host)
+	}
+	if first.Port != 4100 {
+		t.Fatalf("expected first port 4100, got %d", first.Port)
+	}
+}
+
+func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
+	manager := NewOpencodeManager(Config{
+		OpencodePath: "opencode",
+		OpencodeHost: "127.0.0.1",
+		PortBase:     4100,
+	})
+	instance, err := manager.InstanceForProject(".")
+	if err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	cmd := manager.BuildServeCommand(context.Background(), instance)
+
+	if cmd.Args[0] != "opencode" {
+		t.Fatalf("expected opencode command, got %q", cmd.Args[0])
+	}
+	if cmd.Dir != instance.ProjectPath {
+		t.Fatalf("expected project dir %q, got %q", instance.ProjectPath, cmd.Dir)
+	}
+	if instance.BaseURL() != "http://127.0.0.1:4100" {
+		t.Fatalf("unexpected base url %q", instance.BaseURL())
+	}
+}
