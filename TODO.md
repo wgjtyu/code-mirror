@@ -8,7 +8,7 @@
 - [x] Implement device registration and device token revocation.
 - [x] Implement Agent-to-Cloud WebSocket tunnel with heartbeat and reconnect.
 - [x] Implement request/response RPC routing between Cloud and Agent.
-- [ ] Implement Agent-side opencode process management.
+- [x] Implement Agent-side opencode process management.
 - [x] Implement Agent-side project instance management for multiple local projects.
 - [x] Proxy the initial opencode API allowlist through Agent.
 - [ ] Implement Web UI login, device list, project list, session list, and chat view.
@@ -16,7 +16,7 @@
 
 ## Security Requirements
 
-- [ ] Keep `opencode serve` bound to `127.0.0.1` only.
+- [x] Keep `opencode serve` bound to `127.0.0.1` only.
 - [ ] Require HTTPS for Cloud in production.
 - [x] Use per-device tokens for Agent registration and tunnel authentication.
 - [x] Support device token revocation from Cloud.

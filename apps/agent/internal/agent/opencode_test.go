@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"testing"
 )
 
@@ -53,5 +54,31 @@ func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
 	}
 	if instance.BaseURL() != "http://127.0.0.1:4100" {
 		t.Fatalf("unexpected base url %q", instance.BaseURL())
+	}
+}
+
+func TestEnsureRunningStartsAndReusesProcess(t *testing.T) {
+	if os.Getenv("CODE_MIRROR_HELPER_PROCESS") == "1" {
+		select {}
+	}
+
+	manager := NewOpencodeManager(Config{
+		OpencodePath: os.Args[0],
+		OpencodeHost: "127.0.0.1",
+		PortBase:     4100,
+	})
+	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
+	t.Cleanup(manager.StopAll)
+
+	first, err := manager.EnsureRunning(context.Background(), ".")
+	if err != nil {
+		t.Fatalf("ensure first process: %v", err)
+	}
+	second, err := manager.EnsureRunning(context.Background(), ".")
+	if err != nil {
+		t.Fatalf("ensure second process: %v", err)
+	}
+	if first != second {
+		t.Fatal("expected running process to reuse project instance")
 	}
 }

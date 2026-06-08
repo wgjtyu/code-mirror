@@ -23,7 +23,7 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}
 
-	baseURL, err := p.baseURL(request.ProjectPath)
+	baseURL, err := p.baseURL(ctx, request.ProjectPath)
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
@@ -68,7 +68,7 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}, nil
 }
 
-func (p *OpencodeProxy) baseURL(projectPath string) (string, error) {
+func (p *OpencodeProxy) baseURL(ctx context.Context, projectPath string) (string, error) {
 	if p.ResolveBaseURL != nil {
 		return p.ResolveBaseURL(projectPath)
 	}
@@ -78,7 +78,7 @@ func (p *OpencodeProxy) baseURL(projectPath string) (string, error) {
 	if projectPath == "" {
 		projectPath = "."
 	}
-	instance, err := p.Manager.InstanceForProject(projectPath)
+	instance, err := p.Manager.EnsureRunning(ctx, projectPath)
 	if err != nil {
 		return "", err
 	}
