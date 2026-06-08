@@ -4,6 +4,7 @@ import "os"
 
 type Config struct {
 	Addr     string
+	DBPath   string
 	Username string
 	Password string
 }
@@ -21,7 +22,16 @@ func LoadConfig() Config {
 
 	return Config{
 		Addr:     addr,
+		DBPath:   getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
 		Username: username,
 		Password: os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
 	}
+}
+
+func getenv(key string, fallback string) string {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	return value
 }

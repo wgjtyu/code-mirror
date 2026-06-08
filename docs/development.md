@@ -14,6 +14,12 @@ Run the Cloud server locally:
 CODE_MIRROR_CLOUD_ADDR=:8080 go run ./apps/cloud/cmd/cloud
 ```
 
+By default, Cloud stores persistent device records in `code-mirror.db` in the current directory. Override it with:
+
+```sh
+CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
+```
+
 Health endpoints:
 
 ```sh

@@ -9,20 +9,26 @@ import (
 const Version = "dev"
 
 type Server struct {
-	config  Config
-	auth    *authStore
-	devices *deviceStore
-	tunnels *tunnelRegistry
-	mux     *http.ServeMux
+	config     Config
+	auth       *authStore
+	devices    *deviceStore
+	tunnels    *tunnelRegistry
+	mux        *http.ServeMux
+	startupErr error
 }
 
 func NewServer(config Config) *Server {
+	devices, err := newDeviceStore(config.DBPath)
+	if err != nil {
+		devices = &deviceStore{devices: make(map[string]*Device)}
+	}
 	server := &Server{
-		config:  config,
-		auth:    newAuthStore(config),
-		devices: newDeviceStore(),
-		tunnels: newTunnelRegistry(),
-		mux:     http.NewServeMux(),
+		config:     config,
+		auth:       newAuthStore(config),
+		devices:    devices,
+		tunnels:    newTunnelRegistry(),
+		mux:        http.NewServeMux(),
+		startupErr: err,
 	}
 	server.routes()
 	return server
@@ -33,6 +39,9 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) ListenAndServe() error {
+	if s.startupErr != nil {
+		return s.startupErr
+	}
 	return http.ListenAndServe(s.config.Addr, s.Handler())
 }
 

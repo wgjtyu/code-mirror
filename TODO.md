@@ -2,6 +2,7 @@
 
 ## Current MVP
 
+- [x] Add SQLite persistence for cloud devices.
 - [x] Initialize repository scaffold for Go cloud, Wails agent, React web, and shared protocol.
 - [x] Implement cloud server health endpoint and configuration loading.
 - [x] Implement user authentication for the cloud server.

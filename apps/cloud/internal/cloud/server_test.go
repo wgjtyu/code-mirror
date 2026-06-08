@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 )
 
@@ -117,6 +118,42 @@ func TestCreateListAndRevokeDevice(t *testing.T) {
 
 	if revokeRecorder.Code != http.StatusOK {
 		t.Fatalf("expected revoke status %d, got %d", http.StatusOK, revokeRecorder.Code)
+	}
+}
+
+func TestDevicesPersistAcrossServerRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "code-mirror.db")
+	firstServer := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})
+	cookie := login(t, firstServer)
+
+	createRecorder := httptest.NewRecorder()
+	createRequest := httptest.NewRequest(http.MethodPost, "/api/devices", bytes.NewBufferString(`{"name":"macbook"}`))
+	createRequest.AddCookie(cookie)
+	firstServer.Handler().ServeHTTP(createRecorder, createRequest)
+
+	if createRecorder.Code != http.StatusCreated {
+		t.Fatalf("expected create status %d, got %d", http.StatusCreated, createRecorder.Code)
+	}
+
+	secondServer := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})
+	secondCookie := login(t, secondServer)
+	listRecorder := httptest.NewRecorder()
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/devices", nil)
+	listRequest.AddCookie(secondCookie)
+	secondServer.Handler().ServeHTTP(listRecorder, listRequest)
+
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("expected list status %d, got %d", http.StatusOK, listRecorder.Code)
+	}
+
+	var response struct {
+		Devices []Device `json:"devices"`
+	}
+	if err := json.NewDecoder(listRecorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode list response: %v", err)
+	}
+	if len(response.Devices) != 1 || response.Devices[0].Name != "macbook" {
+		t.Fatalf("expected persisted device, got %#v", response.Devices)
 	}
 }
 

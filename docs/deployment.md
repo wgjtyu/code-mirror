@@ -35,6 +35,7 @@ After=network.target
 Type=simple
 User=code-mirror
 Environment=CODE_MIRROR_CLOUD_ADDR=127.0.0.1:8080
+Environment=CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
 ExecStart=/usr/local/bin/code-mirror-cloud
 Restart=always
 RestartSec=5
