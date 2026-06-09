@@ -20,6 +20,8 @@ cp deploy/hosts.ini.example deploy/hosts.ini
 
 Edit `deploy/hosts.ini` and set the host, domain, public URL, and `code_mirror_cloud_password`. You can also put secrets in Ansible Vault instead of plain inventory.
 
+Cloud deployment defaults live in `deploy/group_vars/all.yml`. Site-specific values, including Caddy include paths, should live in `deploy/hosts.ini` under `[code_mirror:vars]`.
+
 Run the playbook:
 
 ```sh
