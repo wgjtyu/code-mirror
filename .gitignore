@@ -12,6 +12,8 @@ coverage.out
 # Wails
 build/bin/
 frontend/dist/
+!apps/agent/frontend/dist/
+!apps/agent/frontend/dist/**
 
 # Web
 node_modules/

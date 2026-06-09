@@ -1,0 +1,65 @@
+- name: Build Code Mirror Agent releases
+  hosts: localhost
+  gather_facts: false
+  vars:
+    agent_release_targets:
+      - goos: windows
+        goarch: amd64
+        extension: .exe
+    agent_release_build_dir: "{{ playbook_dir }}/../build/bin"
+    agent_release_source_dir: "{{ playbook_dir }}/../apps/agent"
+    agent_release_keep_count: 5
+
+  tasks:
+    - name: Ensure release build directory exists
+      ansible.builtin.file:
+        path: "{{ agent_release_build_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Get git revision
+      ansible.builtin.command:
+        cmd: git rev-parse --short HEAD
+        chdir: "{{ playbook_dir }}/.."
+      register: agent_release_git
+      changed_when: false
+
+    - name: Set release build variables
+      ansible.builtin.set_fact:
+        agent_release_build_time: "{{ '%Y%m%d_%H%M%S' | strftime }}"
+        agent_release_git_tag: "{{ agent_release_git.stdout }}"
+
+    - name: Build Agent Wails bundles
+      ansible.builtin.command:
+        cmd: >-
+          wails build -nocolour -tags prod -webview2=embed
+          -platform={{ item.goos }}/{{ item.goarch }}
+          -o=code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}
+          -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+      args:
+        chdir: "{{ agent_release_source_dir }}"
+      environment:
+        CGO_ENABLED: "0"
+        GOOS: "{{ item.goos }}"
+        GOARCH: "{{ item.goarch }}"
+      loop: "{{ agent_release_targets }}"
+
+    - name: Normalize Windows executable extension
+      ansible.builtin.copy:
+        src: "{{ agent_release_source_dir }}/build/bin/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+        dest: "{{ agent_release_build_dir }}/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}{{ item.extension }}"
+        mode: "0755"
+      when: item.extension != ''
+      loop: "{{ agent_release_targets }}"
+
+    - name: Copy non-Windows executables
+      ansible.builtin.copy:
+        src: "{{ agent_release_source_dir }}/build/bin/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+        dest: "{{ agent_release_build_dir }}/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+        mode: "0755"
+      when: item.extension == ''
+      loop: "{{ agent_release_targets }}"
+
+    - name: Print release output
+      ansible.builtin.debug:
+        msg: "Agent release files are in {{ agent_release_build_dir }}"
