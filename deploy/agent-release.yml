@@ -1,6 +1,8 @@
 - name: Build Code Mirror Agent releases
   hosts: localhost
   gather_facts: false
+  vars_files:
+    - group_vars/code_mirror_agent.yml
   vars:
     agent_release_targets:
       - goos: windows
@@ -8,7 +10,7 @@
         extension: .exe
     agent_release_build_dir: "{{ playbook_dir }}/../build/bin"
     agent_release_source_dir: "{{ playbook_dir }}/../apps/agent"
-    agent_release_keep_count: 5
+    agent_release_version_path: "{{ playbook_dir }}/../build/agent_version"
 
   tasks:
     - name: Ensure release build directory exists
@@ -29,13 +31,28 @@
         agent_release_build_time: "{{ '%Y%m%d_%H%M%S' | strftime }}"
         agent_release_git_tag: "{{ agent_release_git.stdout }}"
 
+    - name: Set release version
+      ansible.builtin.set_fact:
+        agent_release_version: "{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+
+    - name: Read previous agent version metadata
+      ansible.builtin.slurp:
+        src: "{{ agent_release_version_path }}"
+      register: agent_release_previous_version_file
+      failed_when: false
+
+    - name: Parse previous agent version metadata
+      ansible.builtin.set_fact:
+        agent_release_previous_version: "{{ agent_release_previous_version_file.content | b64decode | from_json }}"
+      when: agent_release_previous_version_file is succeeded
+
     - name: Build Agent Wails bundles
       ansible.builtin.command:
         cmd: >-
           wails build -nocolour -tags prod -webview2=embed
           -platform={{ item.goos }}/{{ item.goarch }}
-          -o=code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}
-          -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+          -o=code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}
+          -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_version }}"
       args:
         chdir: "{{ agent_release_source_dir }}"
       environment:
@@ -46,20 +63,116 @@
 
     - name: Normalize Windows executable extension
       ansible.builtin.copy:
-        src: "{{ agent_release_source_dir }}/build/bin/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
-        dest: "{{ agent_release_build_dir }}/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}{{ item.extension }}"
+        src: "{{ agent_release_source_dir }}/build/bin/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}"
+        dest: "{{ agent_release_build_dir }}/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}{{ item.extension }}"
         mode: "0755"
       when: item.extension != ''
       loop: "{{ agent_release_targets }}"
 
     - name: Copy non-Windows executables
       ansible.builtin.copy:
-        src: "{{ agent_release_source_dir }}/build/bin/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
-        dest: "{{ agent_release_build_dir }}/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_build_time }}_{{ agent_release_git_tag }}"
+        src: "{{ agent_release_source_dir }}/build/bin/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}"
+        dest: "{{ agent_release_build_dir }}/code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}"
         mode: "0755"
       when: item.extension == ''
       loop: "{{ agent_release_targets }}"
 
+    - name: Build release artifact facts
+      ansible.builtin.set_fact:
+        agent_release_artifacts: "{{ agent_release_artifacts | default([]) + [{'platform': item.goos ~ '_' ~ item.goarch, 'name': 'code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_version ~ item.extension, 'path': agent_release_build_dir ~ '/code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_version ~ item.extension}] }}"
+      loop: "{{ agent_release_targets }}"
+
+    - name: Generate SHA1 for release artifacts
+      ansible.builtin.shell:
+        cmd: "shasum -a 1 {{ item.path | quote }} | awk '{print $1}'"
+      register: agent_release_sha1
+      changed_when: false
+      loop: "{{ agent_release_artifacts }}"
+
+    - name: Check bsdiff availability
+      ansible.builtin.command:
+        cmd: bsdiff --help
+      register: agent_release_bsdiff_check
+      changed_when: false
+      failed_when: false
+
+    - name: Generate incremental patches from previous version
+      ansible.builtin.shell:
+        cmd: >-
+          bsdiff
+          {{ (agent_release_build_dir ~ '/code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_previous_version.version ~ item.extension) | quote }}
+          {{ (agent_release_build_dir ~ '/code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_version ~ item.extension) | quote }}
+          {{ (agent_release_build_dir ~ '/code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental') | quote }}
+      when:
+        - agent_release_previous_version is defined
+        - agent_release_bsdiff_check.rc == 0
+      register: agent_release_incremental_build
+      failed_when: false
+      loop: "{{ agent_release_targets }}"
+
+    - name: Build incremental artifact facts
+      ansible.builtin.set_fact:
+        agent_release_incremental_artifacts: "{{ agent_release_incremental_artifacts | default([]) + [{'platform': item.goos ~ '_' ~ item.goarch, 'from': agent_release_previous_version.version, 'name': 'code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental', 'path': agent_release_build_dir ~ '/code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental'}] }}"
+      when:
+        - agent_release_previous_version is defined
+        - agent_release_bsdiff_check.rc == 0
+      loop: "{{ agent_release_targets }}"
+
+    - name: Generate SHA1 for incremental artifacts
+      ansible.builtin.shell:
+        cmd: "shasum -a 1 {{ item.path | quote }} | awk '{print $1}'"
+      register: agent_release_incremental_sha1
+      changed_when: false
+      when: agent_release_incremental_artifacts is defined
+      loop: "{{ agent_release_incremental_artifacts | default([]) }}"
+
+    - name: Build version metadata maps
+      ansible.builtin.set_fact:
+        agent_release_download_urls: "{{ agent_release_download_urls | default({}) | combine({item.item.platform: agent_release_base_url ~ '/' ~ item.item.name}) }}"
+        agent_release_sha1_map: "{{ agent_release_sha1_map | default({}) | combine({item.item.platform: item.stdout}) }}"
+      loop: "{{ agent_release_sha1.results }}"
+
+    - name: Build incremental metadata map
+      ansible.builtin.set_fact:
+        agent_release_incremental_map: >-
+          {{
+            agent_release_incremental_map | default({}) | combine({
+              item.item.platform: (agent_release_incremental_map | default({})).get(item.item.platform, {}) | combine({
+                item.item.from: {
+                  'link': agent_release_base_url ~ '/' ~ item.item.name,
+                  'sha1': item.stdout
+                }
+              })
+            })
+          }}
+      when: agent_release_incremental_sha1 is defined
+      loop: "{{ agent_release_incremental_sha1.results | default([]) }}"
+
+    - name: Write agent version metadata
+      ansible.builtin.copy:
+        dest: "{{ agent_release_version_path }}"
+        mode: "0644"
+        content: "{{ {'version': agent_release_version, 'downloadUrl': agent_release_download_urls | default({}), 'sha1': agent_release_sha1_map | default({}), 'incremental': agent_release_incremental_map | default({})} | to_nice_json }}\n"
+
+    - name: Upload release artifacts
+      ansible.builtin.shell:
+        cmd: "{{ agent_release_upload_command }}"
+      environment:
+        artifact_path: "{{ item.path }}"
+        artifact_name: "{{ item.name }}"
+      when: agent_release_upload_command | length > 0
+      loop: "{{ agent_release_artifacts + (agent_release_incremental_artifacts | default([])) }}"
+
+    - name: Upload version metadata
+      ansible.builtin.shell:
+        cmd: "{{ agent_release_upload_command }}"
+      environment:
+        artifact_path: "{{ agent_release_version_path }}"
+        artifact_name: agent_version
+      when: agent_release_upload_command | length > 0
+
     - name: Print release output
       ansible.builtin.debug:
-        msg: "Agent release files are in {{ agent_release_build_dir }}"
+        msg:
+          - "Agent release files are in {{ agent_release_build_dir }}"
+          - "Agent version metadata: {{ agent_release_version_path }}"

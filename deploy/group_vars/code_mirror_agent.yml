@@ -1,0 +1,9 @@
+# Agent release defaults. Override these in inventory or with -e.
+
+agent_release_base_url: https://example.com/code-mirror-agent
+agent_release_keep_count: 5
+
+# Optional upload command. It receives artifact_path and artifact_name as environment variables.
+# Example:
+# agent_release_upload_command: qshell rput your-bucket "$artifact_name" "$artifact_path"
+agent_release_upload_command: ""
