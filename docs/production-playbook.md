@@ -34,12 +34,37 @@ The script performs these steps:
 - Embeds the Web UI into the Cloud binary.
 - Builds `dist/code-mirror-cloud`.
 - Uploads the binary to the VPS.
+- Uploads the Caddy TLS certificate and private key.
 - Renders `/etc/code-mirror/cloud.env` with production settings.
 - Renders a systemd service.
 - Renders `/etc/caddy/sites-enabled/code-mirror.caddy`.
 - Restarts Cloud and Caddy.
 
 By default Cloud listens on a Unix socket at `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. The playbook adds the `caddy` user to the `code-mirror` group so it can access the socket. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
+
+## TLS Certificate
+
+The playbook expects an ESA/origin certificate and private key on the local machine:
+
+```txt
+deploy/certs/origin.crt
+deploy/certs/origin.key
+```
+
+These files are ignored by git. During deployment they are uploaded to the VPS:
+
+```txt
+/etc/caddy/certs/code-mirror-origin.crt
+/etc/caddy/certs/code-mirror-origin.key
+```
+
+The Caddy site config uses them explicitly:
+
+```caddyfile
+tls /etc/caddy/certs/code-mirror-origin.crt /etc/caddy/certs/code-mirror-origin.key
+```
+
+Override the paths in `deploy/hosts.ini` if your local certificate filenames or remote paths differ.
 
 ## Existing Caddy
 

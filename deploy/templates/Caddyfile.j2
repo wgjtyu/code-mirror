@@ -1,4 +1,5 @@
 {{ code_mirror_domain }} {
+  tls {{ code_mirror_tls_cert_path }} {{ code_mirror_tls_key_path }}
   encode zstd gzip
 {% if code_mirror_cloud_socket | default('') | length > 0 %}
   reverse_proxy unix/{{ code_mirror_cloud_socket }}

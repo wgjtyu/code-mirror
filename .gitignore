@@ -27,6 +27,7 @@ apps/agent/frontend/*.tsbuildinfo
 .env.*
 !.env.example
 deploy/hosts.ini
+deploy/certs/
 
 # Data
 *.db

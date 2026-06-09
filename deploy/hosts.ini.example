@@ -8,3 +8,7 @@ code_mirror_cloud_password=replace-with-a-long-password
 code_mirror_caddy_main_config_path=/etc/caddy/Caddyfile
 code_mirror_caddy_import_glob=/etc/caddy/sites-enabled/*.caddy
 code_mirror_caddy_config_path=/etc/caddy/sites-enabled/code-mirror.caddy
+code_mirror_local_tls_cert_path=deploy/certs/origin.crt
+code_mirror_local_tls_key_path=deploy/certs/origin.key
+code_mirror_tls_cert_path=/etc/caddy/certs/code-mirror-origin.crt
+code_mirror_tls_key_path=/etc/caddy/certs/code-mirror-origin.key

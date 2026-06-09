@@ -23,3 +23,9 @@ code_mirror_local_repo_src: "{{ playbook_dir }}/.."
 code_mirror_local_build_dir: "{{ playbook_dir }}/../dist"
 code_mirror_local_binary_path: "{{ code_mirror_local_build_dir }}/code-mirror-cloud"
 code_mirror_local_build_script: "{{ code_mirror_local_repo_src }}/scripts/build-cloud.sh"
+
+code_mirror_local_tls_cert_path: "{{ playbook_dir }}/certs/origin.crt"
+code_mirror_local_tls_key_path: "{{ playbook_dir }}/certs/origin.key"
+code_mirror_tls_dir: /etc/caddy/certs
+code_mirror_tls_cert_path: "{{ code_mirror_tls_dir }}/code-mirror-origin.crt"
+code_mirror_tls_key_path: "{{ code_mirror_tls_dir }}/code-mirror-origin.key"

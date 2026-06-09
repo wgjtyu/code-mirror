@@ -55,6 +55,22 @@
       register: code_mirror_local_binary_stat
       failed_when: not code_mirror_local_binary_stat.stat.exists
 
+    - name: Check local TLS certificate
+      become: false
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ code_mirror_local_tls_cert_path }}"
+      register: code_mirror_local_tls_cert_stat
+      failed_when: not code_mirror_local_tls_cert_stat.stat.exists
+
+    - name: Check local TLS private key
+      become: false
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ code_mirror_local_tls_key_path }}"
+      register: code_mirror_local_tls_key_stat
+      failed_when: not code_mirror_local_tls_key_stat.stat.exists
+
   tasks:
     - name: Ensure Code Mirror group exists
       ansible.builtin.group:
@@ -134,6 +150,32 @@
         - reload systemd
         - restart code mirror cloud
 
+    - name: Ensure Caddy TLS directory exists
+      ansible.builtin.file:
+        path: "{{ code_mirror_tls_dir }}"
+        state: directory
+        owner: root
+        group: "{{ code_mirror_caddy_user }}"
+        mode: "0750"
+
+    - name: Upload TLS certificate for Caddy
+      ansible.builtin.copy:
+        src: "{{ code_mirror_local_tls_cert_path }}"
+        dest: "{{ code_mirror_tls_cert_path }}"
+        owner: root
+        group: "{{ code_mirror_caddy_user }}"
+        mode: "0644"
+      notify: restart caddy
+
+    - name: Upload TLS private key for Caddy
+      ansible.builtin.copy:
+        src: "{{ code_mirror_local_tls_key_path }}"
+        dest: "{{ code_mirror_tls_key_path }}"
+        owner: root
+        group: "{{ code_mirror_caddy_user }}"
+        mode: "0440"
+      notify: restart caddy
+
     - name: Ensure Caddy site config directory exists
       ansible.builtin.file:
         path: "{{ _code_mirror_caddy_config | dirname }}"
@@ -205,6 +247,7 @@
           - "Code Mirror Cloud socket: {{ code_mirror_cloud_socket | default('disabled') }}"
           - "Code Mirror Cloud TCP fallback: {{ code_mirror_bind_addr }}"
           - "Caddy is serving {{ code_mirror_public_url }}"
+          - "Caddy TLS certificate: {{ code_mirror_tls_cert_path }}"
           - "Data path: {{ code_mirror_data_dir }}"
 
   handlers:
