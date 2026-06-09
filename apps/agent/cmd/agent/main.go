@@ -14,7 +14,12 @@ func main() {
 
 	log.Printf("code-mirror agent ready for cloud %q", config.CloudURL)
 	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
-		log.Print("agent tunnel disabled until CODE_MIRROR_CLOUD_URL, CODE_MIRROR_DEVICE_ID, and CODE_MIRROR_DEVICE_TOKEN are configured")
+		configPath, err := agent.ConfigPath()
+		if err != nil {
+			log.Printf("agent tunnel disabled until local config is created: %v", err)
+			return
+		}
+		log.Printf("agent tunnel disabled until Cloud URL, Device ID, and Device Token are configured in %s", configPath)
 		return
 	}
 

@@ -1,0 +1,33 @@
+export namespace agent {
+	
+	export class Config {
+	    cloudUrl: string;
+	    deviceId: string;
+	    deviceToken: string;
+	    opencodePath: string;
+	    opencodeHost: string;
+	    portBase: number;
+	    workspaceRoots: string[];
+	    updateUrl: string;
+	    autoUpdate: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Config(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.cloudUrl = source["cloudUrl"];
+	        this.deviceId = source["deviceId"];
+	        this.deviceToken = source["deviceToken"];
+	        this.opencodePath = source["opencodePath"];
+	        this.opencodeHost = source["opencodeHost"];
+	        this.portBase = source["portBase"];
+	        this.workspaceRoots = source["workspaceRoots"];
+	        this.updateUrl = source["updateUrl"];
+	        this.autoUpdate = source["autoUpdate"];
+	    }
+	}
+
+}
+

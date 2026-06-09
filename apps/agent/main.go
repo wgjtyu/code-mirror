@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"code-mirror/apps/agent/internal/agent"
@@ -26,6 +27,8 @@ var (
 var assets embed.FS
 
 type DesktopApp struct {
+	ctx    context.Context
+	mu     sync.Mutex
 	config agent.Config
 	cancel context.CancelFunc
 }
@@ -43,38 +46,82 @@ func (a *DesktopApp) Version() map[string]string {
 }
 
 func (a *DesktopApp) Status() map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	return map[string]any{
 		"cloudUrl":       a.config.CloudURL,
 		"deviceId":       a.config.DeviceID,
 		"hasDeviceToken": a.config.DeviceToken != "",
 		"workspaceRoots": a.config.WorkspaceRoots,
+		"configured":     a.config.CloudURL != "" && a.config.DeviceID != "" && a.config.DeviceToken != "",
 	}
 }
 
-func (a *DesktopApp) startup(ctx context.Context) {
-	runCtx, cancel := context.WithCancel(ctx)
-	a.cancel = cancel
+func (a *DesktopApp) GetConfig() agent.Config {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.config
+}
 
-	if a.config.AutoUpdate && a.config.UpdateURL != "" {
-		go a.checkUpdate(runCtx)
+func (a *DesktopApp) SaveConfig(config agent.Config) error {
+	if err := agent.SaveConfig(config); err != nil {
+		return err
 	}
 
-	if a.config.CloudURL == "" || a.config.DeviceID == "" || a.config.DeviceToken == "" {
+	a.mu.Lock()
+	a.config = agent.LoadConfig()
+	a.restartLocked()
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *DesktopApp) ConfigPath() (string, error) {
+	return agent.ConfigPath()
+}
+
+func (a *DesktopApp) startup(ctx context.Context) {
+	a.mu.Lock()
+	a.ctx = ctx
+	a.restartLocked()
+	a.mu.Unlock()
+}
+
+func (a *DesktopApp) restartLocked() {
+	if a.cancel != nil {
+		a.cancel()
+		a.cancel = nil
+	}
+	if a.ctx == nil {
 		return
 	}
 
-	manager := agent.NewOpencodeManager(a.config)
+	runCtx, cancel := context.WithCancel(a.ctx)
+	a.cancel = cancel
+	config := a.config
+
+	if config.AutoUpdate && config.UpdateURL != "" {
+		go a.checkUpdate(runCtx, config.UpdateURL)
+	}
+
+	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
+		return
+	}
+
+	manager := agent.NewOpencodeManager(config)
 	proxy := &agent.OpencodeProxy{Manager: manager}
 	tunnel := agent.TunnelClient{
-		CloudURL:    a.config.CloudURL,
-		DeviceID:    a.config.DeviceID,
-		DeviceToken: a.config.DeviceToken,
+		CloudURL:    config.CloudURL,
+		DeviceID:    config.DeviceID,
+		DeviceToken: config.DeviceToken,
 		Handler:     proxy.Handle,
 	}
 	go func() { _ = tunnel.Run(runCtx) }()
 }
 
 func (a *DesktopApp) shutdown(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
 	}
@@ -112,10 +159,10 @@ func main() {
 	}
 }
 
-func (a *DesktopApp) checkUpdate(ctx context.Context) {
+func (a *DesktopApp) checkUpdate(ctx context.Context, updateURL string) {
 	time.Sleep(5 * time.Second)
 	service := update.NewService()
-	found, err := service.Check(ctx, a.config.UpdateURL, agent.Version)
+	found, err := service.Check(ctx, updateURL, agent.Version)
 	if err != nil || !found {
 		return
 	}

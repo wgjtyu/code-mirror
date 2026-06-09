@@ -10,6 +10,7 @@ dist/
 coverage.out
 
 # Wails
+build/agent_version
 build/bin/
 frontend/dist/
 !apps/agent/frontend/dist/

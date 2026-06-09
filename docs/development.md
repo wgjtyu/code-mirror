@@ -36,26 +36,21 @@ curl http://localhost:8080/api/health
 
 ## Agent
 
-Run the Agent placeholder locally:
+Run the Agent CLI locally:
 
 ```sh
-CODE_MIRROR_CLOUD_URL=https://example.com CODE_MIRROR_DEVICE_TOKEN=dev go run ./apps/agent/cmd/agent
+go run ./apps/agent/cmd/agent
 ```
 
-The Wails desktop Agent also supports automatic update checks:
+The Agent reads local configuration from the OS user config directory:
 
 ```sh
-CODE_MIRROR_AGENT_AUTO_UPDATE=true
-CODE_MIRROR_AGENT_UPDATE_URL=https://file.example.com/code-mirror-agent/agent_version
+~/Library/Application Support/code-mirror-agent/config.json
+%AppData%\code-mirror-agent\config.json
+~/.config/code-mirror-agent/config.json
 ```
 
-Set `CODE_MIRROR_WORKSPACE_ROOTS` to the local project roots the Agent may access. Use the OS path-list separator (`:` on macOS/Linux, `;` on Windows):
-
-```sh
-CODE_MIRROR_WORKSPACE_ROOTS="$HOME/work:$HOME/src"
-```
-
-If unset, the Agent only allows the directory it was started from.
+Use the Wails desktop Agent settings page to save Cloud URL, Device ID, Device Token, workspace roots, opencode path, and update settings. Environment variables are not used for Agent runtime configuration.
 
 The Agent is designed to start per-project opencode instances with:
 

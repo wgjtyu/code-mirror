@@ -110,15 +110,14 @@ Build the Agent CLI for local testing:
 scripts/build-agent.sh
 ```
 
-In the Web UI, register a device and copy the returned token. Run the Agent on your productivity device:
+In the Web UI, register a device and copy the returned token. Open the Wails Agent on your productivity device and save these values in the settings page:
 
-```sh
-CODE_MIRROR_CLOUD_URL=https://code-mirror.example.com \
-CODE_MIRROR_DEVICE_ID=dev_xxx \
-CODE_MIRROR_DEVICE_TOKEN=token_from_web \
-CODE_MIRROR_WORKSPACE_ROOTS="$HOME/work:$HOME/src" \
-dist/code-mirror-agent
-```
+- Cloud URL: `https://code-mirror.example.com`
+- Device ID: the registered device ID.
+- Device Token: the token returned during registration.
+- Workspace Roots: one allowed local project root per line.
+
+The Agent stores settings in the OS user config directory and restarts its tunnel immediately after saving.
 
 ## Agent Release
 
@@ -174,13 +173,7 @@ The Wails Agent supports Workmate-style update metadata:
 }
 ```
 
-Enable auto update on the Agent:
-
-```sh
-CODE_MIRROR_AGENT_AUTO_UPDATE=true \
-CODE_MIRROR_AGENT_UPDATE_URL=https://file.example.com/code-mirror-agent/agent_version \
-code-mirror-agent.exe
-```
+Enable auto update in the Agent settings page by setting the update metadata URL to `https://file.example.com/code-mirror-agent/agent_version` and turning on automatic updates.
 
 The Agent first tries an incremental patch for the current version, verifies SHA1, falls back to the full binary if needed, starts a detached updater copy, replaces the running executable, and restarts.
 

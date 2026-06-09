@@ -1,88 +1,100 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 )
 
 var Version = "dev"
 
 type Config struct {
-	CloudURL       string
-	DeviceID       string
-	DeviceToken    string
-	OpencodePath   string
-	OpencodeHost   string
-	PortBase       int
-	WorkspaceRoots []string
-	UpdateURL      string
-	AutoUpdate     bool
+	CloudURL       string   `json:"cloudUrl"`
+	DeviceID       string   `json:"deviceId"`
+	DeviceToken    string   `json:"deviceToken"`
+	OpencodePath   string   `json:"opencodePath"`
+	OpencodeHost   string   `json:"opencodeHost"`
+	PortBase       int      `json:"portBase"`
+	WorkspaceRoots []string `json:"workspaceRoots"`
+	UpdateURL      string   `json:"updateUrl"`
+	AutoUpdate     bool     `json:"autoUpdate"`
 }
 
 func LoadConfig() Config {
+	config := DefaultConfig()
+	path, err := ConfigPath()
+	if err != nil {
+		return config
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return config
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return DefaultConfig()
+	}
+	config.applyDefaults()
+	config.normalizeWorkspaceRoots()
+	return config
+}
+
+func SaveConfig(config Config) error {
+	config.applyDefaults()
+	config.normalizeWorkspaceRoots()
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return os.WriteFile(path, data, 0o600)
+}
+
+func ConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "code-mirror-agent", "config.json"), nil
+}
+
+func DefaultConfig() Config {
 	return Config{
-		CloudURL:       os.Getenv("CODE_MIRROR_CLOUD_URL"),
-		DeviceID:       os.Getenv("CODE_MIRROR_DEVICE_ID"),
-		DeviceToken:    os.Getenv("CODE_MIRROR_DEVICE_TOKEN"),
-		OpencodePath:   getenv("CODE_MIRROR_OPENCODE_PATH", "opencode"),
-		OpencodeHost:   "127.0.0.1",
-		PortBase:       getenvInt("CODE_MIRROR_OPENCODE_PORT_BASE", 4096),
-		WorkspaceRoots: workspaceRoots(),
-		UpdateURL:      os.Getenv("CODE_MIRROR_AGENT_UPDATE_URL"),
-		AutoUpdate:     getenvBool("CODE_MIRROR_AGENT_AUTO_UPDATE", false),
+		OpencodePath: "opencode",
+		OpencodeHost: "127.0.0.1",
+		PortBase:     4096,
 	}
 }
 
-func workspaceRoots() []string {
-	value := os.Getenv("CODE_MIRROR_WORKSPACE_ROOTS")
-	if value == "" {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil
-		}
-		return []string{cwd}
+func (c *Config) applyDefaults() {
+	if c.OpencodePath == "" {
+		c.OpencodePath = "opencode"
 	}
+	if c.OpencodeHost == "" {
+		c.OpencodeHost = "127.0.0.1"
+	}
+	if c.PortBase == 0 {
+		c.PortBase = 4096
+	}
+}
 
-	parts := filepath.SplitList(value)
-	roots := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part == "" {
+func (c *Config) normalizeWorkspaceRoots() {
+	roots := make([]string, 0, len(c.WorkspaceRoots))
+	for _, root := range c.WorkspaceRoots {
+		if root == "" {
 			continue
 		}
-		absolute, err := filepath.Abs(part)
+		absolute, err := filepath.Abs(root)
 		if err == nil {
 			roots = append(roots, absolute)
 		}
 	}
-	return roots
-}
-
-func getenv(key string, fallback string) string {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
-	return value
-}
-
-func getenvInt(key string, fallback int) int {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
-
-	parsed, err := strconv.Atoi(value)
-	if err != nil {
-		return fallback
-	}
-	return parsed
-}
-
-func getenvBool(key string, fallback bool) bool {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
-	return value == "1" || value == "true" || value == "TRUE" || value == "yes" || value == "YES"
+	c.WorkspaceRoots = roots
 }
