@@ -44,4 +44,4 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-These files are templates until authentication, device registration, and tunnel routing are implemented.
+For a guided VPS deployment, use `docs/production-playbook.md` and `scripts/deploy-vps.sh`.

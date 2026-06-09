@@ -34,3 +34,7 @@ scripts/build-all.sh
 ```
 
 Build outputs are written to `dist/`.
+
+## Deploy
+
+See `docs/production-playbook.md` for the VPS deploy playbook.
