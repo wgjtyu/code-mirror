@@ -21,4 +21,6 @@ code_mirror_local_build_dir: "{{ playbook_dir }}/../dist"
 code_mirror_local_binary_path: "{{ code_mirror_local_build_dir }}/code-mirror-cloud"
 code_mirror_local_build_script: "{{ code_mirror_local_repo_src }}/scripts/build-cloud.sh"
 
-code_mirror_caddy_config_path: /etc/caddy/Caddyfile
+code_mirror_caddy_main_config_path: /etc/caddy/Caddyfile
+code_mirror_caddy_import_glob: /etc/caddy/sites-enabled/*.caddy
+code_mirror_caddy_config_path: /etc/caddy/sites-enabled/code-mirror.caddy

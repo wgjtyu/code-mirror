@@ -18,6 +18,14 @@ The first production target is a single VPS running:
 
 ## Initial Caddy Shape
 
+If Caddy already serves other sites, keep the main `/etc/caddy/Caddyfile` and import per-site configs:
+
+```caddyfile
+import /etc/caddy/sites-enabled/*.caddy
+```
+
+The Code Mirror deployment writes `/etc/caddy/sites-enabled/code-mirror.caddy`:
+
 ```caddyfile
 code-mirror.example.com {
   reverse_proxy 127.0.0.1:8080

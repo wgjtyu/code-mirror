@@ -34,8 +34,32 @@ The script performs these steps:
 - Uploads the binary to the VPS.
 - Renders `/etc/code-mirror/cloud.env` with production settings.
 - Renders a systemd service.
-- Renders Caddy config.
+- Renders `/etc/caddy/sites-enabled/code-mirror.caddy`.
 - Restarts Cloud and reloads Caddy.
+
+## Existing Caddy
+
+The playbook does not overwrite `/etc/caddy/Caddyfile`. It writes only the Code Mirror site file under `/etc/caddy/sites-enabled/` and validates that the main Caddyfile imports that directory.
+
+Add this line to `/etc/caddy/Caddyfile` before the first deployment if it is not already present:
+
+```caddyfile
+import /etc/caddy/sites-enabled/*.caddy
+```
+
+Then validate and reload Caddy on the VPS:
+
+```sh
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
+
+If your server uses a different include directory, override both variables in `deploy/hosts.ini`:
+
+```ini
+code_mirror_caddy_import_glob=/etc/caddy/conf.d/*.caddy
+code_mirror_caddy_config_path=/etc/caddy/conf.d/code-mirror.caddy
+```
 
 ## Verify Cloud
 

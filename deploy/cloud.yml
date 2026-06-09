@@ -26,6 +26,17 @@
         name: "{{ code_mirror_base_packages }}"
         state: present
 
+    - name: Read main Caddy config
+      ansible.builtin.slurp:
+        src: "{{ code_mirror_caddy_main_config_path }}"
+      register: code_mirror_caddy_main_config
+
+    - name: Validate main Caddy config imports Code Mirror site directory
+      ansible.builtin.assert:
+        that:
+          - "('import ' ~ code_mirror_caddy_import_glob) in (code_mirror_caddy_main_config.content | b64decode)"
+        fail_msg: "Add 'import {{ code_mirror_caddy_import_glob }}' to {{ code_mirror_caddy_main_config_path }} before deploying. This playbook writes only {{ code_mirror_caddy_config_path }} to avoid overwriting existing Caddy sites."
+
     - name: Build local Cloud binary
       become: false
       delegate_to: localhost
@@ -112,6 +123,14 @@
         - reload systemd
         - restart code mirror cloud
 
+    - name: Ensure Caddy site config directory exists
+      ansible.builtin.file:
+        path: "{{ code_mirror_caddy_config_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Render Caddy config
       ansible.builtin.template:
         src: templates/Caddyfile.j2
@@ -128,7 +147,7 @@
 
     - name: Validate Caddy config
       ansible.builtin.command:
-        cmd: "caddy validate --config {{ code_mirror_caddy_config_path }}"
+        cmd: "caddy validate --config {{ code_mirror_caddy_main_config_path }}"
       changed_when: false
 
     - name: Apply pending service changes
@@ -177,4 +196,4 @@
 
     - name: reload caddy
       ansible.builtin.command:
-        cmd: "caddy reload --config {{ code_mirror_caddy_config_path }}"
+        cmd: "caddy reload --config {{ code_mirror_caddy_main_config_path }}"
