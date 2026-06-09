@@ -6,6 +6,8 @@ import (
 	"strconv"
 )
 
+var Version = "dev"
+
 type Config struct {
 	CloudURL       string
 	DeviceID       string

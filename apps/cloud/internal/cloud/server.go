@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const Version = "dev"
+var Version = "dev"
 
 type Server struct {
 	config     Config

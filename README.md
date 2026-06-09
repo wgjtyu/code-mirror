@@ -26,3 +26,11 @@ Browser / Mobile PWA
 ## Development
 
 See `docs/development.md` for local commands and `docs/deployment.md` for the initial VPS shape.
+
+## Build
+
+```sh
+scripts/build-all.sh
+```
+
+Build outputs are written to `dist/`.
