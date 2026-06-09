@@ -16,6 +16,8 @@ type Config struct {
 	OpencodeHost   string
 	PortBase       int
 	WorkspaceRoots []string
+	UpdateURL      string
+	AutoUpdate     bool
 }
 
 func LoadConfig() Config {
@@ -27,6 +29,8 @@ func LoadConfig() Config {
 		OpencodeHost:   "127.0.0.1",
 		PortBase:       getenvInt("CODE_MIRROR_OPENCODE_PORT_BASE", 4096),
 		WorkspaceRoots: workspaceRoots(),
+		UpdateURL:      os.Getenv("CODE_MIRROR_AGENT_UPDATE_URL"),
+		AutoUpdate:     getenvBool("CODE_MIRROR_AGENT_AUTO_UPDATE", false),
 	}
 }
 
@@ -73,4 +77,12 @@ func getenvInt(key string, fallback int) int {
 		return fallback
 	}
 	return parsed
+}
+
+func getenvBool(key string, fallback bool) bool {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	return value == "1" || value == "true" || value == "TRUE" || value == "yes" || value == "YES"
 }
