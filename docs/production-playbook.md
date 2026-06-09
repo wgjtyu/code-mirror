@@ -122,7 +122,7 @@ dist/code-mirror-agent
 
 ## Agent Release
 
-Build a Wails desktop Agent release and update metadata:
+Build Wails desktop Agent releases and update metadata for macOS Apple Silicon and Windows amd64:
 
 ```sh
 ansible-playbook deploy/agent-release.yml
@@ -137,7 +137,8 @@ ansible-playbook deploy/agent-release.yml \
 
 The playbook writes:
 
-- `build/bin/code-mirror-agent_<os>_<arch>_<version>.exe`
+- `build/bin/code-mirror-agent_darwin_arm64_<version>`
+- `build/bin/code-mirror-agent_windows_amd64_<version>.exe`
 - `build/agent_version`
 - Optional bsdiff incremental patches when the previous full binary exists and `bsdiff` is installed.
 
@@ -154,9 +155,18 @@ The Wails Agent supports Workmate-style update metadata:
 ```json
 {
   "version": "20260609_123456_abcdef0",
-  "downloadUrl": { "windows_amd64": "https://.../code-mirror-agent_windows_amd64_...exe" },
-  "sha1": { "windows_amd64": "..." },
+  "downloadUrl": {
+    "darwin_arm64": "https://.../code-mirror-agent_darwin_arm64_...",
+    "windows_amd64": "https://.../code-mirror-agent_windows_amd64_...exe"
+  },
+  "sha1": {
+    "darwin_arm64": "...",
+    "windows_amd64": "..."
+  },
   "incremental": {
+    "darwin_arm64": {
+      "oldVersion": { "link": "https://.../old_to_new_incremental", "sha1": "..." }
+    },
     "windows_amd64": {
       "oldVersion": { "link": "https://.../old_to_new_incremental", "sha1": "..." }
     }

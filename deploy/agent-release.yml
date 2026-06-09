@@ -5,6 +5,9 @@
     - group_vars/code_mirror_agent.yml
   vars:
     agent_release_targets:
+      - goos: darwin
+        goarch: arm64
+        extension: ''
       - goos: windows
         goarch: amd64
         extension: .exe
@@ -44,12 +47,13 @@
     - name: Parse previous agent version metadata
       ansible.builtin.set_fact:
         agent_release_previous_version: "{{ agent_release_previous_version_file.content | b64decode | from_json }}"
-      when: agent_release_previous_version_file is succeeded
+      when: agent_release_previous_version_file.content is defined
 
     - name: Build Agent Wails bundles
       ansible.builtin.command:
         cmd: >-
-          wails build -nocolour -tags prod -webview2=embed
+          wails build -nocolour -tags prod
+          {{ '-webview2=embed' if item.goos == 'windows' else '' }}
           -platform={{ item.goos }}/{{ item.goarch }}
           -o=code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}
           -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_version }}"
