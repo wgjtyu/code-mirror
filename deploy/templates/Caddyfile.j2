@@ -1,4 +1,8 @@
 {{ code_mirror_domain }} {
   encode zstd gzip
+{% if code_mirror_cloud_socket | default('') | length > 0 %}
+  reverse_proxy unix/{{ code_mirror_cloud_socket }}
+{% else %}
   reverse_proxy {{ code_mirror_bind_addr }}
+{% endif %}
 }

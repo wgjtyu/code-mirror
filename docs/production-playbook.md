@@ -35,7 +35,9 @@ The script performs these steps:
 - Renders `/etc/code-mirror/cloud.env` with production settings.
 - Renders a systemd service.
 - Renders `/etc/caddy/sites-enabled/code-mirror.caddy`.
-- Restarts Cloud and reloads Caddy.
+- Restarts Cloud and Caddy.
+
+By default Cloud listens on a Unix socket at `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. The playbook adds the `caddy` user to the `code-mirror` group so it can access the socket. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
 
 ## Existing Caddy
 
@@ -60,6 +62,8 @@ If your server uses a different include directory, override both variables in `d
 code_mirror_caddy_import_glob=/etc/caddy/conf.d/*.caddy
 code_mirror_caddy_config_path=/etc/caddy/conf.d/code-mirror.caddy
 ```
+
+The deploy playbook restarts Caddy instead of only reloading it because Unix socket access may depend on newly applied group membership.
 
 ## Verify Cloud
 

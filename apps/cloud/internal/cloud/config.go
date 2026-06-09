@@ -8,6 +8,7 @@ import (
 
 type Config struct {
 	Addr       string
+	SocketPath string
 	DBPath     string
 	PublicURL  string
 	Production bool
@@ -28,6 +29,7 @@ func LoadConfig() Config {
 
 	return Config{
 		Addr:       addr,
+		SocketPath: os.Getenv("CODE_MIRROR_CLOUD_SOCKET"),
 		DBPath:     getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
 		PublicURL:  os.Getenv("CODE_MIRROR_PUBLIC_URL"),
 		Production: os.Getenv("CODE_MIRROR_ENV") == "production",

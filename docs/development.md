@@ -14,6 +14,13 @@ Run the Cloud server locally:
 CODE_MIRROR_CLOUD_ADDR=:8080 go run ./apps/cloud/cmd/cloud
 ```
 
+For production-style local socket testing, use `CODE_MIRROR_CLOUD_SOCKET` instead:
+
+```sh
+CODE_MIRROR_CLOUD_SOCKET=/tmp/code-mirror-cloud.sock go run ./apps/cloud/cmd/cloud
+curl --unix-socket /tmp/code-mirror-cloud.sock http://localhost/healthz
+```
+
 By default, Cloud stores persistent device records in `code-mirror.db` in the current directory. Override it with:
 
 ```sh

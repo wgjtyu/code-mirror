@@ -10,10 +10,13 @@ EnvironmentFile={{ code_mirror_env_dir }}/cloud.env
 ExecStart={{ code_mirror_app_dir }}/{{ code_mirror_binary_name }}
 Restart=always
 RestartSec=5
+RuntimeDirectory=code-mirror
+RuntimeDirectoryMode=0750
+UMask=0007
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths={{ code_mirror_data_dir }}
+ReadWritePaths={{ code_mirror_data_dir }} /run/code-mirror
 
 [Install]
 WantedBy=multi-user.target

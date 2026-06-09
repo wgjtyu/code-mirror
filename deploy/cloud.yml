@@ -69,6 +69,14 @@
         system: true
         state: present
 
+    - name: Allow Caddy to access the Cloud socket
+      ansible.builtin.user:
+        name: "{{ code_mirror_caddy_user }}"
+        groups: "{{ code_mirror_run_group }}"
+        append: true
+      when: code_mirror_cloud_socket | default('') | length > 0
+      notify: restart caddy
+
     - name: Ensure application directory exists
       ansible.builtin.file:
         path: "{{ code_mirror_app_dir }}"
@@ -138,7 +146,7 @@
         owner: root
         group: root
         mode: "0644"
-      notify: reload caddy
+      notify: restart caddy
 
     - name: Format Caddy config
       ansible.builtin.command:
@@ -159,7 +167,17 @@
         enabled: true
         state: started
 
-    - name: Validate local Cloud health endpoint
+    - name: Validate local Cloud health endpoint over socket
+      ansible.builtin.command:
+        cmd: "curl --fail --silent --show-error --unix-socket {{ code_mirror_cloud_socket }} http://localhost/healthz"
+      changed_when: false
+      register: code_mirror_local_socket_health
+      retries: 10
+      delay: 3
+      until: code_mirror_local_socket_health.rc == 0
+      when: code_mirror_cloud_socket | default('') | length > 0
+
+    - name: Validate local Cloud health endpoint over TCP
       ansible.builtin.uri:
         url: "http://{{ code_mirror_bind_addr }}/healthz"
         status_code: 200
@@ -167,6 +185,7 @@
       retries: 10
       delay: 3
       until: code_mirror_local_health.status == 200
+      when: code_mirror_cloud_socket | default('') | length == 0
 
     - name: Validate public Cloud health endpoint
       ansible.builtin.uri:
@@ -180,7 +199,8 @@
     - name: Print deployment summary
       ansible.builtin.debug:
         msg:
-          - "Code Mirror Cloud listens on {{ code_mirror_bind_addr }}"
+          - "Code Mirror Cloud socket: {{ code_mirror_cloud_socket | default('disabled') }}"
+          - "Code Mirror Cloud TCP fallback: {{ code_mirror_bind_addr }}"
           - "Caddy is serving {{ code_mirror_public_url }}"
           - "Data path: {{ code_mirror_data_dir }}"
 
@@ -194,6 +214,7 @@
         name: "{{ code_mirror_service_name }}"
         state: restarted
 
-    - name: reload caddy
-      ansible.builtin.command:
-        cmd: "caddy reload --config {{ code_mirror_caddy_main_config_path }}"
+    - name: restart caddy
+      ansible.builtin.service:
+        name: caddy
+        state: restarted

@@ -28,7 +28,7 @@ The Code Mirror deployment writes `/etc/caddy/sites-enabled/code-mirror.caddy`:
 
 ```caddyfile
 code-mirror.example.com {
-  reverse_proxy 127.0.0.1:8080
+  reverse_proxy unix//run/code-mirror/cloud.sock
 }
 ```
 
@@ -42,14 +42,20 @@ After=network.target
 [Service]
 Type=simple
 User=code-mirror
-Environment=CODE_MIRROR_CLOUD_ADDR=127.0.0.1:8080
+Group=code-mirror
+Environment=CODE_MIRROR_CLOUD_SOCKET=/run/code-mirror/cloud.sock
 Environment=CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
 ExecStart=/usr/local/bin/code-mirror-cloud
 Restart=always
 RestartSec=5
+RuntimeDirectory=code-mirror
+RuntimeDirectoryMode=0750
+UMask=0007
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+The production playbook adds the `caddy` user to the `code-mirror` group so Caddy can read and write the socket. It restarts Caddy after deployment so the running process picks up the new group membership.
 
 For a guided VPS deployment, use `docs/production-playbook.md` and `deploy/cloud.yml`.

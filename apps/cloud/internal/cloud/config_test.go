@@ -2,6 +2,14 @@ package cloud
 
 import "testing"
 
+func TestLoadConfigReadsSocketPath(t *testing.T) {
+	t.Setenv("CODE_MIRROR_CLOUD_SOCKET", "/tmp/code-mirror-cloud.sock")
+	config := LoadConfig()
+	if config.SocketPath != "/tmp/code-mirror-cloud.sock" {
+		t.Fatalf("expected socket path to be loaded, got %q", config.SocketPath)
+	}
+}
+
 func TestProductionConfigRequiresPassword(t *testing.T) {
 	config := Config{Production: true, PublicURL: "https://code-mirror.example.com"}
 	if err := config.Validate(); err == nil {

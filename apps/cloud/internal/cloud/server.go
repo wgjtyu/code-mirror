@@ -2,7 +2,9 @@ package cloud
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -45,6 +47,15 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) ListenAndServe() error {
 	if s.startupErr != nil {
 		return s.startupErr
+	}
+	if s.config.SocketPath != "" {
+		_ = os.Remove(s.config.SocketPath)
+		listener, err := net.Listen("unix", s.config.SocketPath)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		return http.Serve(listener, s.Handler())
 	}
 	return http.ListenAndServe(s.config.Addr, s.Handler())
 }
