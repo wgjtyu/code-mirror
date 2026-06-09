@@ -47,6 +47,12 @@ Then open `https://code-mirror.example.com` in a browser and log in as `admin` w
 
 ## Register Agent
 
+Build the Agent CLI for local testing:
+
+```sh
+scripts/build-agent.sh
+```
+
 In the Web UI, register a device and copy the returned token. Run the Agent on your productivity device:
 
 ```sh
@@ -56,6 +62,60 @@ CODE_MIRROR_DEVICE_TOKEN=token_from_web \
 CODE_MIRROR_WORKSPACE_ROOTS="$HOME/work:$HOME/src" \
 dist/code-mirror-agent
 ```
+
+## Agent Release
+
+Build a Wails desktop Agent release and update metadata:
+
+```sh
+ansible-playbook deploy/agent-release.yml
+```
+
+Defaults live in `deploy/group_vars/code_mirror_agent.yml`. Override at runtime or in inventory:
+
+```sh
+ansible-playbook deploy/agent-release.yml \
+  -e agent_release_base_url=https://file.example.com/code-mirror-agent
+```
+
+The playbook writes:
+
+- `build/bin/code-mirror-agent_<os>_<arch>_<version>.exe`
+- `build/agent_version`
+- Optional bsdiff incremental patches when the previous full binary exists and `bsdiff` is installed.
+
+To upload artifacts, configure `agent_release_upload_command`. The command receives `artifact_path` and `artifact_name` as environment variables:
+
+```yaml
+agent_release_upload_command: qshell rput your-bucket "$artifact_name" "$artifact_path"
+```
+
+## Agent Auto Update
+
+The Wails Agent supports Workmate-style update metadata:
+
+```json
+{
+  "version": "20260609_123456_abcdef0",
+  "downloadUrl": { "windows_amd64": "https://.../code-mirror-agent_windows_amd64_...exe" },
+  "sha1": { "windows_amd64": "..." },
+  "incremental": {
+    "windows_amd64": {
+      "oldVersion": { "link": "https://.../old_to_new_incremental", "sha1": "..." }
+    }
+  }
+}
+```
+
+Enable auto update on the Agent:
+
+```sh
+CODE_MIRROR_AGENT_AUTO_UPDATE=true \
+CODE_MIRROR_AGENT_UPDATE_URL=https://file.example.com/code-mirror-agent/agent_version \
+code-mirror-agent.exe
+```
+
+The Agent first tries an incremental patch for the current version, verifies SHA1, falls back to the full binary if needed, starts a detached updater copy, replaces the running executable, and restarts.
 
 ## Rollback
 

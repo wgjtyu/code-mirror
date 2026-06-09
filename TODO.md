@@ -3,6 +3,9 @@
 ## Current MVP
 
 - [x] Add SQLite persistence for cloud devices.
+- [x] Replace shell deploy with Ansible playbook.
+- [x] Add Agent Wails release packaging playbook.
+- [x] Add Agent auto update core and release metadata.
 - [x] Initialize repository scaffold for Go cloud, Wails agent, React web, and shared protocol.
 - [x] Implement cloud server health endpoint and configuration loading.
 - [x] Implement user authentication for the cloud server.
@@ -46,7 +49,7 @@
 - [ ] Add permission request inbox in the Web UI.
 - [ ] Add offline device notifications.
 - [ ] Add mobile PWA install metadata and offline shell.
-- [ ] Add release packaging for Cloud and Agent.
+- [x] Add release packaging for Cloud and Agent.
 - [ ] Add Docker and systemd deployment examples for VPS.
-- [ ] Add Caddy reverse proxy example with automatic HTTPS.
+- [x] Add Caddy reverse proxy example with automatic HTTPS.
 - [ ] Add integration tests for Cloud-Agent RPC flows.

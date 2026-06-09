@@ -35,6 +35,12 @@ scripts/build-all.sh
 
 Build outputs are written to `dist/`.
 
+Build the Wails Agent release metadata with:
+
+```sh
+ansible-playbook deploy/agent-release.yml
+```
+
 ## Deploy
 
 See `docs/production-playbook.md` for the Ansible VPS playbook.

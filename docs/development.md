@@ -35,6 +35,13 @@ Run the Agent placeholder locally:
 CODE_MIRROR_CLOUD_URL=https://example.com CODE_MIRROR_DEVICE_TOKEN=dev go run ./apps/agent/cmd/agent
 ```
 
+The Wails desktop Agent also supports automatic update checks:
+
+```sh
+CODE_MIRROR_AGENT_AUTO_UPDATE=true
+CODE_MIRROR_AGENT_UPDATE_URL=https://file.example.com/code-mirror-agent/agent_version
+```
+
 Set `CODE_MIRROR_WORKSPACE_ROOTS` to the local project roots the Agent may access. Use the OS path-list separator (`:` on macOS/Linux, `;` on Windows):
 
 ```sh
@@ -67,4 +74,5 @@ Run the current checks before committing:
 ```sh
 go test ./...
 npm run build --prefix apps/web
+npm run build --prefix apps/agent/frontend
 ```
