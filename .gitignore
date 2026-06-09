@@ -4,6 +4,8 @@
 # Go
 bin/
 dist/
+!apps/cloud/internal/cloud/web/dist/
+!apps/cloud/internal/cloud/web/dist/**
 *.test
 coverage.out
 

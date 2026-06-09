@@ -61,6 +61,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
 	s.mux.HandleFunc("POST /api/devices/{id}/opencode", s.requireAuth(s.handleDeviceOpencode))
 	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
+	s.mux.HandleFunc("GET /", s.handleWeb)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
