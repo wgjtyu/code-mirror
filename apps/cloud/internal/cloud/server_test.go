@@ -57,6 +57,19 @@ func TestLoginAndMe(t *testing.T) {
 	}
 }
 
+func TestLoginSetsSecureCookieForProduction(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", Production: true, PublicURL: "https://code-mirror.example.com"})
+	loginRecorder := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"secret"}`))
+
+	server.Handler().ServeHTTP(loginRecorder, loginRequest)
+
+	cookies := loginRecorder.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure {
+		t.Fatalf("expected secure session cookie, got %#v", cookies)
+	}
+}
+
 func TestMeRequiresAuth(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
 	recorder := httptest.NewRecorder()

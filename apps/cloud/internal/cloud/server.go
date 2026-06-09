@@ -18,9 +18,13 @@ type Server struct {
 }
 
 func NewServer(config Config) *Server {
+	startupErr := config.Validate()
 	devices, err := newDeviceStore(config.DBPath)
 	if err != nil {
 		devices = &deviceStore{devices: make(map[string]*Device)}
+	}
+	if startupErr == nil {
+		startupErr = err
 	}
 	server := &Server{
 		config:     config,
@@ -28,7 +32,7 @@ func NewServer(config Config) *Server {
 		devices:    devices,
 		tunnels:    newTunnelRegistry(),
 		mux:        http.NewServeMux(),
-		startupErr: err,
+		startupErr: startupErr,
 	}
 	server.routes()
 	return server
@@ -85,6 +89,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   s.config.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int((24 * time.Hour).Seconds()),
 	})
@@ -100,6 +105,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   s.config.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})

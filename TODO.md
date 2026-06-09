@@ -18,7 +18,7 @@
 ## Security Requirements
 
 - [x] Keep `opencode serve` bound to `127.0.0.1` only.
-- [ ] Require HTTPS for Cloud in production.
+- [x] Require HTTPS for Cloud in production.
 - [x] Use per-device tokens for Agent registration and tunnel authentication.
 - [x] Support device token revocation from Cloud.
 - [x] Restrict Cloud-to-Agent calls to an explicit opencode API allowlist.

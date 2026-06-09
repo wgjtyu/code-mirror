@@ -1,12 +1,18 @@
 package cloud
 
-import "os"
+import (
+	"fmt"
+	"net/url"
+	"os"
+)
 
 type Config struct {
-	Addr     string
-	DBPath   string
-	Username string
-	Password string
+	Addr       string
+	DBPath     string
+	PublicURL  string
+	Production bool
+	Username   string
+	Password   string
 }
 
 func LoadConfig() Config {
@@ -21,11 +27,34 @@ func LoadConfig() Config {
 	}
 
 	return Config{
-		Addr:     addr,
-		DBPath:   getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
-		Username: username,
-		Password: os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
+		Addr:       addr,
+		DBPath:     getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
+		PublicURL:  os.Getenv("CODE_MIRROR_PUBLIC_URL"),
+		Production: os.Getenv("CODE_MIRROR_ENV") == "production",
+		Username:   username,
+		Password:   os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
 	}
+}
+
+func (c Config) Validate() error {
+	if c.Production && c.Password == "" {
+		return fmt.Errorf("CODE_MIRROR_CLOUD_PASSWORD is required in production")
+	}
+	if c.Production {
+		publicURL, err := url.Parse(c.PublicURL)
+		if err != nil || publicURL.Scheme != "https" || publicURL.Host == "" {
+			return fmt.Errorf("CODE_MIRROR_PUBLIC_URL must be an https URL in production")
+		}
+	}
+	return nil
+}
+
+func (c Config) SecureCookies() bool {
+	if c.Production {
+		return true
+	}
+	publicURL, err := url.Parse(c.PublicURL)
+	return err == nil && publicURL.Scheme == "https"
 }
 
 func getenv(key string, fallback string) string {
