@@ -1,0 +1,4 @@
+{{ code_mirror_domain }} {
+  encode zstd gzip
+  reverse_proxy {{ code_mirror_bind_addr }}
+}

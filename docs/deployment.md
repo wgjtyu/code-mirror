@@ -44,4 +44,4 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-For a guided VPS deployment, use `docs/production-playbook.md` and `scripts/deploy-vps.sh`.
+For a guided VPS deployment, use `docs/production-playbook.md` and `deploy/cloud.yml`.

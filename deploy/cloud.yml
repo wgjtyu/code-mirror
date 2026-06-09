@@ -1,0 +1,180 @@
+- name: Deploy Code Mirror Cloud
+  hosts: code_mirror
+  become: true
+  vars:
+    code_mirror_service_name: code-mirror-cloud
+
+  pre_tasks:
+    - name: Validate required deployment variables
+      ansible.builtin.assert:
+        that:
+          - code_mirror_domain is defined
+          - code_mirror_public_url is defined
+          - code_mirror_public_url is match('^https://')
+          - code_mirror_cloud_password is defined
+          - code_mirror_cloud_password | length > 0
+        fail_msg: "Set code_mirror_domain, https code_mirror_public_url, and code_mirror_cloud_password in inventory or vault."
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 259200
+      when: ansible_os_family == 'Debian'
+
+    - name: Install base packages
+      ansible.builtin.package:
+        name: "{{ code_mirror_base_packages }}"
+        state: present
+
+    - name: Build local Cloud binary
+      become: false
+      delegate_to: localhost
+      ansible.builtin.command:
+        cmd: "{{ code_mirror_local_build_script }}"
+        chdir: "{{ code_mirror_local_repo_src }}"
+
+    - name: Check local Cloud binary
+      become: false
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ code_mirror_local_binary_path }}"
+      register: code_mirror_local_binary_stat
+      failed_when: not code_mirror_local_binary_stat.stat.exists
+
+  tasks:
+    - name: Ensure Code Mirror group exists
+      ansible.builtin.group:
+        name: "{{ code_mirror_run_group }}"
+        system: true
+        state: present
+
+    - name: Ensure Code Mirror user exists
+      ansible.builtin.user:
+        name: "{{ code_mirror_run_user }}"
+        group: "{{ code_mirror_run_group }}"
+        home: "{{ code_mirror_app_dir }}"
+        shell: /usr/sbin/nologin
+        create_home: true
+        system: true
+        state: present
+
+    - name: Ensure application directory exists
+      ansible.builtin.file:
+        path: "{{ code_mirror_app_dir }}"
+        state: directory
+        owner: "{{ code_mirror_run_user }}"
+        group: "{{ code_mirror_run_group }}"
+        mode: "0755"
+
+    - name: Ensure data directory exists
+      ansible.builtin.file:
+        path: "{{ code_mirror_data_dir }}"
+        state: directory
+        owner: "{{ code_mirror_run_user }}"
+        group: "{{ code_mirror_run_group }}"
+        mode: "0750"
+
+    - name: Ensure env directory exists
+      ansible.builtin.file:
+        path: "{{ code_mirror_env_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Upload Cloud binary
+      ansible.builtin.copy:
+        src: "{{ code_mirror_local_binary_path }}"
+        dest: "{{ code_mirror_app_dir }}/{{ code_mirror_binary_name }}"
+        owner: "{{ code_mirror_run_user }}"
+        group: "{{ code_mirror_run_group }}"
+        mode: "0755"
+      notify: restart code mirror cloud
+
+    - name: Render Cloud env file
+      ansible.builtin.template:
+        src: templates/code-mirror.env.j2
+        dest: "{{ code_mirror_env_dir }}/cloud.env"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      notify: restart code mirror cloud
+
+    - name: Install Cloud systemd service
+      ansible.builtin.template:
+        src: templates/code-mirror-cloud.service.j2
+        dest: /etc/systemd/system/{{ code_mirror_service_name }}.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - reload systemd
+        - restart code mirror cloud
+
+    - name: Render Caddy config
+      ansible.builtin.template:
+        src: templates/Caddyfile.j2
+        dest: "{{ code_mirror_caddy_config_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload caddy
+
+    - name: Format Caddy config
+      ansible.builtin.command:
+        cmd: "caddy fmt --overwrite {{ code_mirror_caddy_config_path }}"
+      changed_when: false
+
+    - name: Validate Caddy config
+      ansible.builtin.command:
+        cmd: "caddy validate --config {{ code_mirror_caddy_config_path }}"
+      changed_when: false
+
+    - name: Apply pending service changes
+      ansible.builtin.meta: flush_handlers
+
+    - name: Ensure Cloud service is enabled and started
+      ansible.builtin.service:
+        name: "{{ code_mirror_service_name }}"
+        enabled: true
+        state: started
+
+    - name: Validate local Cloud health endpoint
+      ansible.builtin.uri:
+        url: "http://{{ code_mirror_bind_addr }}/healthz"
+        status_code: 200
+      register: code_mirror_local_health
+      retries: 10
+      delay: 3
+      until: code_mirror_local_health.status == 200
+
+    - name: Validate public Cloud health endpoint
+      ansible.builtin.uri:
+        url: "{{ code_mirror_public_url }}/healthz"
+        status_code: 200
+      register: code_mirror_public_health
+      retries: 10
+      delay: 3
+      until: code_mirror_public_health.status == 200
+
+    - name: Print deployment summary
+      ansible.builtin.debug:
+        msg:
+          - "Code Mirror Cloud listens on {{ code_mirror_bind_addr }}"
+          - "Caddy is serving {{ code_mirror_public_url }}"
+          - "Data path: {{ code_mirror_data_dir }}"
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: restart code mirror cloud
+      ansible.builtin.service:
+        name: "{{ code_mirror_service_name }}"
+        state: restarted
+
+    - name: reload caddy
+      ansible.builtin.command:
+        cmd: "caddy reload --config {{ code_mirror_caddy_config_path }}"

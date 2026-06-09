@@ -1,0 +1,24 @@
+# Code Mirror deployment defaults.
+# Environment-specific and secret values should be set in inventory or Ansible Vault.
+
+code_mirror_base_packages:
+  - ca-certificates
+  - caddy
+  - rsync
+
+code_mirror_run_user: code-mirror
+code_mirror_run_group: "{{ code_mirror_run_user }}"
+
+code_mirror_app_dir: "/opt/code-mirror"
+code_mirror_data_dir: "/var/lib/code-mirror"
+code_mirror_env_dir: "/etc/code-mirror"
+code_mirror_binary_name: code-mirror-cloud
+code_mirror_bind_addr: 127.0.0.1:8080
+code_mirror_cloud_username: admin
+
+code_mirror_local_repo_src: "{{ playbook_dir }}/.."
+code_mirror_local_build_dir: "{{ playbook_dir }}/../dist"
+code_mirror_local_binary_path: "{{ code_mirror_local_build_dir }}/code-mirror-cloud"
+code_mirror_local_build_script: "{{ code_mirror_local_repo_src }}/scripts/build-cloud.sh"
+
+code_mirror_caddy_config_path: /etc/caddy/Caddyfile

@@ -23,6 +23,7 @@ apps/web/*.tsbuildinfo
 .env
 .env.*
 !.env.example
+deploy/hosts.ini
 
 # Data
 *.db

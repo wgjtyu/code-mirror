@@ -6,30 +6,24 @@ This playbook deploys the Cloud service and embedded Web UI to a VPS for persona
 
 - A VPS reachable over SSH.
 - A domain pointed at the VPS.
-- Caddy installed and serving the domain.
+- Ansible installed locally.
 - systemd on the VPS.
 - Local Go and Node.js toolchains.
 
 ## Deploy
 
-Run from the repository root:
+Create an inventory from the example:
 
 ```sh
-DEPLOY_HOST=your.vps.example.com \
-DOMAIN=code-mirror.example.com \
-CODE_MIRROR_CLOUD_PASSWORD='replace-with-a-long-password' \
-scripts/deploy-vps.sh
+cp deploy/hosts.ini.example deploy/hosts.ini
 ```
 
-Optional settings:
+Edit `deploy/hosts.ini` and set the host, domain, public URL, and `code_mirror_cloud_password`. You can also put secrets in Ansible Vault instead of plain inventory.
+
+Run the playbook:
 
 ```sh
-DEPLOY_USER=root
-PUBLIC_URL=https://code-mirror.example.com
-REMOTE_DATA_DIR=/var/lib/code-mirror
-REMOTE_ADDR=127.0.0.1:8080
-SSH_OPTS='-p 22'
-CADDY_SITE_PATH=/etc/caddy/Caddyfile.d/code-mirror.caddy
+ansible-playbook -i deploy/hosts.ini deploy/cloud.yml
 ```
 
 The script performs these steps:
@@ -38,9 +32,9 @@ The script performs these steps:
 - Embeds the Web UI into the Cloud binary.
 - Builds `dist/code-mirror-cloud`.
 - Uploads the binary to the VPS.
-- Writes `/etc/code-mirror/cloud.env` with production settings.
-- Installs a systemd service.
-- Writes or appends a Caddy reverse proxy block.
+- Renders `/etc/code-mirror/cloud.env` with production settings.
+- Renders a systemd service.
+- Renders Caddy config.
 - Restarts Cloud and reloads Caddy.
 
 ## Verify Cloud
@@ -65,7 +59,7 @@ dist/code-mirror-agent
 
 ## Rollback
 
-The deploy script replaces `/usr/local/bin/code-mirror-cloud`. To roll back, copy a previous binary to that path and restart:
+The playbook replaces `/opt/code-mirror/code-mirror-cloud`. To roll back, copy a previous binary to that path and restart:
 
 ```sh
 sudo systemctl restart code-mirror-cloud

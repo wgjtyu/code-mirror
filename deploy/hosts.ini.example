@@ -1,0 +1,7 @@
+[code_mirror]
+your.vps.example.com ansible_user=root
+
+[code_mirror:vars]
+code_mirror_domain=code-mirror.example.com
+code_mirror_public_url=https://code-mirror.example.com
+code_mirror_cloud_password=replace-with-a-long-password

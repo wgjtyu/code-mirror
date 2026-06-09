@@ -37,4 +37,4 @@ Build outputs are written to `dist/`.
 
 ## Deploy
 
-See `docs/production-playbook.md` for the VPS deploy playbook.
+See `docs/production-playbook.md` for the Ansible VPS playbook.
