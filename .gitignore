@@ -20,6 +20,7 @@ node_modules/
 apps/web/dist/
 apps/web/.vite/
 apps/web/*.tsbuildinfo
+apps/agent/frontend/*.tsbuildinfo
 
 # Environment
 .env
