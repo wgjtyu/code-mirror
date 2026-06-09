@@ -55,6 +55,17 @@
       register: code_mirror_local_binary_stat
       failed_when: not code_mirror_local_binary_stat.stat.exists
 
+    - name: Verify local Cloud binary targets Linux amd64
+      become: false
+      delegate_to: localhost
+      ansible.builtin.command:
+        cmd: "file {{ code_mirror_local_binary_path }}"
+      register: code_mirror_local_binary_file
+      changed_when: false
+      failed_when: >-
+        ('ELF 64-bit' not in code_mirror_local_binary_file.stdout) or
+        ('x86-64' not in code_mirror_local_binary_file.stdout)
+
     - name: Check local TLS certificate
       become: false
       delegate_to: localhost

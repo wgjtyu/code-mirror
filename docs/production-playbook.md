@@ -32,7 +32,7 @@ The script performs these steps:
 
 - Builds the Web UI.
 - Embeds the Web UI into the Cloud binary.
-- Builds `dist/code-mirror-cloud`.
+- Builds `dist/code-mirror-cloud` for Linux amd64.
 - Uploads the binary to the VPS.
 - Uploads the Caddy TLS certificate and private key.
 - Renders `/etc/code-mirror/cloud.env` with production settings.
@@ -41,6 +41,8 @@ The script performs these steps:
 - Restarts Cloud and Caddy.
 
 By default Cloud listens on a Unix socket at `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. The playbook adds the `caddy` user to the `code-mirror` group so it can access the socket. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
+
+The Cloud build script defaults to `GOOS=linux`, `GOARCH=amd64`, and `CGO_ENABLED=0` because the production VPS target is fixed to Linux amd64. The deploy playbook verifies that the local binary is an x86-64 ELF before uploading it.
 
 ## TLS Certificate
 
