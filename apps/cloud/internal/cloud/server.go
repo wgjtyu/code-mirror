@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"time"
 )
 
 var Version = "dev"
@@ -29,9 +28,16 @@ func NewServer(config Config) *Server {
 	if startupErr == nil {
 		startupErr = err
 	}
+	auth, err := newAuthStore(config, devices.db)
+	if err != nil && startupErr == nil {
+		startupErr = err
+	}
+	if auth == nil {
+		auth, _ = newAuthStore(config, nil)
+	}
 	server := &Server{
 		config:     config,
-		auth:       newAuthStore(config),
+		auth:       auth,
 		devices:    devices,
 		tunnels:    newTunnelRegistry(),
 		events:     newEventHub(),
@@ -107,7 +113,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		Secure:   s.config.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   int((24 * time.Hour).Seconds()),
+		MaxAge:   int(s.config.AuthSessionTTL().Seconds()),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

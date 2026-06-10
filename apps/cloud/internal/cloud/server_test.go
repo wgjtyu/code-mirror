@@ -170,6 +170,22 @@ func TestDevicesPersistAcrossServerRestart(t *testing.T) {
 	}
 }
 
+func TestLoginSessionPersistsAcrossServerRestart(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "code-mirror.db")
+	firstServer := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})
+	cookie := login(t, firstServer)
+
+	secondServer := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})
+	meRecorder := httptest.NewRecorder()
+	meRequest := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	meRequest.AddCookie(cookie)
+	secondServer.Handler().ServeHTTP(meRecorder, meRequest)
+
+	if meRecorder.Code != http.StatusOK {
+		t.Fatalf("expected persisted session status %d, got %d", http.StatusOK, meRecorder.Code)
+	}
+}
+
 func login(t *testing.T, server *Server) *http.Cookie {
 	t.Helper()
 

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"time"
 )
 
 type Config struct {
@@ -15,6 +16,7 @@ type Config struct {
 	Production   bool
 	Username     string
 	Password     string
+	SessionTTL   time.Duration
 	LogEnabled   bool
 	LogBackend   string
 	LogProjectID uint
@@ -41,12 +43,20 @@ func LoadConfig() Config {
 		Production:   os.Getenv("CODE_MIRROR_ENV") == "production",
 		Username:     username,
 		Password:     os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
+		SessionTTL:   getenvDuration("CODE_MIRROR_SESSION_TTL", 30*24*time.Hour),
 		LogEnabled:   getenvBool("CODE_MIRROR_LOG_ENABLED", true),
 		LogBackend:   os.Getenv("CODE_MIRROR_LOG_BACKEND"),
 		LogProjectID: getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
 		LogKey:       os.Getenv("CODE_MIRROR_LOG_KEY"),
 		LogLevel:     getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
 	}
+}
+
+func (c Config) AuthSessionTTL() time.Duration {
+	if c.SessionTTL > 0 {
+		return c.SessionTTL
+	}
+	return 30 * 24 * time.Hour
 }
 
 func (c Config) Validate() error {
@@ -96,4 +106,16 @@ func getenvUint(key string, fallback uint) uint {
 		return fallback
 	}
 	return uint(parsed)
+}
+
+func getenvDuration(key string, fallback time.Duration) time.Duration {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
