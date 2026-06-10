@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 	"nhooyr.io/websocket"
 	"nhooyr.io/websocket/wsjson"
 )
@@ -22,6 +25,7 @@ type TunnelClient struct {
 	Reconnect   time.Duration
 	Heartbeat   time.Duration
 	Handler     RequestHandler
+	Logger      *zap.Logger
 }
 
 type RequestHandler func(context.Context, protocol.Envelope) (protocol.Envelope, error)
@@ -32,8 +36,16 @@ func (c *TunnelClient) Run(ctx context.Context) error {
 	}
 
 	for {
-		if err := c.runOnce(ctx); err != nil && ctx.Err() != nil {
-			return ctx.Err()
+		if err := c.runOnce(ctx); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			c.logger().Warn("agent tunnel connection failed",
+				zap.String("cloudURL", c.CloudURL),
+				zap.String("deviceID", c.DeviceID),
+				zap.Duration("reconnectAfter", c.Reconnect),
+				zap.Error(err),
+			)
 		}
 
 		select {
@@ -52,14 +64,15 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.DeviceToken)
-	conn, _, err := websocket.Dial(ctx, tunnelURL, &websocket.DialOptions{
+	conn, response, err := websocket.Dial(ctx, tunnelURL, &websocket.DialOptions{
 		HTTPClient: c.HTTPClient,
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("websocket dial failed: %w%s", err, responseSummary(response))
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	c.logger().Info("agent tunnel connected", zap.String("cloudURL", c.CloudURL), zap.String("deviceID", c.DeviceID))
 
 	return c.messageLoop(ctx, conn)
 }
@@ -156,4 +169,27 @@ func (c *TunnelClient) tunnelURL() (string, error) {
 	query.Set("deviceId", c.DeviceID)
 	base.RawQuery = query.Encode()
 	return base.String(), nil
+}
+
+func (c *TunnelClient) logger() *zap.Logger {
+	if c.Logger != nil {
+		return c.Logger
+	}
+	return zap.L()
+}
+
+func responseSummary(response *http.Response) string {
+	if response == nil {
+		return ""
+	}
+	var body string
+	if response.Body != nil {
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+		_ = response.Body.Close()
+		body = strings.TrimSpace(string(data))
+	}
+	if body == "" {
+		return fmt.Sprintf(" (http_status=%d)", response.StatusCode)
+	}
+	return fmt.Sprintf(" (http_status=%d body=%q)", response.StatusCode, body)
 }

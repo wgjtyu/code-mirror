@@ -39,6 +39,7 @@ func main() {
 		DeviceID:    config.DeviceID,
 		DeviceToken: config.DeviceToken,
 		Handler:     proxy.Handle,
+		Logger:      logger,
 	}
 	if err := tunnel.Run(context.Background()); err != nil {
 		logger.Fatal("agent tunnel stopped with error", zap.Error(err))

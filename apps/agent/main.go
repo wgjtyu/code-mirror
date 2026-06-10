@@ -134,6 +134,7 @@ func (a *DesktopApp) restartLocked() {
 		DeviceID:    config.DeviceID,
 		DeviceToken: config.DeviceToken,
 		Handler:     proxy.Handle,
+		Logger:      a.logger,
 	}
 	go func() {
 		if err := tunnel.Run(runCtx); err != nil {
