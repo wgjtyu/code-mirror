@@ -307,7 +307,7 @@ export function App() {
             {messages.map((message) => (
               <Card key={message.info.id} className="message-card" withBorder>
                 <Badge color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
-                <Text className="message-text">{safeParts(message).map(partText).filter(Boolean).join("\n") || "No text parts"}</Text>
+                <Stack gap="xs">{messageBlocks(message)}</Stack>
               </Card>
             ))}
           </Stack>
@@ -388,6 +388,66 @@ function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
 }
 
+function messageBlocks(message: MessageBundle) {
+  const blocks = safeParts(message).map(renderPartBlock).filter(Boolean);
+  if (blocks.length) return blocks;
+  return <Text c="dimmed">No visible content</Text>;
+}
+
+function renderPartBlock(part: MessageBundle["parts"][number], index: number) {
+  const type = stringPartValue(part.type);
+  if (type === "step-start" || type === "step-finish") return null;
+  if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
+  if (type === "tool") return <ToolBlock key={partKey(part, index)} part={part} />;
+
+  const text = partText(part);
+  if (!text.trim()) return null;
+  return <Text key={partKey(part, index)} className={type === "reasoning" ? "reasoning-text" : "message-text"}>{text}</Text>;
+}
+
+function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const tool = stringPartValue(part.tool) || "tool";
+  const state = isObject(part.state) ? part.state : {};
+  const status = stringPartValue(state.status) || "completed";
+  const input = isObject(state.input) ? state.input : {};
+  const output = stringPartValue(state.output);
+  const title = stringPartValue(state.title) || toolTitle(tool, input);
+  const failed = status === "failed" || status === "error";
+
+  return (
+    <Card className="tool-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">{title}</Text>
+          <Text size="xs" c="dimmed">{tool}</Text>
+        </Box>
+        <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
+      </Group>
+      {output && (
+        <details className="tool-output">
+          <summary>Output</summary>
+          <Code block>{truncateText(output, 4000)}</Code>
+        </details>
+      )}
+    </Card>
+  );
+}
+
+function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const files = Array.isArray(part.files) ? part.files.map((file) => stringPartValue(file)).filter(Boolean) : [];
+  return (
+    <Card className="patch-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">Changed files</Text>
+          <Text size="xs" c="dimmed">{files.length ? files.join(", ") : "Patch recorded"}</Text>
+        </Box>
+        <Badge color="blue" variant="light">patch</Badge>
+      </Group>
+    </Card>
+  );
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -403,7 +463,46 @@ function partText(part: MessageBundle["parts"][number]) {
   const nestedText = nestedPartText(part.content) || nestedPartText(part.message) || nestedPartText(part.data);
   if (nestedText) return nestedText;
 
-  return JSON.stringify(part, null, 2);
+  return "";
+}
+
+function partKey(part: MessageBundle["parts"][number], index: number) {
+  return stringPartValue(part.id) || `part_${index}`;
+}
+
+function toolTitle(tool: string, input: Record<string, unknown>) {
+  if (tool === "read") {
+    return `Read ${shortPath(stringPartValue(input.filePath))}`;
+  }
+  if (tool === "apply_patch") {
+    return "Edited files";
+  }
+  if (tool === "bash") {
+    return stringPartValue(input.description) || `Ran ${truncateText(stringPartValue(input.command), 90)}`;
+  }
+  if (tool === "todowrite") {
+    return "Updated task list";
+  }
+  if (tool === "skill") {
+    return `Loaded ${stringPartValue(input.name) || "skill"}`;
+  }
+  if (tool === "task") {
+    return stringPartValue(input.description) || "Ran subagent task";
+  }
+  return `Used ${tool}`;
+}
+
+function shortPath(path: string) {
+  if (!path) return "file";
+  const marker = "/code-mirror/";
+  const markerIndex = path.indexOf(marker);
+  if (markerIndex >= 0) return path.slice(markerIndex + marker.length);
+  return path.split("/").filter(Boolean).slice(-3).join("/") || path;
+}
+
+function truncateText(text: string, maxLength: number) {
+  if (text.length <= maxLength) return text;
+  return `${text.slice(0, maxLength)}\n… truncated ${text.length - maxLength} characters`;
 }
 
 function nestedPartText(value: unknown): string {

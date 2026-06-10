@@ -149,10 +149,45 @@ body {
 
 .message-text {
   color: #1e293b;
-  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 0.88rem;
+  font-size: 0.95rem;
   line-height: 1.58;
   white-space: pre-wrap;
+}
+
+.reasoning-text {
+  color: #64748b;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.tool-card,
+.patch-card {
+  border-color: #dbeafe !important;
+  background: linear-gradient(180deg, #f8fbff 0%, #eff6ff 100%) !important;
+  padding: 12px !important;
+}
+
+.patch-card {
+  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 100%) !important;
+}
+
+.tool-output {
+  margin-top: 10px;
+}
+
+.tool-output summary {
+  cursor: pointer;
+  color: #2563eb;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.tool-output pre {
+  max-height: 260px;
+  margin-top: 8px !important;
+  overflow: auto;
+  white-space: pre-wrap !important;
 }
 
 .mantine-Button-root {
