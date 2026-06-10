@@ -31,6 +31,7 @@ export function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
   const [projectPath, setProjectPath] = useState("");
+  const [activeProjectPath, setActiveProjectPath] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState("");
   const [messages, setMessages] = useState<MessageBundle[]>([]);
@@ -80,12 +81,12 @@ export function App() {
   }, [auth]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId) {
+    if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId || !activeProjectPath) {
       setEventState("offline");
       return;
     }
     setEventState("connecting");
-    const source = new EventSource(opencodeEventsURL(selectedDeviceId, projectPath), { withCredentials: true });
+    const source = new EventSource(opencodeEventsURL(selectedDeviceId, activeProjectPath), { withCredentials: true });
     const scheduleRefresh = () => {
       if (!selectedSessionId) return;
       if (eventRefreshTimer.current) window.clearTimeout(eventRefreshTimer.current);
@@ -108,7 +109,7 @@ export function App() {
       source.close();
       setEventState("offline");
     };
-  }, [auth, selectedDeviceId, projectPath, selectedSessionId]);
+  }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
 
   async function refreshDevices() {
     const data = await listDevices();
@@ -151,17 +152,20 @@ export function App() {
 
   async function loadSessions() {
     if (!selectedDeviceId) return;
+    const requestProjectPath = projectPath.trim();
     setBusy(true);
     setError("");
     try {
       const data = await opencode<Session[]>(selectedDeviceId, {
         method: "GET",
         path: "/session",
-        projectPath,
+        projectPath: requestProjectPath,
       });
       const nextSessions = normalizeSessions(data);
+      setActiveProjectPath(requestProjectPath);
       setSessions(nextSessions);
       setSelectedSessionId(nextSessions[0]?.id || "");
+      setMessages([]);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -180,7 +184,7 @@ export function App() {
         method: "GET",
         path: `/session/${sessionId}/message`,
         query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
-        projectPath,
+        projectPath: activeProjectPath || projectPath.trim(),
       });
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
@@ -200,7 +204,7 @@ export function App() {
       await opencode(selectedDeviceId, {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
-        projectPath,
+        projectPath: activeProjectPath || projectPath.trim(),
         body: { parts: [{ type: "text", text: prompt }] },
       });
       setPrompt("");
