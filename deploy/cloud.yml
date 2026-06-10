@@ -257,6 +257,8 @@
         msg:
           - "Code Mirror Cloud socket: {{ code_mirror_cloud_socket | default('disabled') }}"
           - "Code Mirror Cloud TCP fallback: {{ code_mirror_bind_addr }}"
+          - "Cloud log path: {{ code_mirror_data_dir }}/logs/detail.log"
+          - "Cloud logMansion forwarding: {{ code_mirror_log_enabled | default(true) }}"
           - "Caddy is serving {{ code_mirror_public_url }}"
           - "Caddy TLS certificate: {{ code_mirror_tls_cert_path }}"
           - "Data path: {{ code_mirror_data_dir }}"

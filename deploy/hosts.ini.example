@@ -12,3 +12,6 @@ code_mirror_local_tls_cert_path=deploy/certs/origin.crt
 code_mirror_local_tls_key_path=deploy/certs/origin.key
 code_mirror_tls_cert_path=/etc/caddy/certs/code-mirror-origin.crt
 code_mirror_tls_key_path=/etc/caddy/certs/code-mirror-origin.key
+code_mirror_log_backend=
+code_mirror_log_project_id=0
+code_mirror_log_key=

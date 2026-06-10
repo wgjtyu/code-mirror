@@ -18,6 +18,7 @@ frontend/dist/
 
 # Web
 node_modules/
+apps/cloud/internal/cloud/web/dist
 apps/web/dist/
 apps/web/.vite/
 apps/web/*.tsbuildinfo

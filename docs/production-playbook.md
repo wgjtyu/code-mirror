@@ -44,6 +44,24 @@ By default Cloud listens on a Unix socket at `/run/code-mirror/cloud.sock`, and 
 
 The Cloud build script defaults to `GOOS=linux`, `GOARCH=amd64`, and `CGO_ENABLED=0` because the production VPS target is fixed to Linux amd64. The deploy playbook verifies that the local binary is an x86-64 ELF before uploading it.
 
+## Cloud Logs
+
+Production Cloud logs are written to:
+
+```txt
+/var/lib/code-mirror/logs/detail.log
+```
+
+The Cloud service uses zap JSON logs in production. logMansion forwarding is enabled by default at debug level, but only starts when these inventory values are set:
+
+```ini
+code_mirror_log_backend=https://log.example.com/
+code_mirror_log_project_id=1
+code_mirror_log_key=replace-with-log-key
+```
+
+Override `code_mirror_log_enabled=false` to disable remote forwarding while keeping local file logs. Keep `code_mirror_log_key` in ignored inventory or Ansible Vault.
+
 ## TLS Certificate
 
 The playbook expects an ESA/origin certificate and private key on the local machine:

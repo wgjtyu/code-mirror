@@ -4,16 +4,22 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 )
 
 type Config struct {
-	Addr       string
-	SocketPath string
-	DBPath     string
-	PublicURL  string
-	Production bool
-	Username   string
-	Password   string
+	Addr         string
+	SocketPath   string
+	DBPath       string
+	PublicURL    string
+	Production   bool
+	Username     string
+	Password     string
+	LogEnabled   bool
+	LogBackend   string
+	LogProjectID uint
+	LogKey       string
+	LogLevel     string
 }
 
 func LoadConfig() Config {
@@ -28,13 +34,18 @@ func LoadConfig() Config {
 	}
 
 	return Config{
-		Addr:       addr,
-		SocketPath: os.Getenv("CODE_MIRROR_CLOUD_SOCKET"),
-		DBPath:     getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
-		PublicURL:  os.Getenv("CODE_MIRROR_PUBLIC_URL"),
-		Production: os.Getenv("CODE_MIRROR_ENV") == "production",
-		Username:   username,
-		Password:   os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
+		Addr:         addr,
+		SocketPath:   os.Getenv("CODE_MIRROR_CLOUD_SOCKET"),
+		DBPath:       getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
+		PublicURL:    os.Getenv("CODE_MIRROR_PUBLIC_URL"),
+		Production:   os.Getenv("CODE_MIRROR_ENV") == "production",
+		Username:     username,
+		Password:     os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
+		LogEnabled:   getenvBool("CODE_MIRROR_LOG_ENABLED", true),
+		LogBackend:   os.Getenv("CODE_MIRROR_LOG_BACKEND"),
+		LogProjectID: getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
+		LogKey:       os.Getenv("CODE_MIRROR_LOG_KEY"),
+		LogLevel:     getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
 	}
 }
 
@@ -65,4 +76,24 @@ func getenv(key string, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func getenvBool(key string, fallback bool) bool {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	return value == "1" || value == "true" || value == "TRUE" || value == "yes" || value == "YES"
+}
+
+func getenvUint(key string, fallback uint) uint {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseUint(value, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return uint(parsed)
 }
