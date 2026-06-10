@@ -15,6 +15,7 @@ export function App() {
   const [messages, setMessages] = useState<MessageBundle[]>([]);
   const [prompt, setPrompt] = useState("");
   const [deviceName, setDeviceName] = useState("");
+  const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -58,6 +59,7 @@ export function App() {
     setError("");
     try {
       const data = await registerDevice(deviceName);
+      setNewDeviceId(data.device.id);
       setNewDeviceToken(data.token);
       setDeviceName("");
       await refreshDevices();
@@ -161,7 +163,12 @@ export function App() {
       </header>
 
       {error && <aside className="error banner">{error}</aside>}
-      {newDeviceToken && <aside className="token banner">Device token: <code>{newDeviceToken}</code></aside>}
+      {newDeviceToken && (
+        <aside className="token banner">
+          <div>Device ID: <code>{newDeviceId}</code></div>
+          <div>Device token: <code>{newDeviceToken}</code></div>
+        </aside>
+      )}
 
       <section className="grid">
         <aside className="panel devices">
@@ -173,6 +180,7 @@ export function App() {
             {devices.map((device) => (
               <button key={device.id} className={device.id === selectedDeviceId ? "device active" : "device"} onClick={() => setSelectedDeviceId(device.id)}>
                 <span>{device.name}</span>
+                <code>{device.id}</code>
                 <small>{device.online ? "online" : device.revoked ? "revoked" : "offline"}</small>
               </button>
             ))}
@@ -188,6 +196,7 @@ export function App() {
             <h2>{selectedDevice?.name || "No device"}</h2>
             <span>{selectedDevice?.online ? "tunnel live" : "waiting"}</span>
           </div>
+          {selectedDevice && <p className="device-id">Device ID: <code>{selectedDevice.id}</code></p>}
           <label className="field-label">Project path</label>
           <div className="row">
             <input value={projectPath} onChange={(event) => setProjectPath(event.target.value)} placeholder="/Users/you/project" />
