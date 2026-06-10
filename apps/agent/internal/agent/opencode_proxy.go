@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
@@ -28,7 +30,8 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
-	targetURL, err := joinURL(baseURL, request.Path, request.Query)
+	proxyQuery, paging := extractMessagePaging(request.Method, request.Path, request.Query)
+	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
@@ -57,7 +60,85 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 		return protocol.Envelope{}, err
 	}
 	defer response.Body.Close()
+	if paging.tail > 0 {
+		return readTailMessageResponse(response, paging.tail)
+	}
+	return readLimitedResponse(response)
+}
 
+type messagePaging struct {
+	tail int
+}
+
+func extractMessagePaging(method string, path string, rawQuery string) (string, messagePaging) {
+	if method != http.MethodGet || !strings.HasPrefix(path, "/session/") || !strings.HasSuffix(path, "/message") {
+		return rawQuery, messagePaging{}
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return rawQuery, messagePaging{}
+	}
+	tail, _ := strconv.Atoi(query.Get("cmTail"))
+	query.Del("cmTail")
+	if tail < 0 {
+		tail = 0
+	}
+	if tail > 500 {
+		tail = 500
+	}
+	return query.Encode(), messagePaging{tail: tail}
+}
+
+func readTailMessageResponse(response *http.Response, tail int) (protocol.Envelope, error) {
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return readLimitedResponse(response)
+	}
+
+	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	token, err := decoder.Token()
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	delimiter, ok := token.(json.Delim)
+	if !ok || delimiter != '[' {
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode message response is not an array"}, nil
+	}
+
+	ring := make([]json.RawMessage, tail)
+	count := 0
+	for decoder.More() {
+		var message json.RawMessage
+		if err := decoder.Decode(&message); err != nil {
+			return protocol.Envelope{}, err
+		}
+		ring[count%tail] = message
+		count++
+	}
+	if _, err := decoder.Token(); err != nil {
+		return protocol.Envelope{}, err
+	}
+
+	start := 0
+	length := count
+	if length > tail {
+		start = count % tail
+		length = tail
+	}
+	messages := make([]json.RawMessage, 0, length)
+	for i := 0; i < length; i++ {
+		messages = append(messages, ring[(start+i)%tail])
+	}
+	body, err := json.Marshal(messages)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if len(body) > protocol.TunnelReadLimit {
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, nil
+	}
+	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body}, nil
+}
+
+func readLimitedResponse(response *http.Response) (protocol.Envelope, error) {
 	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit+1))
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -75,12 +156,7 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	if !json.Valid(body) {
 		body, _ = json.Marshal(string(body))
 	}
-
-	return protocol.Envelope{
-		OK:     response.StatusCode >= 200 && response.StatusCode < 300,
-		Status: response.StatusCode,
-		Body:   json.RawMessage(body),
-	}, nil
+	return protocol.Envelope{OK: response.StatusCode >= 200 && response.StatusCode < 300, Status: response.StatusCode, Body: json.RawMessage(body)}, nil
 }
 
 func (p *OpencodeProxy) baseURL(ctx context.Context, projectPath string) (string, error) {

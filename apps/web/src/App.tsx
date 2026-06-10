@@ -2,6 +2,7 @@ import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useState } from 
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, registerDevice } from "./api";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
+const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
   const [auth, setAuth] = useState<AuthState>("checking");
@@ -122,6 +123,7 @@ export function App() {
       const data = await opencode<MessageBundle[]>(selectedDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
+        query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
         projectPath,
       });
       setMessages(normalizeMessageBundles(data));
@@ -239,7 +241,7 @@ export function App() {
         <section className="panel chat">
           <div className="panel-head">
             <h2>Session</h2>
-            <span>{messages.length} messages</span>
+            <span>{messages.length} latest messages</span>
           </div>
           <div className="messages">
             {messages.map((message) => (
