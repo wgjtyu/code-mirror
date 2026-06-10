@@ -24,6 +24,7 @@ import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, op
 
 type AuthState = "checking" | "anonymous" | "authenticated";
 type PromptAgent = "plan" | "build";
+type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
@@ -43,7 +44,7 @@ export function App() {
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const eventRefreshTimer = useRef<number | null>(null);
   const refreshingFromEvent = useRef(false);
@@ -115,11 +116,16 @@ export function App() {
     };
   }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
 
-  async function refreshDevices() {
-    const data = await listDevices();
-    const nextDevices = Array.isArray(data.devices) ? data.devices : [];
-    setDevices(nextDevices);
-    setSelectedDeviceId((current) => current || nextDevices[0]?.id || "");
+  async function refreshDevices(options: { silent?: boolean } = {}) {
+    if (!options.silent) setBusyAction("refreshDevices");
+    try {
+      const data = await listDevices();
+      const nextDevices = Array.isArray(data.devices) ? data.devices : [];
+      setDevices(nextDevices);
+      setSelectedDeviceId((current) => current || nextDevices[0]?.id || "");
+    } finally {
+      if (!options.silent) setBusyAction(null);
+    }
   }
 
   function scrollMessagesToEnd() {
@@ -134,7 +140,7 @@ export function App() {
 
   async function submitLogin(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
+    setBusyAction("login");
     setError("");
     try {
       await login(username, password);
@@ -142,32 +148,32 @@ export function App() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function submitDevice(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
+    setBusyAction("registerDevice");
     setError("");
     try {
       const data = await registerDevice(deviceName);
       setNewDeviceId(data.device.id);
       setNewDeviceToken(data.token);
       setDeviceName("");
-      await refreshDevices();
+      await refreshDevices({ silent: true });
       setSelectedDeviceId(data.device.id);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function loadSessions() {
     if (!selectedDeviceId) return;
     const requestProjectPath = projectPath.trim();
-    setBusy(true);
+    setBusyAction("loadSessions");
     setError("");
     try {
       const data = await opencode<Session[]>(selectedDeviceId, {
@@ -183,14 +189,14 @@ export function App() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean; scrollToEnd?: boolean } = {}) {
     if (!selectedDeviceId || !sessionId) return;
     if (!options.silent) {
-      setBusy(true);
+      setBusyAction("loadMessages");
       setError("");
     }
     try {
@@ -206,14 +212,14 @@ export function App() {
     } catch (err) {
       if (!options.silent) setError(errorMessage(err));
     } finally {
-      if (!options.silent) setBusy(false);
+      if (!options.silent) setBusyAction(null);
     }
   }
 
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
     if (!selectedDeviceId || !selectedSessionId || !prompt.trim()) return;
-    setBusy(true);
+    setBusyAction("sendPrompt");
     setError("");
     try {
       await opencode(selectedDeviceId, {
@@ -227,7 +233,7 @@ export function App() {
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
@@ -254,7 +260,7 @@ export function App() {
             <Stack gap="md">
               <TextInput label="Username" value={username} onChange={(event) => setUsername(event.currentTarget.value)} placeholder="admin" />
               <PasswordInput label="Password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} placeholder="Password" />
-              <Button type="submit" loading={busy} size="md">Enter console</Button>
+              <Button type="submit" loading={busyAction === "login"} size="md">Enter console</Button>
             </Stack>
           </form>
             {error && <Alert color="red" title="Sign in failed">{error}</Alert>}
@@ -272,7 +278,7 @@ export function App() {
             <Text className="eyebrow">Code Mirror</Text>
             <Title order={1} className="hero-title">Remote work console</Title>
           </Box>
-          <Button variant="light" onClick={refreshDevices} loading={busy}>Refresh devices</Button>
+          <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
         </Group>
 
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
@@ -315,7 +321,7 @@ export function App() {
           <form onSubmit={submitDevice} className="panel-form">
             <Stack gap="sm">
               <TextInput label="New device" value={deviceName} onChange={(event) => setDeviceName(event.currentTarget.value)} placeholder="Mac Studio" />
-              <Button type="submit" disabled={!deviceName.trim()} loading={busy}>Register device</Button>
+              <Button type="submit" disabled={!deviceName.trim()} loading={busyAction === "registerDevice"}>Register device</Button>
             </Stack>
           </form>
         </Card>
@@ -328,7 +334,7 @@ export function App() {
           {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
           <Stack gap="sm">
             <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
-            <Button onClick={loadSessions} disabled={!selectedDeviceId} loading={busy}>Load sessions</Button>
+            <Button onClick={loadSessions} disabled={!selectedDeviceId} loading={busyAction === "loadSessions"}>Load sessions</Button>
           </Stack>
           <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
           <Stack gap="sm" pr="xs">
@@ -388,7 +394,7 @@ export function App() {
               </Group>
               <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
             </Box>
-            <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busy}>Send prompt</Button>
+            <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send prompt</Button>
           </form>
         </Card>
         </Box>
