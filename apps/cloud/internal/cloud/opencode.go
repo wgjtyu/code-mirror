@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
@@ -31,8 +32,25 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 
 	response, err := tunnel.request(ctx, request)
 	if err != nil {
+		zap.L().Error("opencode rpc failed",
+			zap.String("deviceID", deviceID),
+			zap.String("method", request.Method),
+			zap.String("path", request.Path),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Error(err),
+		)
 		writeError(w, http.StatusGatewayTimeout, "opencode_rpc_failed", err.Error())
 		return
+	}
+	if !response.OK {
+		zap.L().Warn("opencode rpc returned error",
+			zap.String("deviceID", deviceID),
+			zap.String("method", request.Method),
+			zap.String("path", request.Path),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Int("status", response.Status),
+			zap.String("error", response.Error),
+		)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

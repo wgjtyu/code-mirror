@@ -3,15 +3,21 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+
+	"go.uber.org/zap"
 )
 
 type OpencodeManager struct {
 	config    Config
+	logger    *zap.Logger
+	healthy   func(context.Context, string) (bool, error)
 	mu        sync.Mutex
 	instances map[string]*ProjectInstance
 	processes map[string]*exec.Cmd
@@ -23,9 +29,15 @@ type ProjectInstance struct {
 	Port        int
 }
 
-func NewOpencodeManager(config Config) *OpencodeManager {
+func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager {
+	logger := zap.L()
+	if len(loggers) > 0 && loggers[0] != nil {
+		logger = loggers[0]
+	}
 	return &OpencodeManager{
 		config:    config,
+		logger:    logger,
+		healthy:   opencodeHealthy,
 		instances: make(map[string]*ProjectInstance),
 		processes: make(map[string]*exec.Cmd),
 	}
@@ -103,7 +115,18 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	m.mu.Unlock()
 
 	cmd = m.BuildServeCommand(ctx, instance)
+	m.logger.Info("opencode serve starting",
+		zap.String("projectPath", instance.ProjectPath),
+		zap.String("host", instance.Host),
+		zap.Int("port", instance.Port),
+		zap.String("opencodePath", m.config.OpencodePath),
+	)
 	if err := cmd.Start(); err != nil {
+		m.logger.Error("opencode serve readiness failed",
+			zap.String("projectPath", instance.ProjectPath),
+			zap.String("baseURL", instance.BaseURL()),
+			zap.Error(err),
+		)
 		return nil, fmt.Errorf("start opencode serve: %w", err)
 	}
 
@@ -120,7 +143,58 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 		m.mu.Unlock()
 	}()
 
+	if err := m.waitReady(ctx, instance, cmd); err != nil {
+		m.logger.Error("opencode serve readiness failed",
+			zap.String("projectPath", instance.ProjectPath),
+			zap.String("baseURL", instance.BaseURL()),
+			zap.Error(err),
+		)
+		return nil, err
+	}
+	m.logger.Info("opencode serve ready",
+		zap.String("projectPath", instance.ProjectPath),
+		zap.String("baseURL", instance.BaseURL()),
+	)
+
 	return instance, nil
+}
+
+func (m *OpencodeManager) waitReady(ctx context.Context, instance *ProjectInstance, cmd *exec.Cmd) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if cmd.ProcessState != nil {
+			return fmt.Errorf("opencode serve exited before ready")
+		}
+		if ready, err := m.healthy(ctx, instance.BaseURL()); ready {
+			return nil
+		} else if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func opencodeHealthy(ctx context.Context, baseURL string) (bool, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/global/health", nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	return response.StatusCode >= 200 && response.StatusCode < 300, nil
 }
 
 func (m *OpencodeManager) StopAll() {

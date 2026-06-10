@@ -127,7 +127,7 @@ func (a *DesktopApp) restartLocked() {
 	}
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
-	manager := agent.NewOpencodeManager(config)
+	manager := agent.NewOpencodeManager(config, a.logger)
 	proxy := &agent.OpencodeProxy{Manager: manager}
 	tunnel := agent.TunnelClient{
 		CloudURL:    config.CloudURL,

@@ -70,6 +70,7 @@ func TestEnsureRunningStartsAndReusesProcess(t *testing.T) {
 		PortBase:       4100,
 		WorkspaceRoots: []string{"."},
 	})
+	manager.healthy = func(context.Context, string) (bool, error) { return true, nil }
 	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
 	t.Cleanup(manager.StopAll)
 

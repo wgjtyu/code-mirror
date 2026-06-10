@@ -10,6 +10,7 @@ import (
 	"net/url"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 type OpencodeProxy struct {
@@ -46,6 +47,13 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
+		zap.L().Error("opencode proxy request failed",
+			zap.String("method", request.Method),
+			zap.String("path", request.Path),
+			zap.String("projectPath", request.ProjectPath),
+			zap.String("targetURL", targetURL),
+			zap.Error(err),
+		)
 		return protocol.Envelope{}, err
 	}
 	defer response.Body.Close()
@@ -80,6 +88,10 @@ func (p *OpencodeProxy) baseURL(ctx context.Context, projectPath string) (string
 	}
 	instance, err := p.Manager.EnsureRunning(ctx, projectPath)
 	if err != nil {
+		zap.L().Error("opencode proxy request failed",
+			zap.String("projectPath", projectPath),
+			zap.Error(err),
+		)
 		return "", err
 	}
 	return instance.BaseURL(), nil

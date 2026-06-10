@@ -19,7 +19,7 @@ func main() {
 	logger := loggerInfo.Logger
 
 	config := agent.LoadConfig()
-	manager := agent.NewOpencodeManager(config)
+	manager := agent.NewOpencodeManager(config, logger)
 	proxy := &agent.OpencodeProxy{Manager: manager}
 
 	logger.Info("code-mirror agent ready", zap.String("cloudURL", config.CloudURL), zap.String("logPath", loggerInfo.Path))
