@@ -44,7 +44,7 @@ export function App() {
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const eventRefreshTimer = useRef<number | null>(null);
   const refreshingFromEvent = useRef(false);
-  const sessionListViewport = useRef<HTMLDivElement | null>(null);
+  const messageViewport = useRef<HTMLDivElement | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
 
@@ -119,10 +119,10 @@ export function App() {
     setSelectedDeviceId((current) => current || nextDevices[0]?.id || "");
   }
 
-  function scrollSessionListToEnd() {
+  function scrollMessagesToEnd() {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
-        const viewport = sessionListViewport.current;
+        const viewport = messageViewport.current;
         if (!viewport) return;
         viewport.scrollTop = viewport.scrollHeight;
       });
@@ -177,7 +177,6 @@ export function App() {
       setSessions(nextSessions);
       setSelectedSessionId(nextSessions[0]?.id || "");
       setMessages([]);
-      scrollSessionListToEnd();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -200,6 +199,7 @@ export function App() {
       });
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
+      if (!options.silent) scrollMessagesToEnd();
     } catch (err) {
       if (!options.silent) setError(errorMessage(err));
     } finally {
@@ -327,7 +327,7 @@ export function App() {
             <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
             <Button onClick={loadSessions} disabled={!selectedDeviceId} loading={busy}>Load sessions</Button>
           </Stack>
-          <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars viewportRef={sessionListViewport}>
+          <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
           <Stack gap="sm" pr="xs">
             {sessions.length === 0 && (
               <div className="empty-state">
@@ -353,7 +353,7 @@ export function App() {
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
-          <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars>
+          <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={messageViewport}>
           <Stack gap="sm" pr="xs">
             {messages.length === 0 && (
               <div className="empty-state">
