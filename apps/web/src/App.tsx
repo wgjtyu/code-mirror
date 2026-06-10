@@ -355,7 +355,7 @@ export function App() {
           </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
             <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
-            <Button type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busy}>Send prompt</Button>
+            <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busy}>Send prompt</Button>
           </form>
         </Card>
         </Box>

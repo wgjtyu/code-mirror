@@ -123,9 +123,20 @@ body {
   background: #eff6ff !important;
 }
 
-.panel-form,
-.composer {
+.panel-form {
   margin-top: 16px;
+}
+
+.composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.composer-send {
+  min-width: 128px;
 }
 
 .empty-state {
@@ -335,6 +346,14 @@ body {
 
   .hero-title {
     font-size: clamp(2rem, 12vw, 3rem) !important;
+  }
+
+  .composer {
+    grid-template-columns: 1fr;
+  }
+
+  .composer-send {
+    width: 100%;
   }
 }
 
