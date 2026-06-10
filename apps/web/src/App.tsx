@@ -1,5 +1,5 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Device, MessageBundle, Session, listDevices, login, me, opencode, registerDevice } from "./api";
+import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useState } from "react";
+import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, registerDevice } from "./api";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
 
@@ -29,14 +29,37 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const handleError = (event: ErrorEvent) => {
+      void logFrontend("error", event.message || "frontend error", {
+        source: event.filename,
+        line: event.lineno,
+        column: event.colno,
+        stack: event.error instanceof Error ? event.error.stack : undefined,
+      });
+    };
+    const handleRejection = (event: PromiseRejectionEvent) => {
+      void logFrontend("error", "frontend unhandled rejection", {
+        reason: errorMessage(event.reason),
+      });
+    };
+    window.addEventListener("error", handleError);
+    window.addEventListener("unhandledrejection", handleRejection);
+    return () => {
+      window.removeEventListener("error", handleError);
+      window.removeEventListener("unhandledrejection", handleRejection);
+    };
+  }, []);
+
+  useEffect(() => {
     if (auth !== "authenticated") return;
     refreshDevices();
   }, [auth]);
 
   async function refreshDevices() {
     const data = await listDevices();
-    setDevices(data.devices);
-    setSelectedDeviceId((current) => current || data.devices[0]?.id || "");
+    const nextDevices = Array.isArray(data.devices) ? data.devices : [];
+    setDevices(nextDevices);
+    setSelectedDeviceId((current) => current || nextDevices[0]?.id || "");
   }
 
   async function submitLogin(event: FormEvent) {
@@ -81,8 +104,9 @@ export function App() {
         path: "/session",
         projectPath,
       });
-      setSessions(data);
-      setSelectedSessionId(data[0]?.id || "");
+      const nextSessions = normalizeSessions(data);
+      setSessions(nextSessions);
+      setSelectedSessionId(nextSessions[0]?.id || "");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -100,7 +124,7 @@ export function App() {
         path: `/session/${sessionId}/message`,
         projectPath,
       });
-      setMessages(data);
+      setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
     } catch (err) {
       setError(errorMessage(err));
@@ -221,7 +245,7 @@ export function App() {
             {messages.map((message) => (
               <article key={message.info.id} className="message">
                 <strong>{message.info.role || "message"}</strong>
-                <p>{message.parts.map(partText).filter(Boolean).join("\n") || "No text parts"}</p>
+                <p>{safeParts(message).map(partText).filter(Boolean).join("\n") || "No text parts"}</p>
               </article>
             ))}
           </div>
@@ -235,10 +259,89 @@ export function App() {
   );
 }
 
+type ErrorBoundaryState = { error: Error | null };
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    void logFrontend("error", "frontend render crashed", {
+      message: error.message,
+      stack: error.stack,
+      componentStack: info.componentStack,
+    });
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <main className="boot error-screen">
+          <section>
+            <p className="eyebrow">Code Mirror</p>
+            <h1>Console crashed</h1>
+            <p className="muted">The error was logged. Reload the page after fixing the data or connection issue.</p>
+            <pre>{this.state.error.message}</pre>
+            <button onClick={() => window.location.reload()}>Reload</button>
+          </section>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function normalizeSessions(value: unknown): Session[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((session, index) => ({
+    id: stringValue(session.id, `session_${index}`),
+    title: typeof session.title === "string" ? session.title : undefined,
+    updatedAt: typeof session.updatedAt === "string" ? session.updatedAt : undefined,
+  }));
+}
+
+function normalizeMessageBundles(value: unknown): MessageBundle[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((message, index) => {
+    const info = isObject(message.info) ? message.info : {};
+    return {
+      info: {
+        id: stringValue(info.id, `message_${index}`),
+        role: typeof info.role === "string" ? info.role : undefined,
+        time: typeof info.time === "number" ? info.time : undefined,
+      },
+      parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
+    };
+  });
+}
+
+function safeParts(message: MessageBundle) {
+  return Array.isArray(message.parts) ? message.parts : [];
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function stringValue(value: unknown, fallback: string) {
+  return typeof value === "string" && value ? value : fallback;
+}
+
 function partText(part: MessageBundle["parts"][number]) {
   return part.text || part.content || "";
 }
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "unknown error";
+}
+
+export function Root() {
+  return (
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  );
 }

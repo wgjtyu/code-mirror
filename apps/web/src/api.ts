@@ -60,6 +60,13 @@ export async function opencode<T>(deviceId: string, payload: {
   return response.body;
 }
 
+export async function logFrontend(level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) {
+  return request<{ ok: boolean }>("/api/log/frontend", {
+    method: "POST",
+    body: JSON.stringify({ level, message, extra }),
+  }).catch(() => undefined);
+}
+
 async function request<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,

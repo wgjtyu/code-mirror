@@ -68,6 +68,20 @@ textarea {
   padding: 1.5rem;
 }
 
+.error-screen section {
+  width: min(560px, calc(100vw - 2rem));
+  border: 1px solid rgba(255, 122, 122, 0.32);
+  border-radius: 24px;
+  background: rgba(255, 122, 122, 0.08);
+  padding: 1.5rem;
+}
+
+.error-screen pre {
+  overflow: auto;
+  white-space: pre-wrap;
+  color: var(--danger);
+}
+
 .login-card {
   width: min(100%, 520px);
   border: 1px solid var(--line);
