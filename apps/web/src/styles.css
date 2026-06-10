@@ -154,6 +154,116 @@ body {
   white-space: pre-wrap;
 }
 
+.markdown-content {
+  color: #1e293b;
+  font-size: 0.95rem;
+  line-height: 1.62;
+}
+
+.markdown-content > :first-child {
+  margin-top: 0;
+}
+
+.markdown-content > :last-child {
+  margin-bottom: 0;
+}
+
+.markdown-content p,
+.markdown-content ul,
+.markdown-content ol,
+.markdown-content blockquote,
+.markdown-content pre,
+.markdown-content table {
+  margin: 0.65rem 0;
+}
+
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content h4 {
+  margin: 0.9rem 0 0.45rem;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.markdown-content h1 { font-size: 1.35rem; }
+.markdown-content h2 { font-size: 1.2rem; }
+.markdown-content h3 { font-size: 1.08rem; }
+.markdown-content h4 { font-size: 1rem; }
+
+.markdown-content ul,
+.markdown-content ol {
+  padding-left: 1.35rem;
+}
+
+.markdown-content li + li {
+  margin-top: 0.25rem;
+}
+
+.markdown-content code {
+  border-radius: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.12rem 0.32rem;
+}
+
+.markdown-content pre {
+  max-width: 100%;
+  overflow: auto;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  background: #0f172a;
+  padding: 0.85rem 1rem;
+}
+
+.markdown-content pre code {
+  display: block;
+  min-width: max-content;
+  background: transparent;
+  color: #dbeafe;
+  padding: 0;
+  white-space: pre;
+}
+
+.markdown-content blockquote {
+  border-left: 3px solid #60a5fa;
+  border-radius: 0 10px 10px 0;
+  background: #eff6ff;
+  color: #334155;
+  padding: 0.65rem 0.85rem;
+}
+
+.markdown-content a {
+  color: #2563eb;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.markdown-content a:hover {
+  text-decoration: underline;
+}
+
+.markdown-content table {
+  display: block;
+  width: 100%;
+  overflow: auto;
+  border-collapse: collapse;
+}
+
+.markdown-content th,
+.markdown-content td {
+  border: 1px solid #dbeafe;
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+}
+
+.markdown-content th {
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+
 .reasoning-text {
   color: #64748b;
   font-size: 0.9rem;

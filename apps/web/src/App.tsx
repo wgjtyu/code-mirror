@@ -1,4 +1,6 @@
 import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import {
   Alert,
   Badge,
@@ -402,7 +404,15 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number) {
 
   const text = partText(part);
   if (!text.trim()) return null;
-  return <Text key={partKey(part, index)} className={type === "reasoning" ? "reasoning-text" : "message-text"}>{text}</Text>;
+  return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
+}
+
+function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean }) {
+  return (
+    <Box className={muted ? "markdown-content reasoning-text" : "markdown-content"}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    </Box>
+  );
 }
 
 function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
