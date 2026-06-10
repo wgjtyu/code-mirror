@@ -14,7 +14,7 @@ export type Session = {
 
 export type MessageBundle = {
   info: { id: string; role?: string; time?: number };
-  parts: Array<{ id?: string; type?: string; text?: string; content?: string }>;
+  parts: Array<Record<string, unknown>>;
 };
 
 export async function login(username: string, password: string) {

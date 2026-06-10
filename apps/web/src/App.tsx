@@ -304,7 +304,9 @@ function normalizeSessions(value: unknown): Session[] {
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {
-  if (!Array.isArray(value)) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(`unexpected message response shape: ${typeof value}`);
+  }
   return value.filter(isObject).map((message, index) => {
     const info = isObject(message.info) ? message.info : {};
     return {
@@ -331,7 +333,29 @@ function stringValue(value: unknown, fallback: string) {
 }
 
 function partText(part: MessageBundle["parts"][number]) {
-  return part.text || part.content || "";
+  const directText = stringPartValue(part.text) || stringPartValue(part.content);
+  if (directText) return directText;
+
+  const nestedText = nestedPartText(part.content) || nestedPartText(part.message) || nestedPartText(part.data);
+  if (nestedText) return nestedText;
+
+  return JSON.stringify(part, null, 2);
+}
+
+function nestedPartText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map(nestedPartText).filter(Boolean).join("\n");
+  }
+  if (!isObject(value)) return "";
+
+  const directText = stringPartValue(value.text) || stringPartValue(value.content);
+  if (directText) return directText;
+  return "";
+}
+
+function stringPartValue(value: unknown) {
+  return typeof value === "string" ? value : "";
 }
 
 function errorMessage(error: unknown) {

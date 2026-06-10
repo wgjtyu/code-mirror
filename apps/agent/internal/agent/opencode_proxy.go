@@ -58,9 +58,16 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit+1))
 	if err != nil {
 		return protocol.Envelope{}, err
+	}
+	if len(body) > protocol.TunnelReadLimit {
+		return protocol.Envelope{
+			OK:     false,
+			Status: http.StatusBadGateway,
+			Error:  fmt.Sprintf("opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit),
+		}, nil
 	}
 	if len(body) == 0 {
 		body = []byte("null")
