@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 	"nhooyr.io/websocket"
 	"nhooyr.io/websocket/wsjson"
 )
@@ -22,6 +23,7 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(protocol.TunnelReadLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	tunnel := newAgentTunnel(conn)
 
@@ -30,13 +32,16 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	s.devices.setOnline(deviceID, true)
 	defer s.devices.setOnline(deviceID, false)
 
-	s.serveAgentTunnel(r.Context(), tunnel)
+	s.serveAgentTunnel(r.Context(), deviceID, tunnel)
 }
 
-func (s *Server) serveAgentTunnel(ctx context.Context, tunnel *agentTunnel) {
+func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *agentTunnel) {
 	for {
 		var message protocol.Envelope
 		if err := wsjson.Read(ctx, tunnel.conn, &message); err != nil {
+			if ctx.Err() == nil {
+				zap.L().Warn("agent tunnel closed", zap.String("deviceID", deviceID), zap.Error(err))
+			}
 			return
 		}
 

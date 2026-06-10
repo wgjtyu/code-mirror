@@ -71,6 +71,7 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("websocket dial failed: %w%s", err, responseSummary(response))
 	}
+	conn.SetReadLimit(protocol.TunnelReadLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	c.logger().Info("agent tunnel connected", zap.String("cloudURL", c.CloudURL), zap.String("deviceID", c.DeviceID))
 

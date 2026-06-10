@@ -11,6 +11,7 @@ const (
 	MessageTypeHeartbeat    MessageType = "heartbeat"
 	MessageTypeHeartbeatAck MessageType = "heartbeat.ack"
 	MessageTypeError        MessageType = "error"
+	TunnelReadLimit                     = 64 << 20
 )
 
 type Envelope struct {
