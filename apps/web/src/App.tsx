@@ -20,11 +20,13 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
 type PromptAgent = "plan" | "build";
 type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
+type BrowserNotificationPermission = NotificationPermission | "unsupported";
 const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
@@ -46,8 +48,14 @@ export function App() {
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
+  const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
+    "Notification" in window ? window.Notification.permission : "unsupported"
+  ));
   const eventRefreshTimer = useRef<number | null>(null);
   const refreshingFromEvent = useRef(false);
+  const pendingTaskSessions = useRef(new Set<string>());
+  const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
+  const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
@@ -86,6 +94,14 @@ export function App() {
   }, [auth]);
 
   useEffect(() => {
+    notificationPermissionRef.current = notificationPermission;
+  }, [notificationPermission]);
+
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
+  useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId || !activeProjectPath) {
       setEventState("offline");
       return;
@@ -103,9 +119,16 @@ export function App() {
         });
       }, 300);
     };
+    const handleOpencodeEvent = (event: MessageEvent) => {
+      scheduleRefresh();
+      const taskEvent = parseTaskEvent(event.data);
+      if (taskEvent?.sessionID === selectedSessionId && taskEvent.completed) {
+        notifyTaskCompleted(taskEvent.sessionID);
+      }
+    };
     source.onopen = () => setEventState("live");
     source.onerror = () => setEventState("reconnecting");
-    source.addEventListener("opencode", scheduleRefresh);
+    source.addEventListener("opencode", handleOpencodeEvent);
     return () => {
       if (eventRefreshTimer.current) {
         window.clearTimeout(eventRefreshTimer.current);
@@ -136,6 +159,33 @@ export function App() {
         viewport.scrollTop = viewport.scrollHeight;
       });
     });
+  }
+
+  async function requestNotifications() {
+    if (!("Notification" in window)) {
+      setNotificationPermission("unsupported");
+      return;
+    }
+    const permission = await window.Notification.requestPermission();
+    setNotificationPermission(permission);
+  }
+
+  function notifyTaskCompleted(sessionID: string) {
+    if (!pendingTaskSessions.current.delete(sessionID)) return;
+    const title = sessionsRef.current.find((session) => session.id === sessionID)?.title || "Current session";
+    const message = `${title} is idle.`;
+    notifications.show({
+      title: "opencode task completed",
+      message,
+      color: "green",
+    });
+    if (document.visibilityState === "visible" || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
+    const notification = new window.Notification("opencode task completed", { body: message });
+    notification.onclick = () => {
+      window.focus();
+      scrollMessagesToEnd();
+      notification.close();
+    };
   }
 
   async function submitLogin(event: FormEvent) {
@@ -228,6 +278,7 @@ export function App() {
         projectPath: activeProjectPath || projectPath.trim(),
         body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
+      pendingTaskSessions.current.add(selectedSessionId);
       setPrompt("");
       await loadMessages(selectedSessionId, { silent: true, scrollToEnd: true });
     } catch (err) {
@@ -278,7 +329,13 @@ export function App() {
             <Text className="eyebrow">Code Mirror</Text>
             <Title order={1} className="hero-title">Remote work console</Title>
           </Box>
-          <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
+          <Group gap="xs">
+            {notificationPermission === "default" && (
+              <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
+            )}
+            {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
+            <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
+          </Group>
         </Group>
 
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
@@ -607,6 +664,40 @@ function nestedPartText(value: unknown): string {
 
 function stringPartValue(value: unknown) {
   return typeof value === "string" ? value : "";
+}
+
+function parseTaskEvent(data: string) {
+  const wrapper = parseJSON(data);
+  if (!isObject(wrapper)) return null;
+
+  const rawBody = parseEventBody(wrapper.body);
+  const payload = isObject(rawBody) && isObject(rawBody.payload) ? rawBody.payload : rawBody;
+  if (!isObject(payload)) return null;
+
+  const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
+  const properties = isObject(payload.properties) ? payload.properties : {};
+  const sessionID = stringPartValue(properties.sessionID) || stringPartValue(properties.sessionId);
+  if (!sessionID) return null;
+
+  if (type === "session.idle") return { sessionID, completed: true };
+  if (type !== "session.status") return null;
+
+  const status = properties.status;
+  const statusType = isObject(status) ? stringPartValue(status.type) : stringPartValue(status);
+  return { sessionID, completed: statusType === "idle" };
+}
+
+function parseEventBody(value: unknown) {
+  if (typeof value !== "string") return value;
+  return parseJSON(value) ?? value;
+}
+
+function parseJSON(value: string) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
 }
 
 function errorMessage(error: unknown) {
