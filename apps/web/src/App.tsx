@@ -13,6 +13,7 @@ import {
   Loader,
   PasswordInput,
   ScrollArea,
+  SegmentedControl,
   Stack,
   Text,
   Textarea,
@@ -22,6 +23,7 @@ import {
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
+type PromptAgent = "plan" | "build";
 const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
@@ -36,6 +38,7 @@ export function App() {
   const [selectedSessionId, setSelectedSessionId] = useState("");
   const [messages, setMessages] = useState<MessageBundle[]>([]);
   const [prompt, setPrompt] = useState("");
+  const [promptAgent, setPromptAgent] = useState<PromptAgent>("build");
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
@@ -217,7 +220,7 @@ export function App() {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
         projectPath: activeProjectPath || projectPath.trim(),
-        body: { parts: [{ type: "text", text: prompt }] },
+        body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
       setPrompt("");
       await loadMessages(selectedSessionId, { silent: true });
@@ -370,7 +373,21 @@ export function App() {
           </Stack>
           </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
-            <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
+            <Box className="composer-main">
+              <Group justify="space-between" gap="sm" mb="xs">
+                <Text size="sm" fw={700} c="dimmed">Mode</Text>
+                <SegmentedControl
+                  size="xs"
+                  value={promptAgent}
+                  onChange={(value) => setPromptAgent(value as PromptAgent)}
+                  data={[
+                    { label: "Plan", value: "plan" },
+                    { label: "Build", value: "build" },
+                  ]}
+                />
+              </Group>
+              <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
+            </Box>
             <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busy}>Send prompt</Button>
           </form>
         </Card>
