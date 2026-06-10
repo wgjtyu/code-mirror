@@ -97,7 +97,7 @@ export function App() {
       eventRefreshTimer.current = window.setTimeout(() => {
         if (refreshingFromEvent.current) return;
         refreshingFromEvent.current = true;
-        loadMessages(selectedSessionId, { silent: true }).finally(() => {
+        loadMessages(selectedSessionId, { silent: true, scrollToEnd: true }).finally(() => {
           refreshingFromEvent.current = false;
         });
       }, 300);
@@ -187,7 +187,7 @@ export function App() {
     }
   }
 
-  async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean } = {}) {
+  async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean; scrollToEnd?: boolean } = {}) {
     if (!selectedDeviceId || !sessionId) return;
     if (!options.silent) {
       setBusy(true);
@@ -202,7 +202,7 @@ export function App() {
       });
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
-      if (!options.silent) scrollMessagesToEnd();
+      if (options.scrollToEnd !== false) scrollMessagesToEnd();
     } catch (err) {
       if (!options.silent) setError(errorMessage(err));
     } finally {
@@ -223,7 +223,7 @@ export function App() {
         body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
       setPrompt("");
-      await loadMessages(selectedSessionId, { silent: true });
+      await loadMessages(selectedSessionId, { silent: true, scrollToEnd: true });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
