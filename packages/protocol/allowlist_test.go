@@ -8,6 +8,7 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"GET", "/session"},
 		{"GET", "/session/ses_123/message"},
 		{"POST", "/session/ses_123/message"},
+		{"POST", "/session/ses_123/prompt_async"},
 		{"POST", "/session/ses_123/abort"},
 	}
 	for _, test := range allowed {

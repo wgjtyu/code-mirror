@@ -18,17 +18,19 @@ import (
 )
 
 type TunnelClient struct {
-	CloudURL    string
-	DeviceID    string
-	DeviceToken string
-	HTTPClient  *http.Client
-	Reconnect   time.Duration
-	Heartbeat   time.Duration
-	Handler     RequestHandler
-	Logger      *zap.Logger
+	CloudURL     string
+	DeviceID     string
+	DeviceToken  string
+	HTTPClient   *http.Client
+	Reconnect    time.Duration
+	Heartbeat    time.Duration
+	Handler      RequestHandler
+	EventHandler EventHandler
+	Logger       *zap.Logger
 }
 
 type RequestHandler func(context.Context, protocol.Envelope) (protocol.Envelope, error)
+type EventHandler func(context.Context, protocol.Envelope, func(protocol.Envelope) error) error
 
 func (c *TunnelClient) Run(ctx context.Context) error {
 	if c.Reconnect == 0 {
@@ -97,12 +99,66 @@ func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) er
 }
 
 func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {
+	subscriptions := map[string]context.CancelFunc{}
+	defer func() {
+		for _, cancel := range subscriptions {
+			cancel()
+		}
+	}()
 	for {
 		var message protocol.Envelope
 		if err := wsjson.Read(ctx, conn, &message); err != nil {
 			return err
 		}
 		if message.Type != protocol.MessageTypeRequest {
+			continue
+		}
+		if message.Path == "/event" && message.SubscriptionID != "" {
+			response := protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+			if message.Method == http.MethodDelete {
+				if cancel := subscriptions[message.SubscriptionID]; cancel != nil {
+					cancel()
+					delete(subscriptions, message.SubscriptionID)
+				}
+			} else if message.Method == http.MethodGet {
+				if cancel := subscriptions[message.SubscriptionID]; cancel != nil {
+					cancel()
+				}
+				subCtx, cancel := context.WithCancel(ctx)
+				subscriptions[message.SubscriptionID] = cancel
+				if c.EventHandler == nil {
+					response.OK = false
+					response.Status = http.StatusNotImplemented
+					response.Error = "event handler is not configured"
+				} else {
+					emit := func(event protocol.Envelope) error {
+						event.Type = protocol.MessageTypeEvent
+						event.SubscriptionID = message.SubscriptionID
+						writeMu.Lock()
+						err := wsjson.Write(ctx, conn, event)
+						writeMu.Unlock()
+						return err
+					}
+					if err := c.EventHandler(subCtx, message, emit); err != nil {
+						cancel()
+						delete(subscriptions, message.SubscriptionID)
+						response.OK = false
+						response.Status = http.StatusInternalServerError
+						response.Error = err.Error()
+					}
+				}
+			} else {
+				response.OK = false
+				response.Status = http.StatusMethodNotAllowed
+				response.Error = "unsupported event subscription method"
+			}
+
+			writeMu.Lock()
+			err := wsjson.Write(ctx, conn, response)
+			writeMu.Unlock()
+			if err != nil {
+				return err
+			}
 			continue
 		}
 

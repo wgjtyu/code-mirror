@@ -130,11 +130,12 @@ func (a *DesktopApp) restartLocked() {
 	manager := agent.NewOpencodeManager(config, a.logger)
 	proxy := &agent.OpencodeProxy{Manager: manager}
 	tunnel := agent.TunnelClient{
-		CloudURL:    config.CloudURL,
-		DeviceID:    config.DeviceID,
-		DeviceToken: config.DeviceToken,
-		Handler:     proxy.Handle,
-		Logger:      a.logger,
+		CloudURL:     config.CloudURL,
+		DeviceID:     config.DeviceID,
+		DeviceToken:  config.DeviceToken,
+		Handler:      proxy.Handle,
+		EventHandler: proxy.SubscribeEvents,
+		Logger:       a.logger,
 	}
 	go func() {
 		if err := tunnel.Run(runCtx); err != nil {

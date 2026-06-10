@@ -52,6 +52,11 @@ func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *
 
 		if message.Type == protocol.MessageTypeResponse {
 			tunnel.deliver(message)
+			continue
+		}
+
+		if message.Type == protocol.MessageTypeEvent {
+			s.events.send(message)
 		}
 	}
 }

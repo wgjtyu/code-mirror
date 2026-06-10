@@ -35,11 +35,12 @@ func main() {
 	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	tunnel := agent.TunnelClient{
-		CloudURL:    config.CloudURL,
-		DeviceID:    config.DeviceID,
-		DeviceToken: config.DeviceToken,
-		Handler:     proxy.Handle,
-		Logger:      logger,
+		CloudURL:     config.CloudURL,
+		DeviceID:     config.DeviceID,
+		DeviceToken:  config.DeviceToken,
+		Handler:      proxy.Handle,
+		EventHandler: proxy.SubscribeEvents,
+		Logger:       logger,
 	}
 	if err := tunnel.Run(context.Background()); err != nil {
 		logger.Fatal("agent tunnel stopped with error", zap.Error(err))

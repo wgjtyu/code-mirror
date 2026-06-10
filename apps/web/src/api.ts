@@ -60,6 +60,12 @@ export async function opencode<T>(deviceId: string, payload: {
   return response.body;
 }
 
+export function opencodeEventsURL(deviceId: string, projectPath: string) {
+  const query = new URLSearchParams();
+  if (projectPath) query.set("projectPath", projectPath);
+  return `/api/devices/${deviceId}/opencode/events?${query.toString()}`;
+}
+
 export async function logFrontend(level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) {
   return request<{ ok: boolean }>("/api/log/frontend", {
     method: "POST",

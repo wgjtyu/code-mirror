@@ -1,4 +1,4 @@
-import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useState } from "react";
+import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -19,7 +19,7 @@ import {
   TextInput,
   Title,
 } from "@mantine/core";
-import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, registerDevice } from "./api";
+import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
 const MESSAGE_TAIL_LIMIT = 50;
@@ -40,6 +40,9 @@ export function App() {
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
+  const eventRefreshTimer = useRef<number | null>(null);
+  const refreshingFromEvent = useRef(false);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
 
@@ -75,6 +78,37 @@ export function App() {
     if (auth !== "authenticated") return;
     refreshDevices();
   }, [auth]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId) {
+      setEventState("offline");
+      return;
+    }
+    setEventState("connecting");
+    const source = new EventSource(opencodeEventsURL(selectedDeviceId, projectPath), { withCredentials: true });
+    const scheduleRefresh = () => {
+      if (!selectedSessionId) return;
+      if (eventRefreshTimer.current) window.clearTimeout(eventRefreshTimer.current);
+      eventRefreshTimer.current = window.setTimeout(() => {
+        if (refreshingFromEvent.current) return;
+        refreshingFromEvent.current = true;
+        loadMessages(selectedSessionId, { silent: true }).finally(() => {
+          refreshingFromEvent.current = false;
+        });
+      }, 300);
+    };
+    source.onopen = () => setEventState("live");
+    source.onerror = () => setEventState("reconnecting");
+    source.addEventListener("opencode", scheduleRefresh);
+    return () => {
+      if (eventRefreshTimer.current) {
+        window.clearTimeout(eventRefreshTimer.current);
+        eventRefreshTimer.current = null;
+      }
+      source.close();
+      setEventState("offline");
+    };
+  }, [auth, selectedDeviceId, projectPath, selectedSessionId]);
 
   async function refreshDevices() {
     const data = await listDevices();
@@ -135,10 +169,12 @@ export function App() {
     }
   }
 
-  async function loadMessages(sessionId = selectedSessionId) {
+  async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean } = {}) {
     if (!selectedDeviceId || !sessionId) return;
-    setBusy(true);
-    setError("");
+    if (!options.silent) {
+      setBusy(true);
+      setError("");
+    }
     try {
       const data = await opencode<MessageBundle[]>(selectedDeviceId, {
         method: "GET",
@@ -149,9 +185,9 @@ export function App() {
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
     } catch (err) {
-      setError(errorMessage(err));
+      if (!options.silent) setError(errorMessage(err));
     } finally {
-      setBusy(false);
+      if (!options.silent) setBusy(false);
     }
   }
 
@@ -163,12 +199,12 @@ export function App() {
     try {
       await opencode(selectedDeviceId, {
         method: "POST",
-        path: `/session/${selectedSessionId}/message`,
+        path: `/session/${selectedSessionId}/prompt_async`,
         projectPath,
         body: { parts: [{ type: "text", text: prompt }] },
       });
       setPrompt("");
-      await loadMessages(selectedSessionId);
+      await loadMessages(selectedSessionId, { silent: true });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -296,7 +332,10 @@ export function App() {
         <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md">
             <Title order={2} size="h4">Session</Title>
-            <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
+            <Group gap="xs">
+              <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
+              <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
+            </Group>
           </Group>
           <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars>
           <Stack gap="sm" pr="xs">
