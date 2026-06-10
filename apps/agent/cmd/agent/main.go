@@ -2,26 +2,37 @@ package main
 
 import (
 	"context"
-	"log"
 
 	"code-mirror/apps/agent/internal/agent"
+	agentlog "code-mirror/apps/agent/internal/logging"
+	"go.uber.org/zap"
 )
 
+var Environment = "development"
+
 func main() {
+	loggerInfo, err := agentlog.NewAgentLogger(Environment)
+	if err != nil {
+		panic(err)
+	}
+	defer loggerInfo.Logger.Sync()
+	logger := loggerInfo.Logger
+
 	config := agent.LoadConfig()
 	manager := agent.NewOpencodeManager(config)
 	proxy := &agent.OpencodeProxy{Manager: manager}
 
-	log.Printf("code-mirror agent ready for cloud %q", config.CloudURL)
+	logger.Info("code-mirror agent ready", zap.String("cloudURL", config.CloudURL), zap.String("logPath", loggerInfo.Path))
 	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
 		configPath, err := agent.ConfigPath()
 		if err != nil {
-			log.Printf("agent tunnel disabled until local config is created: %v", err)
+			logger.Warn("agent tunnel disabled until local config is created", zap.Error(err))
 			return
 		}
-		log.Printf("agent tunnel disabled until Cloud URL, Device ID, and Device Token are configured in %s", configPath)
+		logger.Info("agent tunnel disabled until config is complete", zap.String("configPath", configPath))
 		return
 	}
+	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	tunnel := agent.TunnelClient{
 		CloudURL:    config.CloudURL,
@@ -30,6 +41,6 @@ func main() {
 		Handler:     proxy.Handle,
 	}
 	if err := tunnel.Run(context.Background()); err != nil {
-		log.Fatal(err)
+		logger.Fatal("agent tunnel stopped with error", zap.Error(err))
 	}
 }

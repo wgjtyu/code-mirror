@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { ConfigPath, GetConfig, SaveConfig, Status, Version } from "../wailsjs/go/main/DesktopApp";
+import { ConfigPath, GetConfig, LogPath, SaveConfig, Status, Version } from "../wailsjs/go/main/DesktopApp";
 import "./style.css";
 
 type AgentConfig = {
@@ -31,6 +31,7 @@ function App() {
   const [config, setConfig] = React.useState<AgentConfig>(emptyConfig);
   const [workspaceRoots, setWorkspaceRoots] = React.useState("");
   const [configPath, setConfigPath] = React.useState("");
+  const [logPath, setLogPath] = React.useState("");
   const [version, setVersion] = React.useState<Record<string, string>>({});
   const [status, setStatus] = React.useState<Record<string, unknown>>({});
   const [saving, setSaving] = React.useState(false);
@@ -41,15 +42,17 @@ function App() {
   }, []);
 
   async function reload() {
-    const [nextConfig, nextPath, nextVersion, nextStatus] = await Promise.all([
+    const [nextConfig, nextPath, nextLogPath, nextVersion, nextStatus] = await Promise.all([
       GetConfig() as Promise<AgentConfig>,
       ConfigPath(),
+      LogPath(),
       Version(),
       Status(),
     ]);
     setConfig({ ...emptyConfig, ...nextConfig });
     setWorkspaceRoots((nextConfig.workspaceRoots ?? []).join("\n"));
     setConfigPath(nextPath);
+    setLogPath(nextLogPath);
     setVersion(nextVersion);
     setStatus(nextStatus);
     setMessage("");
@@ -142,6 +145,7 @@ function App() {
         </label>
 
         <div className="config-path">Config file: {configPath}</div>
+        <div className="config-path">Log file: {logPath}</div>
 
         <div className="actions">
           <button type="submit" disabled={saving}>{saving ? "Saving..." : "Save & Restart Tunnel"}</button>

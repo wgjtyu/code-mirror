@@ -22,6 +22,7 @@ apps/web/dist/
 apps/web/.vite/
 apps/web/*.tsbuildinfo
 apps/agent/frontend/*.tsbuildinfo
+apps/agent/logs
 
 # Environment
 .env

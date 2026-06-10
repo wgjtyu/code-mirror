@@ -56,7 +56,7 @@
           {{ '-webview2=embed' if item.goos == 'windows' else '' }}
           -platform={{ item.goos }}/{{ item.goarch }}
           -o=code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}
-          -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_version }}"
+          -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X main.Environment=production -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_version }}"
       args:
         chdir: "{{ agent_release_source_dir }}"
       environment:

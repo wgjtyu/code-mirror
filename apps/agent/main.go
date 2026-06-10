@@ -10,31 +10,39 @@ import (
 	"time"
 
 	"code-mirror/apps/agent/internal/agent"
+	agentlog "code-mirror/apps/agent/internal/logging"
 	"code-mirror/apps/agent/internal/update"
 	"code-mirror/apps/agent/internal/updater"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"go.uber.org/zap"
 )
 
 var (
-	BuildTime = "dev"
-	GitTag    = "dev"
+	BuildTime   = "dev"
+	GitTag      = "dev"
+	Environment = "development"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 type DesktopApp struct {
-	ctx    context.Context
-	mu     sync.Mutex
-	config agent.Config
-	cancel context.CancelFunc
+	ctx     context.Context
+	mu      sync.Mutex
+	config  agent.Config
+	cancel  context.CancelFunc
+	logger  *zap.Logger
+	logPath string
 }
 
-func NewDesktopApp() *DesktopApp {
-	return &DesktopApp{config: agent.LoadConfig()}
+func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
+	if logger == nil {
+		logger = zap.L()
+	}
+	return &DesktopApp{config: agent.LoadConfig(), logger: logger, logPath: logPath}
 }
 
 func (a *DesktopApp) Version() map[string]string {
@@ -66,11 +74,13 @@ func (a *DesktopApp) GetConfig() agent.Config {
 
 func (a *DesktopApp) SaveConfig(config agent.Config) error {
 	if err := agent.SaveConfig(config); err != nil {
+		a.logger.Error("agent config save failed", zap.Error(err))
 		return err
 	}
 
 	a.mu.Lock()
 	a.config = agent.LoadConfig()
+	a.logger.Info("agent config saved", zap.String("cloudURL", a.config.CloudURL), zap.String("deviceID", a.config.DeviceID), zap.Int("workspaceRootCount", len(a.config.WorkspaceRoots)), zap.Bool("autoUpdate", a.config.AutoUpdate))
 	a.restartLocked()
 	a.mu.Unlock()
 	return nil
@@ -80,7 +90,12 @@ func (a *DesktopApp) ConfigPath() (string, error) {
 	return agent.ConfigPath()
 }
 
+func (a *DesktopApp) LogPath() string {
+	return a.logPath
+}
+
 func (a *DesktopApp) startup(ctx context.Context) {
+	a.logger.Info("agent desktop starting", zap.String("environment", Environment), zap.String("logPath", a.logPath))
 	a.mu.Lock()
 	a.ctx = ctx
 	a.restartLocked()
@@ -89,6 +104,7 @@ func (a *DesktopApp) startup(ctx context.Context) {
 
 func (a *DesktopApp) restartLocked() {
 	if a.cancel != nil {
+		a.logger.Info("agent tunnel stopping before restart")
 		a.cancel()
 		a.cancel = nil
 	}
@@ -101,12 +117,15 @@ func (a *DesktopApp) restartLocked() {
 	config := a.config
 
 	if config.AutoUpdate && config.UpdateURL != "" {
+		a.logger.Info("agent update check scheduled", zap.String("updateURL", config.UpdateURL))
 		go a.checkUpdate(runCtx, config.UpdateURL)
 	}
 
 	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
+		a.logger.Info("agent tunnel disabled: config incomplete", zap.Bool("hasCloudURL", config.CloudURL != ""), zap.Bool("hasDeviceID", config.DeviceID != ""), zap.Bool("hasDeviceToken", config.DeviceToken != ""))
 		return
 	}
+	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	manager := agent.NewOpencodeManager(config)
 	proxy := &agent.OpencodeProxy{Manager: manager}
@@ -116,10 +135,15 @@ func (a *DesktopApp) restartLocked() {
 		DeviceToken: config.DeviceToken,
 		Handler:     proxy.Handle,
 	}
-	go func() { _ = tunnel.Run(runCtx) }()
+	go func() {
+		if err := tunnel.Run(runCtx); err != nil {
+			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
+		}
+	}()
 }
 
 func (a *DesktopApp) shutdown(ctx context.Context) {
+	a.logger.Info("agent desktop shutting down")
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cancel != nil {
@@ -140,8 +164,15 @@ func main() {
 		return
 	}
 
-	app := NewDesktopApp()
-	err := wails.Run(&options.App{
+	loggerInfo, err := agentlog.NewAgentLogger(Environment)
+	if err != nil {
+		println("Logger error:", err.Error())
+		return
+	}
+	defer loggerInfo.Logger.Sync()
+
+	app := NewDesktopApp(loggerInfo.Logger, loggerInfo.Path)
+	err = wails.Run(&options.App{
 		Title:  fmt.Sprintf("Code Mirror Agent [%s %s]", BuildTime, GitTag),
 		Width:  920,
 		Height: 620,
@@ -155,7 +186,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		println("Error:", err.Error())
+		loggerInfo.Logger.Fatal("agent desktop failed", zap.Error(err))
 	}
 }
 
@@ -164,14 +195,20 @@ func (a *DesktopApp) checkUpdate(ctx context.Context, updateURL string) {
 	service := update.NewService()
 	found, err := service.Check(ctx, updateURL, agent.Version)
 	if err != nil || !found {
+		if err != nil {
+			a.logger.Warn("agent update check failed", zap.Error(err))
+		}
 		return
 	}
+	a.logger.Info("agent update found", zap.String("updateURL", updateURL))
 	newPath, err := service.Download(ctx, func(progress update.Progress) {
 		runtime.EventsEmit(ctx, "update-progress", progress)
 	})
 	if err != nil {
+		a.logger.Error("agent update download failed", zap.Error(err))
 		runtime.EventsEmit(ctx, "update-progress", update.Progress{Stage: "error", Error: err.Error()})
 		return
 	}
+	a.logger.Info("agent update downloaded", zap.String("path", newPath))
 	_ = updater.StartReplacement(newPath)
 }
