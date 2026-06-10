@@ -1,4 +1,22 @@
 import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useState } from "react";
+import {
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Card,
+  Code,
+  Container,
+  Group,
+  Loader,
+  PasswordInput,
+  ScrollArea,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+  Title,
+} from "@mantine/core";
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, registerDevice } from "./api";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
@@ -157,107 +175,151 @@ export function App() {
   }
 
   if (auth === "checking") {
-    return <main className="boot">Checking control link...</main>;
+    return (
+      <Box className="boot-screen">
+        <Loader color="blue" />
+        <Text c="dimmed" fw={600}>Checking control link...</Text>
+      </Box>
+    );
   }
 
   if (auth === "anonymous") {
     return (
-      <main className="login-shell">
-        <section className="login-card">
-          <p className="eyebrow">Code Mirror</p>
-          <h1>Remote opencode control plane</h1>
-          <p className="muted">Sign in to reach your private Agent tunnel. Raw opencode ports stay local.</p>
-          <form onSubmit={submitLogin} className="stack">
-            <input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Username" />
-            <input value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password" type="password" />
-            <button disabled={busy}>{busy ? "Connecting..." : "Enter console"}</button>
+      <Box className="page-shell login-shell">
+        <Card className="login-card" shadow="xl" padding="xl" radius="xl" withBorder>
+          <Stack gap="lg">
+            <Box>
+              <Text className="eyebrow">Code Mirror</Text>
+              <Title order={1} className="hero-title">Remote opencode control plane</Title>
+              <Text c="dimmed" mt="md">Sign in to reach your private Agent tunnel. Raw opencode ports stay local.</Text>
+            </Box>
+          <form onSubmit={submitLogin}>
+            <Stack gap="md">
+              <TextInput label="Username" value={username} onChange={(event) => setUsername(event.currentTarget.value)} placeholder="admin" />
+              <PasswordInput label="Password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} placeholder="Password" />
+              <Button type="submit" loading={busy} size="md">Enter console</Button>
+            </Stack>
           </form>
-          {error && <p className="error">{error}</p>}
-        </section>
-      </main>
+            {error && <Alert color="red" title="Sign in failed">{error}</Alert>}
+          </Stack>
+        </Card>
+      </Box>
     );
   }
 
   return (
-    <main className="console-shell">
-      <header className="topbar">
-        <div>
-          <p className="eyebrow">Code Mirror</p>
-          <h1>Remote work console</h1>
-        </div>
-        <button className="ghost" onClick={refreshDevices} disabled={busy}>Refresh</button>
-      </header>
+    <Box className="page-shell console-shell">
+      <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
+        <Group justify="space-between" align="flex-end" gap="md" className="topbar">
+          <Box>
+            <Text className="eyebrow">Code Mirror</Text>
+            <Title order={1} className="hero-title">Remote work console</Title>
+          </Box>
+          <Button variant="light" onClick={refreshDevices} loading={busy}>Refresh devices</Button>
+        </Group>
 
-      {error && <aside className="error banner">{error}</aside>}
+      {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
       {newDeviceToken && (
-        <aside className="token banner">
-          <div>Device ID: <code>{newDeviceId}</code></div>
-          <div>Device token: <code>{newDeviceToken}</code></div>
-        </aside>
+        <Alert color="cyan" title="Device registered" mb="md">
+          <Stack gap={4}>
+            <Text size="sm">Device ID: <Code>{newDeviceId}</Code></Text>
+            <Text size="sm">Device token: <Code>{newDeviceToken}</Code></Text>
+          </Stack>
+        </Alert>
       )}
 
-      <section className="grid">
-        <aside className="panel devices">
-          <div className="panel-head">
-            <h2>Devices</h2>
-            <span>{devices.length}</span>
-          </div>
-          <div className="device-list">
+        <Box className="console-grid">
+        <Card className="console-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+          <Group justify="space-between" mb="md">
+            <Title order={2} size="h4">Devices</Title>
+            <Badge variant="light">{devices.length}</Badge>
+          </Group>
+          <Stack gap="sm">
+            {devices.length === 0 && (
+              <div className="empty-state">
+                <strong>No devices yet</strong>
+                <span>Register an agent device to start a tunnel.</span>
+              </div>
+            )}
             {devices.map((device) => (
-              <button key={device.id} className={device.id === selectedDeviceId ? "device active" : "device"} onClick={() => setSelectedDeviceId(device.id)}>
-                <span>{device.name}</span>
-                <code>{device.id}</code>
-                <small>{device.online ? "online" : device.revoked ? "revoked" : "offline"}</small>
-              </button>
+              <Card key={device.id} component="button" type="button" className={device.id === selectedDeviceId ? "select-card active" : "select-card"} onClick={() => setSelectedDeviceId(device.id)} withBorder>
+                <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
+                  <Box>
+                    <Text fw={700}>{device.name}</Text>
+                    <Code className="wrap-code">{device.id}</Code>
+                  </Box>
+                  <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light">
+                    {device.online ? "online" : device.revoked ? "revoked" : "offline"}
+                  </Badge>
+                </Group>
+              </Card>
             ))}
-          </div>
-          <form onSubmit={submitDevice} className="stack compact">
-            <input value={deviceName} onChange={(event) => setDeviceName(event.target.value)} placeholder="New device name" />
-            <button disabled={busy || !deviceName.trim()}>Register</button>
+          </Stack>
+          <form onSubmit={submitDevice} className="panel-form">
+            <Stack gap="sm">
+              <TextInput label="New device" value={deviceName} onChange={(event) => setDeviceName(event.currentTarget.value)} placeholder="Mac Studio" />
+              <Button type="submit" disabled={!deviceName.trim()} loading={busy}>Register device</Button>
+            </Stack>
           </form>
-        </aside>
+        </Card>
 
-        <section className="panel sessions">
-          <div className="panel-head">
-            <h2>{selectedDevice?.name || "No device"}</h2>
-            <span>{selectedDevice?.online ? "tunnel live" : "waiting"}</span>
-          </div>
-          {selectedDevice && <p className="device-id">Device ID: <code>{selectedDevice.id}</code></p>}
-          <label className="field-label">Project path</label>
-          <div className="row">
-            <input value={projectPath} onChange={(event) => setProjectPath(event.target.value)} placeholder="/Users/you/project" />
-            <button onClick={loadSessions} disabled={busy || !selectedDeviceId}>Load</button>
-          </div>
-          <div className="session-list">
+        <Card className="console-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+          <Group justify="space-between" mb="md">
+            <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
+            <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
+          </Group>
+          {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
+          <Stack gap="sm">
+            <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
+            <Button onClick={loadSessions} disabled={!selectedDeviceId} loading={busy}>Load sessions</Button>
+          </Stack>
+          <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
+          <Stack gap="sm" pr="xs">
+            {sessions.length === 0 && (
+              <div className="empty-state">
+                <strong>No sessions loaded</strong>
+                <span>Set a project path and load sessions from the connected device.</span>
+              </div>
+            )}
             {sessions.map((session) => (
-              <button key={session.id} className={session.id === selectedSessionId ? "session active" : "session"} onClick={() => loadMessages(session.id)}>
-                <strong>{session.title || "Untitled session"}</strong>
-                <small>{session.id}</small>
-              </button>
+              <Card key={session.id} component="button" type="button" className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => loadMessages(session.id)} withBorder>
+                <Text fw={700}>{session.title || "Untitled session"}</Text>
+                <Code className="wrap-code">{session.id}</Code>
+              </Card>
             ))}
-          </div>
-        </section>
+          </Stack>
+          </ScrollArea>
+        </Card>
 
-        <section className="panel chat">
-          <div className="panel-head">
-            <h2>Session</h2>
-            <span>{messages.length} latest messages</span>
-          </div>
-          <div className="messages">
+        <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+          <Group justify="space-between" mb="md">
+            <Title order={2} size="h4">Session</Title>
+            <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
+          </Group>
+          <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars>
+          <Stack gap="sm" pr="xs">
+            {messages.length === 0 && (
+              <div className="empty-state">
+                <strong>No messages in this view</strong>
+                <span>Select a session to load its latest messages.</span>
+              </div>
+            )}
             {messages.map((message) => (
-              <article key={message.info.id} className="message">
-                <strong>{message.info.role || "message"}</strong>
-                <p>{safeParts(message).map(partText).filter(Boolean).join("\n") || "No text parts"}</p>
-              </article>
+              <Card key={message.info.id} className="message-card" withBorder>
+                <Badge color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
+                <Text className="message-text">{safeParts(message).map(partText).filter(Boolean).join("\n") || "No text parts"}</Text>
+              </Card>
             ))}
-          </div>
+          </Stack>
+          </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
-            <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Ask opencode to work in the selected project..." />
-            <button disabled={busy || !selectedSessionId || !prompt.trim()}>Send</button>
+            <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
+            <Button type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busy}>Send prompt</Button>
           </form>
-        </section>
-      </section>
-    </main>
+        </Card>
+        </Box>
+      </Container>
+    </Box>
   );
 }
 
