@@ -22,9 +22,9 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { PromptAgent, useWebStore } from "./store";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
-type PromptAgent = "plan" | "build";
 type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
 type SessionStatusType = "unknown" | "idle" | "busy" | "retry";
@@ -35,14 +35,21 @@ export function App() {
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [devices, setDevices] = useState<Device[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState("");
-  const [projectPath, setProjectPath] = useState("");
-  const [activeProjectPath, setActiveProjectPath] = useState("");
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState("");
-  const [messages, setMessages] = useState<MessageBundle[]>([]);
+  const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
+  const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
+  const projectPath = useWebStore((state) => state.projectPath);
+  const setProjectPath = useWebStore((state) => state.setProjectPath);
+  const activeProjectPath = useWebStore((state) => state.activeProjectPath);
+  const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
+  const sessions = useWebStore((state) => state.sessions);
+  const setSessions = useWebStore((state) => state.setSessions);
+  const selectedSessionId = useWebStore((state) => state.selectedSessionId);
+  const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
+  const messages = useWebStore((state) => state.messages);
+  const setMessages = useWebStore((state) => state.setMessages);
   const [prompt, setPrompt] = useState("");
-  const [promptAgent, setPromptAgent] = useState<PromptAgent>("build");
+  const promptAgent = useWebStore((state) => state.promptAgent);
+  const setPromptAgent = useWebStore((state) => state.setPromptAgent);
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
@@ -194,7 +201,7 @@ export function App() {
       const data = await listDevices();
       const nextDevices = Array.isArray(data.devices) ? data.devices : [];
       setDevices(nextDevices);
-      setSelectedDeviceId((current) => current || nextDevices[0]?.id || "");
+      setSelectedDeviceId(nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "");
     } finally {
       if (!options.silent) setBusyAction(null);
     }

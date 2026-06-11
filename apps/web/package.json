@@ -18,7 +18,8 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "typescript": "latest",
-    "vite": "latest"
+    "vite": "latest",
+    "zustand": "^5.0.14"
   },
   "devDependencies": {
     "@types/react": "^19.2.16",
