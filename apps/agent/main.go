@@ -34,6 +34,8 @@ type DesktopApp struct {
 	mu      sync.Mutex
 	config  agent.Config
 	cancel  context.CancelFunc
+	manager *agent.OpencodeManager
+	status  string
 	logger  *zap.Logger
 	logPath string
 }
@@ -42,7 +44,7 @@ func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if logger == nil {
 		logger = zap.L()
 	}
-	return &DesktopApp{config: agent.LoadConfig(), logger: logger, logPath: logPath}
+	return &DesktopApp{config: agent.LoadConfig(), status: "not_configured", logger: logger, logPath: logPath}
 }
 
 func (a *DesktopApp) Version() map[string]string {
@@ -57,12 +59,23 @@ func (a *DesktopApp) Status() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	opencodeServes := []agent.OpencodeServeStatus{}
+	if a.manager != nil {
+		opencodeServes = a.manager.Status()
+	}
+	connectionStatus := a.status
+	if a.config.CloudURL == "" || a.config.DeviceID == "" || a.config.DeviceToken == "" {
+		connectionStatus = "not_configured"
+	}
+
 	return map[string]any{
-		"cloudUrl":       a.config.CloudURL,
-		"deviceId":       a.config.DeviceID,
-		"hasDeviceToken": a.config.DeviceToken != "",
-		"workspaceRoots": a.config.WorkspaceRoots,
-		"configured":     a.config.CloudURL != "" && a.config.DeviceID != "" && a.config.DeviceToken != "",
+		"cloudUrl":         a.config.CloudURL,
+		"deviceId":         a.config.DeviceID,
+		"hasDeviceToken":   a.config.DeviceToken != "",
+		"workspaceRoots":   a.config.WorkspaceRoots,
+		"configured":       a.config.CloudURL != "" && a.config.DeviceID != "" && a.config.DeviceToken != "",
+		"connectionStatus": connectionStatus,
+		"opencodeServes":   opencodeServes,
 	}
 }
 
@@ -108,6 +121,11 @@ func (a *DesktopApp) restartLocked() {
 		a.cancel()
 		a.cancel = nil
 	}
+	if a.manager != nil {
+		a.manager.StopAll()
+		a.manager = nil
+	}
+	a.status = "not_configured"
 	if a.ctx == nil {
 		return
 	}
@@ -125,9 +143,11 @@ func (a *DesktopApp) restartLocked() {
 		a.logger.Info("agent tunnel disabled: config incomplete", zap.Bool("hasCloudURL", config.CloudURL != ""), zap.Bool("hasDeviceID", config.DeviceID != ""), zap.Bool("hasDeviceToken", config.DeviceToken != ""))
 		return
 	}
+	a.status = "connecting"
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	manager := agent.NewOpencodeManager(config, a.logger)
+	a.manager = manager
 	proxy := &agent.OpencodeProxy{Manager: manager}
 	tunnel := agent.TunnelClient{
 		CloudURL:     config.CloudURL,
@@ -135,6 +155,7 @@ func (a *DesktopApp) restartLocked() {
 		DeviceToken:  config.DeviceToken,
 		Handler:      proxy.Handle,
 		EventHandler: proxy.SubscribeEvents,
+		OnStatus:     a.setConnectionStatus,
 		Logger:       a.logger,
 	}
 	go func() {
@@ -144,12 +165,21 @@ func (a *DesktopApp) restartLocked() {
 	}()
 }
 
+func (a *DesktopApp) setConnectionStatus(status string) {
+	a.mu.Lock()
+	a.status = status
+	a.mu.Unlock()
+}
+
 func (a *DesktopApp) shutdown(ctx context.Context) {
 	a.logger.Info("agent desktop shutting down")
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
+	}
+	if a.manager != nil {
+		a.manager.StopAll()
 	}
 }
 

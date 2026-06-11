@@ -16,6 +16,27 @@ type AgentConfig = {
   autoUpdate: boolean;
 };
 
+type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting";
+
+type OpencodeServe = {
+  projectPath: string;
+  baseURL: string;
+  host: string;
+  port: number;
+  running: boolean;
+  pid?: number;
+};
+
+type AgentStatus = {
+  cloudUrl?: string;
+  deviceId?: string;
+  hasDeviceToken?: boolean;
+  workspaceRoots?: string[];
+  configured?: boolean;
+  connectionStatus?: ConnectionStatus;
+  opencodeServes?: OpencodeServe[];
+};
+
 const emptyConfig: AgentConfig = {
   cloudUrl: "",
   deviceId: "",
@@ -34,7 +55,7 @@ function App() {
   const [configPath, setConfigPath] = React.useState("");
   const [logPath, setLogPath] = React.useState("");
   const [version, setVersion] = React.useState<Record<string, string>>({});
-  const [status, setStatus] = React.useState<Record<string, unknown>>({});
+  const [status, setStatus] = React.useState<AgentStatus>({});
   const [saving, setSaving] = React.useState(false);
   const [reloading, setReloading] = React.useState(false);
   const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
@@ -42,6 +63,21 @@ function App() {
   React.useEffect(() => {
     void reload();
   }, []);
+
+  React.useEffect(() => {
+    const interval = window.setInterval(() => {
+      void refreshStatus();
+    }, 3000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  async function refreshStatus() {
+    try {
+      setStatus(await Status() as AgentStatus);
+    } catch {
+      setStatus((current) => ({ ...current, connectionStatus: "disconnected" }));
+    }
+  }
 
   async function reload() {
     setReloading(true);
@@ -51,7 +87,7 @@ function App() {
         ConfigPath(),
         LogPath(),
         Version(),
-        Status(),
+        Status() as Promise<AgentStatus>,
       ]);
       setConfig({ ...emptyConfig, ...nextConfig });
       setWorkspaceRoots((nextConfig.workspaceRoots ?? []).join("\n"));
@@ -83,7 +119,7 @@ function App() {
       await SaveConfig(nextConfig);
       setConfig(nextConfig);
       setMessage({ tone: "success", text: "Saved. Tunnel restarted with the latest configuration." });
-      setStatus(await Status());
+      setStatus(await Status() as AgentStatus);
       return true;
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
@@ -97,6 +133,8 @@ function App() {
   const rootCount = workspaceRoots.split("\n").map((root) => root.trim()).filter(Boolean).length;
   const cloudHost = safeURLHost(config.cloudUrl) || "not linked";
   const connectionReady = Boolean(config.cloudUrl && config.deviceId && config.deviceToken);
+  const connectionStatus = status.connectionStatus || (configured ? "connecting" : "not_configured");
+  const opencodeServes = Array.isArray(status.opencodeServes) ? status.opencodeServes : [];
 
   const commonProps = {
     cloudHost,
@@ -104,12 +142,14 @@ function App() {
     configPath,
     configured,
     connectionReady,
+    connectionStatus,
     logPath,
     message,
     reloading,
     reload,
     rootCount,
     status,
+    opencodeServes,
     version,
     workspaceRoots,
   };
@@ -140,39 +180,27 @@ type CommonPageProps = {
   configPath: string;
   configured: boolean;
   connectionReady: boolean;
+  connectionStatus: ConnectionStatus;
   logPath: string;
   message: { tone: "success" | "error"; text: string } | null;
+  opencodeServes: OpencodeServe[];
   reloading: boolean;
   reload: () => Promise<void>;
   rootCount: number;
-  status: Record<string, unknown>;
+  status: AgentStatus;
   version: Record<string, string>;
   workspaceRoots: string;
 };
 
 function DashboardPage(props: CommonPageProps) {
-  const { cloudHost, config, configPath, configured, connectionReady, logPath, message, reloading, reload, rootCount, version } = props;
+  const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
+  const runningServes = opencodeServes.filter((serve) => serve.running);
 
   return (
     <main className="shell dashboard-shell">
       <aside className="side-panel">
-        <HeroBlock />
-        <PrimaryStatus configured={configured} connectionReady={connectionReady} cloudHost={cloudHost} version={version} />
-      </aside>
-
-      <section className="panel dashboard-panel">
-        <div className="panel-head">
-          <div>
-            <p className="eyebrow">Dashboard</p>
-            <h2>Local tunnel overview</h2>
-          </div>
-          <div className="nav-actions">
-            <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
-            <Link className="button-link" to="/settings">Settings</Link>
-          </div>
-        </div>
-
-        <div className="metric-grid dashboard-metrics">
+        <ConnectionCard configured={configured} connectionReady={connectionReady} connectionStatus={connectionStatus} cloudHost={cloudHost} version={version} />
+        <div className="metric-grid compact-metrics">
           <div className="metric-card">
             <span>Workspace roots</span>
             <strong>{rootCount}</strong>
@@ -181,26 +209,34 @@ function DashboardPage(props: CommonPageProps) {
             <span>Runtime port</span>
             <strong>{config.portBase || 4096}</strong>
           </div>
-          <div className="metric-card">
+          <div className="metric-card wide">
             <span>Opencode bind</span>
             <strong>{config.opencodeHost || "127.0.0.1"}</strong>
           </div>
-          <div className="metric-card">
-            <span>Cloud host</span>
-            <strong>{connectionReady ? cloudHost : "not linked"}</strong>
+        </div>
+        <div className="file-card">
+          <span>Config file</span>
+          <code>{configPath || "loading..."}</code>
+        </div>
+        <div className="file-card">
+          <span>Log file</span>
+          <code>{logPath || "loading..."}</code>
+        </div>
+      </aside>
+
+      <section className="panel dashboard-panel">
+        <div className="panel-head">
+          <div>
+            <p className="eyebrow">Dashboard</p>
+            <h2>{runningServes.length} active opencode serve{runningServes.length === 1 ? "" : "s"}</h2>
+          </div>
+          <div className="nav-actions">
+            <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
+            <Link className="button-link" to="/settings">Settings</Link>
           </div>
         </div>
 
-        <div className="file-grid">
-          <div className="file-card">
-            <span>Config file</span>
-            <code>{configPath || "loading..."}</code>
-          </div>
-          <div className="file-card">
-            <span>Log file</span>
-            <code>{logPath || "loading..."}</code>
-          </div>
-        </div>
+        <ServeList serves={opencodeServes} />
 
         {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
       </section>
@@ -216,7 +252,7 @@ type SettingsPageProps = CommonPageProps & {
 };
 
 function SettingsPage(props: SettingsPageProps) {
-  const { config, configured, connectionReady, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots } = props;
+  const { config, configured, connectionReady, connectionStatus, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots } = props;
   const navigate = useNavigate();
 
   async function cancel() {
@@ -233,8 +269,7 @@ function SettingsPage(props: SettingsPageProps) {
   return (
     <main className="shell settings-shell">
       <aside className="side-panel settings-summary">
-        <HeroBlock />
-        <PrimaryStatus configured={configured} connectionReady={connectionReady} cloudHost={cloudHost} version={version} />
+        <ConnectionCard configured={configured} connectionReady={connectionReady} connectionStatus={connectionStatus} cloudHost={cloudHost} version={version} />
       </aside>
 
       <form className="panel" onSubmit={submit}>
@@ -331,24 +366,69 @@ function SettingsPage(props: SettingsPageProps) {
   );
 }
 
-function HeroBlock() {
+function ConnectionCard(props: { configured: boolean; connectionReady: boolean; connectionStatus: ConnectionStatus; cloudHost: string; version: Record<string, string> }) {
   return (
-    <div className="brand-block">
-      <p className="eyebrow">Code Mirror</p>
-      <h1>Agent Console</h1>
-      <p>Local tunnel settings for reaching opencode safely through your private Cloud control plane.</p>
+    <div className="status-card connection-card">
+      <div className="status-row">
+        <span className={`pill ${statusTone(props.connectionStatus)}`}>{statusLabel(props.connectionStatus)}</span>
+        <span className={props.configured ? "pill ok" : "pill warn"}>{props.configured ? "Configured" : "Incomplete"}</span>
+      </div>
+      <div>
+        <span>Cloud</span>
+        <strong>{props.connectionReady ? props.cloudHost : "Waiting for device credentials"}</strong>
+      </div>
+      <div>
+        <span>Agent</span>
+        <strong>{props.version.agent ?? "dev"}</strong>
+      </div>
     </div>
   );
 }
 
-function PrimaryStatus(props: { configured: boolean; connectionReady: boolean; cloudHost: string; version: Record<string, string> }) {
+function ServeList(props: { serves: OpencodeServe[] }) {
+  if (props.serves.length === 0) {
+    return (
+      <div className="empty-card">
+        <span>No opencode servers started yet</span>
+        <p>Open a project from the Web console to start a local loopback serve process.</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="status-card primary-status">
-      <span className={props.configured ? "pill ok" : "pill warn"}>{props.configured ? "Configured" : "Incomplete"}</span>
-      <strong>{props.connectionReady ? props.cloudHost : "Waiting for device credentials"}</strong>
-      <span>Agent {props.version.agent ?? "dev"}</span>
+    <div className="serve-list">
+      {props.serves.map((serve) => (
+        <div className="serve-card" key={`${serve.projectPath}:${serve.port}`}>
+          <div className="serve-main">
+            <span className={`serve-dot ${serve.running ? "running" : "stopped"}`} />
+            <div>
+              <strong>{serve.projectPath}</strong>
+              <code>{serve.baseURL}</code>
+            </div>
+          </div>
+          <div className="serve-meta">
+            <span>{serve.running ? "Running" : "Stopped"}</span>
+            <span>Port {serve.port}</span>
+            {serve.pid ? <span>PID {serve.pid}</span> : null}
+          </div>
+        </div>
+      ))}
     </div>
   );
+}
+
+function statusLabel(status: ConnectionStatus) {
+  if (status === "connected") return "Connected";
+  if (status === "connecting") return "Connecting";
+  if (status === "reconnecting") return "Reconnecting";
+  if (status === "disconnected") return "Disconnected";
+  return "Not configured";
+}
+
+function statusTone(status: ConnectionStatus) {
+  if (status === "connected") return "ok";
+  if (status === "connecting" || status === "reconnecting") return "warn";
+  return "bad";
 }
 
 function safeURLHost(value: string) {

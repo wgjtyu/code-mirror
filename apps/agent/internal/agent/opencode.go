@@ -29,6 +29,15 @@ type ProjectInstance struct {
 	Port        int
 }
 
+type OpencodeServeStatus struct {
+	ProjectPath string `json:"projectPath"`
+	BaseURL     string `json:"baseURL"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Running     bool   `json:"running"`
+	PID         int    `json:"pid,omitempty"`
+}
+
 func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager {
 	logger := zap.L()
 	if len(loggers) > 0 && loggers[0] != nil {
@@ -215,6 +224,29 @@ func (m *OpencodeManager) StopAll() {
 			_ = cmd.Process.Kill()
 		}
 	}
+}
+
+func (m *OpencodeManager) Status() []OpencodeServeStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	statuses := make([]OpencodeServeStatus, 0, len(m.instances))
+	for projectPath, instance := range m.instances {
+		cmd := m.processes[projectPath]
+		running := cmd != nil && cmd.Process != nil && cmd.ProcessState == nil
+		status := OpencodeServeStatus{
+			ProjectPath: instance.ProjectPath,
+			BaseURL:     instance.BaseURL(),
+			Host:        instance.Host,
+			Port:        instance.Port,
+			Running:     running,
+		}
+		if running {
+			status.PID = cmd.Process.Pid
+		}
+		statuses = append(statuses, status)
+	}
+	return statuses
 }
 
 func (i *ProjectInstance) BaseURL() string {

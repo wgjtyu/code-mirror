@@ -26,6 +26,7 @@ type TunnelClient struct {
 	Heartbeat    time.Duration
 	Handler      RequestHandler
 	EventHandler EventHandler
+	OnStatus     func(string)
 	Logger       *zap.Logger
 }
 
@@ -38,10 +39,13 @@ func (c *TunnelClient) Run(ctx context.Context) error {
 	}
 
 	for {
+		c.setStatus("connecting")
 		if err := c.runOnce(ctx); err != nil {
 			if ctx.Err() != nil {
+				c.setStatus("disconnected")
 				return ctx.Err()
 			}
+			c.setStatus("reconnecting")
 			c.logger().Warn("agent tunnel connection failed",
 				zap.String("cloudURL", c.CloudURL),
 				zap.String("deviceID", c.DeviceID),
@@ -75,6 +79,7 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 	}
 	conn.SetReadLimit(protocol.TunnelReadLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	c.setStatus("connected")
 	c.logger().Info("agent tunnel connected", zap.String("cloudURL", c.CloudURL), zap.String("deviceID", c.DeviceID))
 
 	return c.messageLoop(ctx, conn)
@@ -208,6 +213,12 @@ func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn, 
 				return err
 			}
 		}
+	}
+}
+
+func (c *TunnelClient) setStatus(status string) {
+	if c.OnStatus != nil {
+		c.OnStatus(status)
 	}
 }
 
