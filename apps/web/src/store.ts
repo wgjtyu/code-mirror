@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { MessageBundle, Session } from "./api";
+import { MessageBundle, ModelLimits, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
 
@@ -53,6 +53,7 @@ type WebState = {
   sessions: Session[];
   selectedSessionId: string;
   messages: MessageBundle[];
+  modelLimits: ModelLimits;
   promptAgent: PromptAgent;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
@@ -63,6 +64,7 @@ type WebState = {
   setSessions: (value: Updater<Session[]>) => void;
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
+  setModelLimits: (value: ModelLimits) => void;
   setPromptAgent: (value: PromptAgent) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
@@ -83,6 +85,7 @@ export const useWebStore = create<WebState>()(
       sessions: [],
       selectedSessionId: "",
       messages: [],
+      modelLimits: {},
       promptAgent: "build",
       pendingTaskSessionIds: [],
       pendingPermissions: [],
@@ -93,6 +96,7 @@ export const useWebStore = create<WebState>()(
       setSessions: (value) => set((state) => ({ sessions: applyUpdater(value, state.sessions) })),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       setMessages: (value) => set((state) => ({ messages: applyUpdater(value, state.messages).slice(-MESSAGE_CACHE_LIMIT) })),
+      setModelLimits: (modelLimits) => set({ modelLimits }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       addPendingTaskSession: (sessionID) => set((state) => (
         state.pendingTaskSessionIds.includes(sessionID)
@@ -124,6 +128,7 @@ export const useWebStore = create<WebState>()(
         sessions: state.sessions,
         selectedSessionId: state.selectedSessionId,
         messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),
+        modelLimits: state.modelLimits,
         promptAgent: state.promptAgent,
         pendingTaskSessionIds: state.pendingTaskSessionIds,
         pendingPermissions: state.pendingPermissions,

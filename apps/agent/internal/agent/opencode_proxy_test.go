@@ -114,3 +114,48 @@ func TestOpencodeProxyDeniesRequest(t *testing.T) {
 		t.Fatalf("expected forbidden response, got %#v", response)
 	}
 }
+
+func TestOpencodeProxyReturnsSanitizedModelLimits(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"provider": {
+				"tinycat-openai": {
+					"options": {"apiKey": "secret", "baseURL": "https://example.invalid"},
+					"models": {
+						"gpt-5.5": {"name": "GPT-5.5", "limit": {"context": 400000, "output": 128000}},
+						"missing-limit": {"name": "No Limit"}
+					}
+				}
+			}
+		}`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/cm/model-limits"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	body := string(response.Body)
+	if strings.Contains(body, "secret") || strings.Contains(body, "baseURL") || strings.Contains(body, "options") {
+		t.Fatalf("response leaked config details: %s", body)
+	}
+	var limits map[string]modelLimit
+	if err := json.Unmarshal(response.Body, &limits); err != nil {
+		t.Fatalf("decode limits: %v", err)
+	}
+	limit := limits["tinycat-openai/gpt-5.5"]
+	if limit.Name != "GPT-5.5" || limit.Context != 400000 || limit.Output != 128000 {
+		t.Fatalf("unexpected limit %#v", limit)
+	}
+	if _, ok := limits["tinycat-openai/missing-limit"]; ok {
+		t.Fatalf("model without context limit should be skipped")
+	}
+}

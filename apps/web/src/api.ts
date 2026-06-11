@@ -10,7 +10,26 @@ export type Session = {
   id: string;
   title?: string;
   updatedAt?: string;
+  cost?: number;
+  tokens?: TokenUsage;
+  model?: { id?: string; providerID?: string; variant?: string };
 };
+
+export type TokenUsage = {
+  total?: number;
+  input?: number;
+  output?: number;
+  reasoning?: number;
+  cache?: { read?: number; write?: number };
+};
+
+export type ModelLimit = {
+  name?: string;
+  context?: number;
+  output?: number;
+};
+
+export type ModelLimits = Record<string, ModelLimit>;
 
 export type MessageBundle = {
   info: { id: string; role?: string; time?: number };
