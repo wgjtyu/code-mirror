@@ -90,7 +90,7 @@ func (a *DesktopApp) emitStatus() {
 	ctx := a.ctx
 	status := a.statusLocked()
 	if !a.focused {
-		a.logger.Info("agent status emit deferred: window not focused")
+		a.logger.Debug("agent status emit deferred: window not focused")
 		a.pending = true
 		a.mu.Unlock()
 		return
@@ -112,10 +112,10 @@ func (a *DesktopApp) SetWindowFocused(focused bool) {
 	}
 	a.mu.Unlock()
 	if previous != focused {
-		a.logger.Info("agent window focus changed", zap.Bool("focused", focused), zap.Bool("willEmitPendingStatus", shouldEmit))
+		a.logger.Debug("agent window focus changed", zap.Bool("focused", focused), zap.Bool("willEmitPendingStatus", shouldEmit))
 	}
 	if shouldEmit {
-		a.logger.Info("agent status emit resumed: window focused")
+		a.logger.Debug("agent status emit resumed: window focused")
 		a.emitStatus()
 	}
 }

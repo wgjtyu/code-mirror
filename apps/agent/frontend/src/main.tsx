@@ -204,6 +204,10 @@ type CommonPageProps = {
 function DashboardPage(props: CommonPageProps) {
   const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
   const runningServes = opencodeServes.filter((serve) => serve.running);
+  const busyServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "busy");
+  const idleServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "idle");
+  const errorServes = opencodeServes.filter((serve) => !serve.running || serve.runtimeStatus === "error");
+  const restoredServes = opencodeServes.filter((serve) => serve.restored);
 
   return (
     <main className="shell dashboard-shell">
@@ -222,6 +226,10 @@ function DashboardPage(props: CommonPageProps) {
             <span>Opencode bind</span>
             <strong>{config.opencodeHost || "127.0.0.1"}</strong>
           </div>
+        </div>
+        <div className="runtime-note">
+          <span>Local only</span>
+          <p>opencode serve stays bound to loopback. Cloud traffic reaches it through this Agent.</p>
         </div>
         <div className="file-card">
           <span>Config file</span>
@@ -245,11 +253,27 @@ function DashboardPage(props: CommonPageProps) {
           </div>
         </div>
 
+        <div className="runtime-strip">
+          <RuntimeTile tone="busy" label="Busy" value={busyServes.length} />
+          <RuntimeTile tone="running" label="Idle" value={idleServes.length} />
+          <RuntimeTile tone="error" label="Attention" value={errorServes.length} />
+          <RuntimeTile tone="unknown" label="Restored" value={restoredServes.length} />
+        </div>
+
         <ServeList serves={opencodeServes} />
 
         {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
       </section>
     </main>
+  );
+}
+
+function RuntimeTile(props: { tone: string; label: string; value: number }) {
+  return (
+    <div className={`runtime-tile ${props.tone}`}>
+      <span>{props.label}</span>
+      <strong>{props.value}</strong>
+    </div>
   );
 }
 
@@ -407,22 +431,29 @@ function ServeList(props: { serves: OpencodeServe[] }) {
   return (
     <div className="serve-list">
       {props.serves.map((serve) => (
-        <div className="serve-card" key={`${serve.projectPath}:${serve.port}`}>
-          <div className="serve-main">
-            <span className={`serve-dot ${serveTone(serve)}`} />
-            <div>
-              <strong>{serve.projectPath}</strong>
-              <code>{serve.baseURL}</code>
+        <div className={`serve-card ${serveTone(serve)}`} key={`${serve.projectPath}:${serve.port}`}>
+          <div className="serve-card-top">
+            <div className="serve-main">
+              <span className={`serve-dot ${serveTone(serve)}`} />
+              <div>
+                <strong>{serve.projectPath}</strong>
+                <code>{serve.baseURL}</code>
+              </div>
+            </div>
+            <div className="serve-state-stack">
+              <span className={`runtime-badge ${serveTone(serve)}`}>{runtimeLabel(serve.runtimeStatus)}</span>
+              <span className="process-badge">{serve.restored ? "Restored" : serve.running ? "Running" : "Stopped"}</span>
             </div>
           </div>
           <div className="serve-meta">
-            <span>{serve.restored ? "Restored" : serve.running ? "Running" : "Stopped"}</span>
-            <span className={`runtime ${serveTone(serve)}`}>{runtimeLabel(serve.runtimeStatus)}</span>
             {serve.busySessionCount ? <span>{serve.busySessionCount} busy session{serve.busySessionCount === 1 ? "" : "s"}</span> : null}
             <span>Port {serve.port}</span>
             {serve.pid ? <span>PID {serve.pid}</span> : null}
+          </div>
+          <div className="serve-timeline">
             {serve.lastRequestAt ? <span>Request {formatTime(serve.lastRequestAt)}</span> : null}
             {serve.lastEventAt ? <span>Event {formatTime(serve.lastEventAt)}</span> : null}
+            {!serve.lastRequestAt && !serve.lastEventAt ? <span>Waiting for runtime activity</span> : null}
           </div>
           {serve.statusError ? <p className="serve-error">{serve.statusError}</p> : null}
         </div>
