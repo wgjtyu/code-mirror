@@ -15,7 +15,12 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 			path == "/file/content"
 	case "POST":
 		return strings.HasPrefix(path, "/session/") &&
-			(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort"))
+			(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort") || isPermissionResponsePath(path))
 	}
 	return false
+}
+
+func isPermissionResponsePath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 4 && parts[0] == "session" && strings.HasPrefix(parts[1], "ses") && parts[2] == "permissions" && strings.HasPrefix(parts[3], "per")
 }

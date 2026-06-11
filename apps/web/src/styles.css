@@ -283,7 +283,8 @@ body {
 }
 
 .tool-card,
-.patch-card {
+.patch-card,
+.permission-card {
   border-color: #dbeafe !important;
   background: linear-gradient(180deg, #f8fbff 0%, #eff6ff 100%) !important;
   padding: 12px !important;
@@ -291,6 +292,30 @@ body {
 
 .patch-card {
   background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 100%) !important;
+}
+
+.permission-card {
+  border-color: #fdba74 !important;
+  background: linear-gradient(180deg, #fff7ed 0%, #fffbeb 100%) !important;
+  box-shadow: 0 14px 32px rgba(234, 88, 12, 0.10) !important;
+}
+
+.permission-metadata {
+  margin-top: 10px;
+}
+
+.permission-metadata summary {
+  cursor: pointer;
+  color: #c2410c;
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.permission-metadata pre {
+  max-height: 260px;
+  margin-top: 8px !important;
+  overflow: auto;
+  white-space: pre-wrap !important;
 }
 
 .tool-output {

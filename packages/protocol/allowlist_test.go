@@ -10,6 +10,7 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"POST", "/session/ses_123/message"},
 		{"POST", "/session/ses_123/prompt_async"},
 		{"POST", "/session/ses_123/abort"},
+		{"POST", "/session/ses_123/permissions/per_456"},
 	}
 	for _, test := range allowed {
 		if !IsAllowedOpencodeRequest(test.method, test.path) {
@@ -21,6 +22,8 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"POST", "/session"},
 		{"POST", "/config"},
 		{"POST", "/session/ses_123/shell"},
+		{"POST", "/session/ses_123/permissions"},
+		{"POST", "/session/ses_123/permissions/not_permission"},
 		{"DELETE", "/session/ses_123"},
 	}
 	for _, test := range denied {

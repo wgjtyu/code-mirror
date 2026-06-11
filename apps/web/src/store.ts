@@ -4,6 +4,20 @@ import { MessageBundle, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
 
+export type PendingPermission = {
+  id: string;
+  deviceId: string;
+  projectPath: string;
+  sessionID: string;
+  messageID?: string;
+  callID?: string;
+  type?: string;
+  title: string;
+  pattern?: string | string[];
+  metadata?: Record<string, unknown>;
+  createdAt: number;
+};
+
 type Updater<T> = T | ((current: T) => T);
 
 type WebState = {
@@ -15,6 +29,7 @@ type WebState = {
   messages: MessageBundle[];
   promptAgent: PromptAgent;
   pendingTaskSessionIds: string[];
+  pendingPermissions: PendingPermission[];
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
@@ -24,6 +39,8 @@ type WebState = {
   setPromptAgent: (value: PromptAgent) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
+  upsertPendingPermission: (permission: PendingPermission) => void;
+  removePendingPermission: (permissionID: string) => void;
 };
 
 const MESSAGE_CACHE_LIMIT = 50;
@@ -39,6 +56,7 @@ export const useWebStore = create<WebState>()(
       messages: [],
       promptAgent: "build",
       pendingTaskSessionIds: [],
+      pendingPermissions: [],
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
@@ -54,6 +72,12 @@ export const useWebStore = create<WebState>()(
       removePendingTaskSession: (sessionID) => set((state) => ({
         pendingTaskSessionIds: state.pendingTaskSessionIds.filter((id) => id !== sessionID),
       })),
+      upsertPendingPermission: (permission) => set((state) => ({
+        pendingPermissions: upsertById(state.pendingPermissions, permission),
+      })),
+      removePendingPermission: (permissionID) => set((state) => ({
+        pendingPermissions: state.pendingPermissions.filter((permission) => permission.id !== permissionID),
+      })),
     }),
     {
       name: "code-mirror-web-state-v1",
@@ -66,6 +90,7 @@ export const useWebStore = create<WebState>()(
         messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),
         promptAgent: state.promptAgent,
         pendingTaskSessionIds: state.pendingTaskSessionIds,
+        pendingPermissions: state.pendingPermissions,
       }),
     },
   ),
@@ -73,4 +98,10 @@ export const useWebStore = create<WebState>()(
 
 function applyUpdater<T>(value: Updater<T>, current: T) {
   return typeof value === "function" ? (value as (current: T) => T)(current) : value;
+}
+
+function upsertById<T extends { id: string }>(items: T[], item: T) {
+  const index = items.findIndex((current) => current.id === item.id);
+  if (index < 0) return [item, ...items];
+  return items.map((current, currentIndex) => currentIndex === index ? { ...current, ...item } : current);
 }
