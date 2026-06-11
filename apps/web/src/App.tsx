@@ -110,6 +110,11 @@ export function App() {
   }, [sessions]);
 
   useEffect(() => {
+    if (messages.length === 0) return;
+    scrollMessagesToEnd();
+  }, [messages.length, selectedSessionId]);
+
+  useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId || !activeProjectPath) {
       setEventState("offline");
       return;
