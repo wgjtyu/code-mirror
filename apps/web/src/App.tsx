@@ -83,6 +83,7 @@ export function App() {
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
+  const modelLimitRefreshKeyRef = useRef("");
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const visiblePermissions = pendingPermissions.filter((permission) => (
@@ -162,6 +163,18 @@ export function App() {
       contextLimit: modelLimits[modelKey]?.context,
     });
   }, [activeProjectPath, modelLimits, selectedSession]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath) return;
+    if (!selectedSession?.model?.providerID || !selectedSession.model.id) return;
+    const modelKey = `${selectedSession.model.providerID}/${selectedSession.model.id}`;
+    if (modelLimits[modelKey]?.context) return;
+
+    const refreshKey = `${selectedDeviceId}:${activeProjectPath}:${modelKey}`;
+    if (modelLimitRefreshKeyRef.current === refreshKey) return;
+    modelLimitRefreshKeyRef.current = refreshKey;
+    void refreshModelLimits(activeProjectPath);
+  }, [activeProjectPath, auth, modelLimits, selectedDeviceId, selectedSession]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
