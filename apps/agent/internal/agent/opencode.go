@@ -88,9 +88,8 @@ func (m *OpencodeManager) isWorkspaceAllowed(projectPath string) bool {
 	return false
 }
 
-func (m *OpencodeManager) BuildServeCommand(ctx context.Context, instance *ProjectInstance) *exec.Cmd {
-	cmd := exec.CommandContext(
-		ctx,
+func (m *OpencodeManager) BuildServeCommand(instance *ProjectInstance) *exec.Cmd {
+	cmd := exec.Command(
 		m.config.OpencodePath,
 		"serve",
 		"--hostname", instance.Host,
@@ -114,7 +113,7 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	}
 	m.mu.Unlock()
 
-	cmd = m.BuildServeCommand(ctx, instance)
+	cmd = m.BuildServeCommand(instance)
 	m.logger.Info("opencode serve starting",
 		zap.String("projectPath", instance.ProjectPath),
 		zap.String("host", instance.Host),
@@ -135,15 +134,20 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	m.mu.Unlock()
 
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
 		m.mu.Lock()
 		if m.processes[instance.ProjectPath] == cmd {
 			delete(m.processes, instance.ProjectPath)
 		}
 		m.mu.Unlock()
+		m.logger.Info("opencode serve exited",
+			zap.String("projectPath", instance.ProjectPath),
+			zap.String("baseURL", instance.BaseURL()),
+			zap.Error(err),
+		)
 	}()
 
-	if err := m.waitReady(ctx, instance, cmd); err != nil {
+	if err := m.waitReady(instance, cmd); err != nil {
 		m.logger.Error("opencode serve readiness failed",
 			zap.String("projectPath", instance.ProjectPath),
 			zap.String("baseURL", instance.BaseURL()),
@@ -159,8 +163,8 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	return instance, nil
 }
 
-func (m *OpencodeManager) waitReady(ctx context.Context, instance *ProjectInstance, cmd *exec.Cmd) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+func (m *OpencodeManager) waitReady(instance *ProjectInstance, cmd *exec.Cmd) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	ticker := time.NewTicker(200 * time.Millisecond)

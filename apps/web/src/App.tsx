@@ -50,6 +50,7 @@ export function App() {
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
+  const [pendingTaskVersion, setPendingTaskVersion] = useState(0);
   const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
     "Notification" in window ? window.Notification.permission : "unsupported"
   ));
@@ -126,6 +127,33 @@ export function App() {
     };
   }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
 
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessions.current.size === 0) return;
+    let cancelled = false;
+    const checkStatus = async () => {
+      try {
+        const statuses = await opencode<Record<string, { type?: string }>>(selectedDeviceId, {
+          method: "GET",
+          path: "/session/status",
+          projectPath: activeProjectPath,
+        });
+        if (cancelled) return;
+        for (const sessionID of Array.from(pendingTaskSessions.current)) {
+          const status = normalizeSessionStatus(statuses?.[sessionID]?.type || "");
+          if (sessionID === selectedSessionId && status !== "unknown") setSessionStatus(status);
+          if (status === "idle") notifyTaskCompleted(sessionID);
+        }
+      } catch (err) {
+        void logFrontend("warn", "session status fallback failed", { error: errorMessage(err) });
+      }
+    };
+    const interval = window.setInterval(checkStatus, 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskVersion]);
+
   function applyOpencodeEvent(event: OpencodeEvent) {
     if (event.type === "session.status" && event.sessionID === selectedSessionId) {
       setSessionStatus(event.status || "unknown");
@@ -193,6 +221,7 @@ export function App() {
 
   function notifyTaskCompleted(sessionID: string) {
     if (!pendingTaskSessions.current.delete(sessionID)) return;
+    setPendingTaskVersion((version) => version + 1);
     const title = sessionsRef.current.find((session) => session.id === sessionID)?.title || "Current session";
     const message = `${title} is idle.`;
     notifications.show({
@@ -302,6 +331,7 @@ export function App() {
         body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
       pendingTaskSessions.current.add(selectedSessionId);
+      setPendingTaskVersion((version) => version + 1);
       setSessionStatus("busy");
       setPrompt("");
     } catch (err) {

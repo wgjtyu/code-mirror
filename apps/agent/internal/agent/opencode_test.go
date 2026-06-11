@@ -46,7 +46,7 @@ func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
 		t.Fatalf("instance: %v", err)
 	}
 
-	cmd := manager.BuildServeCommand(context.Background(), instance)
+	cmd := manager.BuildServeCommand(instance)
 
 	if cmd.Args[0] != "opencode" {
 		t.Fatalf("expected opencode command, got %q", cmd.Args[0])
@@ -56,6 +56,36 @@ func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
 	}
 	if instance.BaseURL() != "http://127.0.0.1:4100" {
 		t.Fatalf("unexpected base url %q", instance.BaseURL())
+	}
+}
+
+func TestEnsureRunningDoesNotBindProcessToRequestContext(t *testing.T) {
+	if os.Getenv("CODE_MIRROR_HELPER_PROCESS") == "1" {
+		select {}
+	}
+
+	manager := NewOpencodeManager(Config{
+		OpencodePath:   os.Args[0],
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"."},
+	})
+	manager.healthy = func(context.Context, string) (bool, error) { return true, nil }
+	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
+	t.Cleanup(manager.StopAll)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	instance, err := manager.EnsureRunning(ctx, ".")
+	if err != nil {
+		t.Fatalf("ensure process with cancelled request context: %v", err)
+	}
+
+	manager.mu.Lock()
+	cmd := manager.processes[instance.ProjectPath]
+	manager.mu.Unlock()
+	if cmd == nil || cmd.Process == nil || cmd.ProcessState != nil {
+		t.Fatal("expected opencode process to keep running after request context cancellation")
 	}
 }
 
