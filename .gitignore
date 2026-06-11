@@ -13,8 +13,7 @@ coverage.out
 build/agent_version
 build/bin/
 frontend/dist/
-!apps/agent/frontend/dist/
-!apps/agent/frontend/dist/**
+apps/agent/frontend/dist/
 
 # Web
 node_modules/

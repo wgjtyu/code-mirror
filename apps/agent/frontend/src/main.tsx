@@ -35,33 +35,41 @@ function App() {
   const [version, setVersion] = React.useState<Record<string, string>>({});
   const [status, setStatus] = React.useState<Record<string, unknown>>({});
   const [saving, setSaving] = React.useState(false);
-  const [message, setMessage] = React.useState("");
+  const [reloading, setReloading] = React.useState(false);
+  const [message, setMessage] = React.useState<{ tone: "success" | "error"; text: string } | null>(null);
 
   React.useEffect(() => {
     void reload();
   }, []);
 
   async function reload() {
-    const [nextConfig, nextPath, nextLogPath, nextVersion, nextStatus] = await Promise.all([
-      GetConfig() as Promise<AgentConfig>,
-      ConfigPath(),
-      LogPath(),
-      Version(),
-      Status(),
-    ]);
-    setConfig({ ...emptyConfig, ...nextConfig });
-    setWorkspaceRoots((nextConfig.workspaceRoots ?? []).join("\n"));
-    setConfigPath(nextPath);
-    setLogPath(nextLogPath);
-    setVersion(nextVersion);
-    setStatus(nextStatus);
-    setMessage("");
+    setReloading(true);
+    try {
+      const [nextConfig, nextPath, nextLogPath, nextVersion, nextStatus] = await Promise.all([
+        GetConfig() as Promise<AgentConfig>,
+        ConfigPath(),
+        LogPath(),
+        Version(),
+        Status(),
+      ]);
+      setConfig({ ...emptyConfig, ...nextConfig });
+      setWorkspaceRoots((nextConfig.workspaceRoots ?? []).join("\n"));
+      setConfigPath(nextPath);
+      setLogPath(nextLogPath);
+      setVersion(nextVersion);
+      setStatus(nextStatus);
+      setMessage(null);
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setReloading(false);
+    }
   }
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
     setSaving(true);
-    setMessage("");
+    setMessage(null);
     try {
       const nextConfig = {
         ...config,
@@ -73,88 +81,157 @@ function App() {
       };
       await SaveConfig(nextConfig);
       setConfig(nextConfig);
-      setMessage("Saved. Tunnel restarted with the latest configuration.");
+      setMessage({ tone: "success", text: "Saved. Tunnel restarted with the latest configuration." });
       setStatus(await Status());
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     } finally {
       setSaving(false);
     }
   }
 
   const configured = Boolean(status.configured);
+  const rootCount = workspaceRoots.split("\n").map((root) => root.trim()).filter(Boolean).length;
+  const cloudHost = safeURLHost(config.cloudUrl) || "not linked";
+  const connectionReady = Boolean(config.cloudUrl && config.deviceId && config.deviceToken);
 
   return (
     <main className="shell">
-      <section className="hero">
-        <p className="eyebrow">Code Mirror</p>
-        <h1>Agent Settings</h1>
-        <p>Configure the Cloud tunnel locally. Values are stored on this device, not in environment variables.</p>
-      </section>
+      <aside className="side-panel">
+        <div className="brand-block">
+          <p className="eyebrow">Code Mirror</p>
+          <h1>Agent Console</h1>
+          <p>Local tunnel settings for reaching opencode safely through your private Cloud control plane.</p>
+        </div>
 
-      <form className="panel" onSubmit={save}>
-        <div className="status-row">
+        <div className="status-card primary-status">
           <span className={configured ? "pill ok" : "pill warn"}>{configured ? "Configured" : "Incomplete"}</span>
+          <strong>{connectionReady ? cloudHost : "Waiting for device credentials"}</strong>
           <span>Agent {version.agent ?? "dev"}</span>
         </div>
 
-        <label>
-          Cloud URL
-          <input value={config.cloudUrl} onChange={(event) => setConfig({ ...config, cloudUrl: event.target.value })} placeholder="https://cm.example.com" />
-        </label>
-
-        <div className="grid">
-          <label>
-            Device ID
-            <input value={config.deviceId} onChange={(event) => setConfig({ ...config, deviceId: event.target.value })} placeholder="dev_xxx" />
-          </label>
-          <label>
-            Device Token
-            <input type="password" value={config.deviceToken} onChange={(event) => setConfig({ ...config, deviceToken: event.target.value })} placeholder="token" />
-          </label>
+        <div className="metric-grid">
+          <div className="metric-card">
+            <span>Workspace roots</span>
+            <strong>{rootCount}</strong>
+          </div>
+          <div className="metric-card">
+            <span>Runtime port</span>
+            <strong>{config.portBase || 4096}</strong>
+          </div>
+          <div className="metric-card wide">
+            <span>Opencode bind</span>
+            <strong>{config.opencodeHost || "127.0.0.1"}</strong>
+          </div>
         </div>
 
-        <label>
-          Workspace Roots
-          <textarea value={workspaceRoots} onChange={(event) => setWorkspaceRoots(event.target.value)} placeholder="One allowed project root per line" rows={5} />
-        </label>
+        <div className="file-card">
+          <span>Config file</span>
+          <code>{configPath || "loading..."}</code>
+        </div>
+        <div className="file-card">
+          <span>Log file</span>
+          <code>{logPath || "loading..."}</code>
+        </div>
+      </aside>
 
-        <div className="grid three">
-          <label>
-            Opencode Path
-            <input value={config.opencodePath} onChange={(event) => setConfig({ ...config, opencodePath: event.target.value })} />
-          </label>
-          <label>
-            Opencode Host
-            <input value={config.opencodeHost} onChange={(event) => setConfig({ ...config, opencodeHost: event.target.value })} />
-          </label>
-          <label>
-            Port Base
-            <input type="number" value={config.portBase} onChange={(event) => setConfig({ ...config, portBase: Number(event.target.value) })} />
-          </label>
+      <form className="panel" onSubmit={save}>
+        <div className="panel-head">
+          <div>
+            <p className="eyebrow">Settings</p>
+            <h2>Connection & runtime</h2>
+          </div>
+          <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
         </div>
 
-        <label>
-          Update Metadata URL
-          <input value={config.updateUrl} onChange={(event) => setConfig({ ...config, updateUrl: event.target.value })} placeholder="https://.../agent_version" />
-        </label>
+        <section className="form-section">
+          <div className="section-copy">
+            <h3>Cloud Connection</h3>
+            <p>Paste the device registration values from the Web console. They stay on this machine.</p>
+          </div>
+          <div className="field-grid">
+            <label className="field wide">
+              <span>Cloud URL</span>
+              <input value={config.cloudUrl} onChange={(event) => setConfig({ ...config, cloudUrl: event.target.value })} placeholder="https://cm.example.com" />
+            </label>
+            <label className="field">
+              <span>Device ID</span>
+              <input value={config.deviceId} onChange={(event) => setConfig({ ...config, deviceId: event.target.value })} placeholder="dev_xxx" />
+            </label>
+            <label className="field">
+              <span>Device Token</span>
+              <input type="password" value={config.deviceToken} onChange={(event) => setConfig({ ...config, deviceToken: event.target.value })} placeholder="token" />
+            </label>
+          </div>
+        </section>
 
-        <label className="check">
-          <input type="checkbox" checked={config.autoUpdate} onChange={(event) => setConfig({ ...config, autoUpdate: event.target.checked })} />
-          Enable automatic updates
-        </label>
+        <section className="form-section">
+          <div className="section-copy">
+            <h3>Workspace Access</h3>
+            <p>Restrict remote operations to explicit local project roots. Use one path per line.</p>
+          </div>
+          <label className="field wide">
+            <span>Workspace Roots</span>
+            <textarea value={workspaceRoots} onChange={(event) => setWorkspaceRoots(event.target.value)} placeholder="/Users/you/project" rows={5} />
+          </label>
+        </section>
 
-        <div className="config-path">Config file: {configPath}</div>
-        <div className="config-path">Log file: {logPath}</div>
+        <section className="form-section">
+          <div className="section-copy">
+            <h3>Opencode Runtime</h3>
+            <p>The Agent starts local opencode servers behind the tunnel. Keep the host loopback-only.</p>
+          </div>
+          <div className="field-grid three">
+            <label className="field">
+              <span>Opencode Path</span>
+              <input value={config.opencodePath} onChange={(event) => setConfig({ ...config, opencodePath: event.target.value })} />
+            </label>
+            <label className="field">
+              <span>Opencode Host</span>
+              <input value={config.opencodeHost} onChange={(event) => setConfig({ ...config, opencodeHost: event.target.value })} />
+            </label>
+            <label className="field">
+              <span>Port Base</span>
+              <input type="number" value={config.portBase} onChange={(event) => setConfig({ ...config, portBase: Number(event.target.value) })} />
+            </label>
+          </div>
+        </section>
+
+        <section className="form-section compact-section">
+          <div className="section-copy">
+            <h3>Updates</h3>
+            <p>Optional release metadata for automatic Agent upgrades.</p>
+          </div>
+          <div className="field-grid">
+            <label className="field wide">
+              <span>Update Metadata URL</span>
+              <input value={config.updateUrl} onChange={(event) => setConfig({ ...config, updateUrl: event.target.value })} placeholder="https://.../agent_version" />
+            </label>
+            <label className="toggle-card">
+              <input type="checkbox" checked={config.autoUpdate} onChange={(event) => setConfig({ ...config, autoUpdate: event.target.checked })} />
+              <span>
+                <strong>Automatic updates</strong>
+                <small>{config.autoUpdate ? "Enabled" : "Disabled"}</small>
+              </span>
+            </label>
+          </div>
+        </section>
 
         <div className="actions">
           <button type="submit" disabled={saving}>{saving ? "Saving..." : "Save & Restart Tunnel"}</button>
-          <button type="button" className="secondary" onClick={() => void reload()}>Reload</button>
+          {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
         </div>
-        {message ? <p className="message">{message}</p> : null}
       </form>
     </main>
   );
+}
+
+function safeURLHost(value: string) {
+  try {
+    return value ? new URL(value).host : "";
+  } catch {
+    return value;
+  }
 }
 
 createRoot(document.getElementById("root")!).render(
