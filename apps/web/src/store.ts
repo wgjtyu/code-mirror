@@ -18,6 +18,32 @@ export type PendingPermission = {
   createdAt: number;
 };
 
+export type QuestionOption = {
+  label: string;
+  description: string;
+};
+
+export type PendingQuestionInfo = {
+  question: string;
+  header: string;
+  options: QuestionOption[];
+  multiple?: boolean;
+  custom?: boolean;
+};
+
+export type PendingQuestion = {
+  id: string;
+  deviceId: string;
+  projectPath: string;
+  sessionID: string;
+  questions: PendingQuestionInfo[];
+  tool?: {
+    messageID?: string;
+    callID?: string;
+  };
+  createdAt: number;
+};
+
 type Updater<T> = T | ((current: T) => T);
 
 type WebState = {
@@ -30,6 +56,7 @@ type WebState = {
   promptAgent: PromptAgent;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
+  pendingQuestions: PendingQuestion[];
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
@@ -41,6 +68,8 @@ type WebState = {
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string) => void;
+  upsertPendingQuestion: (question: PendingQuestion) => void;
+  removePendingQuestion: (questionID: string) => void;
 };
 
 const MESSAGE_CACHE_LIMIT = 50;
@@ -57,6 +86,7 @@ export const useWebStore = create<WebState>()(
       promptAgent: "build",
       pendingTaskSessionIds: [],
       pendingPermissions: [],
+      pendingQuestions: [],
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
@@ -78,6 +108,12 @@ export const useWebStore = create<WebState>()(
       removePendingPermission: (permissionID) => set((state) => ({
         pendingPermissions: state.pendingPermissions.filter((permission) => permission.id !== permissionID),
       })),
+      upsertPendingQuestion: (question) => set((state) => ({
+        pendingQuestions: upsertById(state.pendingQuestions, question),
+      })),
+      removePendingQuestion: (questionID) => set((state) => ({
+        pendingQuestions: state.pendingQuestions.filter((question) => question.id !== questionID),
+      })),
     }),
     {
       name: "code-mirror-web-state-v1",
@@ -91,6 +127,7 @@ export const useWebStore = create<WebState>()(
         promptAgent: state.promptAgent,
         pendingTaskSessionIds: state.pendingTaskSessionIds,
         pendingPermissions: state.pendingPermissions,
+        pendingQuestions: state.pendingQuestions,
       }),
     },
   ),

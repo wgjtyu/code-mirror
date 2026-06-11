@@ -8,14 +8,16 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 		return path == "/global/health" ||
 			path == "/project/current" ||
 			path == "/session" ||
+			path == "/question" ||
 			path == "/file/status" ||
 			path == "/event" ||
 			strings.HasPrefix(path, "/session/") ||
 			path == "/file" ||
 			path == "/file/content"
 	case "POST":
-		return strings.HasPrefix(path, "/session/") &&
-			(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort") || isPermissionResponsePath(path))
+		return (strings.HasPrefix(path, "/session/") &&
+			(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort") || isPermissionResponsePath(path))) ||
+			isQuestionResponsePath(path)
 	}
 	return false
 }
@@ -23,4 +25,9 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 func isPermissionResponsePath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	return len(parts) == 4 && parts[0] == "session" && strings.HasPrefix(parts[1], "ses") && parts[2] == "permissions" && strings.HasPrefix(parts[3], "per")
+}
+
+func isQuestionResponsePath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 3 && parts[0] == "question" && strings.HasPrefix(parts[1], "que") && (parts[2] == "reply" || parts[2] == "reject")
 }

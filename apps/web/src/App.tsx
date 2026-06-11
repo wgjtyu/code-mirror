@@ -22,7 +22,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
-import { PendingPermission, PromptAgent, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
 type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
@@ -56,12 +56,16 @@ export function App() {
   const pendingPermissions = useWebStore((state) => state.pendingPermissions);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
+  const pendingQuestions = useWebStore((state) => state.pendingQuestions);
+  const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
+  const removePendingQuestion = useWebStore((state) => state.removePendingQuestion);
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [approvingPermissionId, setApprovingPermissionId] = useState("");
+  const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
   const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
@@ -72,10 +76,14 @@ export function App() {
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
+  const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const visiblePermissions = pendingPermissions.filter((permission) => (
     permission.deviceId === selectedDeviceId && permission.projectPath === activeProjectPath
+  ));
+  const visibleQuestions = pendingQuestions.filter((question) => (
+    question.deviceId === selectedDeviceId && question.projectPath === activeProjectPath
   ));
 
   useEffect(() => {
@@ -170,7 +178,7 @@ export function App() {
         for (const sessionID of pendingTaskSessionIds) {
           const status = normalizeSessionStatus(statuses?.[sessionID]?.type || "");
           if (sessionID === selectedSessionId && status !== "unknown") {
-            setSessionStatus(hasPendingPermissionForSession(sessionID) ? "attention" : status);
+            setSessionStatus(hasPendingInteractionForSession(sessionID) ? "attention" : status);
           }
           if (status === "idle") {
             void logFrontend("info", "task completed from status fallback", { sessionID });
@@ -187,6 +195,11 @@ export function App() {
       window.clearInterval(interval);
     };
   }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskSessionIds]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath) return;
+    void refreshPendingQuestions();
+  }, [auth, selectedDeviceId, activeProjectPath]);
 
   function applyOpencodeEvent(event: OpencodeEvent) {
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
@@ -206,8 +219,25 @@ export function App() {
       notifiedPermissionIdsRef.current.delete(event.permissionID);
       return;
     }
+    if (event.type === "question.asked" && event.question) {
+      const question = {
+        ...event.question,
+        deviceId: event.question.deviceId || selectedDeviceId,
+        projectPath: event.question.projectPath || activeProjectPath,
+      };
+      const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id);
+      upsertPendingQuestion(question);
+      if (question.sessionID === selectedSessionId) setSessionStatus("attention");
+      if (!alreadyPending) notifyQuestionRequested(question);
+      return;
+    }
+    if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
+      removePendingQuestion(event.questionID);
+      notifiedQuestionIdsRef.current.delete(event.questionID);
+      return;
+    }
     if (event.type === "session.status" && event.sessionID === selectedSessionId) {
-      setSessionStatus(hasPendingPermissionForSession(event.sessionID) ? "attention" : event.status || "unknown");
+      setSessionStatus(hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown");
       return;
     }
     if (event.type === "session.idle" && event.sessionID === selectedSessionId) {
@@ -369,10 +399,92 @@ export function App() {
     };
   }
 
-  function hasPendingPermissionForSession(sessionID: string) {
-    return useWebStore.getState().pendingPermissions.some((permission) => (
+  function notifyQuestionRequested(question: PendingQuestion) {
+    if (notifiedQuestionIdsRef.current.has(question.id)) return;
+    notifiedQuestionIdsRef.current.add(question.id);
+    const title = question.questions[0]?.header || "Question requested";
+    const message = `${title} needs your input.`;
+    notifications.show({
+      title: "opencode needs input",
+      message,
+      color: "orange",
+    });
+    const pageFocused = document.hasFocus();
+    if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
+    const notification = new window.Notification("opencode needs input", { body: message });
+    notification.onclick = () => {
+      window.focus();
+      notification.close();
+    };
+  }
+
+  function hasPendingInteractionForSession(sessionID: string) {
+    const hasPermission = useWebStore.getState().pendingPermissions.some((permission) => (
       permission.deviceId === selectedDeviceId && permission.projectPath === activeProjectPath && permission.sessionID === sessionID
     ));
+    const hasQuestion = useWebStore.getState().pendingQuestions.some((question) => (
+      question.deviceId === selectedDeviceId && question.projectPath === activeProjectPath && question.sessionID === sessionID
+    ));
+    return hasPermission || hasQuestion;
+  }
+
+  async function refreshPendingQuestions() {
+    if (!selectedDeviceId || !activeProjectPath) return;
+    try {
+      const data = await opencode<unknown[]>(selectedDeviceId, {
+        method: "GET",
+        path: "/question",
+        projectPath: activeProjectPath,
+      });
+      const questions = normalizeQuestionList(data, selectedDeviceId, activeProjectPath);
+      for (const question of questions) upsertPendingQuestion(question);
+      if (questions.some((question) => question.sessionID === selectedSessionId)) setSessionStatus("attention");
+    } catch (err) {
+      void logFrontend("warn", "pending question refresh failed", { error: errorMessage(err) });
+    }
+  }
+
+  async function respondToQuestion(question: PendingQuestion, answers: string[][]) {
+    if (!selectedDeviceId) return;
+    setAnsweringQuestionId(question.id);
+    setError("");
+    try {
+      await opencode<boolean>(question.deviceId || selectedDeviceId, {
+        method: "POST",
+        path: `/question/${question.id}/reply`,
+        projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
+        body: { answers },
+      });
+      removePendingQuestion(question.id);
+      notifiedQuestionIdsRef.current.delete(question.id);
+      void logFrontend("info", "question response sent", { questionID: question.id, sessionID: question.sessionID });
+    } catch (err) {
+      setError(errorMessage(err));
+      void logFrontend("warn", "question response failed", { questionID: question.id, error: errorMessage(err) });
+    } finally {
+      setAnsweringQuestionId("");
+    }
+  }
+
+  async function rejectQuestion(question: PendingQuestion) {
+    if (!selectedDeviceId) return;
+    setAnsweringQuestionId(question.id);
+    setError("");
+    try {
+      await opencode<boolean>(question.deviceId || selectedDeviceId, {
+        method: "POST",
+        path: `/question/${question.id}/reject`,
+        projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
+      });
+      removePendingQuestion(question.id);
+      notifiedQuestionIdsRef.current.delete(question.id);
+      void logFrontend("info", "question rejected", { questionID: question.id, sessionID: question.sessionID });
+    } catch (err) {
+      setError(errorMessage(err));
+      void logFrontend("warn", "question reject failed", { questionID: question.id, error: errorMessage(err) });
+    } finally {
+      setAnsweringQuestionId("");
+    }
   }
 
   async function submitLogin(event: FormEvent) {
@@ -628,11 +740,13 @@ export function App() {
             <Title order={2} size="h4">Session</Title>
             <Group gap="xs">
               <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
-              <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs approval" : sessionStatus}</Badge>
+              <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
+              {visibleQuestions.length > 0 && <Badge color="orange" variant="filled">{visibleQuestions.length} question</Badge>}
               {visiblePermissions.length > 0 && <Badge color="orange" variant="filled">{visiblePermissions.length} approval</Badge>}
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
+          <QuestionInbox questions={visibleQuestions} answeringQuestionId={answeringQuestionId} onRespond={respondToQuestion} onReject={rejectQuestion} />
           <PermissionInbox permissions={visiblePermissions} approvingPermissionId={approvingPermissionId} onRespond={respondToPermission} />
           <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={messageViewport}>
           <Stack gap="sm" pr="xs">
@@ -740,6 +854,7 @@ type OpencodeEvent = {
   type: string;
   sessionID?: string;
   permissionID?: string;
+  questionID?: string;
   messageID?: string;
   partID?: string;
   status?: SessionStatusType;
@@ -749,6 +864,7 @@ type OpencodeEvent = {
   delta?: string;
   session?: Session;
   permission?: PendingPermission;
+  question?: PendingQuestion;
 };
 
 function safeParts(message: MessageBundle) {
@@ -818,6 +934,125 @@ function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
           <Text size="xs" c="dimmed">{files.length ? files.join(", ") : "Patch recorded"}</Text>
         </Box>
         <Badge color="blue" variant="light">patch</Badge>
+      </Group>
+    </Card>
+  );
+}
+
+function QuestionInbox({
+  questions,
+  answeringQuestionId,
+  onRespond,
+  onReject,
+}: {
+  questions: PendingQuestion[];
+  answeringQuestionId: string;
+  onRespond: (question: PendingQuestion, answers: string[][]) => void;
+  onReject: (question: PendingQuestion) => void;
+}) {
+  if (questions.length === 0) return null;
+
+  return (
+    <Stack gap="sm" mb="md">
+      {questions.map((question) => (
+        <QuestionCard
+          key={question.id}
+          question={question}
+          busy={answeringQuestionId === question.id}
+          onRespond={onRespond}
+          onReject={onReject}
+        />
+      ))}
+    </Stack>
+  );
+}
+
+function QuestionCard({
+  question,
+  busy,
+  onRespond,
+  onReject,
+}: {
+  question: PendingQuestion;
+  busy: boolean;
+  onRespond: (question: PendingQuestion, answers: string[][]) => void;
+  onReject: (question: PendingQuestion) => void;
+}) {
+  const [selected, setSelected] = useState<Record<number, string[]>>({});
+  const [custom, setCustom] = useState<Record<number, string>>({});
+  const answers = question.questions.map((item, index) => {
+    const values = selected[index] || [];
+    const customValue = item.custom ? (custom[index] || "").trim() : "";
+    return customValue ? [...values, customValue] : values;
+  });
+  const canSubmit = answers.every((answer) => answer.length > 0);
+
+  function toggleOption(item: PendingQuestionInfo, index: number, label: string) {
+    setSelected((current) => {
+      const values = current[index] || [];
+      if (!item.multiple) return { ...current, [index]: [label] };
+      return values.includes(label)
+        ? { ...current, [index]: values.filter((value) => value !== label) }
+        : { ...current, [index]: [...values, label] };
+    });
+  }
+
+  return (
+    <Card className="question-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="orange" variant="filled">question</Badge>
+            <Badge color="blue" variant="light">{question.questions.length} prompt{question.questions.length === 1 ? "" : "s"}</Badge>
+          </Group>
+          <Text fw={800}>opencode needs input</Text>
+          <Text size="xs" c="dimmed">Session <Code>{question.sessionID}</Code></Text>
+        </Box>
+        <Text size="xs" c="dimmed">{formatTime(question.createdAt)}</Text>
+      </Group>
+      <Stack gap="sm" mt="md">
+        {question.questions.map((item, index) => (
+          <Card key={`${question.id}_${index}`} className="question-item" withBorder>
+            <Group gap="xs" mb="xs">
+              <Badge color="blue" variant="light">{item.header || `Question ${index + 1}`}</Badge>
+              {item.multiple && <Badge color="cyan" variant="light">multi-select</Badge>}
+              {item.custom && <Badge color="gray" variant="light">custom</Badge>}
+            </Group>
+            <Text fw={700} size="sm">{item.question}</Text>
+            <Stack gap={6} mt="sm">
+              {item.options.map((option) => {
+                const checked = (selected[index] || []).includes(option.label);
+                return (
+                  <label key={option.label} className={checked ? "question-option active" : "question-option"}>
+                    <input
+                      type={item.multiple ? "checkbox" : "radio"}
+                      checked={checked}
+                      onChange={() => toggleOption(item, index, option.label)}
+                    />
+                    <span>
+                      <strong>{option.label}</strong>
+                      <small>{option.description}</small>
+                    </span>
+                  </label>
+                );
+              })}
+            </Stack>
+            {item.custom && (
+              <TextInput
+                mt="sm"
+                size="xs"
+                label="Custom answer"
+                value={custom[index] || ""}
+                onChange={(event) => setCustom((current) => ({ ...current, [index]: event.currentTarget.value }))}
+                placeholder="Type your answer"
+              />
+            )}
+          </Card>
+        ))}
+      </Stack>
+      <Group gap="xs" mt="md">
+        <Button size="xs" color="green" loading={busy} disabled={!canSubmit} onClick={() => onRespond(question, answers)}>Submit answer</Button>
+        <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onReject(question)}>Reject</Button>
       </Group>
     </Card>
   );
@@ -981,6 +1216,16 @@ function parseOpencodeEvent(data: string): OpencodeEvent | null {
       permissionID: stringPartValue(properties.permissionID) || stringPartValue(properties.requestID) || stringPartValue(properties.id),
     };
   }
+  if (type === "question.asked") {
+    const question = normalizeQuestion(properties, context);
+    return question ? { ...event, sessionID: question.sessionID, questionID: question.id, question } : event;
+  }
+  if (type === "question.replied" || type === "question.rejected") {
+    return {
+      ...event,
+      questionID: stringPartValue(properties.requestID) || stringPartValue(properties.questionID) || stringPartValue(properties.id),
+    };
+  }
   if (type === "session.updated") {
     const info = isObject(properties.info) ? properties.info : properties;
     const session = normalizeSession(info);
@@ -1048,6 +1293,62 @@ function normalizePermission(properties: Record<string, unknown>, context: Recor
     pattern,
     metadata: isObject(source.metadata) ? source.metadata : undefined,
     createdAt: numberValue(isObject(source.time) ? source.time.created : undefined) || Date.now(),
+  };
+}
+
+function normalizeQuestionList(value: unknown, deviceId: string, projectPath: string) {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => isObject(item) ? normalizeQuestion(item, { deviceId, projectPath }) : null).filter((item): item is PendingQuestion => Boolean(item));
+}
+
+function normalizeQuestion(properties: Record<string, unknown>, context: Record<string, unknown>): PendingQuestion | null {
+  const source = isObject(properties.question) ? properties.question : properties;
+  const id = stringPartValue(source.id) || stringPartValue(source.requestID) || stringPartValue(source.questionID);
+  const sessionID = stringPartValue(source.sessionID) || stringPartValue(source.sessionId);
+  if (!id || !sessionID) return null;
+
+  const questions = Array.isArray(source.questions)
+    ? source.questions.map(normalizeQuestionInfo).filter((item): item is PendingQuestionInfo => Boolean(item))
+    : [];
+  if (questions.length === 0) return null;
+
+  const tool = isObject(source.tool) ? source.tool : undefined;
+  return {
+    id,
+    deviceId: stringPartValue(context.deviceId),
+    projectPath: stringPartValue(context.projectPath) || stringPartValue(context.directory),
+    sessionID,
+    questions,
+    tool: tool ? {
+      messageID: stringPartValue(tool.messageID) || stringPartValue(tool.messageId),
+      callID: stringPartValue(tool.callID) || stringPartValue(tool.callId),
+    } : undefined,
+    createdAt: numberValue(source.createdAt) || numberValue(isObject(source.time) ? source.time.created : undefined) || Date.now(),
+  };
+}
+
+function normalizeQuestionInfo(value: unknown): PendingQuestionInfo | null {
+  if (!isObject(value)) return null;
+  const question = stringPartValue(value.question);
+  const header = stringPartValue(value.header);
+  if (!question || !header) return null;
+  const options = Array.isArray(value.options) ? value.options.map(normalizeQuestionOption).filter((item): item is QuestionOption => Boolean(item)) : [];
+  return {
+    question,
+    header,
+    options,
+    multiple: value.multiple === true,
+    custom: value.custom !== false,
+  };
+}
+
+function normalizeQuestionOption(value: unknown): QuestionOption | null {
+  if (!isObject(value)) return null;
+  const label = stringPartValue(value.label);
+  if (!label) return null;
+  return {
+    label,
+    description: stringPartValue(value.description),
   };
 }
 

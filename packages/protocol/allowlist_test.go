@@ -6,11 +6,14 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 	allowed := []struct{ method, path string }{
 		{"GET", "/global/health"},
 		{"GET", "/session"},
+		{"GET", "/question"},
 		{"GET", "/session/ses_123/message"},
 		{"POST", "/session/ses_123/message"},
 		{"POST", "/session/ses_123/prompt_async"},
 		{"POST", "/session/ses_123/abort"},
 		{"POST", "/session/ses_123/permissions/per_456"},
+		{"POST", "/question/que_123/reply"},
+		{"POST", "/question/que_123/reject"},
 	}
 	for _, test := range allowed {
 		if !IsAllowedOpencodeRequest(test.method, test.path) {
@@ -24,6 +27,9 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"POST", "/session/ses_123/shell"},
 		{"POST", "/session/ses_123/permissions"},
 		{"POST", "/session/ses_123/permissions/not_permission"},
+		{"POST", "/question"},
+		{"POST", "/question/que_123"},
+		{"POST", "/question/que_123/update"},
 		{"DELETE", "/session/ses_123"},
 	}
 	for _, test := range denied {
