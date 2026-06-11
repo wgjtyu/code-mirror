@@ -232,6 +232,29 @@ body {
   gap: 8px;
 }
 
+.composer-side .mantine-SegmentedControl-root {
+  height: 40px;
+  padding: 3px;
+}
+
+.composer-side .mantine-SegmentedControl-control {
+  height: 34px;
+}
+
+.composer-side .mantine-SegmentedControl-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.composer-side .mantine-SegmentedControl-indicator {
+  height: 34px !important;
+}
+
 .empty-state {
   display: grid;
   gap: 4px;
@@ -544,9 +567,9 @@ body {
     grid-template-columns: minmax(0, 1fr) 96px;
   }
 
-  .composer-side .mantine-SegmentedControl-root {
-    transform: scale(0.88);
-    transform-origin: top right;
+  .composer-side .mantine-SegmentedControl-label {
+    padding: 0 4px;
+    font-size: 11px;
   }
 }
 
