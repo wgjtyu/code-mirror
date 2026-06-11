@@ -652,7 +652,12 @@ export function App() {
 
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
+    await submitPrompt();
+  }
+
+  async function submitPrompt() {
     if (!selectedDeviceId || !selectedSessionId || !prompt.trim()) return;
+    if (busyAction === "sendPrompt") return;
     setBusyAction("sendPrompt");
     setError("");
     try {
@@ -671,6 +676,12 @@ export function App() {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  function handlePromptKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key !== "Enter" || !event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    void submitPrompt();
   }
 
   async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
@@ -872,7 +883,7 @@ export function App() {
           </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
             <Box className="composer-main">
-              <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
+              <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} onKeyDown={handlePromptKeyDown} placeholder="Ask opencode to work in the selected project..." />
             </Box>
             <Box className="composer-side">
               <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send</Button>
