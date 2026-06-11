@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ type OpencodeManager struct {
 	instances      map[string]*ProjectInstance
 	processes      map[string]*exec.Cmd
 	restored       map[string]int
+	runtime        map[string]opencodeRuntimeState
 }
 
 type ProjectInstance struct {
@@ -34,13 +36,33 @@ type ProjectInstance struct {
 }
 
 type OpencodeServeStatus struct {
-	ProjectPath string `json:"projectPath"`
-	BaseURL     string `json:"baseURL"`
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Running     bool   `json:"running"`
-	PID         int    `json:"pid,omitempty"`
-	Restored    bool   `json:"restored,omitempty"`
+	ProjectPath      string `json:"projectPath"`
+	BaseURL          string `json:"baseURL"`
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	Running          bool   `json:"running"`
+	PID              int    `json:"pid,omitempty"`
+	Restored         bool   `json:"restored,omitempty"`
+	RuntimeStatus    string `json:"runtimeStatus"`
+	BusySessionCount int    `json:"busySessionCount"`
+	LastRequestAt    string `json:"lastRequestAt,omitempty"`
+	LastEventAt      string `json:"lastEventAt,omitempty"`
+	StatusError      string `json:"statusError,omitempty"`
+}
+
+type opencodeRuntimeState struct {
+	Status       string
+	BusySessions map[string]bool
+	LastRequest  time.Time
+	LastEvent    time.Time
+	StatusError  string
+}
+
+type opencodeEventPayload struct {
+	Type      string                `json:"type"`
+	SessionID string                `json:"sessionID"`
+	Status    string                `json:"status"`
+	Body      *opencodeEventPayload `json:"body"`
 }
 
 func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager {
@@ -55,6 +77,7 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		instances: make(map[string]*ProjectInstance),
 		processes: make(map[string]*exec.Cmd),
 		restored:  make(map[string]int),
+		runtime:   make(map[string]opencodeRuntimeState),
 	}
 }
 
@@ -269,9 +292,130 @@ func (m *OpencodeManager) Forget(projectPath string) {
 	delete(m.processes, absolutePath)
 	delete(m.restored, absolutePath)
 	delete(m.instances, absolutePath)
+	delete(m.runtime, absolutePath)
 	m.mu.Unlock()
 	m.deletePersisted(absolutePath)
 	m.notifyStatusChange()
+}
+
+func (m *OpencodeManager) MarkRequest(projectPath string, method string, path string) {
+	if !isTaskStartRequest(method, path) {
+		return
+	}
+	absolutePath, err := filepath.Abs(projectPath)
+	if err != nil {
+		absolutePath = projectPath
+	}
+	sessionID := sessionIDFromPath(path)
+
+	m.mu.Lock()
+	state := m.runtimeStateLocked(absolutePath)
+	state.Status = "busy"
+	state.LastRequest = time.Now()
+	state.StatusError = ""
+	if sessionID != "" {
+		state.BusySessions[sessionID] = true
+	}
+	m.runtime[absolutePath] = state
+	m.mu.Unlock()
+	m.notifyStatusChange()
+}
+
+func (m *OpencodeManager) ApplyEvent(projectPath string, body json.RawMessage) {
+	absolutePath, err := filepath.Abs(projectPath)
+	if err != nil {
+		absolutePath = projectPath
+	}
+	var event opencodeEventPayload
+	if err := json.Unmarshal(body, &event); err != nil {
+		return
+	}
+	if event.Body != nil {
+		event = *event.Body
+	}
+	if event.Type == "" {
+		return
+	}
+
+	m.mu.Lock()
+	state := m.runtimeStateLocked(absolutePath)
+	state.LastEvent = time.Now()
+	state.StatusError = ""
+	switch event.Type {
+	case "session.status":
+		if event.Status == "busy" {
+			state.Status = "busy"
+			if event.SessionID != "" {
+				state.BusySessions[event.SessionID] = true
+			}
+		} else if event.Status == "idle" {
+			if event.SessionID != "" {
+				delete(state.BusySessions, event.SessionID)
+			} else {
+				state.BusySessions = map[string]bool{}
+			}
+			if len(state.BusySessions) == 0 {
+				state.Status = "idle"
+			}
+		} else if event.Status == "retry" {
+			state.Status = "retry"
+		}
+	case "session.idle":
+		if event.SessionID != "" {
+			delete(state.BusySessions, event.SessionID)
+		} else {
+			state.BusySessions = map[string]bool{}
+		}
+		if len(state.BusySessions) == 0 {
+			state.Status = "idle"
+		}
+	}
+	m.runtime[absolutePath] = state
+	m.mu.Unlock()
+	m.notifyStatusChange()
+}
+
+func (m *OpencodeManager) MarkRuntimeError(projectPath string, err error) {
+	if err == nil {
+		return
+	}
+	absolutePath, absErr := filepath.Abs(projectPath)
+	if absErr != nil {
+		absolutePath = projectPath
+	}
+	m.mu.Lock()
+	state := m.runtimeStateLocked(absolutePath)
+	state.Status = "error"
+	state.StatusError = err.Error()
+	m.runtime[absolutePath] = state
+	m.mu.Unlock()
+	m.notifyStatusChange()
+}
+
+func (m *OpencodeManager) runtimeStateLocked(projectPath string) opencodeRuntimeState {
+	state := m.runtime[projectPath]
+	if state.Status == "" {
+		state.Status = "unknown"
+	}
+	if state.BusySessions == nil {
+		state.BusySessions = map[string]bool{}
+	}
+	return state
+}
+
+func isTaskStartRequest(method string, path string) bool {
+	if method != http.MethodPost || !strings.HasPrefix(path, "/session/") {
+		return false
+	}
+	return strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/message")
+}
+
+func sessionIDFromPath(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 2 && parts[0] == "session" {
+		return parts[1]
+	}
+	return ""
 }
 
 func (m *OpencodeManager) IsRestored(projectPath string) bool {
@@ -350,6 +494,7 @@ func (m *OpencodeManager) StopAll() {
 	m.processes = make(map[string]*exec.Cmd)
 	m.restored = make(map[string]int)
 	m.instances = make(map[string]*ProjectInstance)
+	m.runtime = make(map[string]opencodeRuntimeState)
 	m.mu.Unlock()
 	if m.store != nil {
 		if err := m.store.deleteAll(); err != nil {
@@ -382,12 +527,24 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 			pid = restoredPID
 		}
 		status := OpencodeServeStatus{
-			ProjectPath: instance.ProjectPath,
-			BaseURL:     instance.BaseURL(),
-			Host:        instance.Host,
-			Port:        instance.Port,
-			Running:     running,
-			Restored:    restored,
+			ProjectPath:      instance.ProjectPath,
+			BaseURL:          instance.BaseURL(),
+			Host:             instance.Host,
+			Port:             instance.Port,
+			Running:          running,
+			Restored:         restored,
+			RuntimeStatus:    "unknown",
+			BusySessionCount: 0,
+		}
+		runtimeState := m.runtimeStateLocked(projectPath)
+		status.RuntimeStatus = runtimeState.Status
+		status.BusySessionCount = len(runtimeState.BusySessions)
+		status.StatusError = runtimeState.StatusError
+		if !runtimeState.LastRequest.IsZero() {
+			status.LastRequestAt = runtimeState.LastRequest.Format(time.RFC3339)
+		}
+		if !runtimeState.LastEvent.IsZero() {
+			status.LastEventAt = runtimeState.LastEvent.Format(time.RFC3339)
 		}
 		if pid != 0 {
 			status.PID = pid

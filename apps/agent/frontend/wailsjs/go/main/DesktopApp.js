@@ -18,6 +18,10 @@ export function SaveConfig(arg1) {
   return window['go']['main']['DesktopApp']['SaveConfig'](arg1);
 }
 
+export function SetWindowFocused(arg1) {
+  return window['go']['main']['DesktopApp']['SetWindowFocused'](arg1);
+}
+
 export function Status() {
   return window['go']['main']['DesktopApp']['Status']();
 }

@@ -10,6 +10,8 @@ export function LogPath():Promise<string>;
 
 export function SaveConfig(arg1:agent.Config):Promise<void>;
 
+export function SetWindowFocused(arg1:boolean):Promise<void>;
+
 export function Status():Promise<Record<string, any>>;
 
 export function Version():Promise<Record<string, string>>;

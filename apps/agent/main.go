@@ -39,13 +39,15 @@ type DesktopApp struct {
 	status  string
 	logger  *zap.Logger
 	logPath string
+	focused bool
+	pending bool
 }
 
 func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if logger == nil {
 		logger = zap.L()
 	}
-	return &DesktopApp{config: agent.LoadConfig(), status: "not_configured", logger: logger, logPath: logPath}
+	return &DesktopApp{config: agent.LoadConfig(), status: "not_configured", logger: logger, logPath: logPath, focused: true}
 }
 
 func (a *DesktopApp) Version() map[string]string {
@@ -87,9 +89,34 @@ func (a *DesktopApp) emitStatus() {
 	a.mu.Lock()
 	ctx := a.ctx
 	status := a.statusLocked()
+	if !a.focused {
+		a.logger.Info("agent status emit deferred: window not focused")
+		a.pending = true
+		a.mu.Unlock()
+		return
+	}
+	a.pending = false
 	a.mu.Unlock()
 	if ctx != nil {
 		runtime.EventsEmit(ctx, "agent-status", status)
+	}
+}
+
+func (a *DesktopApp) SetWindowFocused(focused bool) {
+	a.mu.Lock()
+	previous := a.focused
+	a.focused = focused
+	shouldEmit := focused && a.pending
+	if shouldEmit {
+		a.pending = false
+	}
+	a.mu.Unlock()
+	if previous != focused {
+		a.logger.Info("agent window focus changed", zap.Bool("focused", focused), zap.Bool("willEmitPendingStatus", shouldEmit))
+	}
+	if shouldEmit {
+		a.logger.Info("agent status emit resumed: window focused")
+		a.emitStatus()
 	}
 }
 

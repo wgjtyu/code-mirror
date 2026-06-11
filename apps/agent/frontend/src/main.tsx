@@ -1,7 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter, Link, Navigate, Route, Routes, useNavigate } from "react-router";
-import { ConfigPath, GetConfig, LogPath, SaveConfig, Status, Version } from "../wailsjs/go/main/DesktopApp";
+import { ConfigPath, GetConfig, LogPath, SaveConfig, SetWindowFocused, Status, Version } from "../wailsjs/go/main/DesktopApp";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import "./style.css";
 
@@ -26,6 +26,12 @@ type OpencodeServe = {
   port: number;
   running: boolean;
   pid?: number;
+  restored?: boolean;
+  runtimeStatus?: "unknown" | "idle" | "busy" | "retry" | "error";
+  busySessionCount?: number;
+  lastRequestAt?: string;
+  lastEventAt?: string;
+  statusError?: string;
 };
 
 type AgentStatus = {
@@ -69,6 +75,17 @@ function App() {
     return EventsOn("agent-status", (nextStatus: AgentStatus) => {
       setStatus(nextStatus);
     });
+  }, []);
+
+  React.useEffect(() => {
+    const handleFocus = () => void SetWindowFocused(true);
+    const handleBlur = () => void SetWindowFocused(false);
+    window.addEventListener("focus", handleFocus);
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("blur", handleBlur);
+    };
   }, []);
 
   async function reload() {
@@ -392,21 +409,49 @@ function ServeList(props: { serves: OpencodeServe[] }) {
       {props.serves.map((serve) => (
         <div className="serve-card" key={`${serve.projectPath}:${serve.port}`}>
           <div className="serve-main">
-            <span className={`serve-dot ${serve.running ? "running" : "stopped"}`} />
+            <span className={`serve-dot ${serveTone(serve)}`} />
             <div>
               <strong>{serve.projectPath}</strong>
               <code>{serve.baseURL}</code>
             </div>
           </div>
           <div className="serve-meta">
-            <span>{serve.running ? "Running" : "Stopped"}</span>
+            <span>{serve.restored ? "Restored" : serve.running ? "Running" : "Stopped"}</span>
+            <span className={`runtime ${serveTone(serve)}`}>{runtimeLabel(serve.runtimeStatus)}</span>
+            {serve.busySessionCount ? <span>{serve.busySessionCount} busy session{serve.busySessionCount === 1 ? "" : "s"}</span> : null}
             <span>Port {serve.port}</span>
             {serve.pid ? <span>PID {serve.pid}</span> : null}
+            {serve.lastRequestAt ? <span>Request {formatTime(serve.lastRequestAt)}</span> : null}
+            {serve.lastEventAt ? <span>Event {formatTime(serve.lastEventAt)}</span> : null}
           </div>
+          {serve.statusError ? <p className="serve-error">{serve.statusError}</p> : null}
         </div>
       ))}
     </div>
   );
+}
+
+function runtimeLabel(status: OpencodeServe["runtimeStatus"]) {
+  if (status === "busy") return "Busy";
+  if (status === "idle") return "Idle";
+  if (status === "retry") return "Retry";
+  if (status === "error") return "Error";
+  return "Unknown";
+}
+
+function serveTone(serve: OpencodeServe) {
+  if (!serve.running) return "stopped";
+  if (serve.runtimeStatus === "busy") return "busy";
+  if (serve.runtimeStatus === "error") return "error";
+  if (serve.runtimeStatus === "retry") return "retry";
+  if (serve.runtimeStatus === "idle") return "running";
+  return "unknown";
+}
+
+function formatTime(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
 function statusLabel(status: ConnectionStatus) {

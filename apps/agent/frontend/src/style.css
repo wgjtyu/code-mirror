@@ -343,6 +343,23 @@ p {
   box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.12);
 }
 
+.serve-dot.busy,
+.serve-dot.retry {
+  background: #f59e0b;
+  box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.14);
+}
+
+.serve-dot.unknown {
+  background: #94a3b8;
+  box-shadow: 0 0 0 5px rgba(148, 163, 184, 0.14);
+}
+
+.serve-dot.error,
+.serve-dot.stopped {
+  background: #ef4444;
+  box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.10);
+}
+
 .serve-meta {
   display: flex;
   flex-wrap: wrap;
@@ -356,6 +373,38 @@ p {
   font-size: 0.76rem;
   font-weight: 900;
   padding: 7px 10px;
+}
+
+.serve-meta .runtime.running {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.serve-meta .runtime.busy,
+.serve-meta .runtime.retry {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.serve-meta .runtime.error,
+.serve-meta .runtime.stopped {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.serve-meta .runtime.unknown {
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.serve-error {
+  border-radius: 14px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.78rem;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
 }
 
 .empty-card {

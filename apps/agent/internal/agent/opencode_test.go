@@ -209,6 +209,40 @@ func TestInstanceForProjectSkipsExternallyOccupiedPort(t *testing.T) {
 	}
 }
 
+func TestRuntimeStatusTracksRequestAndEvents(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForProject(workspace); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.MarkRequest(workspace, "POST", "/session/ses_123/prompt_async")
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "busy" || statuses[0].BusySessionCount != 1 || statuses[0].LastRequestAt == "" {
+		t.Fatalf("expected busy runtime after prompt, got %#v", statuses)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_123","status":"idle"}`))
+	statuses = manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "idle" || statuses[0].BusySessionCount != 0 || statuses[0].LastEventAt == "" {
+		t.Fatalf("expected idle runtime after event, got %#v", statuses)
+	}
+}
+
+func TestRuntimeStatusTracksWrappedEventBody(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForProject(workspace); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"body":{"type":"session.status","sessionID":"ses_123","status":"busy"}}`))
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "busy" || statuses[0].BusySessionCount != 1 {
+		t.Fatalf("expected busy runtime from wrapped event, got %#v", statuses)
+	}
+}
+
 func newTestServeStore(t *testing.T) *OpencodeServeStore {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "state.db"))

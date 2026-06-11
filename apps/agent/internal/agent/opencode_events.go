@@ -64,6 +64,9 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 			encoded, _ := json.Marshal(data)
 			body = encoded
 		}
+		if p.Manager != nil {
+			p.Manager.ApplyEvent(request.ProjectPath, body)
+		}
 		err := emit(protocol.Envelope{Event: eventName, ProjectPath: request.ProjectPath, Body: body})
 		dataLines = nil
 		eventName = "message"

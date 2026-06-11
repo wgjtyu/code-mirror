@@ -33,6 +33,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
+	if p.Manager != nil {
+		p.Manager.MarkRequest(request.ProjectPath, request.Method, request.Path)
+	}
 	proxyQuery, paging := extractMessagePaging(request.Method, request.Path, request.Query)
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
@@ -63,6 +66,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		if retryRestored && p.Manager != nil && request.ProjectPath != "" && p.Manager.IsRestored(request.ProjectPath) {
 			p.Manager.Forget(request.ProjectPath)
 			return p.handle(ctx, request, false)
+		}
+		if p.Manager != nil {
+			p.Manager.MarkRuntimeError(request.ProjectPath, err)
 		}
 		return protocol.Envelope{}, err
 	}
