@@ -21,6 +21,7 @@ import {
   Textarea,
   TextInput,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, Session, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
@@ -141,6 +142,20 @@ export function App() {
     if (messages.length === 0) return;
     scrollMessagesToEnd();
   }, [messages.length, selectedSessionId]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "j" && key !== "k") return;
+      event.preventDefault();
+      const nextAgent: PromptAgent = key === "j" ? "plan" : "build";
+      setPromptAgent(nextAgent);
+      void logFrontend("info", "prompt agent switched by shortcut", { agent: nextAgent });
+    };
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, [setPromptAgent]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId || !activeProjectPath) {
@@ -792,15 +807,17 @@ export function App() {
             </Box>
             <Box className="composer-side">
               <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send</Button>
-                <SegmentedControl
-                  size="xs"
-                  value={promptAgent}
-                  onChange={(value) => setPromptAgent(value as PromptAgent)}
-                  data={[
-                    { label: "Plan", value: "plan" },
-                    { label: "Build", value: "build" },
-                  ]}
-                />
+                <Box className="composer-mode" data-mode={promptAgent}>
+                  <SegmentedControl
+                    size="xs"
+                    value={promptAgent}
+                    onChange={(value) => setPromptAgent(value as PromptAgent)}
+                    data={[
+                      { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
+                      { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
+                    ]}
+                  />
+                </Box>
             </Box>
           </form>
         </Card>

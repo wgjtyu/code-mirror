@@ -235,6 +235,9 @@ body {
 .composer-side .mantine-SegmentedControl-root {
   height: 40px;
   padding: 3px;
+  width: 100%;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
 }
 
 .composer-side .mantine-SegmentedControl-control {
@@ -253,6 +256,33 @@ body {
 
 .composer-side .mantine-SegmentedControl-indicator {
   height: 34px !important;
+}
+
+.composer-mode[data-mode="plan"] .mantine-SegmentedControl-indicator {
+  border: 1px solid #60a5fa;
+  background: #dbeafe;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.18);
+}
+
+.composer-mode[data-mode="build"] .mantine-SegmentedControl-root {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+
+.composer-mode[data-mode="build"] .mantine-SegmentedControl-indicator {
+  border: 1px solid #22c55e;
+  background: #dcfce7;
+  box-shadow: 0 6px 16px rgba(22, 163, 74, 0.18);
+}
+
+.composer-mode[data-mode="plan"] .mantine-SegmentedControl-input:checked + .mantine-SegmentedControl-label {
+  color: #1d4ed8;
+  font-weight: 900;
+}
+
+.composer-mode[data-mode="build"] .mantine-SegmentedControl-input:checked + .mantine-SegmentedControl-label {
+  color: #15803d;
+  font-weight: 900;
 }
 
 .empty-state {
