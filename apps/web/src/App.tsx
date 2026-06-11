@@ -217,13 +217,28 @@ export function App() {
   }
 
   function scrollMessagesToEnd() {
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const viewport = messageViewport.current;
-        if (!viewport) return;
-        viewport.scrollTop = viewport.scrollHeight;
+    const scroll = (phase: string) => {
+      const viewport = messageViewport.current;
+      if (!viewport) {
+        void logFrontend("info", "message auto-scroll skipped", { phase, reason: "missing viewport" });
+        return;
+      }
+      const before = viewport.scrollTop;
+      viewport.scrollTop = viewport.scrollHeight;
+      void logFrontend("info", "message auto-scroll applied", {
+        phase,
+        before,
+        after: viewport.scrollTop,
+        clientHeight: viewport.clientHeight,
+        scrollHeight: viewport.scrollHeight,
       });
+    };
+
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => scroll("raf"));
     });
+    window.setTimeout(() => scroll("120ms"), 120);
+    window.setTimeout(() => scroll("350ms"), 350);
   }
 
   async function requestNotifications() {
