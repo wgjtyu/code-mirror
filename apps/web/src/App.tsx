@@ -32,6 +32,11 @@ type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions"
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
 type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
 type PermissionResponse = "once" | "always" | "reject";
+declare global {
+  interface Window {
+    webkitAudioContext?: typeof AudioContext;
+  }
+}
 const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
@@ -84,6 +89,7 @@ export function App() {
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
+  const audioContextRef = useRef<AudioContext | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const visiblePermissions = pendingPermissions.filter((permission) => (
@@ -410,6 +416,7 @@ export function App() {
       message,
       color: "green",
     });
+    playAlertSound("done");
     const pageFocused = document.hasFocus();
     if (pageFocused) {
       void logFrontend("info", "desktop notification skipped: page focused", { sessionID, visibilityState: document.visibilityState, pageFocused });
@@ -442,6 +449,7 @@ export function App() {
       message,
       color: "orange",
     });
+    playAlertSound("input");
     const pageFocused = document.hasFocus();
     if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
     const notification = new window.Notification("opencode needs approval", { body: message });
@@ -461,6 +469,7 @@ export function App() {
       message,
       color: "orange",
     });
+    playAlertSound("input");
     const pageFocused = document.hasFocus();
     if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
     const notification = new window.Notification("opencode needs input", { body: message });
@@ -478,6 +487,47 @@ export function App() {
       question.deviceId === selectedDeviceId && question.projectPath === activeProjectPath && question.sessionID === sessionID
     ));
     return hasPermission || hasQuestion;
+  }
+
+  function ensureAudioContext() {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return null;
+    if (!audioContextRef.current) audioContextRef.current = new AudioContextClass();
+    return audioContextRef.current;
+  }
+
+  function playAlertSound(kind: "done" | "input") {
+    const context = ensureAudioContext();
+    if (!context) {
+      void logFrontend("warn", "alert sound skipped: web audio unsupported");
+      return;
+    }
+    const play = () => {
+      const now = context.currentTime;
+      const frequencies = kind === "done" ? [660, 880] : [880, 660];
+      frequencies.forEach((frequency, index) => {
+        const start = now + index * 0.12;
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(frequency, start);
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.08, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.11);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(start);
+        oscillator.stop(start + 0.12);
+      });
+      void logFrontend("info", "alert sound played", { kind });
+    };
+    if (context.state === "suspended") {
+      context.resume().then(play).catch((err) => {
+        void logFrontend("warn", "alert sound skipped: resume failed", { kind, error: errorMessage(err) });
+      });
+      return;
+    }
+    play();
   }
 
   async function refreshPendingQuestions() {
