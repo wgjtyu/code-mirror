@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Alert,
+  AppShell,
   Badge,
   Box,
   Button,
@@ -12,6 +13,7 @@ import {
   Group,
   Loader,
   PasswordInput,
+  Popover,
   ScrollArea,
   SegmentedControl,
   Stack,
@@ -648,40 +650,34 @@ export function App() {
   }
 
   return (
-    <Box className="page-shell console-shell">
-      <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
-        <Group justify="space-between" align="flex-start" gap="md" className="topbar">
-          <Box className="topbar-copy">
-            <Text className="eyebrow">Code Mirror</Text>
-            <Title order={1} className="hero-title">Remote work console</Title>
+    <AppShell header={{ height: 72 }} className="page-shell console-shell">
+      <AppShell.Header className="app-navbar">
+        <Box className="app-navbar-inner">
+          <Box className="navbar-brand">
+            <Text className="eyebrow" mb={2}>Code Mirror</Text>
+            <Title order={1} className="navbar-title">Remote work console</Title>
           </Box>
           <Group gap="xs" className="topbar-actions">
-            {pendingInteractionCount > 0 && (
-              <Card className="navbar-inbox" withBorder>
-                <Group gap="xs" wrap="nowrap">
-                  <Badge color="orange" variant="filled">Inbox</Badge>
-                  <Text size="sm" fw={800}>{pendingInteractionCount} pending</Text>
-                </Group>
-              </Card>
-            )}
+            <NavbarInboxPopover
+              count={pendingInteractionCount}
+              questions={visibleQuestions}
+              permissions={visiblePermissions}
+              answeringQuestionId={answeringQuestionId}
+              approvingPermissionId={approvingPermissionId}
+              onRespondQuestion={respondToQuestion}
+              onRejectQuestion={rejectQuestion}
+              onRespondPermission={respondToPermission}
+            />
             {notificationPermission === "default" && (
               <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
             )}
             {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
             <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
           </Group>
-        </Group>
-
-        <InteractionInbox
-          questions={visibleQuestions}
-          permissions={visiblePermissions}
-          answeringQuestionId={answeringQuestionId}
-          approvingPermissionId={approvingPermissionId}
-          onRespondQuestion={respondToQuestion}
-          onRejectQuestion={rejectQuestion}
-          onRespondPermission={respondToPermission}
-        />
-
+        </Box>
+      </AppShell.Header>
+      <AppShell.Main className="app-main">
+      <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
       {newDeviceToken && (
         <Alert color="cyan" title="Device registered" mb="md">
@@ -810,7 +806,8 @@ export function App() {
         </Card>
         </Box>
       </Container>
-    </Box>
+      </AppShell.Main>
+    </AppShell>
   );
 }
 
@@ -964,7 +961,8 @@ function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function InteractionInbox({
+function NavbarInboxPopover({
+  count,
   questions,
   permissions,
   answeringQuestionId,
@@ -973,6 +971,7 @@ function InteractionInbox({
   onRejectQuestion,
   onRespondPermission,
 }: {
+  count: number;
   questions: PendingQuestion[];
   permissions: PendingPermission[];
   answeringQuestionId: string;
@@ -981,20 +980,27 @@ function InteractionInbox({
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
 }) {
-  if (questions.length === 0 && permissions.length === 0) return null;
-
   return (
-    <Card className="interaction-inbox" withBorder>
-      <Group justify="space-between" mb="sm">
-        <Box>
-          <Text className="eyebrow" mb={2}>Interaction Inbox</Text>
-          <Text fw={900}>Action required</Text>
-        </Box>
-        <Badge color="orange" variant="filled">{questions.length + permissions.length} pending</Badge>
-      </Group>
-      <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
-      <PermissionInbox permissions={permissions} approvingPermissionId={approvingPermissionId} onRespond={onRespondPermission} />
-    </Card>
+    <Popover width={420} position="bottom-end" shadow="xl" withArrow>
+      <Popover.Target>
+        <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"}>
+          Inbox({count})
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown className="navbar-inbox-dropdown">
+        {count === 0 ? (
+          <div className="empty-state compact">
+            <strong>No pending interactions</strong>
+            <span>Questions and permission requests will appear here.</span>
+          </div>
+        ) : (
+          <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
+            <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
+            <PermissionInbox permissions={permissions} approvingPermissionId={approvingPermissionId} onRespond={onRespondPermission} />
+          </ScrollArea.Autosize>
+        )}
+      </Popover.Dropdown>
+    </Popover>
   );
 }
 
