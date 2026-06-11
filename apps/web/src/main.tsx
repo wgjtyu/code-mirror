@@ -5,7 +5,7 @@ import { Notifications } from "@mantine/notifications";
 import { Root } from "./App";
 import "@mantine/core/styles.css";
 import "@mantine/notifications/styles.css";
-import "./styles.css";
+import "./styles.scss";
 
 const theme = createTheme({
   primaryColor: "blue",
