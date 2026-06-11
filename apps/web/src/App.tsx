@@ -246,20 +246,21 @@ export function App() {
       message,
       color: "green",
     });
-    if (document.visibilityState === "visible") {
-      void logFrontend("info", "browser notification skipped: page visible", { sessionID });
+    const pageFocused = document.hasFocus();
+    if (pageFocused) {
+      void logFrontend("info", "desktop notification skipped: page focused", { sessionID, visibilityState: document.visibilityState, pageFocused });
       return;
     }
     if (notificationPermissionRef.current !== "granted") {
-      void logFrontend("info", "browser notification skipped: permission not granted", { sessionID, permission: notificationPermissionRef.current });
+      void logFrontend("info", "desktop notification skipped: permission not granted", { sessionID, permission: notificationPermissionRef.current, visibilityState: document.visibilityState, pageFocused });
       return;
     }
     if (!("Notification" in window)) {
-      void logFrontend("warn", "browser notification skipped: unsupported", { sessionID });
+      void logFrontend("warn", "desktop notification skipped: unsupported", { sessionID, visibilityState: document.visibilityState, pageFocused });
       return;
     }
     const notification = new window.Notification("opencode task completed", { body: message });
-    void logFrontend("info", "browser notification shown", { sessionID });
+    void logFrontend("info", "desktop notification shown", { sessionID, visibilityState: document.visibilityState, pageFocused });
     notification.onclick = () => {
       window.focus();
       scrollMessagesToEnd();
