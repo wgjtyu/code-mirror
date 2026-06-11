@@ -34,6 +34,10 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		return protocol.Envelope{}, err
 	}
 	if request.Method == http.MethodGet && request.Path == "/cm/model-limits" {
+		zap.L().Info("opencode model limits requested",
+			zap.String("projectPath", request.ProjectPath),
+			zap.String("baseURL", baseURL),
+		)
 		return p.handleModelLimits(ctx, baseURL)
 	}
 	if p.Manager != nil {
@@ -93,6 +97,9 @@ func (p *OpencodeProxy) handleModelLimits(ctx context.Context, baseURL string) (
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
+	zap.L().Info("opencode model limits fetching config",
+		zap.String("targetURL", targetURL),
+	)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -103,10 +110,18 @@ func (p *OpencodeProxy) handleModelLimits(ctx context.Context, baseURL string) (
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
+		zap.L().Warn("opencode model limits config request failed",
+			zap.String("targetURL", targetURL),
+			zap.Error(err),
+		)
 		return protocol.Envelope{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		zap.L().Warn("opencode model limits config returned error",
+			zap.String("targetURL", targetURL),
+			zap.Int("status", response.StatusCode),
+		)
 		return readLimitedResponse(response)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit+1))
@@ -114,12 +129,24 @@ func (p *OpencodeProxy) handleModelLimits(ctx context.Context, baseURL string) (
 		return protocol.Envelope{}, err
 	}
 	if len(body) > protocol.TunnelReadLimit {
+		zap.L().Warn("opencode model limits config response too large",
+			zap.String("targetURL", targetURL),
+			zap.Int("bytes", len(body)),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("opencode config response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, nil
 	}
 	limits, err := sanitizeModelLimits(body)
 	if err != nil {
+		zap.L().Warn("opencode model limits sanitize failed",
+			zap.String("targetURL", targetURL),
+			zap.Error(err),
+		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
 	}
+	zap.L().Info("opencode model limits loaded",
+		zap.String("targetURL", targetURL),
+		zap.Int("modelCount", len(limits)),
+	)
 	safeBody, err := json.Marshal(limits)
 	if err != nil {
 		return protocol.Envelope{}, err

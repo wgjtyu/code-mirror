@@ -82,6 +82,7 @@ export function App() {
   const scrollFrameRef = useRef<number | null>(null);
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
+  const contextLimitLogKeyRef = useRef("");
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const visiblePermissions = pendingPermissions.filter((permission) => (
@@ -145,6 +146,22 @@ export function App() {
     if (messages.length === 0) return;
     scrollMessagesToEnd();
   }, [messages.length, selectedSessionId]);
+
+  useEffect(() => {
+    if (!selectedSession?.model?.providerID || !selectedSession.model.id) return;
+    const modelKey = `${selectedSession.model.providerID}/${selectedSession.model.id}`;
+    const hasLimit = Boolean(modelLimits[modelKey]?.context);
+    const logKey = `${selectedSession.id}:${modelKey}:${hasLimit ? "hit" : "missing"}`;
+    if (contextLimitLogKeyRef.current === logKey) return;
+    contextLimitLogKeyRef.current = logKey;
+    void logFrontend(hasLimit ? "info" : "warn", hasLimit ? "context model limit resolved" : "context model limit missing", {
+      sessionID: selectedSession.id,
+      modelKey,
+      projectPath: activeProjectPath,
+      loadedModelLimitCount: Object.keys(modelLimits).length,
+      contextLimit: modelLimits[modelKey]?.context,
+    });
+  }, [activeProjectPath, modelLimits, selectedSession]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -568,6 +585,11 @@ export function App() {
 
   async function refreshModelLimits(requestProjectPath = activeProjectPath || projectPath.trim()) {
     if (!selectedDeviceId || !requestProjectPath) return;
+    void logFrontend("info", "model limits refresh started", {
+      deviceID: selectedDeviceId,
+      projectPath: requestProjectPath,
+      selectedSessionID: selectedSessionId,
+    });
     try {
       const limits = await opencode<ModelLimits>(selectedDeviceId, {
         method: "GET",
@@ -575,8 +597,19 @@ export function App() {
         projectPath: requestProjectPath,
       });
       setModelLimits(limits || {});
+      void logFrontend("info", "model limits refresh loaded", {
+        deviceID: selectedDeviceId,
+        projectPath: requestProjectPath,
+        modelLimitCount: Object.keys(limits || {}).length,
+        selectedSessionID: selectedSessionId,
+      });
     } catch (err) {
-      void logFrontend("warn", "model limits refresh failed", { error: errorMessage(err) });
+      void logFrontend("warn", "model limits refresh failed", {
+        deviceID: selectedDeviceId,
+        projectPath: requestProjectPath,
+        selectedSessionID: selectedSessionId,
+        error: errorMessage(err),
+      });
     }
   }
 
