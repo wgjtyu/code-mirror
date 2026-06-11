@@ -35,6 +35,7 @@ type DesktopApp struct {
 	config  agent.Config
 	cancel  context.CancelFunc
 	manager *agent.OpencodeManager
+	store   *agent.OpencodeServeStore
 	status  string
 	logger  *zap.Logger
 	logPath string
@@ -58,7 +59,10 @@ func (a *DesktopApp) Version() map[string]string {
 func (a *DesktopApp) Status() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.statusLocked()
+}
 
+func (a *DesktopApp) statusLocked() map[string]any {
 	opencodeServes := []agent.OpencodeServeStatus{}
 	if a.manager != nil {
 		opencodeServes = a.manager.Status()
@@ -79,6 +83,16 @@ func (a *DesktopApp) Status() map[string]any {
 	}
 }
 
+func (a *DesktopApp) emitStatus() {
+	a.mu.Lock()
+	ctx := a.ctx
+	status := a.statusLocked()
+	a.mu.Unlock()
+	if ctx != nil {
+		runtime.EventsEmit(ctx, "agent-status", status)
+	}
+}
+
 func (a *DesktopApp) GetConfig() agent.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -96,6 +110,7 @@ func (a *DesktopApp) SaveConfig(config agent.Config) error {
 	a.logger.Info("agent config saved", zap.String("cloudURL", a.config.CloudURL), zap.String("deviceID", a.config.DeviceID), zap.Int("workspaceRootCount", len(a.config.WorkspaceRoots)), zap.Bool("autoUpdate", a.config.AutoUpdate))
 	a.restartLocked()
 	a.mu.Unlock()
+	a.emitStatus()
 	return nil
 }
 
@@ -113,6 +128,7 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.restartLocked()
 	a.mu.Unlock()
+	a.emitStatus()
 }
 
 func (a *DesktopApp) restartLocked() {
@@ -124,6 +140,10 @@ func (a *DesktopApp) restartLocked() {
 	if a.manager != nil {
 		a.manager.StopAll()
 		a.manager = nil
+	}
+	if a.store != nil {
+		_ = a.store.Close()
+		a.store = nil
 	}
 	a.status = "not_configured"
 	if a.ctx == nil {
@@ -147,6 +167,16 @@ func (a *DesktopApp) restartLocked() {
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	manager := agent.NewOpencodeManager(config, a.logger)
+	store, err := agent.OpenOpencodeServeStore()
+	if err != nil {
+		a.logger.Warn("agent opencode serve store unavailable", zap.Error(err))
+	} else {
+		a.store = store
+		if err := manager.AttachStore(store); err != nil {
+			a.logger.Warn("restore opencode serves failed", zap.Error(err))
+		}
+	}
+	manager.OnStatusChange = a.emitStatus
 	a.manager = manager
 	proxy := &agent.OpencodeProxy{Manager: manager}
 	tunnel := agent.TunnelClient{
@@ -169,6 +199,7 @@ func (a *DesktopApp) setConnectionStatus(status string) {
 	a.mu.Lock()
 	a.status = status
 	a.mu.Unlock()
+	a.emitStatus()
 }
 
 func (a *DesktopApp) shutdown(ctx context.Context) {
@@ -180,6 +211,10 @@ func (a *DesktopApp) shutdown(ctx context.Context) {
 	}
 	if a.manager != nil {
 		a.manager.StopAll()
+	}
+	if a.store != nil {
+		_ = a.store.Close()
+		a.store = nil
 	}
 }
 

@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { HashRouter, Link, Navigate, Route, Routes, useNavigate } from "react-router";
 import { ConfigPath, GetConfig, LogPath, SaveConfig, Status, Version } from "../wailsjs/go/main/DesktopApp";
+import { EventsOn } from "../wailsjs/runtime/runtime";
 import "./style.css";
 
 type AgentConfig = {
@@ -65,19 +66,10 @@ function App() {
   }, []);
 
   React.useEffect(() => {
-    const interval = window.setInterval(() => {
-      void refreshStatus();
-    }, 3000);
-    return () => window.clearInterval(interval);
+    return EventsOn("agent-status", (nextStatus: AgentStatus) => {
+      setStatus(nextStatus);
+    });
   }, []);
-
-  async function refreshStatus() {
-    try {
-      setStatus(await Status() as AgentStatus);
-    } catch {
-      setStatus((current) => ({ ...current, connectionStatus: "disconnected" }));
-    }
-  }
 
   async function reload() {
     setReloading(true);

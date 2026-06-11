@@ -25,7 +25,10 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}
+	return p.handle(ctx, request, true)
+}
 
+func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, retryRestored bool) (protocol.Envelope, error) {
 	baseURL, err := p.baseURL(ctx, request.ProjectPath)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -57,6 +60,10 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 			zap.String("targetURL", targetURL),
 			zap.Error(err),
 		)
+		if retryRestored && p.Manager != nil && request.ProjectPath != "" && p.Manager.IsRestored(request.ProjectPath) {
+			p.Manager.Forget(request.ProjectPath)
+			return p.handle(ctx, request, false)
+		}
 		return protocol.Envelope{}, err
 	}
 	defer response.Body.Close()

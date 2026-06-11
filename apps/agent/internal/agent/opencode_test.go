@@ -2,7 +2,12 @@ package agent
 
 import (
 	"context"
+	"database/sql"
+	"net"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -128,5 +133,102 @@ func TestInstanceForProjectRejectsOutsideWorkspace(t *testing.T) {
 	_, err := manager.InstanceForProject("/tmp/code-mirror-denied/project")
 	if err == nil {
 		t.Fatal("expected outside workspace path to be rejected")
+	}
+}
+
+func TestAttachStoreRestoresValidServe(t *testing.T) {
+	workspace := t.TempDir()
+	store := newTestServeStore(t)
+	if err := store.upsert(persistedOpencodeServe{ProjectPath: workspace, Host: "127.0.0.1", Port: 4100, PID: 12345}); err != nil {
+		t.Fatalf("upsert serve: %v", err)
+	}
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.healthy = func(_ context.Context, baseURL string) (bool, error) {
+		return baseURL == "http://127.0.0.1:4100", nil
+	}
+	if err := manager.AttachStore(store); err != nil {
+		t.Fatalf("attach store: %v", err)
+	}
+
+	statuses := manager.Status()
+	if len(statuses) != 1 {
+		t.Fatalf("expected one restored serve, got %#v", statuses)
+	}
+	if !statuses[0].Running || !statuses[0].Restored || statuses[0].PID != 12345 || statuses[0].ProjectPath != workspace {
+		t.Fatalf("unexpected restored status %#v", statuses[0])
+	}
+}
+
+func TestAttachStoreDeletesInvalidServe(t *testing.T) {
+	workspace := t.TempDir()
+	store := newTestServeStore(t)
+	if err := store.upsert(persistedOpencodeServe{ProjectPath: workspace, Host: "127.0.0.1", Port: 4100, PID: 12345}); err != nil {
+		t.Fatalf("upsert serve: %v", err)
+	}
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.healthy = func(context.Context, string) (bool, error) { return false, nil }
+	if err := manager.AttachStore(store); err != nil {
+		t.Fatalf("attach store: %v", err)
+	}
+	if statuses := manager.Status(); len(statuses) != 0 {
+		t.Fatalf("expected invalid serve to be ignored, got %#v", statuses)
+	}
+	serves, err := store.list()
+	if err != nil {
+		t.Fatalf("list store: %v", err)
+	}
+	if len(serves) != 0 {
+		t.Fatalf("expected invalid serve to be deleted, got %#v", serves)
+	}
+}
+
+func TestInstanceForProjectSkipsExternallyOccupiedPort(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	_, portText, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("split host port: %v", err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: port, WorkspaceRoots: []string{"."}})
+	instance, err := manager.InstanceForProject(".")
+	if err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+	if instance.Port == port {
+		t.Fatalf("expected occupied port %d to be skipped", port)
+	}
+}
+
+func newTestServeStore(t *testing.T) *OpencodeServeStore {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	store := &OpencodeServeStore{db: db}
+	if err := store.migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func TestStateDBPathUsesAgentDirectory(t *testing.T) {
+	path, err := StateDBPath()
+	if err != nil {
+		t.Fatalf("state db path: %v", err)
+	}
+	if !strings.HasSuffix(path, filepath.Join("code-mirror-agent", "state.db")) {
+		t.Fatalf("unexpected state db path %q", path)
 	}
 }
