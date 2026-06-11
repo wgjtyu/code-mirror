@@ -858,12 +858,16 @@ export function App() {
                 <span>Select a session to load its latest messages.</span>
               </div>
             )}
-            {messages.map((message) => (
-              <Card key={message.info.id} className="message-card" withBorder>
-                <Badge color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
-                <Stack gap="xs">{messageBlocks(message)}</Stack>
-              </Card>
-            ))}
+            {messages.map((message) => {
+              const blocks = messageBlocks(message);
+              if (blocks.length === 0) return null;
+              return (
+                <Card key={message.info.id} className="message-card" withBorder>
+                  <Badge color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
+                  <Stack gap="xs">{blocks}</Stack>
+                </Card>
+              );
+            })}
           </Stack>
           </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
@@ -976,19 +980,25 @@ function safeParts(message: MessageBundle) {
 
 function messageBlocks(message: MessageBundle) {
   const blocks = safeParts(message).map(renderPartBlock).filter(Boolean);
-  if (blocks.length) return blocks;
-  return <Text c="dimmed">No visible content</Text>;
+  return blocks;
 }
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number) {
   const type = stringPartValue(part.type);
-  if (type === "step-start" || type === "step-finish") return null;
+  if (type === "step-start") return null;
+  if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") return <ToolBlock key={partKey(part, index)} part={part} />;
+  if (type === "file") return <FileBlock key={partKey(part, index)} part={part} />;
+  if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
+  if (type === "agent") return <AgentBlock key={partKey(part, index)} part={part} />;
+  if (type === "retry") return <RetryBlock key={partKey(part, index)} part={part} />;
+  if (type === "compaction") return <CompactionBlock key={partKey(part, index)} part={part} />;
+  if (type === "snapshot") return null;
 
   const text = partText(part);
-  if (!text.trim()) return null;
-  return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
+  if (text.trim()) return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
+  return <UnknownPartBlock key={partKey(part, index)} part={part} />;
 }
 
 function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean }) {
@@ -1023,6 +1033,12 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
           <Code block>{truncateText(output, 4000)}</Code>
         </details>
       )}
+      {Object.keys(input).length > 0 && (
+        <details className="tool-output">
+          <summary>Input</summary>
+          <Code block>{truncateText(formatJSON(input), 4000)}</Code>
+        </details>
+      )}
     </Card>
   );
 }
@@ -1038,6 +1054,89 @@ function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
         </Box>
         <Badge color="blue" variant="light">patch</Badge>
       </Group>
+    </Card>
+  );
+}
+
+function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const reason = stringPartValue(part.reason) || "completed";
+  const tokens = normalizeTokens(part.tokens);
+  const total = tokenTotal(tokens);
+  const cost = optionalNumberValue(part.cost);
+  return (
+    <Card className="event-card step-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">Step {reason}</Text>
+          <Text size="xs" c="dimmed">
+            {total > 0 ? `${formatTokenCount(total)} tokens` : "Assistant step finished"}
+            {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
+          </Text>
+        </Box>
+        <Badge color={reason === "error" ? "red" : "gray"} variant="light">step</Badge>
+      </Group>
+    </Card>
+  );
+}
+
+function FileBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const filename = stringPartValue(part.filename) || shortPath(stringPartValue(part.url)) || "file";
+  const mime = stringPartValue(part.mime);
+  return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
+}
+
+function SubtaskBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const description = stringPartValue(part.description) || stringPartValue(part.prompt) || "Subtask started";
+  const agent = stringPartValue(part.agent);
+  return <EventBlock title={description} detail={agent ? `Agent ${agent}` : "Subtask"} badge="subtask" color="violet" />;
+}
+
+function AgentBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const name = stringPartValue(part.name) || "agent";
+  return <EventBlock title={`Agent ${name}`} detail="Generated agent context" badge="agent" color="violet" />;
+}
+
+function RetryBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const attempt = numberValue(part.attempt);
+  const error = isObject(part.error) ? stringPartValue(part.error.message) : stringPartValue(part.error);
+  return <EventBlock title={attempt ? `Retry ${attempt}` : "Retrying"} detail={error || "The assistant retried this step"} badge="retry" color="orange" />;
+}
+
+function CompactionBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const automatic = part.auto === true ? "Automatic" : "Manual";
+  const overflow = part.overflow === true ? " · context overflow" : "";
+  return <EventBlock title={`${automatic} compaction`} detail={`Conversation context compacted${overflow}`} badge="compact" color="blue" />;
+}
+
+function EventBlock({ title, detail, badge, color }: { title: string; detail: string; badge: string; color: string }) {
+  return (
+    <Card className="event-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">{title}</Text>
+          <Text size="xs" c="dimmed">{detail}</Text>
+        </Box>
+        <Badge color={color} variant="light">{badge}</Badge>
+      </Group>
+    </Card>
+  );
+}
+
+function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
+  const type = stringPartValue(part.type) || "unknown";
+  return (
+    <Card className="event-card unknown-part-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">Unsupported message part</Text>
+          <Text size="xs" c="dimmed">Type: {type}</Text>
+        </Box>
+        <Badge color="gray" variant="light">raw</Badge>
+      </Group>
+      <details className="tool-output">
+        <summary>Details</summary>
+        <Code block>{truncateText(formatJSON(part), 6000)}</Code>
+      </details>
     </Card>
   );
 }
@@ -1343,6 +1442,14 @@ function shortPath(path: string) {
 function truncateText(text: string, maxLength: number) {
   if (text.length <= maxLength) return text;
   return `${text.slice(0, maxLength)}\n… truncated ${text.length - maxLength} characters`;
+}
+
+function formatJSON(value: unknown) {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
 }
 
 function nestedPartText(value: unknown): string {

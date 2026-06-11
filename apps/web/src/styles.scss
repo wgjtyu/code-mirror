@@ -444,12 +444,29 @@ body {
 
 .tool-card,
 .patch-card,
+.event-card,
 .permission-card,
 .question-card,
 .question-item {
   border-color: #dbeafe !important;
   background: linear-gradient(180deg, #f8fbff 0%, #eff6ff 100%) !important;
   padding: 12px !important;
+}
+
+.event-card {
+  border-style: dashed !important;
+  background: rgba(248, 251, 255, 0.72) !important;
+  box-shadow: none !important;
+}
+
+.step-card {
+  border-color: #cbd5e1 !important;
+  background: rgba(248, 250, 252, 0.76) !important;
+}
+
+.unknown-part-card {
+  border-color: #cbd5e1 !important;
+  background: rgba(248, 250, 252, 0.82) !important;
 }
 
 .patch-card {
