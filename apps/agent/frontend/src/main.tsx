@@ -1,5 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { HashRouter, Link, Navigate, Route, Routes, useNavigate } from "react-router";
 import { ConfigPath, GetConfig, LogPath, SaveConfig, Status, Version } from "../wailsjs/go/main/DesktopApp";
 import "./style.css";
 
@@ -83,8 +84,10 @@ function App() {
       setConfig(nextConfig);
       setMessage({ tone: "success", text: "Saved. Tunnel restarted with the latest configuration." });
       setStatus(await Status());
+      return true;
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      return false;
     } finally {
       setSaving(false);
     }
@@ -95,22 +98,81 @@ function App() {
   const cloudHost = safeURLHost(config.cloudUrl) || "not linked";
   const connectionReady = Boolean(config.cloudUrl && config.deviceId && config.deviceToken);
 
+  const commonProps = {
+    cloudHost,
+    config,
+    configPath,
+    configured,
+    connectionReady,
+    logPath,
+    message,
+    reloading,
+    reload,
+    rootCount,
+    status,
+    version,
+    workspaceRoots,
+  };
+
   return (
-    <main className="shell">
+    <Routes>
+      <Route path="/" element={<DashboardPage {...commonProps} />} />
+      <Route
+        path="/settings"
+        element={
+          <SettingsPage
+            {...commonProps}
+            saving={saving}
+            save={save}
+            setConfig={setConfig}
+            setWorkspaceRoots={setWorkspaceRoots}
+          />
+        }
+      />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}
+
+type CommonPageProps = {
+  cloudHost: string;
+  config: AgentConfig;
+  configPath: string;
+  configured: boolean;
+  connectionReady: boolean;
+  logPath: string;
+  message: { tone: "success" | "error"; text: string } | null;
+  reloading: boolean;
+  reload: () => Promise<void>;
+  rootCount: number;
+  status: Record<string, unknown>;
+  version: Record<string, string>;
+  workspaceRoots: string;
+};
+
+function DashboardPage(props: CommonPageProps) {
+  const { cloudHost, config, configPath, configured, connectionReady, logPath, message, reloading, reload, rootCount, version } = props;
+
+  return (
+    <main className="shell dashboard-shell">
       <aside className="side-panel">
-        <div className="brand-block">
-          <p className="eyebrow">Code Mirror</p>
-          <h1>Agent Console</h1>
-          <p>Local tunnel settings for reaching opencode safely through your private Cloud control plane.</p>
+        <HeroBlock />
+        <PrimaryStatus configured={configured} connectionReady={connectionReady} cloudHost={cloudHost} version={version} />
+      </aside>
+
+      <section className="panel dashboard-panel">
+        <div className="panel-head">
+          <div>
+            <p className="eyebrow">Dashboard</p>
+            <h2>Local tunnel overview</h2>
+          </div>
+          <div className="nav-actions">
+            <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
+            <Link className="button-link" to="/settings">Settings</Link>
+          </div>
         </div>
 
-        <div className="status-card primary-status">
-          <span className={configured ? "pill ok" : "pill warn"}>{configured ? "Configured" : "Incomplete"}</span>
-          <strong>{connectionReady ? cloudHost : "Waiting for device credentials"}</strong>
-          <span>Agent {version.agent ?? "dev"}</span>
-        </div>
-
-        <div className="metric-grid">
+        <div className="metric-grid dashboard-metrics">
           <div className="metric-card">
             <span>Workspace roots</span>
             <strong>{rootCount}</strong>
@@ -119,29 +181,72 @@ function App() {
             <span>Runtime port</span>
             <strong>{config.portBase || 4096}</strong>
           </div>
-          <div className="metric-card wide">
+          <div className="metric-card">
             <span>Opencode bind</span>
             <strong>{config.opencodeHost || "127.0.0.1"}</strong>
           </div>
+          <div className="metric-card">
+            <span>Cloud host</span>
+            <strong>{connectionReady ? cloudHost : "not linked"}</strong>
+          </div>
         </div>
 
-        <div className="file-card">
-          <span>Config file</span>
-          <code>{configPath || "loading..."}</code>
+        <div className="file-grid">
+          <div className="file-card">
+            <span>Config file</span>
+            <code>{configPath || "loading..."}</code>
+          </div>
+          <div className="file-card">
+            <span>Log file</span>
+            <code>{logPath || "loading..."}</code>
+          </div>
         </div>
-        <div className="file-card">
-          <span>Log file</span>
-          <code>{logPath || "loading..."}</code>
-        </div>
+
+        {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
+      </section>
+    </main>
+  );
+}
+
+type SettingsPageProps = CommonPageProps & {
+  saving: boolean;
+  save: (event: React.FormEvent) => Promise<boolean>;
+  setConfig: React.Dispatch<React.SetStateAction<AgentConfig>>;
+  setWorkspaceRoots: React.Dispatch<React.SetStateAction<string>>;
+};
+
+function SettingsPage(props: SettingsPageProps) {
+  const { config, configured, connectionReady, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots } = props;
+  const navigate = useNavigate();
+
+  async function cancel() {
+    await reload();
+    navigate("/");
+  }
+
+  async function submit(event: React.FormEvent) {
+    if (await save(event)) {
+      navigate("/");
+    }
+  }
+
+  return (
+    <main className="shell settings-shell">
+      <aside className="side-panel settings-summary">
+        <HeroBlock />
+        <PrimaryStatus configured={configured} connectionReady={connectionReady} cloudHost={cloudHost} version={version} />
       </aside>
 
-      <form className="panel" onSubmit={save}>
+      <form className="panel" onSubmit={submit}>
         <div className="panel-head">
           <div>
             <p className="eyebrow">Settings</p>
             <h2>Connection & runtime</h2>
           </div>
-          <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
+          <div className="nav-actions">
+            <button type="button" className="secondary" onClick={cancel} disabled={reloading || saving}>{reloading ? "Reloading..." : "Cancel"}</button>
+            <Link className="button-link ghost" to="/">Dashboard</Link>
+          </div>
         </div>
 
         <section className="form-section">
@@ -226,6 +331,26 @@ function App() {
   );
 }
 
+function HeroBlock() {
+  return (
+    <div className="brand-block">
+      <p className="eyebrow">Code Mirror</p>
+      <h1>Agent Console</h1>
+      <p>Local tunnel settings for reaching opencode safely through your private Cloud control plane.</p>
+    </div>
+  );
+}
+
+function PrimaryStatus(props: { configured: boolean; connectionReady: boolean; cloudHost: string; version: Record<string, string> }) {
+  return (
+    <div className="status-card primary-status">
+      <span className={props.configured ? "pill ok" : "pill warn"}>{props.configured ? "Configured" : "Incomplete"}</span>
+      <strong>{props.connectionReady ? props.cloudHost : "Waiting for device credentials"}</strong>
+      <span>Agent {props.version.agent ?? "dev"}</span>
+    </div>
+  );
+}
+
 function safeURLHost(value: string) {
   try {
     return value ? new URL(value).host : "";
@@ -236,6 +361,8 @@ function safeURLHost(value: string) {
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <HashRouter>
+      <App />
+    </HashRouter>
   </React.StrictMode>,
 );
