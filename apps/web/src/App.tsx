@@ -50,6 +50,8 @@ export function App() {
   const [prompt, setPrompt] = useState("");
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
+  const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
+  const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
@@ -57,11 +59,9 @@ export function App() {
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
-  const [pendingTaskVersion, setPendingTaskVersion] = useState(0);
   const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
     "Notification" in window ? window.Notification.permission : "unsupported"
   ));
-  const pendingTaskSessions = useRef(new Set<string>());
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
@@ -121,6 +121,7 @@ export function App() {
       if (!opencodeEvent) return;
       applyOpencodeEvent(opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionId && opencodeEvent.completed) {
+        void logFrontend("info", "task completed from sse", { sessionID: opencodeEvent.sessionID, type: opencodeEvent.type });
         notifyTaskCompleted(opencodeEvent.sessionID);
         scrollMessagesToEnd();
       }
@@ -135,7 +136,7 @@ export function App() {
   }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessions.current.size === 0) return;
+    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessionIds.length === 0) return;
     let cancelled = false;
     const checkStatus = async () => {
       try {
@@ -145,10 +146,13 @@ export function App() {
           projectPath: activeProjectPath,
         });
         if (cancelled) return;
-        for (const sessionID of Array.from(pendingTaskSessions.current)) {
+        for (const sessionID of pendingTaskSessionIds) {
           const status = normalizeSessionStatus(statuses?.[sessionID]?.type || "");
           if (sessionID === selectedSessionId && status !== "unknown") setSessionStatus(status);
-          if (status === "idle") notifyTaskCompleted(sessionID);
+          if (status === "idle") {
+            void logFrontend("info", "task completed from status fallback", { sessionID });
+            notifyTaskCompleted(sessionID);
+          }
         }
       } catch (err) {
         void logFrontend("warn", "session status fallback failed", { error: errorMessage(err) });
@@ -159,7 +163,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskVersion]);
+  }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskSessionIds]);
 
   function applyOpencodeEvent(event: OpencodeEvent) {
     if (event.type === "session.status" && event.sessionID === selectedSessionId) {
@@ -220,15 +224,21 @@ export function App() {
   async function requestNotifications() {
     if (!("Notification" in window)) {
       setNotificationPermission("unsupported");
+      void logFrontend("warn", "browser notifications unsupported");
       return;
     }
     const permission = await window.Notification.requestPermission();
     setNotificationPermission(permission);
+    void logFrontend("info", "browser notification permission requested", { permission });
   }
 
   function notifyTaskCompleted(sessionID: string) {
-    if (!pendingTaskSessions.current.delete(sessionID)) return;
-    setPendingTaskVersion((version) => version + 1);
+    const pendingSessions = useWebStore.getState().pendingTaskSessionIds;
+    if (!pendingSessions.includes(sessionID)) {
+      void logFrontend("info", "task notification skipped: session is not pending", { sessionID });
+      return;
+    }
+    useWebStore.getState().removePendingTaskSession(sessionID);
     const title = sessionsRef.current.find((session) => session.id === sessionID)?.title || "Current session";
     const message = `${title} is idle.`;
     notifications.show({
@@ -236,8 +246,20 @@ export function App() {
       message,
       color: "green",
     });
-    if (document.visibilityState === "visible" || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
+    if (document.visibilityState === "visible") {
+      void logFrontend("info", "browser notification skipped: page visible", { sessionID });
+      return;
+    }
+    if (notificationPermissionRef.current !== "granted") {
+      void logFrontend("info", "browser notification skipped: permission not granted", { sessionID, permission: notificationPermissionRef.current });
+      return;
+    }
+    if (!("Notification" in window)) {
+      void logFrontend("warn", "browser notification skipped: unsupported", { sessionID });
+      return;
+    }
     const notification = new window.Notification("opencode task completed", { body: message });
+    void logFrontend("info", "browser notification shown", { sessionID });
     notification.onclick = () => {
       window.focus();
       scrollMessagesToEnd();
@@ -337,8 +359,8 @@ export function App() {
         projectPath: activeProjectPath || projectPath.trim(),
         body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
-      pendingTaskSessions.current.add(selectedSessionId);
-      setPendingTaskVersion((version) => version + 1);
+      addPendingTaskSession(selectedSessionId);
+      void logFrontend("info", "task session marked pending", { sessionID: selectedSessionId });
       setSessionStatus("busy");
       setPrompt("");
     } catch (err) {

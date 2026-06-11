@@ -14,6 +14,7 @@ type WebState = {
   selectedSessionId: string;
   messages: MessageBundle[];
   promptAgent: PromptAgent;
+  pendingTaskSessionIds: string[];
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
@@ -21,6 +22,8 @@ type WebState = {
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setPromptAgent: (value: PromptAgent) => void;
+  addPendingTaskSession: (sessionID: string) => void;
+  removePendingTaskSession: (sessionID: string) => void;
 };
 
 const MESSAGE_CACHE_LIMIT = 50;
@@ -35,6 +38,7 @@ export const useWebStore = create<WebState>()(
       selectedSessionId: "",
       messages: [],
       promptAgent: "build",
+      pendingTaskSessionIds: [],
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
@@ -42,6 +46,14 @@ export const useWebStore = create<WebState>()(
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       setMessages: (value) => set((state) => ({ messages: applyUpdater(value, state.messages).slice(-MESSAGE_CACHE_LIMIT) })),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
+      addPendingTaskSession: (sessionID) => set((state) => (
+        state.pendingTaskSessionIds.includes(sessionID)
+          ? {}
+          : { pendingTaskSessionIds: [...state.pendingTaskSessionIds, sessionID] }
+      )),
+      removePendingTaskSession: (sessionID) => set((state) => ({
+        pendingTaskSessionIds: state.pendingTaskSessionIds.filter((id) => id !== sessionID),
+      })),
     }),
     {
       name: "code-mirror-web-state-v1",
@@ -53,6 +65,7 @@ export const useWebStore = create<WebState>()(
         selectedSessionId: state.selectedSessionId,
         messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),
         promptAgent: state.promptAgent,
+        pendingTaskSessionIds: state.pendingTaskSessionIds,
       }),
     },
   ),
