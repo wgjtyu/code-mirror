@@ -88,6 +88,12 @@ body {
 
 .topbar {
   margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--cm-border);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 18px 44px rgba(30, 64, 175, 0.08);
+  backdrop-filter: blur(18px);
 }
 
 .topbar-copy {
@@ -98,31 +104,11 @@ body {
   justify-content: flex-end;
 }
 
-.status-rail {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.status-tile {
-  padding: 14px !important;
-  border-color: #dbeafe !important;
-  background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(239,246,255,0.9)) !important;
-  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.08) !important;
-}
-
-.status-tile.good {
-  border-color: rgba(22, 163, 74, 0.28) !important;
-}
-
-.status-tile.warn {
-  border-color: rgba(249, 115, 22, 0.42) !important;
-  background: linear-gradient(180deg, #fff7ed, #fffaf5) !important;
-}
-
-.status-tile.muted {
-  opacity: 0.82;
+.navbar-inbox {
+  padding: 8px 10px !important;
+  border-color: #fb923c !important;
+  background: linear-gradient(180deg, #fff7ed, #fffbeb) !important;
+  box-shadow: 0 10px 26px rgba(234, 88, 12, 0.10) !important;
 }
 
 .console-grid {
@@ -192,7 +178,7 @@ body {
 
 .composer {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) 132px;
   align-items: stretch;
   gap: 12px;
   margin-top: 16px;
@@ -201,7 +187,14 @@ body {
 }
 
 .composer-send {
-  min-width: 128px;
+  width: 100%;
+}
+
+.composer-side {
+  display: grid;
+  grid-template-rows: auto auto;
+  align-content: start;
+  gap: 8px;
 }
 
 .empty-state {
@@ -479,10 +472,6 @@ body {
 }
 
 @media (max-width: 74em) {
-  .status-rail {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .console-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -493,18 +482,6 @@ body {
 }
 
 @media (max-width: 48em) {
-  .status-rail {
-    display: flex;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    scroll-snap-type: x mandatory;
-  }
-
-  .status-tile {
-    min-width: 148px;
-    scroll-snap-align: start;
-  }
-
   .console-grid {
     grid-template-columns: 1fr;
   }
@@ -522,16 +499,21 @@ body {
     justify-content: flex-start;
   }
 
+  .navbar-inbox {
+    width: 100%;
+  }
+
   .hero-title {
     font-size: clamp(2rem, 12vw, 3rem) !important;
   }
 
   .composer {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) 104px;
   }
 
-  .composer-send {
-    width: 100%;
+  .composer-side .mantine-SegmentedControl-root {
+    transform: scale(0.88);
+    transform-origin: top right;
   }
 }
 

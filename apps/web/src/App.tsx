@@ -654,9 +654,16 @@ export function App() {
           <Box className="topbar-copy">
             <Text className="eyebrow">Code Mirror</Text>
             <Title order={1} className="hero-title">Remote work console</Title>
-            <Text c="dimmed" size="sm">Control local opencode sessions through the secure Agent tunnel.</Text>
           </Box>
           <Group gap="xs" className="topbar-actions">
+            {pendingInteractionCount > 0 && (
+              <Card className="navbar-inbox" withBorder>
+                <Group gap="xs" wrap="nowrap">
+                  <Badge color="orange" variant="filled">Inbox</Badge>
+                  <Text size="sm" fw={800}>{pendingInteractionCount} pending</Text>
+                </Group>
+              </Card>
+            )}
             {notificationPermission === "default" && (
               <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
             )}
@@ -665,12 +672,15 @@ export function App() {
           </Group>
         </Group>
 
-        <Box className="status-rail">
-          <StatusTile label="Device" value={selectedDevice?.online ? "Online" : selectedDevice ? "Offline" : "None"} tone={selectedDevice?.online ? "good" : "muted"} />
-          <StatusTile label="Events" value={eventState} tone={eventState === "live" ? "good" : eventState === "reconnecting" ? "warn" : "muted"} />
-          <StatusTile label="Session" value={sessionStatus === "attention" ? "Needs input" : sessionStatus} tone={sessionStatus === "attention" ? "warn" : sessionStatus === "idle" ? "good" : sessionStatus === "busy" ? "warn" : "muted"} />
-          <StatusTile label="Inbox" value={`${pendingInteractionCount} pending`} tone={pendingInteractionCount > 0 ? "warn" : "good"} />
-        </Box>
+        <InteractionInbox
+          questions={visibleQuestions}
+          permissions={visiblePermissions}
+          answeringQuestionId={answeringQuestionId}
+          approvingPermissionId={approvingPermissionId}
+          onRespondQuestion={respondToQuestion}
+          onRejectQuestion={rejectQuestion}
+          onRespondPermission={respondToPermission}
+        />
 
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
       {newDeviceToken && (
@@ -764,15 +774,6 @@ export function App() {
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
-          <InteractionInbox
-            questions={visibleQuestions}
-            permissions={visiblePermissions}
-            answeringQuestionId={answeringQuestionId}
-            approvingPermissionId={approvingPermissionId}
-            onRespondQuestion={respondToQuestion}
-            onRejectQuestion={rejectQuestion}
-            onRespondPermission={respondToPermission}
-          />
           <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={messageViewport}>
           <Stack gap="sm" pr="xs">
             {messages.length === 0 && (
@@ -791,8 +792,10 @@ export function App() {
           </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
             <Box className="composer-main">
-              <Group justify="space-between" gap="sm" mb="xs">
-                <Text size="sm" fw={700} c="dimmed">Mode</Text>
+              <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
+            </Box>
+            <Box className="composer-side">
+              <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send</Button>
                 <SegmentedControl
                   size="xs"
                   value={promptAgent}
@@ -802,10 +805,7 @@ export function App() {
                     { label: "Build", value: "build" },
                   ]}
                 />
-              </Group>
-              <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} placeholder="Ask opencode to work in the selected project..." />
             </Box>
-            <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send prompt</Button>
           </form>
         </Card>
         </Box>
@@ -891,15 +891,6 @@ type OpencodeEvent = {
   permission?: PendingPermission;
   question?: PendingQuestion;
 };
-
-function StatusTile({ label, value, tone }: { label: string; value: string; tone: "good" | "warn" | "muted" }) {
-  return (
-    <Card className={`status-tile ${tone}`} withBorder>
-      <Text size="xs" fw={800} tt="uppercase" c="dimmed">{label}</Text>
-      <Text fw={900}>{value}</Text>
-    </Card>
-  );
-}
 
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
