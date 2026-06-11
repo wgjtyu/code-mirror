@@ -85,6 +85,8 @@ export function App() {
   const visibleQuestions = pendingQuestions.filter((question) => (
     question.deviceId === selectedDeviceId && question.projectPath === activeProjectPath
   ));
+  const selectedSession = sessions.find((session) => session.id === selectedSessionId);
+  const pendingInteractionCount = visiblePermissions.length + visibleQuestions.length;
 
   useEffect(() => {
     me()
@@ -648,12 +650,13 @@ export function App() {
   return (
     <Box className="page-shell console-shell">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
-        <Group justify="space-between" align="flex-end" gap="md" className="topbar">
-          <Box>
+        <Group justify="space-between" align="flex-start" gap="md" className="topbar">
+          <Box className="topbar-copy">
             <Text className="eyebrow">Code Mirror</Text>
             <Title order={1} className="hero-title">Remote work console</Title>
+            <Text c="dimmed" size="sm">Control local opencode sessions through the secure Agent tunnel.</Text>
           </Box>
-          <Group gap="xs">
+          <Group gap="xs" className="topbar-actions">
             {notificationPermission === "default" && (
               <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
             )}
@@ -661,6 +664,13 @@ export function App() {
             <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
           </Group>
         </Group>
+
+        <Box className="status-rail">
+          <StatusTile label="Device" value={selectedDevice?.online ? "Online" : selectedDevice ? "Offline" : "None"} tone={selectedDevice?.online ? "good" : "muted"} />
+          <StatusTile label="Events" value={eventState} tone={eventState === "live" ? "good" : eventState === "reconnecting" ? "warn" : "muted"} />
+          <StatusTile label="Session" value={sessionStatus === "attention" ? "Needs input" : sessionStatus} tone={sessionStatus === "attention" ? "warn" : sessionStatus === "idle" ? "good" : sessionStatus === "busy" ? "warn" : "muted"} />
+          <StatusTile label="Inbox" value={`${pendingInteractionCount} pending`} tone={pendingInteractionCount > 0 ? "warn" : "good"} />
+        </Box>
 
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
       {newDeviceToken && (
@@ -673,7 +683,7 @@ export function App() {
       )}
 
         <Box className="console-grid">
-        <Card className="console-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+        <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md">
             <Title order={2} size="h4">Devices</Title>
             <Badge variant="light">{devices.length}</Badge>
@@ -689,7 +699,7 @@ export function App() {
               <Card key={device.id} component="button" type="button" className={device.id === selectedDeviceId ? "select-card active" : "select-card"} onClick={() => setSelectedDeviceId(device.id)} withBorder>
                 <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
                   <Box>
-                    <Text fw={700}>{device.name}</Text>
+                    <Group gap="xs"><span className={device.online ? "device-dot online" : "device-dot"} /><Text fw={700}>{device.name}</Text></Group>
                     <Code className="wrap-code">{device.id}</Code>
                   </Box>
                   <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light">
@@ -707,7 +717,7 @@ export function App() {
           </form>
         </Card>
 
-        <Card className="console-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+        <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md">
             <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
             <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
@@ -725,19 +735,27 @@ export function App() {
                 <span>Set a project path and load sessions from the connected device.</span>
               </div>
             )}
-            {sessions.map((session) => (
+            {sessions.map((session) => {
+              const sessionNeedsInput = visiblePermissions.some((permission) => permission.sessionID === session.id) || visibleQuestions.some((question) => question.sessionID === session.id);
+              return (
               <Card key={session.id} component="button" type="button" className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => loadMessages(session.id)} withBorder>
-                <Text fw={700}>{session.title || "Untitled session"}</Text>
+                <Group justify="space-between" gap="xs" wrap="nowrap">
+                  <Text fw={700}>{session.title || "Untitled session"}</Text>
+                  {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">input</Badge>}
+                </Group>
                 <Code className="wrap-code">{session.id}</Code>
               </Card>
-            ))}
+            );})}
           </Stack>
           </ScrollArea>
         </Card>
 
         <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-          <Group justify="space-between" mb="md">
-            <Title order={2} size="h4">Session</Title>
+          <Group justify="space-between" mb="md" className="session-header">
+            <Box>
+              <Title order={2} size="h4">{selectedSession?.title || "Session"}</Title>
+              {selectedSessionId && <Text size="xs" c="dimmed"><Code>{selectedSessionId}</Code></Text>}
+            </Box>
             <Group gap="xs">
               <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
               <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
@@ -746,8 +764,15 @@ export function App() {
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
-          <QuestionInbox questions={visibleQuestions} answeringQuestionId={answeringQuestionId} onRespond={respondToQuestion} onReject={rejectQuestion} />
-          <PermissionInbox permissions={visiblePermissions} approvingPermissionId={approvingPermissionId} onRespond={respondToPermission} />
+          <InteractionInbox
+            questions={visibleQuestions}
+            permissions={visiblePermissions}
+            answeringQuestionId={answeringQuestionId}
+            approvingPermissionId={approvingPermissionId}
+            onRespondQuestion={respondToQuestion}
+            onRejectQuestion={rejectQuestion}
+            onRespondPermission={respondToPermission}
+          />
           <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={messageViewport}>
           <Stack gap="sm" pr="xs">
             {messages.length === 0 && (
@@ -867,6 +892,15 @@ type OpencodeEvent = {
   question?: PendingQuestion;
 };
 
+function StatusTile({ label, value, tone }: { label: string; value: string; tone: "good" | "warn" | "muted" }) {
+  return (
+    <Card className={`status-tile ${tone}`} withBorder>
+      <Text size="xs" fw={800} tt="uppercase" c="dimmed">{label}</Text>
+      <Text fw={900}>{value}</Text>
+    </Card>
+  );
+}
+
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
 }
@@ -935,6 +969,40 @@ function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
         </Box>
         <Badge color="blue" variant="light">patch</Badge>
       </Group>
+    </Card>
+  );
+}
+
+function InteractionInbox({
+  questions,
+  permissions,
+  answeringQuestionId,
+  approvingPermissionId,
+  onRespondQuestion,
+  onRejectQuestion,
+  onRespondPermission,
+}: {
+  questions: PendingQuestion[];
+  permissions: PendingPermission[];
+  answeringQuestionId: string;
+  approvingPermissionId: string;
+  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
+  onRejectQuestion: (question: PendingQuestion) => void;
+  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+}) {
+  if (questions.length === 0 && permissions.length === 0) return null;
+
+  return (
+    <Card className="interaction-inbox" withBorder>
+      <Group justify="space-between" mb="sm">
+        <Box>
+          <Text className="eyebrow" mb={2}>Interaction Inbox</Text>
+          <Text fw={900}>Action required</Text>
+        </Box>
+        <Badge color="orange" variant="filled">{questions.length + permissions.length} pending</Badge>
+      </Group>
+      <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
+      <PermissionInbox permissions={permissions} approvingPermissionId={approvingPermissionId} onRespond={onRespondPermission} />
     </Card>
   );
 }

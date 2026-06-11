@@ -1,5 +1,14 @@
 :root {
   color-scheme: light;
+  --cm-ink: #0f172a;
+  --cm-muted: #64748b;
+  --cm-blue: #2563eb;
+  --cm-cyan: #06b6d4;
+  --cm-border: rgba(147, 197, 253, 0.56);
+  --cm-panel: rgba(255, 255, 255, 0.88);
+  --cm-soft: #eff6ff;
+  --cm-attention: #f97316;
+  --cm-good: #16a34a;
   background: #f6f9ff;
 }
 
@@ -43,8 +52,8 @@ body {
 
 .login-card,
 .console-panel {
-  border-color: rgba(147, 197, 253, 0.54) !important;
-  background: rgba(255, 255, 255, 0.86) !important;
+  border-color: var(--cm-border) !important;
+  background: var(--cm-panel) !important;
   box-shadow: 0 22px 60px rgba(30, 64, 175, 0.10) !important;
   backdrop-filter: blur(18px);
 }
@@ -55,8 +64,8 @@ body {
 
 .hero-title {
   max-width: 920px;
-  color: #0f172a;
-  font-size: clamp(2rem, 5vw, 4rem) !important;
+  color: var(--cm-ink);
+  font-size: clamp(2rem, 4.4vw, 3.7rem) !important;
   letter-spacing: -0.055em;
   line-height: 0.98 !important;
 }
@@ -78,14 +87,55 @@ body {
 }
 
 .topbar {
-  margin-bottom: 20px;
+  margin-bottom: 14px;
+}
+
+.topbar-copy {
+  min-width: 260px;
+}
+
+.topbar-actions {
+  justify-content: flex-end;
+}
+
+.status-rail {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.status-tile {
+  padding: 14px !important;
+  border-color: #dbeafe !important;
+  background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(239,246,255,0.9)) !important;
+  box-shadow: 0 14px 34px rgba(37, 99, 235, 0.08) !important;
+}
+
+.status-tile.good {
+  border-color: rgba(22, 163, 74, 0.28) !important;
+}
+
+.status-tile.warn {
+  border-color: rgba(249, 115, 22, 0.42) !important;
+  background: linear-gradient(180deg, #fff7ed, #fffaf5) !important;
+}
+
+.status-tile.muted {
+  opacity: 0.82;
 }
 
 .console-grid {
   display: grid;
-  grid-template-columns: 280px minmax(300px, 380px) minmax(0, 1fr);
+  grid-template-columns: minmax(260px, 0.72fr) minmax(320px, 0.95fr) minmax(0, 1.9fr);
   gap: 16px;
   align-items: stretch;
+}
+
+.device-panel,
+.session-list-panel,
+.chat-panel {
+  min-width: 0;
 }
 
 .chat-panel {
@@ -115,6 +165,19 @@ body {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10), 0 14px 34px rgba(37, 99, 235, 0.12);
 }
 
+.device-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  box-shadow: 0 0 0 4px rgba(148, 163, 184, 0.14);
+}
+
+.device-dot.online {
+  background: var(--cm-good);
+  box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.14);
+}
+
 .wrap-code {
   max-width: 100%;
   white-space: normal !important;
@@ -133,6 +196,8 @@ body {
   align-items: stretch;
   gap: 12px;
   margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #dbeafe;
 }
 
 .composer-send {
@@ -156,6 +221,12 @@ body {
 .message-card {
   border-color: #dbeafe !important;
   background: #ffffff !important;
+  border-left: 4px solid #93c5fd !important;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.04) !important;
+}
+
+.message-card:has(.mantine-Badge-label) {
+  overflow: hidden;
 }
 
 .message-text {
@@ -303,6 +374,19 @@ body {
   box-shadow: 0 14px 32px rgba(234, 88, 12, 0.10) !important;
 }
 
+.interaction-inbox {
+  margin-bottom: 14px;
+  border-color: #fb923c !important;
+  background:
+    linear-gradient(135deg, rgba(255, 247, 237, 0.96), rgba(255, 251, 235, 0.88)),
+    radial-gradient(circle at 8% 0%, rgba(249, 115, 22, 0.16), transparent 32%) !important;
+  box-shadow: 0 18px 44px rgba(234, 88, 12, 0.12) !important;
+}
+
+.interaction-inbox > .mantine-Stack-root {
+  margin-bottom: 10px;
+}
+
 .question-item {
   border-color: #fed7aa !important;
   background: rgba(255, 255, 255, 0.78) !important;
@@ -395,6 +479,10 @@ body {
 }
 
 @media (max-width: 74em) {
+  .status-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .console-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -405,6 +493,18 @@ body {
 }
 
 @media (max-width: 48em) {
+  .status-rail {
+    display: flex;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scroll-snap-type: x mandatory;
+  }
+
+  .status-tile {
+    min-width: 148px;
+    scroll-snap-align: start;
+  }
+
   .console-grid {
     grid-template-columns: 1fr;
   }
@@ -415,6 +515,11 @@ body {
 
   .topbar {
     align-items: flex-start !important;
+  }
+
+  .topbar-actions {
+    width: 100%;
+    justify-content: flex-start;
   }
 
   .hero-title {
