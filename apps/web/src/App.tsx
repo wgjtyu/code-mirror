@@ -27,6 +27,7 @@ type AuthState = "checking" | "anonymous" | "authenticated";
 type PromptAgent = "plan" | "build";
 type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
+type SessionStatusType = "unknown" | "idle" | "busy" | "retry";
 const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
@@ -48,11 +49,10 @@ export function App() {
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
+  const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
   const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
     "Notification" in window ? window.Notification.permission : "unsupported"
   ));
-  const eventRefreshTimer = useRef<number | null>(null);
-  const refreshingFromEvent = useRef(false);
   const pendingTaskSessions = useRef(new Set<string>());
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const sessionsRef = useRef<Session[]>([]);
@@ -108,36 +108,57 @@ export function App() {
     }
     setEventState("connecting");
     const source = new EventSource(opencodeEventsURL(selectedDeviceId, activeProjectPath), { withCredentials: true });
-    const scheduleRefresh = () => {
-      if (!selectedSessionId) return;
-      if (eventRefreshTimer.current) window.clearTimeout(eventRefreshTimer.current);
-      eventRefreshTimer.current = window.setTimeout(() => {
-        if (refreshingFromEvent.current) return;
-        refreshingFromEvent.current = true;
-        loadMessages(selectedSessionId, { silent: true, scrollToEnd: true }).finally(() => {
-          refreshingFromEvent.current = false;
-        });
-      }, 300);
-    };
     const handleOpencodeEvent = (event: MessageEvent) => {
-      scheduleRefresh();
-      const taskEvent = parseTaskEvent(event.data);
-      if (taskEvent?.sessionID === selectedSessionId && taskEvent.completed) {
-        notifyTaskCompleted(taskEvent.sessionID);
+      const opencodeEvent = parseOpencodeEvent(event.data);
+      if (!opencodeEvent) return;
+      applyOpencodeEvent(opencodeEvent);
+      if (opencodeEvent.sessionID === selectedSessionId && opencodeEvent.completed) {
+        notifyTaskCompleted(opencodeEvent.sessionID);
+        scrollMessagesToEnd();
       }
     };
     source.onopen = () => setEventState("live");
     source.onerror = () => setEventState("reconnecting");
     source.addEventListener("opencode", handleOpencodeEvent);
     return () => {
-      if (eventRefreshTimer.current) {
-        window.clearTimeout(eventRefreshTimer.current);
-        eventRefreshTimer.current = null;
-      }
       source.close();
       setEventState("offline");
     };
   }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
+
+  function applyOpencodeEvent(event: OpencodeEvent) {
+    if (event.type === "session.status" && event.sessionID === selectedSessionId) {
+      setSessionStatus(event.status || "unknown");
+      return;
+    }
+    if (event.type === "session.idle" && event.sessionID === selectedSessionId) {
+      setSessionStatus("idle");
+      return;
+    }
+    if (event.type === "session.updated" && event.session) {
+      const session = event.session;
+      setSessions((current) => upsertSession(current, session));
+      return;
+    }
+    if (event.type === "message.updated" && event.messageInfo?.sessionID === selectedSessionId) {
+      const messageInfo = event.messageInfo;
+      setMessages((current) => upsertMessageInfo(current, messageInfo));
+      scrollMessagesToEnd();
+      return;
+    }
+    if (event.type === "message.removed" && event.sessionID === selectedSessionId && event.messageID) {
+      setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
+      return;
+    }
+    if (event.type === "message.part.updated" && event.part && stringPartValue(event.part.sessionID) === selectedSessionId) {
+      setMessages((current) => upsertMessagePart(current, event.part!, event.delta));
+      scrollMessagesToEnd();
+      return;
+    }
+    if (event.type === "message.part.removed" && event.sessionID === selectedSessionId && event.messageID && event.partID) {
+      setMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
+    }
+  }
 
   async function refreshDevices(options: { silent?: boolean } = {}) {
     if (!options.silent) setBusyAction("refreshDevices");
@@ -236,6 +257,7 @@ export function App() {
       setSessions(nextSessions);
       setSelectedSessionId(nextSessions[0]?.id || "");
       setMessages([]);
+      setSessionStatus("unknown");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -258,6 +280,7 @@ export function App() {
       });
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
+      setSessionStatus("unknown");
       if (options.scrollToEnd !== false) scrollMessagesToEnd();
     } catch (err) {
       if (!options.silent) setError(errorMessage(err));
@@ -279,8 +302,8 @@ export function App() {
         body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
       pendingTaskSessions.current.add(selectedSessionId);
+      setSessionStatus("busy");
       setPrompt("");
-      await loadMessages(selectedSessionId, { silent: true, scrollToEnd: true });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -416,6 +439,7 @@ export function App() {
             <Title order={2} size="h4">Session</Title>
             <Group gap="xs">
               <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
+              <Badge color={sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus}</Badge>
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
@@ -520,6 +544,19 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
     };
   });
 }
+
+type OpencodeEvent = {
+  type: string;
+  sessionID?: string;
+  messageID?: string;
+  partID?: string;
+  status?: SessionStatusType;
+  completed?: boolean;
+  messageInfo?: Record<string, unknown>;
+  part?: Record<string, unknown>;
+  delta?: string;
+  session?: Session;
+};
 
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
@@ -666,7 +703,7 @@ function stringPartValue(value: unknown) {
   return typeof value === "string" ? value : "";
 }
 
-function parseTaskEvent(data: string) {
+function parseOpencodeEvent(data: string): OpencodeEvent | null {
   const wrapper = parseJSON(data);
   if (!isObject(wrapper)) return null;
 
@@ -676,15 +713,129 @@ function parseTaskEvent(data: string) {
 
   const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
   const properties = isObject(payload.properties) ? payload.properties : {};
-  const sessionID = stringPartValue(properties.sessionID) || stringPartValue(properties.sessionId);
-  if (!sessionID) return null;
+  const sessionID = eventSessionID(properties);
+  const event: OpencodeEvent = { type, sessionID };
 
-  if (type === "session.idle") return { sessionID, completed: true };
-  if (type !== "session.status") return null;
+  if (type === "session.idle") return { ...event, completed: true, status: "idle" };
+  if (type === "session.status") {
+    const status = properties.status;
+    const statusType = isObject(status) ? stringPartValue(status.type) : stringPartValue(status);
+    return { ...event, status: normalizeSessionStatus(statusType), completed: statusType === "idle" };
+  }
+  if (type === "session.updated") {
+    const info = isObject(properties.info) ? properties.info : properties;
+    const session = normalizeSession(info);
+    return { ...event, sessionID: session.id || sessionID, session };
+  }
+  if (type === "message.updated") {
+    const info = isObject(properties.info) ? properties.info : {};
+    return { ...event, sessionID: stringPartValue(info.sessionID) || sessionID, messageID: stringPartValue(info.id), messageInfo: info };
+  }
+  if (type === "message.removed") {
+    return { ...event, messageID: stringPartValue(properties.messageID) || stringPartValue(properties.messageId) };
+  }
+  if (type === "message.part.updated") {
+    const part = isObject(properties.part) ? properties.part : undefined;
+    return {
+      ...event,
+      sessionID: stringPartValue(part?.sessionID) || sessionID,
+      messageID: stringPartValue(part?.messageID),
+      partID: stringPartValue(part?.id),
+      part,
+      delta: stringPartValue(properties.delta),
+    };
+  }
+  if (type === "message.part.removed") {
+    return {
+      ...event,
+      messageID: stringPartValue(properties.messageID) || stringPartValue(properties.messageId),
+      partID: stringPartValue(properties.partID) || stringPartValue(properties.partId),
+    };
+  }
+  return event;
+}
 
-  const status = properties.status;
-  const statusType = isObject(status) ? stringPartValue(status.type) : stringPartValue(status);
-  return { sessionID, completed: statusType === "idle" };
+function eventSessionID(properties: Record<string, unknown>) {
+  return stringPartValue(properties.sessionID) || stringPartValue(properties.sessionId);
+}
+
+function normalizeSessionStatus(value: string): SessionStatusType {
+  if (value === "idle" || value === "busy" || value === "retry") return value;
+  return "unknown";
+}
+
+function normalizeSession(value: Record<string, unknown>): Session {
+  return {
+    id: stringValue(value.id, ""),
+    title: typeof value.title === "string" ? value.title : undefined,
+    updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : undefined,
+  };
+}
+
+function upsertSession(sessions: Session[], session: Session) {
+  if (!session.id) return sessions;
+  const index = sessions.findIndex((item) => item.id === session.id);
+  if (index < 0) return [session, ...sessions];
+  return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);
+}
+
+function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
+  return {
+    id: stringValue(info.id, fallbackId),
+    role: typeof info.role === "string" ? info.role : undefined,
+    time: typeof info.time === "number" ? info.time : undefined,
+  };
+}
+
+function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
+  const id = stringPartValue(info.id);
+  if (!id) return messages;
+  const normalized = normalizeMessageInfo(info, id);
+  const index = messages.findIndex((message) => message.info.id === id);
+  if (index < 0) return [...messages, { info: normalized, parts: [] }];
+  return messages.map((message, messageIndex) => (
+    messageIndex === index ? { ...message, info: { ...message.info, ...normalized } } : message
+  ));
+}
+
+function upsertMessagePart(messages: MessageBundle[], part: Record<string, unknown>, delta?: string) {
+  const messageID = stringPartValue(part.messageID);
+  const partID = stringPartValue(part.id);
+  if (!messageID || !partID) return messages;
+
+  const nextPart = { ...part };
+  const messageIndex = messages.findIndex((message) => message.info.id === messageID);
+  if (messageIndex < 0) {
+    return [...messages, { info: { id: messageID }, parts: [nextPart] }];
+  }
+
+  return messages.map((message, index) => {
+    if (index !== messageIndex) return message;
+    const partIndex = message.parts.findIndex((item) => stringPartValue(item.id) === partID);
+    if (partIndex < 0) return { ...message, parts: [...message.parts, nextPart] };
+
+    const existing = message.parts[partIndex];
+    const merged = mergePart(existing, nextPart, delta);
+    return {
+      ...message,
+      parts: message.parts.map((item, itemIndex) => itemIndex === partIndex ? merged : item),
+    };
+  });
+}
+
+function mergePart(existing: Record<string, unknown>, next: Record<string, unknown>, delta?: string) {
+  if (!delta) return next;
+  const type = stringPartValue(next.type) || stringPartValue(existing.type);
+  if (type !== "text" && type !== "reasoning") return next;
+  const currentText = stringPartValue(existing.text);
+  return { ...existing, ...next, text: `${currentText}${delta}` };
+}
+
+function removeMessagePart(messages: MessageBundle[], messageID: string, partID: string) {
+  return messages.map((message) => {
+    if (message.info.id !== messageID) return message;
+    return { ...message, parts: message.parts.filter((part) => stringPartValue(part.id) !== partID) };
+  });
 }
 
 function parseEventBody(value: unknown) {
