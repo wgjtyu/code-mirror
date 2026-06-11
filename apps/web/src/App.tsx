@@ -65,6 +65,7 @@ export function App() {
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
+  const scrollFrameRef = useRef<number | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
 
@@ -72,6 +73,12 @@ export function App() {
     me()
       .then(() => setAuth("authenticated"))
       .catch(() => setAuth("anonymous"));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -217,28 +224,55 @@ export function App() {
   }
 
   function scrollMessagesToEnd() {
-    const scroll = (phase: string) => {
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+
+    const startedAt = performance.now();
+    const timeoutMs = 5000;
+    let stableFrames = 0;
+    let lastScrollHeight = -1;
+
+    const tick = () => {
       const viewport = messageViewport.current;
       if (!viewport) {
-        void logFrontend("info", "message auto-scroll skipped", { phase, reason: "missing viewport" });
+        if (performance.now() - startedAt < timeoutMs) {
+          scrollFrameRef.current = window.requestAnimationFrame(tick);
+          return;
+        }
+        void logFrontend("warn", "message auto-scroll timed out", { reason: "missing viewport" });
+        scrollFrameRef.current = null;
         return;
       }
-      const before = viewport.scrollTop;
+
       viewport.scrollTop = viewport.scrollHeight;
-      void logFrontend("info", "message auto-scroll applied", {
-        phase,
-        before,
-        after: viewport.scrollTop,
-        clientHeight: viewport.clientHeight,
-        scrollHeight: viewport.scrollHeight,
-      });
+
+      const isHeightStable = viewport.scrollHeight === lastScrollHeight;
+      const isAtBottom = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
+      stableFrames = isHeightStable && isAtBottom ? stableFrames + 1 : 0;
+      lastScrollHeight = viewport.scrollHeight;
+
+      if (stableFrames >= 2) {
+        scrollFrameRef.current = null;
+        return;
+      }
+
+      if (performance.now() - startedAt >= timeoutMs) {
+        void logFrontend("warn", "message auto-scroll timed out", {
+          reason: "unstable layout",
+          scrollTop: viewport.scrollTop,
+          clientHeight: viewport.clientHeight,
+          scrollHeight: viewport.scrollHeight,
+        });
+        scrollFrameRef.current = null;
+        return;
+      }
+
+      scrollFrameRef.current = window.requestAnimationFrame(tick);
     };
 
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => scroll("raf"));
-    });
-    window.setTimeout(() => scroll("120ms"), 120);
-    window.setTimeout(() => scroll("350ms"), 350);
+    scrollFrameRef.current = window.requestAnimationFrame(tick);
   }
 
   async function requestNotifications() {
