@@ -9,19 +9,24 @@ import (
 )
 
 type Config struct {
-	Addr         string
-	SocketPath   string
-	DBPath       string
-	PublicURL    string
-	Production   bool
-	Username     string
-	Password     string
-	SessionTTL   time.Duration
-	LogEnabled   bool
-	LogBackend   string
-	LogProjectID uint
-	LogKey       string
-	LogLevel     string
+	Addr                 string
+	SocketPath           string
+	DBPath               string
+	PublicURL            string
+	Production           bool
+	Username             string
+	Password             string
+	SessionTTL           time.Duration
+	MailsAPIKey          string
+	MailsAPIURL          string
+	EmailVerificationTTL time.Duration
+	TurnstileSecretKey   string
+	TurnstileVerifyURL   string
+	LogEnabled           bool
+	LogBackend           string
+	LogProjectID         uint
+	LogKey               string
+	LogLevel             string
 }
 
 func LoadConfig() Config {
@@ -36,20 +41,32 @@ func LoadConfig() Config {
 	}
 
 	return Config{
-		Addr:         addr,
-		SocketPath:   os.Getenv("CODE_MIRROR_CLOUD_SOCKET"),
-		DBPath:       getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
-		PublicURL:    os.Getenv("CODE_MIRROR_PUBLIC_URL"),
-		Production:   os.Getenv("CODE_MIRROR_ENV") == "production",
-		Username:     username,
-		Password:     os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
-		SessionTTL:   getenvDuration("CODE_MIRROR_SESSION_TTL", 30*24*time.Hour),
-		LogEnabled:   getenvBool("CODE_MIRROR_LOG_ENABLED", true),
-		LogBackend:   os.Getenv("CODE_MIRROR_LOG_BACKEND"),
-		LogProjectID: getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
-		LogKey:       os.Getenv("CODE_MIRROR_LOG_KEY"),
-		LogLevel:     getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
+		Addr:                 addr,
+		SocketPath:           os.Getenv("CODE_MIRROR_CLOUD_SOCKET"),
+		DBPath:               getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
+		PublicURL:            os.Getenv("CODE_MIRROR_PUBLIC_URL"),
+		Production:           os.Getenv("CODE_MIRROR_ENV") == "production",
+		Username:             username,
+		Password:             os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
+		SessionTTL:           getenvDuration("CODE_MIRROR_SESSION_TTL", 30*24*time.Hour),
+		MailsAPIKey:          os.Getenv("CODE_MIRROR_MAILS_API_KEY"),
+		MailsAPIURL:          getenv("CODE_MIRROR_MAILS_API_URL", "https://api.mails.dev"),
+		EmailVerificationTTL: getenvDuration("CODE_MIRROR_EMAIL_VERIFICATION_TTL", 10*time.Minute),
+		TurnstileSecretKey:   os.Getenv("CODE_MIRROR_TURNSTILE_SECRET_KEY"),
+		TurnstileVerifyURL:   getenv("CODE_MIRROR_TURNSTILE_VERIFY_URL", "https://challenges.cloudflare.com/turnstile/v0/siteverify"),
+		LogEnabled:           getenvBool("CODE_MIRROR_LOG_ENABLED", true),
+		LogBackend:           os.Getenv("CODE_MIRROR_LOG_BACKEND"),
+		LogProjectID:         getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
+		LogKey:               os.Getenv("CODE_MIRROR_LOG_KEY"),
+		LogLevel:             getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
 	}
+}
+
+func (c Config) VerificationTTL() time.Duration {
+	if c.EmailVerificationTTL > 0 {
+		return c.EmailVerificationTTL
+	}
+	return 10 * time.Minute
 }
 
 func (c Config) AuthSessionTTL() time.Duration {

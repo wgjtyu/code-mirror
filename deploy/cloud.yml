@@ -46,6 +46,8 @@
       ansible.builtin.command:
         cmd: "{{ code_mirror_local_build_script }}"
         chdir: "{{ code_mirror_local_repo_src }}"
+      environment:
+        VITE_TURNSTILE_SITE_KEY: "{{ code_mirror_turnstile_site_key | default('') }}"
 
     - name: Check local Cloud binary
       become: false

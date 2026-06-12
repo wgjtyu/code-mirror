@@ -26,26 +26,40 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
-type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
+type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
 type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
 type PermissionResponse = "once" | "always" | "reject";
 declare global {
   interface Window {
     webkitAudioContext?: typeof AudioContext;
+    turnstile?: {
+      render: (container: HTMLElement, options: Record<string, unknown>) => string;
+      reset: (widgetID?: string) => void;
+      remove: (widgetID?: string) => void;
+    };
   }
 }
 const MESSAGE_TAIL_LIMIT = 50;
+const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || "";
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 
 export function App() {
-  const { auth, currentUser, signIn, signOut, clearLocalAuth } = useAuth();
+  const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [registerStep, setRegisterStep] = useState<"details" | "verify">("details");
+  const [registerUsername, setRegisterUsername] = useState("");
+  const [registerEmail, setRegisterEmail] = useState("");
+  const [registerPassword, setRegisterPassword] = useState("");
+  const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
+  const [registerCode, setRegisterCode] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -616,6 +630,75 @@ export function App() {
     }
   }
 
+  async function submitRegisterStart(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    if (!registerUsername.trim()) {
+      setError("Username is required.");
+      return;
+    }
+    if (!registerEmail.trim()) {
+      setError("Email is required.");
+      return;
+    }
+    if (registerPassword.length < 8) {
+      setError("Password must be at least 8 characters.");
+      return;
+    }
+    if (registerPassword !== registerConfirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    if (!turnstileToken) {
+      setError("Complete the verification challenge before requesting an email code.");
+      return;
+    }
+    setBusyAction("registerStart");
+    try {
+      await startRegistration(registerUsername.trim(), registerEmail.trim(), registerPassword, turnstileToken);
+      setRegisterStep("verify");
+      setRegisterCode("");
+      notifications.show({ title: "Verification email sent", message: "Check your inbox for the Code Mirror verification code.", color: "blue" });
+    } catch (err) {
+      setError(errorMessage(err));
+      setTurnstileToken("");
+      window.turnstile?.reset();
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function submitRegisterVerify(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    if (!registerCode.trim()) {
+      setError("Verification code is required.");
+      return;
+    }
+    setBusyAction("registerVerify");
+    try {
+      await verifyRegistration(registerEmail.trim(), registerCode.trim());
+      await refreshCurrentUser();
+      notifications.show({ title: "Account created", message: "Welcome to Code Mirror.", color: "green" });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  function resetRegisterForm() {
+    setRegisterStep("details");
+    setRegisterUsername("");
+    setRegisterEmail("");
+    setRegisterPassword("");
+    setRegisterConfirmPassword("");
+    setRegisterCode("");
+    setTurnstileToken("");
+    setError("");
+    window.turnstile?.reset();
+  }
+
   function resetPasswordForm() {
     setCurrentPassword("");
     setNewPassword("");
@@ -844,14 +927,42 @@ export function App() {
               <Title order={1} className="hero-title">Remote opencode control plane</Title>
               <Text c="dimmed" mt="md">Sign in to reach your private Agent tunnel. Raw opencode ports stay local.</Text>
             </Box>
-          <form onSubmit={submitLogin}>
-            <Stack gap="md">
-              <TextInput label="Username" value={username} onChange={(event) => setUsername(event.currentTarget.value)} />
-              <PasswordInput label="Password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} placeholder="Password" />
-              <Button type="submit" loading={busyAction === "login"} size="md">Enter console</Button>
-            </Stack>
-          </form>
-            {error && <Alert color="red" title="Sign in failed">{error}</Alert>}
+            <SegmentedControl
+              value={authMode}
+              onChange={(value) => { setAuthMode(value as "login" | "register"); setError(""); }}
+              data={[{ value: "login", label: "Sign in" }, { value: "register", label: "Create account" }]}
+              fullWidth
+            />
+            {authMode === "login" ? (
+              <form onSubmit={submitLogin}>
+                <Stack gap="md">
+                  <TextInput label="Username or email" value={username} onChange={(event) => setUsername(event.currentTarget.value)} />
+                  <PasswordInput label="Password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} placeholder="Password" />
+                  <Button type="submit" loading={busyAction === "login"} size="md">Enter console</Button>
+                </Stack>
+              </form>
+            ) : registerStep === "details" ? (
+              <form onSubmit={submitRegisterStart}>
+                <Stack gap="md">
+                  <TextInput label="Username" value={registerUsername} onChange={(event) => setRegisterUsername(event.currentTarget.value)} />
+                  <TextInput label="Email" type="email" value={registerEmail} onChange={(event) => setRegisterEmail(event.currentTarget.value)} />
+                  <PasswordInput label="Password" value={registerPassword} onChange={(event) => setRegisterPassword(event.currentTarget.value)} autoComplete="new-password" />
+                  <PasswordInput label="Confirm password" value={registerConfirmPassword} onChange={(event) => setRegisterConfirmPassword(event.currentTarget.value)} autoComplete="new-password" />
+                  <TurnstileWidget siteKey={TURNSTILE_SITE_KEY} onToken={setTurnstileToken} />
+                  <Button type="submit" loading={busyAction === "registerStart"} size="md">Send verification code</Button>
+                </Stack>
+              </form>
+            ) : (
+              <form onSubmit={submitRegisterVerify}>
+                <Stack gap="md">
+                  <Alert color="blue" title="Check your email">We sent a verification code to {registerEmail.trim()}.</Alert>
+                  <TextInput label="Verification code" value={registerCode} onChange={(event) => setRegisterCode(event.currentTarget.value)} />
+                  <Button type="submit" loading={busyAction === "registerVerify"} size="md">Verify and create account</Button>
+                  <Button type="button" variant="subtle" onClick={resetRegisterForm}>Use a different email</Button>
+                </Stack>
+              </form>
+            )}
+            {error && <Alert color="red" title={authMode === "login" ? "Sign in failed" : "Registration failed"}>{error}</Alert>}
           </Stack>
         </Card>
       </Box>
@@ -1978,4 +2089,47 @@ function RouteLoader({ label }: { label: string }) {
       <Text c="dimmed">{label}</Text>
     </Box>
   );
+}
+
+function TurnstileWidget({ siteKey, onToken }: { siteKey: string; onToken: (token: string) => void }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const widgetIDRef = useRef("");
+
+  useEffect(() => {
+    if (!siteKey || !containerRef.current) return;
+    let cancelled = false;
+    const renderWidget = () => {
+      if (cancelled || !containerRef.current || !window.turnstile || widgetIDRef.current) return;
+      widgetIDRef.current = window.turnstile.render(containerRef.current, {
+        sitekey: siteKey,
+        callback: (token: string) => onToken(token),
+        "expired-callback": () => onToken(""),
+        "error-callback": () => onToken(""),
+      });
+    };
+
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.defer = true;
+      script.onload = renderWidget;
+      document.head.append(script);
+    }
+
+    return () => {
+      cancelled = true;
+      if (widgetIDRef.current) {
+        window.turnstile?.remove(widgetIDRef.current);
+        widgetIDRef.current = "";
+      }
+    };
+  }, [onToken, siteKey]);
+
+  if (!siteKey) {
+    return <Alert color="orange" title="Registration unavailable">Turnstile site key is not configured.</Alert>;
+  }
+  return <div ref={containerRef} />;
 }

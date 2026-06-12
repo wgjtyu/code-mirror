@@ -3,10 +3,12 @@ package cloud
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestHealth(t *testing.T) {
@@ -270,6 +272,97 @@ func TestAdminCanCreateListAndUserCanLogin(t *testing.T) {
 	loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
 }
 
+func TestRegisterStartRequiresTurnstileBeforeSendingEmail(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	mailer := &captureMailer{}
+	server.mailer = mailer
+	server.turnstile = failingTurnstile{err: errors.New("turnstile verification failed")}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","turnstileToken":"bad"}`))
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+	if mailer.sent {
+		t.Fatal("expected email not to be sent when turnstile fails")
+	}
+}
+
+func TestRegisterStartSendsVerificationEmailAfterTurnstile(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	mailer := &captureMailer{}
+	server.mailer = mailer
+	server.turnstile = passingTurnstile{}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"Alice@Example.com","password":"password123","turnstileToken":"ok"}`))
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	if !mailer.sent || mailer.email != "alice@example.com" || mailer.code == "" {
+		t.Fatalf("expected verification email, got %#v", mailer)
+	}
+}
+
+func TestRegisterVerifyCreatesMemberAndLogsIn(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	mailer := &captureMailer{}
+	server.mailer = mailer
+	server.turnstile = passingTurnstile{}
+
+	startRecorder := httptest.NewRecorder()
+	startRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","turnstileToken":"ok"}`))
+	server.Handler().ServeHTTP(startRecorder, startRequest)
+	if startRecorder.Code != http.StatusOK {
+		t.Fatalf("expected start status %d, got %d: %s", http.StatusOK, startRecorder.Code, startRecorder.Body.String())
+	}
+
+	verifyRecorder := httptest.NewRecorder()
+	verifyRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/verify", bytes.NewBufferString(`{"email":"alice@example.com","code":"`+mailer.code+`"}`))
+	server.Handler().ServeHTTP(verifyRecorder, verifyRequest)
+	if verifyRecorder.Code != http.StatusOK {
+		t.Fatalf("expected verify status %d, got %d: %s", http.StatusOK, verifyRecorder.Code, verifyRecorder.Body.String())
+	}
+	cookies := verifyRecorder.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Name != sessionCookieName {
+		t.Fatalf("expected session cookie, got %#v", cookies)
+	}
+
+	var response struct {
+		User User `json:"user"`
+	}
+	if err := json.NewDecoder(verifyRecorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode verify response: %v", err)
+	}
+	if response.User.Username != "alice" || response.User.Email != "alice@example.com" || response.User.Role != "member" || !response.User.EmailVerified {
+		t.Fatalf("unexpected registered user %#v", response.User)
+	}
+
+	loginWithCredentials(t, server, "alice@example.com", "password123", http.StatusOK)
+}
+
+func TestRegisterVerifyRejectsWrongCode(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	server.mailer = &captureMailer{}
+	server.turnstile = passingTurnstile{}
+
+	startRecorder := httptest.NewRecorder()
+	startRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","turnstileToken":"ok"}`))
+	server.Handler().ServeHTTP(startRecorder, startRequest)
+
+	verifyRecorder := httptest.NewRecorder()
+	verifyRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/verify", bytes.NewBufferString(`{"email":"alice@example.com","code":"000000"}`))
+	server.Handler().ServeHTTP(verifyRecorder, verifyRequest)
+	if verifyRecorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected verify status %d, got %d", http.StatusBadRequest, verifyRecorder.Code)
+	}
+	loginWithCredentials(t, server, "alice", "password123", http.StatusUnauthorized)
+}
+
 func TestNonAdminCannotUseAdminUsersAPI(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)
@@ -476,4 +569,31 @@ func setUserEnabledForTest(t *testing.T, server *Server, cookie *http.Cookie, us
 		t.Fatalf("decode user: %v", err)
 	}
 	return user
+}
+
+type captureMailer struct {
+	sent  bool
+	email string
+	code  string
+}
+
+func (m *captureMailer) SendVerificationCode(email string, code string, ttl time.Duration) error {
+	m.sent = true
+	m.email = email
+	m.code = code
+	return nil
+}
+
+type passingTurnstile struct{}
+
+func (passingTurnstile) Verify(token string, remoteIP string) error {
+	return nil
+}
+
+type failingTurnstile struct {
+	err error
+}
+
+func (v failingTurnstile) Verify(token string, remoteIP string) error {
+	return v.err
 }

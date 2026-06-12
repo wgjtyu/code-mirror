@@ -100,3 +100,16 @@ Object.defineProperty(window, "AudioContext", {
   value: MockAudioContext,
   writable: true,
 });
+
+Object.defineProperty(window, "turnstile", {
+  value: {
+    render: vi.fn((container: HTMLElement, options: Record<string, unknown>) => {
+      const callback = options.callback;
+      if (typeof callback === "function") setTimeout(() => callback("turnstile-token"), 0);
+      return "test-widget";
+    }),
+    reset: vi.fn(),
+    remove: vi.fn(),
+  },
+  writable: true,
+});

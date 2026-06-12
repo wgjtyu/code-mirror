@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
+	"net/mail"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,26 +21,41 @@ import (
 const sessionCookieName = "code_mirror_session"
 
 type authStore struct {
-	username string
-	password string
-	ttl      time.Duration
-	db       *sql.DB
-	mu       sync.Mutex
-	sessions map[string]time.Time
+	username        string
+	password        string
+	ttl             time.Duration
+	verificationTTL time.Duration
+	db              *sql.DB
+	mu              sync.Mutex
+	sessions        map[string]time.Time
 }
 
 type User struct {
-	ID        string    `json:"id"`
-	Username  string    `json:"username"`
-	Role      string    `json:"role"`
-	Disabled  bool      `json:"disabled"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID            string    `json:"id"`
+	Username      string    `json:"username"`
+	Email         string    `json:"email,omitempty"`
+	Role          string    `json:"role"`
+	Disabled      bool      `json:"disabled"`
+	EmailVerified bool      `json:"emailVerified"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+type registerStartRequest struct {
+	Username       string `json:"username"`
+	Email          string `json:"email"`
+	Password       string `json:"password"`
+	TurnstileToken string `json:"turnstileToken"`
+}
+
+type registerVerifyRequest struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
 }
 
 type changePasswordRequest struct {
@@ -47,12 +65,14 @@ type changePasswordRequest struct {
 
 type createUserRequest struct {
 	Username string `json:"username"`
+	Email    string `json:"email"`
 	Password string `json:"password"`
 	Role     string `json:"role"`
 }
 
 type updateUserRequest struct {
 	Username *string `json:"username"`
+	Email    *string `json:"email"`
 	Role     *string `json:"role"`
 }
 
@@ -62,11 +82,12 @@ type resetPasswordRequest struct {
 
 func newAuthStore(config Config, db *sql.DB) (*authStore, error) {
 	store := &authStore{
-		username: config.Username,
-		password: config.Password,
-		ttl:      config.AuthSessionTTL(),
-		db:       db,
-		sessions: make(map[string]time.Time),
+		username:        config.Username,
+		password:        config.Password,
+		ttl:             config.AuthSessionTTL(),
+		verificationTTL: config.VerificationTTL(),
+		db:              db,
+		sessions:        make(map[string]time.Time),
 	}
 	if err := store.seedInitialAdmin(); err != nil {
 		return nil, err
@@ -153,19 +174,20 @@ func (a *authStore) userForToken(token string) (User, bool) {
 	}
 	var user User
 	var createdAtText, updatedAtText string
-	var disabled int
+	var disabled, emailVerified int
 	err := a.db.QueryRow(`
-SELECT users.id, users.username, users.role, users.disabled, users.created_at, users.updated_at
+SELECT users.id, users.username, COALESCE(users.email, ''), users.role, users.disabled, users.email_verified, users.created_at, users.updated_at
 FROM auth_sessions
 JOIN users ON users.id = auth_sessions.user_id
 WHERE auth_sessions.token = ? AND auth_sessions.expires_at > ? AND users.disabled = 0`,
 		token,
 		time.Now().UTC().Format(time.RFC3339Nano),
-	).Scan(&user.ID, &user.Username, &user.Role, &disabled, &createdAtText, &updatedAtText)
+	).Scan(&user.ID, &user.Username, &user.Email, &user.Role, &disabled, &emailVerified, &createdAtText, &updatedAtText)
 	if err != nil {
 		return User{}, false
 	}
 	user.Disabled = disabled != 0
+	user.EmailVerified = emailVerified != 0
 	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
 	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	return user, true
@@ -268,20 +290,22 @@ func (a *authStore) findUserCredentials(username string) (User, string, error) {
 	var user User
 	var hash string
 	var createdAtText, updatedAtText string
-	var disabled int
-	err := a.db.QueryRow("SELECT id, username, password_hash, role, disabled, created_at, updated_at FROM users WHERE username = ?", username).
-		Scan(&user.ID, &user.Username, &hash, &user.Role, &disabled, &createdAtText, &updatedAtText)
+	var disabled, emailVerified int
+	identifier := strings.TrimSpace(username)
+	err := a.db.QueryRow("SELECT id, username, COALESCE(email, ''), password_hash, role, disabled, email_verified, created_at, updated_at FROM users WHERE username = ? OR lower(email) = lower(?)", identifier, identifier).
+		Scan(&user.ID, &user.Username, &user.Email, &hash, &user.Role, &disabled, &emailVerified, &createdAtText, &updatedAtText)
 	if err != nil {
 		return User{}, "", err
 	}
 	user.Disabled = disabled != 0
+	user.EmailVerified = emailVerified != 0
 	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
 	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	return user, hash, nil
 }
 
 func (a *authStore) listUsers() ([]User, error) {
-	rows, err := a.db.Query("SELECT id, username, role, disabled, created_at, updated_at FROM users ORDER BY username")
+	rows, err := a.db.Query("SELECT id, username, COALESCE(email, ''), role, disabled, email_verified, created_at, updated_at FROM users ORDER BY username")
 	if err != nil {
 		return nil, err
 	}
@@ -298,8 +322,140 @@ func (a *authStore) listUsers() ([]User, error) {
 	return users, rows.Err()
 }
 
+func (a *authStore) startRegistration(req registerStartRequest, mailer mailer) error {
+	if a.db == nil {
+		return errors.New("registration requires database auth")
+	}
+	username := strings.TrimSpace(req.Username)
+	if err := validateUsername(username); err != nil {
+		return err
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		return err
+	}
+	if len(req.Password) < 8 {
+		return errors.New("password must be at least 8 characters")
+	}
+	if err := a.ensureUsernameAvailable(username); err != nil {
+		return err
+	}
+	if err := a.ensureEmailAvailable(email); err != nil {
+		return err
+	}
+	if mailer == nil {
+		return errors.New("email service is not configured")
+	}
+
+	passwordHash, err := hashPassword(req.Password)
+	if err != nil {
+		return err
+	}
+	code, err := randomNumericCode(6)
+	if err != nil {
+		return err
+	}
+	codeHash, err := hashPassword(code)
+	if err != nil {
+		return err
+	}
+	idToken, err := randomToken()
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	_, err = a.db.Exec(`
+INSERT INTO email_verifications (id, email, username, password_hash, code_hash, attempts, expires_at, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
+ON CONFLICT(email) DO UPDATE SET username = excluded.username, password_hash = excluded.password_hash, code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+		"ev_"+idToken[:16],
+		email,
+		username,
+		passwordHash,
+		codeHash,
+		now.Add(a.verificationTTL).Format(time.RFC3339Nano),
+		now.Format(time.RFC3339Nano),
+		now.Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return err
+	}
+	return mailer.SendVerificationCode(email, code, a.verificationTTL)
+}
+
+func (a *authStore) verifyRegistration(req registerVerifyRequest) (User, string, error) {
+	if a.db == nil {
+		return User{}, "", errors.New("registration requires database auth")
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		return User{}, "", err
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		return User{}, "", errors.New("verification code is required")
+	}
+
+	var verificationID, username, passwordHash, codeHash, expiresAtText string
+	var attempts int
+	err = a.db.QueryRow("SELECT id, username, password_hash, code_hash, attempts, expires_at FROM email_verifications WHERE email = ?", email).
+		Scan(&verificationID, &username, &passwordHash, &codeHash, &attempts, &expiresAtText)
+	if err != nil {
+		return User{}, "", errors.New("verification request not found")
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, expiresAtText)
+	if err != nil || time.Now().UTC().After(expiresAt) {
+		_, _ = a.db.Exec("DELETE FROM email_verifications WHERE id = ?", verificationID)
+		return User{}, "", errors.New("verification code expired")
+	}
+	if attempts >= 5 {
+		return User{}, "", errors.New("too many verification attempts")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(codeHash), []byte(code)) != nil {
+		_, _ = a.db.Exec("UPDATE email_verifications SET attempts = attempts + 1, updated_at = ? WHERE id = ?", time.Now().UTC().Format(time.RFC3339Nano), verificationID)
+		return User{}, "", errors.New("invalid verification code")
+	}
+	if err := a.ensureUsernameAvailable(username); err != nil {
+		return User{}, "", err
+	}
+	if err := a.ensureEmailAvailable(email); err != nil {
+		return User{}, "", err
+	}
+
+	idToken, err := randomToken()
+	if err != nil {
+		return User{}, "", err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	userID := "usr_" + idToken[:16]
+	_, err = a.db.Exec(
+		"INSERT INTO users (id, username, email, password_hash, role, disabled, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, 'member', 0, 1, ?, ?)",
+		userID,
+		username,
+		email,
+		passwordHash,
+		now,
+		now,
+	)
+	if err != nil {
+		return User{}, "", err
+	}
+	_, _ = a.db.Exec("DELETE FROM email_verifications WHERE id = ?", verificationID)
+	token, err := a.createSession(userID)
+	if err != nil {
+		return User{}, "", err
+	}
+	user, err := a.getUser(userID)
+	return user, token, err
+}
+
 func (a *authStore) createUser(req createUserRequest) (User, error) {
-	if err := validateUsername(req.Username); err != nil {
+	username := strings.TrimSpace(req.Username)
+	if err := validateUsername(username); err != nil {
+		return User{}, err
+	}
+	email, err := normalizeOptionalEmail(req.Email)
+	if err != nil {
 		return User{}, err
 	}
 	if err := validateRole(req.Role); err != nil {
@@ -318,12 +474,18 @@ func (a *authStore) createUser(req createUserRequest) (User, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	userID := "usr_" + idToken[:16]
+	emailVerified := 0
+	if email != "" {
+		emailVerified = 1
+	}
 	_, err = a.db.Exec(
-		"INSERT INTO users (id, username, password_hash, role, disabled, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+		"INSERT INTO users (id, username, email, password_hash, role, disabled, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
 		userID,
-		req.Username,
+		username,
+		nullString(email),
 		hash,
 		req.Role,
+		emailVerified,
 		now,
 		now,
 	)
@@ -339,12 +501,21 @@ func (a *authStore) updateUser(userID string, req updateUserRequest) (User, erro
 		return User{}, err
 	}
 	username := user.Username
+	email := user.Email
 	role := user.Role
 	if req.Username != nil {
-		if err := validateUsername(*req.Username); err != nil {
+		trimmedUsername := strings.TrimSpace(*req.Username)
+		if err := validateUsername(trimmedUsername); err != nil {
 			return User{}, err
 		}
-		username = *req.Username
+		username = trimmedUsername
+	}
+	if req.Email != nil {
+		normalizedEmail, err := normalizeOptionalEmail(*req.Email)
+		if err != nil {
+			return User{}, err
+		}
+		email = normalizedEmail
 	}
 	if req.Role != nil {
 		if err := validateRole(*req.Role); err != nil {
@@ -360,10 +531,16 @@ func (a *authStore) updateUser(userID string, req updateUserRequest) (User, erro
 			return User{}, errors.New("cannot demote the default admin")
 		}
 	}
+	emailVerified := 0
+	if email != "" {
+		emailVerified = 1
+	}
 	_, err = a.db.Exec(
-		"UPDATE users SET username = ?, role = ?, updated_at = ? WHERE id = ?",
+		"UPDATE users SET username = ?, email = ?, role = ?, email_verified = ?, updated_at = ? WHERE id = ?",
 		username,
+		nullString(email),
 		role,
+		emailVerified,
 		time.Now().UTC().Format(time.RFC3339Nano),
 		userID,
 	)
@@ -416,7 +593,7 @@ func (a *authStore) setUserDisabled(userID string, disabled bool) (User, error) 
 }
 
 func (a *authStore) getUser(userID string) (User, error) {
-	row := a.db.QueryRow("SELECT id, username, role, disabled, created_at, updated_at FROM users WHERE id = ?", userID)
+	row := a.db.QueryRow("SELECT id, username, COALESCE(email, ''), role, disabled, email_verified, created_at, updated_at FROM users WHERE id = ?", userID)
 	return scanUser(row)
 }
 
@@ -435,12 +612,13 @@ type userScanner interface {
 
 func scanUser(scanner userScanner) (User, error) {
 	var user User
-	var disabled int
+	var disabled, emailVerified int
 	var createdAtText, updatedAtText string
-	if err := scanner.Scan(&user.ID, &user.Username, &user.Role, &disabled, &createdAtText, &updatedAtText); err != nil {
+	if err := scanner.Scan(&user.ID, &user.Username, &user.Email, &user.Role, &disabled, &emailVerified, &createdAtText, &updatedAtText); err != nil {
 		return User{}, err
 	}
 	user.Disabled = disabled != 0
+	user.EmailVerified = emailVerified != 0
 	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
 	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	return user, nil
@@ -449,6 +627,49 @@ func scanUser(scanner userScanner) (User, error) {
 func validateUsername(username string) error {
 	if username == "" {
 		return errors.New("username is required")
+	}
+	return nil
+}
+
+func normalizeOptionalEmail(value string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", nil
+	}
+	return normalizeEmail(value)
+}
+
+func normalizeEmail(value string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(value))
+	if email == "" {
+		return "", errors.New("email is required")
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || strings.ToLower(address.Address) != email {
+		return "", errors.New("email is invalid")
+	}
+	return email, nil
+}
+
+func (a *authStore) ensureUsernameAvailable(username string) error {
+	var existing string
+	err := a.db.QueryRow("SELECT id FROM users WHERE username = ?", username).Scan(&existing)
+	if err == nil {
+		return errors.New("username already exists")
+	}
+	if err != sql.ErrNoRows {
+		return err
+	}
+	return nil
+}
+
+func (a *authStore) ensureEmailAvailable(email string) error {
+	var existing string
+	err := a.db.QueryRow("SELECT id FROM users WHERE lower(email) = lower(?)", email).Scan(&existing)
+	if err == nil {
+		return errors.New("email already registered")
+	}
+	if err != sql.ErrNoRows {
+		return err
 	}
 	return nil
 }
@@ -481,6 +702,22 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func randomNumericCode(length int) (string, error) {
+	if length <= 0 {
+		return "", errors.New("code length must be positive")
+	}
+	var builder strings.Builder
+	builder.Grow(length)
+	for i := 0; i < length; i++ {
+		n, err := rand.Int(rand.Reader, big.NewInt(10))
+		if err != nil {
+			return "", err
+		}
+		builder.WriteByte(byte('0' + n.Int64()))
+	}
+	return builder.String(), nil
 }
 
 func readJSON(r *http.Request, target any) error {

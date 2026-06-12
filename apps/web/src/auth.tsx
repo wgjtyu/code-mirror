@@ -11,6 +11,7 @@ type AuthContextValue = {
   signIn: (username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   clearLocalAuth: () => void;
+  refreshCurrentUser: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -48,6 +49,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearLocalAuth: () => {
       setCurrentUser(null);
       setAuth("anonymous");
+    },
+    refreshCurrentUser: async () => {
+      const user = await me();
+      setCurrentUser(user);
+      setAuth("authenticated");
     },
   }), [auth, currentUser]);
 

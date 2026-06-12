@@ -17,14 +17,14 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	for _, table := range []string{"devices", "auth_sessions", "schema_migrations"} {
+	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "schema_migrations"} {
 		if !testTableExists(t, db, table) {
 			t.Fatalf("expected table %s to exist", table)
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 5 {
-		t.Fatalf("expected 5 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 7 {
+		t.Fatalf("expected 7 applied migrations, got %d", count)
 	}
 }
 
@@ -39,8 +39,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 5 {
-		t.Fatalf("expected 5 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 7 {
+		t.Fatalf("expected 7 applied migrations after rerun, got %d", count)
 	}
 }
 

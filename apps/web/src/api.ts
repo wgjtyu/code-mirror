@@ -34,8 +34,10 @@ export type ModelLimits = Record<string, ModelLimit>;
 export type CurrentUser = {
   id: string;
   username: string;
+  email?: string;
   role: string;
   disabled?: boolean;
+  emailVerified?: boolean;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -43,8 +45,10 @@ export type CurrentUser = {
 export type AdminUser = {
   id: string;
   username: string;
+  email?: string;
   role: "admin" | "member";
   disabled: boolean;
+  emailVerified?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -58,6 +62,20 @@ export async function login(username: string, password: string) {
   return request("/api/auth/login", {
     method: "POST",
     body: JSON.stringify({ username, password }),
+  });
+}
+
+export async function startRegistration(username: string, email: string, password: string, turnstileToken: string) {
+  return request<{ ok: boolean }>("/api/auth/register/start", {
+    method: "POST",
+    body: JSON.stringify({ username, email, password, turnstileToken }),
+  });
+}
+
+export async function verifyRegistration(email: string, code: string) {
+  return request<{ ok: boolean; user: CurrentUser }>("/api/auth/register/verify", {
+    method: "POST",
+    body: JSON.stringify({ email, code }),
   });
 }
 
@@ -82,14 +100,14 @@ export async function listAdminUsers() {
   return request<{ users: AdminUser[] }>("/api/admin/users");
 }
 
-export async function createAdminUser(username: string, password: string, role: AdminUser["role"]) {
+export async function createAdminUser(username: string, password: string, role: AdminUser["role"], email?: string) {
   return request<AdminUser>("/api/admin/users", {
     method: "POST",
-    body: JSON.stringify({ username, password, role }),
+    body: JSON.stringify({ username, email, password, role }),
   });
 }
 
-export async function updateAdminUser(userId: string, payload: { username?: string; role?: AdminUser["role"] }) {
+export async function updateAdminUser(userId: string, payload: { username?: string; email?: string; role?: AdminUser["role"] }) {
   return request<AdminUser>(`/api/admin/users/${userId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),

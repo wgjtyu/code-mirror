@@ -44,6 +44,7 @@ export function AdminPage() {
   const [activeUserId, setActiveUserId] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
+  const [newEmail, setNewEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState<UserRole>("member");
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
@@ -52,6 +53,7 @@ export function AdminPage() {
   const [resetError, setResetError] = useState("");
   const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
   const [editUsername, setEditUsername] = useState("");
+  const [editEmail, setEditEmail] = useState("");
   const [editRole, setEditRole] = useState<UserRole>("member");
   const [editError, setEditError] = useState("");
   const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
@@ -89,9 +91,10 @@ export function AdminPage() {
     }
     setCreatingUser(true);
     try {
-      await createAdminUser(newUsername.trim(), newPassword, newRole);
+      await createAdminUser(newUsername.trim(), newPassword, newRole, newEmail.trim() || undefined);
       notifications.show({ title: "User created", message: `${newUsername.trim()} can now sign in.`, color: "green" });
       setNewUsername("");
+      setNewEmail("");
       setNewPassword("");
       setNewRole("member");
       await refreshUsers();
@@ -112,6 +115,7 @@ export function AdminPage() {
   function openEditUser(user: AdminUser) {
     setEditTarget(user);
     setEditUsername(user.username);
+    setEditEmail(user.email || "");
     setEditRole(user.role);
     setEditError("");
   }
@@ -126,7 +130,7 @@ export function AdminPage() {
     }
     setActiveUserId(editTarget.id);
     try {
-      await updateAdminUser(editTarget.id, { username: editUsername.trim(), role: editRole });
+      await updateAdminUser(editTarget.id, { username: editUsername.trim(), email: editEmail.trim(), role: editRole });
       notifications.show({ title: "User updated", message: `${editUsername.trim()} was updated.`, color: "green" });
       setEditTarget(null);
       await refreshUsers();
@@ -209,6 +213,7 @@ export function AdminPage() {
         <form onSubmit={submitEditUser}>
           <Stack gap="md">
             <TextInput label="Username" value={editUsername} onChange={(event) => setEditUsername(event.currentTarget.value)} />
+            <TextInput label="Email" type="email" value={editEmail} onChange={(event) => setEditEmail(event.currentTarget.value)} />
             <Select
               label="Role"
               value={editRole}
@@ -289,6 +294,7 @@ export function AdminPage() {
               <form onSubmit={submitCreateUser}>
                 <Stack gap="md">
                   <TextInput label="Username" value={newUsername} onChange={(event) => setNewUsername(event.currentTarget.value)} placeholder="alice" />
+                  <TextInput label="Email" type="email" value={newEmail} onChange={(event) => setNewEmail(event.currentTarget.value)} placeholder="alice@example.com" />
                   <PasswordInput label="Initial password" value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" />
                   <Select
                     label="Role"
@@ -313,6 +319,7 @@ export function AdminPage() {
                     <Table.Thead>
                       <Table.Tr>
                         <Table.Th>User</Table.Th>
+                        <Table.Th>Email</Table.Th>
                         <Table.Th>Role</Table.Th>
                         <Table.Th>Status</Table.Th>
                         <Table.Th>Created</Table.Th>
@@ -328,6 +335,12 @@ export function AdminPage() {
                               <Code className="wrap-code">{user.id}</Code>
                             </Stack>
                           </Table.Td>
+                          <Table.Td>
+                            <Stack gap={4}>
+                              <Text size="sm">{user.email || "-"}</Text>
+                              {user.email && <Badge color={user.emailVerified ? "green" : "orange"} variant="light" size="xs">{user.emailVerified ? "verified" : "unverified"}</Badge>}
+                            </Stack>
+                          </Table.Td>
                           <Table.Td><Badge color={user.role === "admin" ? "blue" : "gray"} variant="light">{user.role}</Badge></Table.Td>
                           <Table.Td><Badge color={user.disabled ? "red" : "green"} variant="light">{user.disabled ? "disabled" : "active"}</Badge></Table.Td>
                           <Table.Td><Text size="sm" c="dimmed">{formatDate(user.createdAt)}</Text></Table.Td>
@@ -336,7 +349,7 @@ export function AdminPage() {
                       ))}
                       {users.length === 0 && !loadingUsers && (
                         <Table.Tr>
-                          <Table.Td colSpan={5}>
+                          <Table.Td colSpan={6}>
                             <div className="empty-state compact">
                               <strong>No users found</strong>
                               <span>Create the first managed account.</span>
@@ -355,6 +368,7 @@ export function AdminPage() {
                       <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
                         <Box>
                           <Text fw={900}>{user.username}</Text>
+                          {user.email && <Text size="sm" c="dimmed">{user.email} · {user.emailVerified ? "verified" : "unverified"}</Text>}
                           <Code className="wrap-code">{user.id}</Code>
                         </Box>
                         <Group gap={6} wrap="nowrap">

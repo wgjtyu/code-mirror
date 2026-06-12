@@ -21,7 +21,7 @@ describe("App auth interactions", () => {
     renderApp();
 
     expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
-    const usernameInput = screen.getByLabelText("Username");
+    const usernameInput = screen.getByLabelText("Username or email");
     expect(usernameInput).toHaveValue("");
     expect(usernameInput).not.toHaveAttribute("placeholder");
     expect(screen.getByRole("button", { name: "Enter console" })).toBeInTheDocument();
@@ -61,8 +61,8 @@ describe("App auth interactions", () => {
     renderApp();
 
     await screen.findByText("Remote opencode control plane");
-    await userEvent.clear(screen.getByLabelText("Username"));
-    await userEvent.type(screen.getByLabelText("Username"), "admin");
+    await userEvent.clear(screen.getByLabelText("Username or email"));
+    await userEvent.type(screen.getByLabelText("Username or email"), "admin");
     await userEvent.type(screen.getByLabelText("Password"), "password123");
     await userEvent.click(screen.getByRole("button", { name: "Enter console" }));
 
@@ -70,6 +70,40 @@ describe("App auth interactions", () => {
     expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
       "/api/me",
       "/api/auth/login",
+      "/api/me",
+      "/api/devices",
+    ]);
+  });
+
+  it("registers with Turnstile and email verification", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/register/start", body: { ok: true } },
+      { path: "/api/auth/register/verify", body: { ok: true, user: user("alice", "member", "alice@example.com") } },
+      { path: "/api/me", body: user("alice", "member", "alice@example.com") },
+      { path: "/api/devices", body: { devices: [] } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("Remote opencode control plane");
+    await userEvent.click(screen.getByRole("radio", { name: "Create account" }));
+    await userEvent.type(screen.getByLabelText("Username"), "alice");
+    await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "password123");
+    await userEvent.type(screen.getByLabelText("Confirm password"), "password123");
+    await waitFor(() => expect(window.turnstile?.render).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+
+    expect(await screen.findByText(/We sent a verification code/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Verification code"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify and create account" }));
+
+    expect(await screen.findByText("alice")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
+      "/api/me",
+      "/api/auth/register/start",
+      "/api/auth/register/verify",
       "/api/me",
       "/api/devices",
     ]);
@@ -141,8 +175,8 @@ function requestPath(input: RequestInfo | URL) {
   return input instanceof Request ? new URL(input.url).pathname : new URL(String(input), window.location.origin).pathname;
 }
 
-function user(username: string, role: string) {
-  return { id: `usr_${username}`, username, role, disabled: false };
+function user(username: string, role: string, email?: string) {
+  return { id: `usr_${username}`, username, email, role, disabled: false, emailVerified: Boolean(email) };
 }
 
 function resetStore() {

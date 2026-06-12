@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 )
 
 var Version = "dev"
@@ -12,6 +13,8 @@ var Version = "dev"
 type Server struct {
 	config     Config
 	auth       *authStore
+	mailer     mailer
+	turnstile  turnstileVerifier
 	devices    *deviceStore
 	tunnels    *tunnelRegistry
 	events     *eventHub
@@ -42,6 +45,8 @@ func NewServer(config Config) *Server {
 	server := &Server{
 		config:     config,
 		auth:       auth,
+		mailer:     newMailsDevMailer(config),
+		turnstile:  newTurnstileVerifier(config),
 		devices:    devices,
 		tunnels:    newTunnelRegistry(),
 		events:     newEventHub(),
@@ -76,6 +81,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/auth/register/start", s.handleRegisterStart)
+	s.mux.HandleFunc("POST /api/auth/register/verify", s.handleRegisterVerify)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
@@ -94,6 +101,62 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events", s.requireAuth(s.handleDeviceOpencodeEvents))
 	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
 	s.mux.HandleFunc("GET /", s.handleWeb)
+}
+
+func (s *Server) handleRegisterStart(w http.ResponseWriter, r *http.Request) {
+	var request registerStartRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid registration request")
+		return
+	}
+	if s.turnstile == nil {
+		writeError(w, http.StatusServiceUnavailable, "turnstile_not_configured", "registration verification is not configured")
+		return
+	}
+	if err := s.turnstile.Verify(request.TurnstileToken, remoteIP(r)); err != nil {
+		code := "turnstile_failed"
+		status := http.StatusBadRequest
+		if err.Error() == "turnstile is not configured" {
+			code = "turnstile_not_configured"
+			status = http.StatusServiceUnavailable
+		}
+		writeError(w, status, code, err.Error())
+		return
+	}
+	if err := s.auth.startRegistration(request, s.mailer); err != nil {
+		code := "registration_failed"
+		status := http.StatusBadRequest
+		if err.Error() == "email service is not configured" {
+			code = "email_not_configured"
+			status = http.StatusServiceUnavailable
+		}
+		writeError(w, status, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRegisterVerify(w http.ResponseWriter, r *http.Request) {
+	var request registerVerifyRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid verification request")
+		return
+	}
+	user, token, err := s.auth.verifyRegistration(request)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "registration_verify_failed", err.Error())
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.config.SecureCookies(),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(s.config.AuthSessionTTL().Seconds()),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -204,6 +267,26 @@ func (s *Server) currentUser(r *http.Request) (User, bool) {
 		return User{}, false
 	}
 	return s.auth.userForToken(cookie.Value)
+}
+
+func remoteIP(r *http.Request) string {
+	for _, header := range []string{"CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"} {
+		value := r.Header.Get(header)
+		if value == "" {
+			continue
+		}
+		if header == "X-Forwarded-For" {
+			if host, _, ok := strings.Cut(value, ","); ok {
+				return strings.TrimSpace(host)
+			}
+		}
+		return strings.TrimSpace(value)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return ""
+	}
+	return host
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
