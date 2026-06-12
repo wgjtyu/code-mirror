@@ -1,4 +1,4 @@
-import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Link, Route, Routes } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -27,7 +27,6 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
-import { AdminPage } from "./AdminPage";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
@@ -41,6 +40,7 @@ declare global {
   }
 }
 const MESSAGE_TAIL_LIMIT = 50;
+const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth } = useAuth();
@@ -1963,10 +1963,19 @@ export function Root() {
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<App />} />
-            <Route path="/admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
+            <Route path="/admin" element={<RequireAdmin><Suspense fallback={<RouteLoader label="Loading admin..." />}><AdminPage /></Suspense></RequireAdmin>} />
           </Routes>
         </BrowserRouter>
       </AuthProvider>
     </AppErrorBoundary>
+  );
+}
+
+function RouteLoader({ label }: { label: string }) {
+  return (
+    <Box className="boot-screen">
+      <Loader />
+      <Text c="dimmed">{label}</Text>
+    </Box>
   );
 }
