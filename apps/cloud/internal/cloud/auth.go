@@ -450,7 +450,7 @@ func (a *authStore) listInvites() ([]RegistrationInvite, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var invites []RegistrationInvite
+	invites := []RegistrationInvite{}
 	for rows.Next() {
 		invite, err := scanInvite(rows)
 		if err != nil {

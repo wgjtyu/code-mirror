@@ -91,7 +91,7 @@ export function AdminPage() {
     setError("");
     try {
       const data = await listAdminUsers();
-      setUsers(data.users);
+      setUsers(data.users ?? []);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -105,7 +105,7 @@ export function AdminPage() {
     try {
       const [settings, inviteData] = await Promise.all([getAdminRegistrationSettings(), listAdminInvites()]);
       setRegistrationSettings(settings);
-      setInvites(inviteData.invites);
+      setInvites(inviteData.invites ?? []);
     } catch (err) {
       setError(errorMessage(err));
     } finally {

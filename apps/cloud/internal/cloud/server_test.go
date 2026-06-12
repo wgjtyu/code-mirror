@@ -412,6 +412,31 @@ func TestRegistrationRequiresInviteAndConsumesOnVerify(t *testing.T) {
 	}
 }
 
+func TestAdminListInvitesReturnsEmptyArray(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/admin/invites", nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Invites []RegistrationInvite `json:"invites"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode invites: %v", err)
+	}
+	if response.Invites == nil {
+		t.Fatal("expected invites to be an empty array, got nil")
+	}
+	if len(response.Invites) != 0 {
+		t.Fatalf("expected no invites, got %#v", response.Invites)
+	}
+}
+
 func TestRegisterVerifyRejectsWrongCode(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	enableRegistration(t, server)
