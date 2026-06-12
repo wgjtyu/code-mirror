@@ -77,6 +77,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
+	s.mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
@@ -139,9 +140,30 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"username": s.config.Username,
-	})
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	var request changePasswordRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid password request")
+		return
+	}
+	if err := s.auth.changePassword(user.ID, request.CurrentPassword, request.NewPassword); err != nil {
+		writeError(w, http.StatusBadRequest, "password_change_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -153,6 +175,14 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) currentUser(r *http.Request) (User, bool) {
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return User{}, false
+	}
+	return s.auth.userForToken(cookie.Value)
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {

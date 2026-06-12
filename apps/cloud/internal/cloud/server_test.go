@@ -55,6 +55,61 @@ func TestLoginAndMe(t *testing.T) {
 	if meRecorder.Code != http.StatusOK {
 		t.Fatalf("expected me status %d, got %d", http.StatusOK, meRecorder.Code)
 	}
+	var me User
+	if err := json.NewDecoder(meRecorder.Body).Decode(&me); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if me.Username != "admin" || me.Role != "admin" {
+		t.Fatalf("unexpected me response %#v", me)
+	}
+}
+
+func TestInitialAdminUserSeededAndPasswordHashed(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "code-mirror.db")
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})
+	if server.startupErr != nil {
+		t.Fatalf("startup error: %v", server.startupErr)
+	}
+
+	var username, passwordHash, role string
+	if err := server.devices.db.QueryRow("SELECT username, password_hash, role FROM users").Scan(&username, &passwordHash, &role); err != nil {
+		t.Fatalf("query user: %v", err)
+	}
+	if username != "admin" || role != "admin" {
+		t.Fatalf("unexpected seeded user %q %q", username, role)
+	}
+	if passwordHash == "secret" || passwordHash == "" {
+		t.Fatalf("expected hashed password, got %q", passwordHash)
+	}
+}
+
+func TestChangePassword(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	cookie := login(t, server)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/change-password", bytes.NewBufferString(`{"currentPassword":"secret","newPassword":"new-secret"}`))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected change password status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+
+	loginWithCredentials(t, server, "admin", "new-secret", http.StatusOK)
+	loginWithCredentials(t, server, "admin", "secret", http.StatusUnauthorized)
+}
+
+func TestChangePasswordRejectsWrongCurrentPassword(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	cookie := login(t, server)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/change-password", bytes.NewBufferString(`{"currentPassword":"wrong","newPassword":"new-secret"}`))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected change password status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
 }
 
 func TestLoginSetsSecureCookieForProduction(t *testing.T) {
@@ -189,12 +244,21 @@ func TestLoginSessionPersistsAcrossServerRestart(t *testing.T) {
 func login(t *testing.T, server *Server) *http.Cookie {
 	t.Helper()
 
+	return loginWithCredentials(t, server, "admin", "secret", http.StatusOK)
+}
+
+func loginWithCredentials(t *testing.T, server *Server, username string, password string, expectedStatus int) *http.Cookie {
+	t.Helper()
+
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"secret"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"username":"`+username+`","password":"`+password+`"}`))
 	server.Handler().ServeHTTP(recorder, request)
 
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("login status: %d", recorder.Code)
+	if recorder.Code != expectedStatus {
+		t.Fatalf("login status: expected %d, got %d", expectedStatus, recorder.Code)
+	}
+	if expectedStatus != http.StatusOK {
+		return nil
 	}
 	return recorder.Result().Cookies()[0]
 }
