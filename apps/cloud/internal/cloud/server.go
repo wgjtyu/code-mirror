@@ -79,6 +79,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	s.mux.HandleFunc("GET /api/me", s.requireAuth(s.handleMe))
+	s.mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
+	s.mux.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
+	s.mux.HandleFunc("PATCH /api/admin/users/{id}", s.requireAdmin(s.handleAdminUpdateUser))
+	s.mux.HandleFunc("POST /api/admin/users/{id}/reset-password", s.requireAdmin(s.handleAdminResetUserPassword))
+	s.mux.HandleFunc("POST /api/admin/users/{id}/disable", s.requireAdmin(s.handleAdminDisableUser))
+	s.mux.HandleFunc("POST /api/admin/users/{id}/enable", s.requireAdmin(s.handleAdminEnableUser))
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
@@ -177,6 +183,21 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if s.auth.db == nil {
+			writeError(w, http.StatusServiceUnavailable, "admin_unavailable", "admin user management requires database auth")
+			return
+		}
+		user, ok := s.currentUser(r)
+		if !ok || user.Role != "admin" {
+			writeError(w, http.StatusForbidden, "admin_required", "admin access required")
+			return
+		}
+		next(w, r)
+	})
+}
+
 func (s *Server) currentUser(r *http.Request) (User, bool) {
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
@@ -187,6 +208,89 @@ func (s *Server) currentUser(r *http.Request) (User, bool) {
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list()})
+}
+
+func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
+	users, err := s.auth.listUsers()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "users_list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
+}
+
+func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
+	var request createUserRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid user request")
+		return
+	}
+	user, err := s.auth.createUser(request)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "user_create_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, user)
+}
+
+func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	var request updateUserRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid user request")
+		return
+	}
+	user, err := s.auth.updateUser(r.PathValue("id"), request, currentUser)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "user_update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Request) {
+	var request resetPasswordRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid password request")
+		return
+	}
+	if err := s.auth.resetUserPassword(r.PathValue("id"), request.Password); err != nil {
+		writeError(w, http.StatusBadRequest, "password_reset_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	user, err := s.auth.setUserDisabled(r.PathValue("id"), true, currentUser)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "user_disable_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) handleAdminEnableUser(w http.ResponseWriter, r *http.Request) {
+	currentUser, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	user, err := s.auth.setUserDisabled(r.PathValue("id"), false, currentUser)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "user_enable_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
 }
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {

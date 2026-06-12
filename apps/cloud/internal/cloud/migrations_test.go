@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 4 {
-		t.Fatalf("expected 4 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 5 {
+		t.Fatalf("expected 5 applied migrations, got %d", count)
 	}
 }
 
@@ -39,8 +39,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 4 {
-		t.Fatalf("expected 4 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 5 {
+		t.Fatalf("expected 5 applied migrations after rerun, got %d", count)
 	}
 }
 

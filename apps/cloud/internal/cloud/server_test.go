@@ -241,6 +241,127 @@ func TestLoginSessionPersistsAcrossServerRestart(t *testing.T) {
 	}
 }
 
+func TestAdminCanCreateListAndUserCanLogin(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+
+	user := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	if user.Username != "alice" || user.Role != "member" || user.Disabled {
+		t.Fatalf("unexpected created user %#v", user)
+	}
+
+	listRecorder := httptest.NewRecorder()
+	listRequest := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+	listRequest.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(listRecorder, listRequest)
+	if listRecorder.Code != http.StatusOK {
+		t.Fatalf("expected list status %d, got %d", http.StatusOK, listRecorder.Code)
+	}
+	var response struct {
+		Users []User `json:"users"`
+	}
+	if err := json.NewDecoder(listRecorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode users: %v", err)
+	}
+	if len(response.Users) != 2 {
+		t.Fatalf("expected admin and alice, got %#v", response.Users)
+	}
+
+	loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+}
+
+func TestNonAdminCannotUseAdminUsersAPI(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	aliceCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+	request.AddCookie(aliceCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected admin API status %d, got %d", http.StatusForbidden, recorder.Code)
+	}
+}
+
+func TestAdminCanResetUserPasswordAndClearsSessions(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	user := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	aliceCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/users/"+user.ID+"/reset-password", bytes.NewBufferString(`{"password":"new-password"}`))
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected reset status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+
+	meRecorder := httptest.NewRecorder()
+	meRequest := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	meRequest.AddCookie(aliceCookie)
+	server.Handler().ServeHTTP(meRecorder, meRequest)
+	if meRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old session status %d, got %d", http.StatusUnauthorized, meRecorder.Code)
+	}
+	loginWithCredentials(t, server, "alice", "password123", http.StatusUnauthorized)
+	loginWithCredentials(t, server, "alice", "new-password", http.StatusOK)
+}
+
+func TestAdminCanDisableAndEnableUser(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	user := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	aliceCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+
+	disabledUser := setUserEnabledForTest(t, server, adminCookie, user.ID, false)
+	if !disabledUser.Disabled {
+		t.Fatalf("expected disabled user, got %#v", disabledUser)
+	}
+	loginWithCredentials(t, server, "alice", "password123", http.StatusUnauthorized)
+
+	meRecorder := httptest.NewRecorder()
+	meRequest := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	meRequest.AddCookie(aliceCookie)
+	server.Handler().ServeHTTP(meRecorder, meRequest)
+	if meRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("expected disabled session status %d, got %d", http.StatusUnauthorized, meRecorder.Code)
+	}
+
+	enabledUser := setUserEnabledForTest(t, server, adminCookie, user.ID, true)
+	if enabledUser.Disabled {
+		t.Fatalf("expected enabled user, got %#v", enabledUser)
+	}
+	loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+}
+
+func TestAdminCannotDisableSelfOrLastAdmin(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/users/"+admin.ID+"/disable", nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected disable self status %d, got %d", http.StatusBadRequest, recorder.Code)
+	}
+
+	secondAdmin := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"admin"}`)
+	setUserEnabledForTest(t, server, adminCookie, secondAdmin.ID, false)
+
+	updateRecorder := httptest.NewRecorder()
+	updateRequest := httptest.NewRequest(http.MethodPatch, "/api/admin/users/"+admin.ID, bytes.NewBufferString(`{"role":"member"}`))
+	updateRequest.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(updateRecorder, updateRequest)
+	if updateRecorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected demote self status %d, got %d", http.StatusBadRequest, updateRecorder.Code)
+	}
+}
+
 func login(t *testing.T, server *Server) *http.Cookie {
 	t.Helper()
 
@@ -261,4 +382,59 @@ func loginWithCredentials(t *testing.T, server *Server, username string, passwor
 		return nil
 	}
 	return recorder.Result().Cookies()[0]
+}
+
+func createUser(t *testing.T, server *Server, cookie *http.Cookie, body string) User {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/users", bytes.NewBufferString(body))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create user status: expected %d, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
+	}
+	var user User
+	if err := json.NewDecoder(recorder.Body).Decode(&user); err != nil {
+		t.Fatalf("decode user: %v", err)
+	}
+	return user
+}
+
+func currentUser(t *testing.T, server *Server, cookie *http.Cookie) User {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("me status: expected %d, got %d", http.StatusOK, recorder.Code)
+	}
+	var user User
+	if err := json.NewDecoder(recorder.Body).Decode(&user); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	return user
+}
+
+func setUserEnabledForTest(t *testing.T, server *Server, cookie *http.Cookie, userID string, enabled bool) User {
+	t.Helper()
+
+	action := "disable"
+	if enabled {
+		action = "enable"
+	}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/admin/users/"+userID+"/"+action, nil)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("%s user status: expected %d, got %d: %s", action, http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var user User
+	if err := json.NewDecoder(recorder.Body).Decode(&user); err != nil {
+		t.Fatalf("decode user: %v", err)
+	}
+	return user
 }
