@@ -26,11 +26,11 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { CurrentUser, Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, login, logout, me, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AdminPage } from "./AdminPage";
+import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
-type AuthState = "checking" | "anonymous" | "authenticated";
 type BusyAction = "login" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
 type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
@@ -43,8 +43,7 @@ declare global {
 const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
-  const [auth, setAuth] = useState<AuthState>("checking");
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const { auth, currentUser, signIn, signOut, clearLocalAuth } = useAuth();
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -112,15 +111,6 @@ export function App() {
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const pendingInteractionCount = visiblePermissions.length + visibleQuestions.length;
-
-  useEffect(() => {
-    me()
-      .then((user) => {
-        setCurrentUser(user);
-        setAuth("authenticated");
-      })
-      .catch(() => setAuth("anonymous"));
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -618,9 +608,7 @@ export function App() {
     setBusyAction("login");
     setError("");
     try {
-      await login(username, password);
-      setCurrentUser(await me());
-      setAuth("authenticated");
+      await signIn(username, password);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -666,13 +654,12 @@ export function App() {
   async function submitLogout() {
     setError("");
     try {
-      await logout();
+      await signOut();
     } catch (err) {
       void logFrontend("warn", "logout request failed", { error: errorMessage(err) });
+      clearLocalAuth();
     } finally {
       resetWorkspaceState();
-      setCurrentUser(null);
-      setAuth("anonymous");
       setPassword("");
       setDevices([]);
       setNewDeviceId("");
@@ -1972,12 +1959,14 @@ function errorMessage(error: unknown) {
 export function Root() {
   return (
     <AppErrorBoundary>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<App />} />
-          <Route path="/admin" element={<AdminPage />} />
-        </Routes>
-      </BrowserRouter>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<App />} />
+            <Route path="/admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
     </AppErrorBoundary>
   );
 }

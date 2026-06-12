@@ -24,22 +24,19 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   AdminUser,
-  CurrentUser,
   createAdminUser,
   disableAdminUser,
   enableAdminUser,
   listAdminUsers,
-  me,
   resetAdminUserPassword,
   updateAdminUser,
 } from "./api";
+import { useAuth } from "./auth";
 
-type AuthState = "checking" | "anonymous" | "forbidden" | "authenticated";
 type UserRole = AdminUser["role"];
 
 export function AdminPage() {
-  const [auth, setAuth] = useState<AuthState>("checking");
-  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
+  const { currentUser } = useAuth();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [error, setError] = useState("");
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -63,17 +60,7 @@ export function AdminPage() {
   const adminUsers = useMemo(() => users.filter((user) => user.role === "admin" && !user.disabled).length, [users]);
 
   useEffect(() => {
-    me()
-      .then((user) => {
-        setCurrentUser(user);
-        if (user.role !== "admin") {
-          setAuth("forbidden");
-          return;
-        }
-        setAuth("authenticated");
-        void refreshUsers();
-      })
-      .catch(() => setAuth("anonymous"));
+    void refreshUsers();
   }, []);
 
   async function refreshUsers() {
@@ -196,32 +183,6 @@ export function AdminPage() {
 
   function requestDisableUser(user: AdminUser) {
     setDisableTarget(user);
-  }
-
-  if (auth === "checking") {
-    return (
-      <Box className="boot-screen">
-        <Loader />
-        <Text c="dimmed">Checking admin access...</Text>
-      </Box>
-    );
-  }
-
-  if (auth === "anonymous" || auth === "forbidden") {
-    return (
-      <Box className="page-shell admin-denied-shell">
-        <Card className="login-card" shadow="xl" padding="xl" radius="xl" withBorder>
-          <Stack gap="md">
-            <Text className="eyebrow">Code Mirror Admin</Text>
-            <Title order={1} className="hero-title">{auth === "anonymous" ? "Sign in required" : "Admin access required"}</Title>
-            <Text c="dimmed">{auth === "anonymous" ? "Return to the console and sign in before opening the admin area." : "Your current account cannot manage Code Mirror users."}</Text>
-            <Group>
-              <Button component={Link} to="/">Return to console</Button>
-            </Group>
-          </Stack>
-        </Card>
-      </Box>
-    );
   }
 
   return (
