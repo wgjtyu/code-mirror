@@ -1,4 +1,5 @@
 import { Component, ErrorInfo, FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { BrowserRouter, Link, Route, Routes } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { CurrentUser, Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, login, logout, me, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { AdminPage } from "./AdminPage";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
@@ -897,6 +899,7 @@ export function App() {
             )}
             {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
             {currentUser && <Badge color="blue" variant="light">{currentUser.username}</Badge>}
+            {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
             <Button variant="light" onClick={() => setPasswordModalOpen(true)}>Change password</Button>
             <Button variant="subtle" color="red" onClick={submitLogout}>Logout</Button>
             <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
@@ -1959,7 +1962,12 @@ function errorMessage(error: unknown) {
 export function Root() {
   return (
     <AppErrorBoundary>
-      <App />
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<App />} />
+          <Route path="/admin" element={<AdminPage />} />
+        </Routes>
+      </BrowserRouter>
     </AppErrorBoundary>
   );
 }

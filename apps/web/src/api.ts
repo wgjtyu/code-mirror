@@ -35,8 +35,18 @@ export type CurrentUser = {
   id: string;
   username: string;
   role: string;
+  disabled?: boolean;
   createdAt?: string;
   updatedAt?: string;
+};
+
+export type AdminUser = {
+  id: string;
+  username: string;
+  role: "admin" | "member";
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type MessageBundle = {
@@ -64,6 +74,36 @@ export async function changePassword(currentPassword: string, newPassword: strin
 
 export async function logout() {
   return request<{ ok: boolean }>("/api/auth/logout", {
+    method: "POST",
+  });
+}
+
+export async function listAdminUsers() {
+  return request<{ users: AdminUser[] }>("/api/admin/users");
+}
+
+export async function createAdminUser(username: string, password: string, role: AdminUser["role"]) {
+  return request<AdminUser>("/api/admin/users", {
+    method: "POST",
+    body: JSON.stringify({ username, password, role }),
+  });
+}
+
+export async function resetAdminUserPassword(userId: string, password: string) {
+  return request<{ ok: boolean }>(`/api/admin/users/${userId}/reset-password`, {
+    method: "POST",
+    body: JSON.stringify({ password }),
+  });
+}
+
+export async function disableAdminUser(userId: string) {
+  return request<AdminUser>(`/api/admin/users/${userId}/disable`, {
+    method: "POST",
+  });
+}
+
+export async function enableAdminUser(userId: string) {
+  return request<AdminUser>(`/api/admin/users/${userId}/enable`, {
     method: "POST",
   });
 }
