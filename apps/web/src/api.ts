@@ -31,6 +31,17 @@ export type ModelLimit = {
 
 export type ModelLimits = Record<string, ModelLimit>;
 
+export type OpencodeProject = {
+  id: string;
+  worktree: string;
+  vcsDir?: string;
+  vcs?: string;
+  time?: {
+    created?: number;
+    initialized?: number;
+  };
+};
+
 export type CurrentUser = {
   id: string;
   username: string;

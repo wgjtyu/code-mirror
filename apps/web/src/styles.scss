@@ -179,6 +179,55 @@ body {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10), 0 14px 34px rgba(37, 99, 235, 0.12);
 }
 
+.recent-projects-card {
+  padding: 10px !important;
+  background: #f8fbff !important;
+  border-color: #dbeafe !important;
+}
+
+.recent-project {
+  display: flex;
+  width: 100%;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: #0f172a;
+  text-align: left;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.recent-project:hover,
+.recent-project.active {
+  border-color: #60a5fa;
+  background: #eff6ff;
+}
+
+.recent-project span:first-child {
+  min-width: 0;
+}
+
+.recent-project strong,
+.recent-project small {
+  display: block;
+}
+
+.recent-project small {
+  color: #64748b;
+  overflow-wrap: anywhere;
+}
+
+.recent-project-meta {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  align-items: center;
+}
+
 .device-dot {
   width: 9px;
   height: 9px;

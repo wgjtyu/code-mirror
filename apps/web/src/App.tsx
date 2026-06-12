@@ -29,7 +29,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
+import { Device, MessageBundle, ModelLimits, OpencodeProject, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
 
@@ -79,6 +79,8 @@ export function App() {
   const setProjectPath = useWebStore((state) => state.setProjectPath);
   const activeProjectPath = useWebStore((state) => state.activeProjectPath);
   const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
+  const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
+  const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
   const selectedSessionId = useWebStore((state) => state.selectedSessionId);
@@ -133,6 +135,7 @@ export function App() {
   const audioContextRef = useRef<AudioContext | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
+  const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
   const visiblePermissions = pendingPermissions.filter((permission) => (
     permission.deviceId === selectedDeviceId && permission.projectPath === activeProjectPath
   ));
@@ -190,6 +193,11 @@ export function App() {
     if (auth !== "authenticated") return;
     refreshDevices();
   }, [auth]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId) return;
+    void refreshProjects(selectedDeviceId);
+  }, [auth, selectedDeviceId]);
 
   useEffect(() => {
     notificationPermissionRef.current = notificationPermission;
@@ -434,6 +442,16 @@ export function App() {
       setSelectedDeviceId(nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "");
     } finally {
       if (!options.silent) setBusyAction(null);
+    }
+  }
+
+  async function refreshProjects(deviceId = selectedDeviceId) {
+    if (!deviceId) return;
+    try {
+      const projects = await opencode<unknown>(deviceId, { method: "GET", path: "/project" });
+      setDeviceProjects(deviceId, normalizeProjects(projects));
+    } catch (err) {
+      void logFrontend("warn", "recent projects refresh failed", { deviceID: deviceId, error: errorMessage(err) });
     }
   }
 
@@ -1247,6 +1265,7 @@ export function App() {
           {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
           <Stack gap="sm">
             <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
+            <RecentProjectsList projects={recentProjects} currentPath={projectPath} onSelect={setProjectPath} onRefresh={() => refreshProjects()} />
             <Button onClick={loadSessions} disabled={!selectedDeviceId} loading={busyAction === "loadSessions"}>Load sessions</Button>
           </Stack>
           <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
@@ -1376,6 +1395,37 @@ function normalizeSessions(value: unknown): Session[] {
     ...normalizeSession(session),
     id: stringValue(session.id, `session_${index}`),
   }));
+}
+
+function normalizeProjects(value: unknown): OpencodeProject[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((project, index) => {
+    const time = isObject(project.time) ? project.time : {};
+    return {
+      id: stringValue(project.id, `project_${index}`),
+      worktree: stringValue(project.worktree, stringPartValue(project.directory)),
+      vcsDir: stringPartValue(project.vcsDir),
+      vcs: stringPartValue(project.vcs),
+      time: {
+        created: optionalNumberValue(time.created),
+        initialized: optionalNumberValue(time.initialized),
+      },
+    };
+  }).filter((project) => project.worktree).sort((a, b) => projectSortTime(b) - projectSortTime(a));
+}
+
+function projectSortTime(project: OpencodeProject) {
+  return project.time?.initialized || project.time?.created || 0;
+}
+
+function projectDisplayName(path: string) {
+  return path.split("/").filter(Boolean).pop() || path || "project";
+}
+
+function formatProjectTime(project: OpencodeProject) {
+  const time = projectSortTime(project);
+  if (!time) return "";
+  return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {
@@ -1624,6 +1674,50 @@ function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
         Context {usage.percent === undefined ? formatTokenCount(usage.used) : `${usage.percent}%`}
       </Badge>
     </Tooltip>
+  );
+}
+
+function RecentProjectsList({
+  projects,
+  currentPath,
+  onSelect,
+  onRefresh,
+}: {
+  projects: OpencodeProject[];
+  currentPath: string;
+  onSelect: (path: string) => void;
+  onRefresh: () => void;
+}) {
+  const visibleProjects = projects.slice(0, 5);
+  return (
+    <Card className="recent-projects-card" withBorder>
+      <Group justify="space-between" mb="xs">
+        <Text fw={800} size="sm">Recent projects</Text>
+        <Button size="compact-xs" variant="subtle" onClick={onRefresh}>Refresh</Button>
+      </Group>
+      {visibleProjects.length === 0 ? (
+        <Text size="xs" c="dimmed">No recent opencode projects found. Enter a path manually.</Text>
+      ) : (
+        <Stack gap={6}>
+          {visibleProjects.map((project) => {
+            const active = project.worktree === currentPath.trim();
+            return (
+              <button key={project.id || project.worktree} type="button" className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)}>
+                <span>
+                  <strong>{projectDisplayName(project.worktree)}</strong>
+                  <small>{project.worktree}</small>
+                </span>
+                <span className="recent-project-meta">
+                  {project.vcs && <Badge color="gray" variant="light" size="xs">{project.vcs}</Badge>}
+                  {active && <Badge color="blue" variant="filled" size="xs">current</Badge>}
+                  <small>{formatProjectTime(project)}</small>
+                </span>
+              </button>
+            );
+          })}
+        </Stack>
+      )}
+    </Card>
   );
 }
 

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { MessageBundle, ModelLimits, Session } from "./api";
+import { MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
 export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
@@ -52,6 +52,7 @@ type WebState = {
   projectPath: string;
   activeProjectPath: string;
   sessions: Session[];
+  projectsByDeviceId: Record<string, OpencodeProject[]>;
   selectedSessionId: string;
   messages: MessageBundle[];
   modelLimits: ModelLimits;
@@ -67,6 +68,7 @@ type WebState = {
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
   setSessions: (value: Updater<Session[]>) => void;
+  setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setModelLimits: (value: ModelLimits) => void;
@@ -93,6 +95,7 @@ export const useWebStore = create<WebState>()(
       projectPath: "",
       activeProjectPath: "",
       sessions: [],
+      projectsByDeviceId: {},
       selectedSessionId: "",
       messages: [],
       modelLimits: {},
@@ -108,6 +111,9 @@ export const useWebStore = create<WebState>()(
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
       setSessions: (value) => set((state) => ({ sessions: applyUpdater(value, state.sessions) })),
+      setDeviceProjects: (deviceId, projects) => set((state) => ({
+        projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: projects },
+      })),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       setMessages: (value) => set((state) => ({ messages: applyUpdater(value, state.messages).slice(-MESSAGE_CACHE_LIMIT) })),
       setModelLimits: (modelLimits) => set({ modelLimits }),
@@ -141,6 +147,7 @@ export const useWebStore = create<WebState>()(
         projectPath: "",
         activeProjectPath: "",
         sessions: [],
+        projectsByDeviceId: {},
         selectedSessionId: "",
         messages: [],
         modelLimits: {},
@@ -156,6 +163,7 @@ export const useWebStore = create<WebState>()(
         projectPath: state.projectPath,
         activeProjectPath: state.activeProjectPath,
         sessions: state.sessions,
+        projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
         messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),
         modelLimits: state.modelLimits,

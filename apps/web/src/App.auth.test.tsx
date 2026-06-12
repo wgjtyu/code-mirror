@@ -60,6 +60,7 @@ describe("App auth interactions", () => {
       { path: "/api/auth/login", body: { ok: true } },
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/code-mirror", vcs: "git", time: { created: 1 } }] } },
     ]);
 
     renderApp();
@@ -77,6 +78,7 @@ describe("App auth interactions", () => {
       "/api/auth/login",
       "/api/me",
       "/api/devices",
+      "/api/devices/dev_1/opencode",
     ]);
   });
 
@@ -124,6 +126,20 @@ describe("App auth interactions", () => {
     expect(screen.getByDisplayValue("Shift + Enter")).toBeInTheDocument();
     expect(screen.getByText("Notifications")).toBeInTheDocument();
     expect(screen.getByText("Sound alerts")).toBeInTheDocument();
+  });
+
+  it("shows recent opencode projects and fills project path", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("code-mirror")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("code-mirror"));
+    expect(screen.getByLabelText("Project path")).toHaveValue("/Users/alice/work/code-mirror");
   });
 
   it("registers with Turnstile and email verification", async () => {
@@ -292,6 +308,7 @@ function resetStore() {
     projectPath: "",
     activeProjectPath: "",
     sessions: [],
+    projectsByDeviceId: {},
     selectedSessionId: "",
     messages: [],
     modelLimits: {},
