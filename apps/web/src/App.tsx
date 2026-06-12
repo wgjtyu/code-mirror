@@ -237,7 +237,7 @@ export function App() {
   }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessionIds.length === 0) return;
+    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessionIds.length === 0 || eventState === "live") return;
     let cancelled = false;
     const checkStatus = async () => {
       try {
@@ -248,7 +248,17 @@ export function App() {
         });
         if (cancelled) return;
         for (const sessionID of pendingTaskSessionIds) {
-          const status = normalizeSessionStatus(statuses?.[sessionID]?.type || "");
+          const statusEntry = statuses?.[sessionID];
+          if (!statusEntry) {
+            void logFrontend("info", "pending session missing from status fallback; clearing pending", { sessionID, selectedSessionId });
+            notifyTaskCompleted(sessionID);
+            if (sessionID === selectedSessionId) {
+              setSessionStatus(hasPendingInteractionForSession(sessionID) ? "attention" : "idle");
+            }
+            continue;
+          }
+
+          const status = normalizeSessionStatus(statusEntry.type || "");
           if (sessionID === selectedSessionId && status !== "unknown") {
             setSessionStatus(hasPendingInteractionForSession(sessionID) ? "attention" : status);
           }
@@ -266,7 +276,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskSessionIds]);
+  }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskSessionIds, eventState]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath) return;
