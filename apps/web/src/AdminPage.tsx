@@ -236,7 +236,7 @@ export function AdminPage() {
       </AppShell.Navbar>
 
       <AppShell.Main className="admin-main">
-        <Stack gap="lg">
+        <Stack gap="lg" className="admin-main-inner">
           {error && <Alert color="red" title="Request failed">{error}</Alert>}
 
           <Box className="admin-hero">
@@ -277,54 +277,73 @@ export function AdminPage() {
                 <Title order={3} size="h4">Accounts</Title>
                 {loadingUsers && <Loader size="sm" />}
               </Group>
-              <ScrollArea>
-                <Table verticalSpacing="sm" highlightOnHover>
-                  <Table.Thead>
-                    <Table.Tr>
-                      <Table.Th>User</Table.Th>
-                      <Table.Th>Role</Table.Th>
-                      <Table.Th>Status</Table.Th>
-                      <Table.Th>Created</Table.Th>
-                      <Table.Th>Actions</Table.Th>
-                    </Table.Tr>
-                  </Table.Thead>
-                  <Table.Tbody>
-                    {users.map((user) => (
-                      <Table.Tr key={user.id} className={user.disabled ? "admin-user-row disabled" : "admin-user-row"}>
-                        <Table.Td>
-                          <Stack gap={2}>
-                            <Text fw={800}>{user.username}</Text>
-                            <Code className="wrap-code">{user.id}</Code>
-                          </Stack>
-                        </Table.Td>
-                        <Table.Td><Badge color={user.role === "admin" ? "blue" : "gray"} variant="light">{user.role}</Badge></Table.Td>
-                        <Table.Td><Badge color={user.disabled ? "red" : "green"} variant="light">{user.disabled ? "disabled" : "active"}</Badge></Table.Td>
-                        <Table.Td><Text size="sm" c="dimmed">{formatDate(user.createdAt)}</Text></Table.Td>
-                        <Table.Td>
-                          <Group gap="xs" wrap="nowrap">
-                            <Button size="xs" variant="light" onClick={() => openResetPassword(user)} loading={activeUserId === user.id}>Reset</Button>
-                            {user.disabled ? (
-                              <Button size="xs" color="green" variant="light" onClick={() => setUserEnabled(user, true)} loading={activeUserId === user.id}>Enable</Button>
-                            ) : (
-                              <Button size="xs" color="orange" variant="light" onClick={() => setUserEnabled(user, false)} loading={activeUserId === user.id}>Disable</Button>
-                            )}
-                          </Group>
-                        </Table.Td>
-                      </Table.Tr>
-                    ))}
-                    {users.length === 0 && !loadingUsers && (
+              <div className="admin-desktop-users">
+                <ScrollArea>
+                  <Table verticalSpacing="sm" highlightOnHover>
+                    <Table.Thead>
                       <Table.Tr>
-                        <Table.Td colSpan={5}>
-                          <div className="empty-state compact">
-                            <strong>No users found</strong>
-                            <span>Create the first managed account.</span>
-                          </div>
-                        </Table.Td>
+                        <Table.Th>User</Table.Th>
+                        <Table.Th>Role</Table.Th>
+                        <Table.Th>Status</Table.Th>
+                        <Table.Th>Created</Table.Th>
+                        <Table.Th>Actions</Table.Th>
                       </Table.Tr>
-                    )}
-                  </Table.Tbody>
-                </Table>
-              </ScrollArea>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {users.map((user) => (
+                        <Table.Tr key={user.id} className={user.disabled ? "admin-user-row disabled" : "admin-user-row"}>
+                          <Table.Td>
+                            <Stack gap={2}>
+                              <Text fw={800}>{user.username}</Text>
+                              <Code className="wrap-code">{user.id}</Code>
+                            </Stack>
+                          </Table.Td>
+                          <Table.Td><Badge color={user.role === "admin" ? "blue" : "gray"} variant="light">{user.role}</Badge></Table.Td>
+                          <Table.Td><Badge color={user.disabled ? "red" : "green"} variant="light">{user.disabled ? "disabled" : "active"}</Badge></Table.Td>
+                          <Table.Td><Text size="sm" c="dimmed">{formatDate(user.createdAt)}</Text></Table.Td>
+                          <Table.Td><UserActions user={user} activeUserId={activeUserId} onReset={openResetPassword} onSetEnabled={setUserEnabled} /></Table.Td>
+                        </Table.Tr>
+                      ))}
+                      {users.length === 0 && !loadingUsers && (
+                        <Table.Tr>
+                          <Table.Td colSpan={5}>
+                            <div className="empty-state compact">
+                              <strong>No users found</strong>
+                              <span>Create the first managed account.</span>
+                            </div>
+                          </Table.Td>
+                        </Table.Tr>
+                      )}
+                    </Table.Tbody>
+                  </Table>
+                </ScrollArea>
+              </div>
+              <Stack gap="sm" className="admin-mobile-users">
+                {users.map((user) => (
+                  <Card key={user.id} className={user.disabled ? "admin-user-card disabled" : "admin-user-card"} withBorder>
+                    <Stack gap="sm">
+                      <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
+                        <Box>
+                          <Text fw={900}>{user.username}</Text>
+                          <Code className="wrap-code">{user.id}</Code>
+                        </Box>
+                        <Group gap={6} wrap="nowrap">
+                          <Badge color={user.role === "admin" ? "blue" : "gray"} variant="light">{user.role}</Badge>
+                          <Badge color={user.disabled ? "red" : "green"} variant="light">{user.disabled ? "disabled" : "active"}</Badge>
+                        </Group>
+                      </Group>
+                      <Text size="sm" c="dimmed">Created {formatDate(user.createdAt)}</Text>
+                      <UserActions user={user} activeUserId={activeUserId} onReset={openResetPassword} onSetEnabled={setUserEnabled} fullWidth />
+                    </Stack>
+                  </Card>
+                ))}
+                {users.length === 0 && !loadingUsers && (
+                  <div className="empty-state compact">
+                    <strong>No users found</strong>
+                    <span>Create the first managed account.</span>
+                  </div>
+                )}
+              </Stack>
             </Card>
           </Box>
         </Stack>
@@ -339,6 +358,31 @@ function StatPill({ label, value }: { label: string; value: number }) {
       <span>{label}</span>
       <strong>{value}</strong>
     </div>
+  );
+}
+
+function UserActions({
+  user,
+  activeUserId,
+  onReset,
+  onSetEnabled,
+  fullWidth = false,
+}: {
+  user: AdminUser;
+  activeUserId: string;
+  onReset: (user: AdminUser) => void;
+  onSetEnabled: (user: AdminUser, enabled: boolean) => void;
+  fullWidth?: boolean;
+}) {
+  return (
+    <Group gap="xs" wrap="nowrap" className={fullWidth ? "admin-user-actions full" : "admin-user-actions"}>
+      <Button size="xs" variant="light" onClick={() => onReset(user)} loading={activeUserId === user.id}>Reset</Button>
+      {user.disabled ? (
+        <Button size="xs" color="green" variant="light" onClick={() => onSetEnabled(user, true)} loading={activeUserId === user.id}>Enable</Button>
+      ) : (
+        <Button size="xs" color="orange" variant="light" onClick={() => onSetEnabled(user, false)} loading={activeUserId === user.id}>Disable</Button>
+      )}
+    </Group>
   );
 }
 
