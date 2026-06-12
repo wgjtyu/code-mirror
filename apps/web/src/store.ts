@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { MessageBundle, ModelLimits, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
+export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
 
 export type PendingPermission = {
   id: string;
@@ -55,6 +56,10 @@ type WebState = {
   messages: MessageBundle[];
   modelLimits: ModelLimits;
   promptAgent: PromptAgent;
+  sendShortcut: SendShortcut;
+  toastNotificationsEnabled: boolean;
+  desktopNotificationsEnabled: boolean;
+  soundAlertsEnabled: boolean;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
@@ -66,6 +71,10 @@ type WebState = {
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setModelLimits: (value: ModelLimits) => void;
   setPromptAgent: (value: PromptAgent) => void;
+  setSendShortcut: (value: SendShortcut) => void;
+  setToastNotificationsEnabled: (value: boolean) => void;
+  setDesktopNotificationsEnabled: (value: boolean) => void;
+  setSoundAlertsEnabled: (value: boolean) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -88,6 +97,10 @@ export const useWebStore = create<WebState>()(
       messages: [],
       modelLimits: {},
       promptAgent: "build",
+      sendShortcut: "shift-enter",
+      toastNotificationsEnabled: true,
+      desktopNotificationsEnabled: true,
+      soundAlertsEnabled: true,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -99,6 +112,10 @@ export const useWebStore = create<WebState>()(
       setMessages: (value) => set((state) => ({ messages: applyUpdater(value, state.messages).slice(-MESSAGE_CACHE_LIMIT) })),
       setModelLimits: (modelLimits) => set({ modelLimits }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
+      setSendShortcut: (sendShortcut) => set({ sendShortcut }),
+      setToastNotificationsEnabled: (toastNotificationsEnabled) => set({ toastNotificationsEnabled }),
+      setDesktopNotificationsEnabled: (desktopNotificationsEnabled) => set({ desktopNotificationsEnabled }),
+      setSoundAlertsEnabled: (soundAlertsEnabled) => set({ soundAlertsEnabled }),
       addPendingTaskSession: (sessionID) => set((state) => (
         state.pendingTaskSessionIds.includes(sessionID)
           ? {}
@@ -143,6 +160,10 @@ export const useWebStore = create<WebState>()(
         messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),
         modelLimits: state.modelLimits,
         promptAgent: state.promptAgent,
+        sendShortcut: state.sendShortcut,
+        toastNotificationsEnabled: state.toastNotificationsEnabled,
+        desktopNotificationsEnabled: state.desktopNotificationsEnabled,
+        soundAlertsEnabled: state.soundAlertsEnabled,
         pendingTaskSessionIds: state.pendingTaskSessionIds,
         pendingPermissions: state.pendingPermissions,
         pendingQuestions: state.pendingQuestions,

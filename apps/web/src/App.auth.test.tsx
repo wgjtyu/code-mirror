@@ -108,6 +108,24 @@ describe("App auth interactions", () => {
     expect(screen.getByRole("radio", { name: "Plan" })).toBeChecked();
   });
 
+  it("opens settings from the user menu", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [] } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await openUserMenu("alice");
+    await userEvent.click(await screen.findByText("Settings"));
+
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Shift + Enter")).toBeInTheDocument();
+    expect(screen.getByText("Notifications")).toBeInTheDocument();
+    expect(screen.getByText("Sound alerts")).toBeInTheDocument();
+  });
+
   it("registers with Turnstile and email verification", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
@@ -278,6 +296,10 @@ function resetStore() {
     messages: [],
     modelLimits: {},
     promptAgent: "build",
+    sendShortcut: "shift-enter",
+    toastNotificationsEnabled: true,
+    desktopNotificationsEnabled: true,
+    soundAlertsEnabled: true,
     pendingTaskSessionIds: [],
     pendingPermissions: [],
     pendingQuestions: [],

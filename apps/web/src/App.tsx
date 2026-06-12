@@ -18,8 +18,10 @@ import {
   PasswordInput,
   Popover,
   ScrollArea,
+  Select,
   SegmentedControl,
   Stack,
+  Switch,
   Text,
   Textarea,
   TextInput,
@@ -29,7 +31,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -64,6 +66,7 @@ export function App() {
   const [registrationSettings, setRegistrationSettings] = useState<RegistrationSettings>({ enabled: false, requireInvite: false });
   const [turnstileToken, setTurnstileToken] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -87,6 +90,14 @@ export function App() {
   const [prompt, setPrompt] = useState("");
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
+  const sendShortcut = useWebStore((state) => state.sendShortcut);
+  const setSendShortcut = useWebStore((state) => state.setSendShortcut);
+  const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
+  const setToastNotificationsEnabled = useWebStore((state) => state.setToastNotificationsEnabled);
+  const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
+  const setDesktopNotificationsEnabled = useWebStore((state) => state.setDesktopNotificationsEnabled);
+  const soundAlertsEnabled = useWebStore((state) => state.soundAlertsEnabled);
+  const setSoundAlertsEnabled = useWebStore((state) => state.setSoundAlertsEnabled);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const pendingPermissions = useWebStore((state) => state.pendingPermissions);
@@ -498,12 +509,18 @@ export function App() {
     useWebStore.getState().removePendingTaskSession(sessionID);
     const title = sessionsRef.current.find((session) => session.id === sessionID)?.title || "Current session";
     const message = `${title} is idle.`;
-    notifications.show({
-      title: "opencode task completed",
-      message,
-      color: "green",
-    });
+    if (toastNotificationsEnabled) {
+      notifications.show({
+        title: "opencode task completed",
+        message,
+        color: "green",
+      });
+    }
     playAlertSound("done");
+    if (!desktopNotificationsEnabled) {
+      void logFrontend("info", "desktop notification skipped: disabled by user", { sessionID });
+      return;
+    }
     const pageFocused = document.hasFocus();
     if (pageFocused) {
       void logFrontend("info", "desktop notification skipped: page focused", { sessionID, visibilityState: document.visibilityState, pageFocused });
@@ -531,12 +548,18 @@ export function App() {
     notifiedPermissionIdsRef.current.add(permission.id);
     const title = permission.title || permission.type || "Permission requested";
     const message = `${title} needs approval.`;
-    notifications.show({
-      title: "opencode needs approval",
-      message,
-      color: "orange",
-    });
+    if (toastNotificationsEnabled) {
+      notifications.show({
+        title: "opencode needs approval",
+        message,
+        color: "orange",
+      });
+    }
     playAlertSound("input");
+    if (!desktopNotificationsEnabled) {
+      void logFrontend("info", "desktop notification skipped: disabled by user", { permissionID: permission.id });
+      return;
+    }
     const pageFocused = document.hasFocus();
     if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
     const notification = new window.Notification("opencode needs approval", { body: message });
@@ -567,12 +590,18 @@ export function App() {
     notifiedQuestionIdsRef.current.add(question.id);
     const title = question.questions[0]?.header || "Question requested";
     const message = `${title} needs your input.`;
-    notifications.show({
-      title: "opencode needs input",
-      message,
-      color: "orange",
-    });
+    if (toastNotificationsEnabled) {
+      notifications.show({
+        title: "opencode needs input",
+        message,
+        color: "orange",
+      });
+    }
     playAlertSound("input");
+    if (!desktopNotificationsEnabled) {
+      void logFrontend("info", "desktop notification skipped: disabled by user", { questionID: question.id });
+      return;
+    }
     const pageFocused = document.hasFocus();
     if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
     const notification = new window.Notification("opencode needs input", { body: message });
@@ -600,6 +629,10 @@ export function App() {
   }
 
   function playAlertSound(kind: "done" | "input") {
+    if (!soundAlertsEnabled) {
+      void logFrontend("info", "alert sound skipped: disabled by user", { kind });
+      return;
+    }
     const context = ensureAudioContext();
     if (!context) {
       void logFrontend("warn", "alert sound skipped: web audio unsupported");
@@ -968,7 +1001,7 @@ export function App() {
   }
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || !event.shiftKey || event.nativeEvent.isComposing) return;
+    if (!isSendShortcutEvent(event, sendShortcut)) return;
     event.preventDefault();
     void submitPrompt();
   }
@@ -1077,6 +1110,48 @@ export function App() {
           </Stack>
         </form>
       </Modal>
+      <Modal opened={settingsModalOpen} onClose={() => setSettingsModalOpen(false)} title="Settings" centered>
+        <Stack gap="lg">
+          <Stack gap="xs">
+            <Title order={3} size="h5">Composer</Title>
+            <Select
+              label="Send shortcut"
+              value={sendShortcut}
+              onChange={(value) => setSendShortcut((value || "shift-enter") as SendShortcut)}
+              data={sendShortcutOptions()}
+              allowDeselect={false}
+            />
+            <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
+          </Stack>
+          <Stack gap="xs">
+            <Title order={3} size="h5">Notifications</Title>
+            <Switch
+              label="In-app toast notifications"
+              checked={toastNotificationsEnabled}
+              onChange={(event) => setToastNotificationsEnabled(event.currentTarget.checked)}
+            />
+            <Switch
+              label="Desktop notifications"
+              description={notificationPermission === "denied" ? "Browser permission is denied. Enable notifications in browser settings." : "Only shown when this page is not focused."}
+              checked={desktopNotificationsEnabled}
+              onChange={(event) => setDesktopNotificationsEnabled(event.currentTarget.checked)}
+            />
+            {notificationPermission === "default" && desktopNotificationsEnabled && (
+              <Button variant="light" onClick={requestNotifications}>Enable browser notifications</Button>
+            )}
+            {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
+          </Stack>
+          <Stack gap="xs">
+            <Title order={3} size="h5">Sound alerts</Title>
+            <Switch
+              label="Play sounds for completions and input requests"
+              checked={soundAlertsEnabled}
+              onChange={(event) => setSoundAlertsEnabled(event.currentTarget.checked)}
+            />
+            <Button variant="light" disabled={!soundAlertsEnabled} onClick={() => playAlertSound("input")}>Test sound</Button>
+          </Stack>
+        </Stack>
+      </Modal>
       <AppShell.Header className="app-navbar">
         <Box className="app-navbar-inner">
           <Box className="navbar-brand">
@@ -1104,6 +1179,7 @@ export function App() {
                   <Button variant="light" rightSection={<span aria-hidden="true">▾</span>}>{currentUser.username}</Button>
                 </Menu.Target>
                 <Menu.Dropdown>
+                  <Menu.Item onClick={() => setSettingsModalOpen(true)}>Settings</Menu.Item>
                   <Menu.Item onClick={() => setPasswordModalOpen(true)}>Change password</Menu.Item>
                   <Menu.Item color="red" onClick={submitLogout}>Logout</Menu.Item>
                 </Menu.Dropdown>
@@ -1237,6 +1313,7 @@ export function App() {
             </Box>
             <Box className="composer-side">
               <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send</Button>
+              <Text size="xs" c="dimmed" ta="center">Send: {sendShortcutLabel(sendShortcut)}</Text>
                 <Box className="composer-mode" data-mode={promptAgent}>
                   <SegmentedControl
                     size="xs"
@@ -2033,6 +2110,35 @@ function formatTokenCount(value: number) {
 function formatTime(value: number) {
   if (!value) return "";
   return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function isSendShortcutEvent(event: React.KeyboardEvent<HTMLTextAreaElement>, shortcut: SendShortcut) {
+  if (event.key !== "Enter" || event.nativeEvent.isComposing) return false;
+  if (shortcut === "shift-enter") return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+  if (shortcut === "ctrl-enter") return event.ctrlKey && !event.shiftKey && !event.metaKey && !event.altKey;
+  if (shortcut === "meta-enter") return event.metaKey && !event.shiftKey && !event.ctrlKey && !event.altKey;
+  if (shortcut === "enter") return !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+  return false;
+}
+
+function sendShortcutLabel(shortcut: SendShortcut) {
+  if (shortcut === "shift-enter") return "Shift+Enter";
+  if (shortcut === "ctrl-enter") return "Ctrl+Enter";
+  if (shortcut === "meta-enter") return isMacPlatform() ? "Cmd+Enter" : "Meta+Enter";
+  return "Enter";
+}
+
+function sendShortcutOptions() {
+  return [
+    { value: "shift-enter", label: "Shift + Enter" },
+    { value: "ctrl-enter", label: "Ctrl + Enter" },
+    { value: "meta-enter", label: isMacPlatform() ? "Cmd + Enter" : "Meta + Enter" },
+    { value: "enter", label: "Enter" },
+  ];
+}
+
+function isMacPlatform() {
+  return /Mac|iPhone|iPad|iPod/.test(window.navigator.platform);
 }
 
 function parseOpencodeEvent(data: string): OpencodeEvent | null {
