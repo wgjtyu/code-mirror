@@ -115,6 +115,7 @@ export function App() {
   const scrollFrameRef = useRef<number | null>(null);
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
+  const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
@@ -353,6 +354,7 @@ export function App() {
       };
       const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
       upsertPendingPermission(permission);
+      logPermissionRequested(permission);
       if (permission.sessionID === selectedSessionId) setSessionStatus("attention");
       if (!alreadyPending) notifyPermissionRequested(permission);
       return;
@@ -542,6 +544,22 @@ export function App() {
       window.focus();
       notification.close();
     };
+  }
+
+  function logPermissionRequested(permission: PendingPermission) {
+    if (loggedPermissionIdsRef.current.has(permission.id)) return;
+    loggedPermissionIdsRef.current.add(permission.id);
+    void logFrontend("warn", "permission requested", {
+      permissionID: permission.id,
+      sessionID: permission.sessionID,
+      messageID: permission.messageID,
+      callID: permission.callID,
+      type: permission.type,
+      title: permission.title,
+      pattern: permission.pattern,
+      metadataKeys: permission.metadata ? Object.keys(permission.metadata) : [],
+      preview: permission.metadata ? truncateText(formatJSON(redactMessagePart(permission.metadata)), 3000) : undefined,
+    });
   }
 
   function notifyQuestionRequested(question: PendingQuestion) {
@@ -1723,10 +1741,11 @@ function PermissionInbox({
           {permission.pattern && (
             <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
           )}
+          <PermissionRequestSummary permission={permission} />
           {permission.metadata && Object.keys(permission.metadata).length > 0 && (
             <details className="permission-metadata">
               <summary>Details</summary>
-              <Code block>{truncateText(JSON.stringify(permission.metadata, null, 2), 4000)}</Code>
+              <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
             </details>
           )}
           <Group gap="xs" mt="md">
@@ -1740,12 +1759,87 @@ function PermissionInbox({
   );
 }
 
+function PermissionRequestSummary({ permission }: { permission: PendingPermission }) {
+  const summary = permissionSummary(permission);
+  if (!summary.hasContent) return null;
+
+  return (
+    <Stack gap={6} mt="sm">
+      {(summary.tool || summary.action) && (
+        <Group gap="xs">
+          {summary.tool && <Badge color="blue" variant="light">tool: {summary.tool}</Badge>}
+          {summary.action && <Badge color="cyan" variant="light">action: {summary.action}</Badge>}
+        </Group>
+      )}
+      {summary.description && <Text size="sm">{summary.description}</Text>}
+      {summary.path && <Text size="sm">Target: <Code>{summary.path}</Code></Text>}
+      {summary.command && (
+        <Box>
+          <Text size="xs" c="dimmed" mb={4}>Command</Text>
+          <Code block>{truncateText(summary.command, 1600)}</Code>
+        </Box>
+      )}
+      {summary.input && (
+        <details className="permission-metadata">
+          <summary>Request input</summary>
+          <Code block>{truncateText(formatJSON(redactMessagePart(summary.input)), 3000)}</Code>
+        </details>
+      )}
+    </Stack>
+  );
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
 function stringValue(value: unknown, fallback: string) {
   return typeof value === "string" && value ? value : fallback;
+}
+
+function permissionSummary(permission: PendingPermission) {
+  const metadata = permission.metadata || {};
+  const input = firstObjectValue(metadata.input, metadata.params, metadata.arguments, metadata.arg, metadata.call);
+  const tool = firstStringValue(metadata.tool, metadata.toolName, metadata.name, input?.tool, input?.toolName);
+  const action = firstStringValue(metadata.action, metadata.type, input?.action, input?.type);
+  const description = firstStringValue(metadata.description, metadata.summary, metadata.message, input?.description, input?.summary, input?.message);
+  const command = firstStringValue(metadata.command, input?.command, metadata.cmd, input?.cmd);
+  const path = firstStringValue(
+    metadata.path,
+    metadata.filePath,
+    metadata.filename,
+    metadata.url,
+    input?.path,
+    input?.filePath,
+    input?.filename,
+    input?.url,
+  );
+  const compactInput = input && Object.keys(input).length > 0 ? input : undefined;
+
+  return {
+    tool,
+    action,
+    description,
+    command,
+    path,
+    input: compactInput,
+    hasContent: Boolean(tool || action || description || command || path || compactInput),
+  };
+}
+
+function firstStringValue(...values: unknown[]) {
+  for (const value of values) {
+    const text = stringPartValue(value).trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function firstObjectValue(...values: unknown[]) {
+  for (const value of values) {
+    if (isObject(value)) return value;
+  }
+  return undefined;
 }
 
 function partText(part: MessageBundle["parts"][number]) {
@@ -1840,6 +1934,10 @@ function redactMessagePart(value: unknown): unknown {
 
   const redacted: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
+    if (isSensitiveKey(key)) {
+      redacted[key] = typeof item === "string" ? `[redacted, ${item.length} chars]` : "[redacted]";
+      continue;
+    }
     if (key === "reasoningEncryptedContent") {
       redacted[key] = typeof item === "string" ? `[redacted encrypted reasoning, ${item.length} chars]` : "[redacted encrypted reasoning]";
       continue;
@@ -1847,6 +1945,10 @@ function redactMessagePart(value: unknown): unknown {
     redacted[key] = redactMessagePart(item);
   }
   return redacted;
+}
+
+function isSensitiveKey(key: string) {
+  return /password|passwd|secret|token|api[_-]?key|authorization|credential/i.test(key);
 }
 
 function nestedPartText(value: unknown): string {
