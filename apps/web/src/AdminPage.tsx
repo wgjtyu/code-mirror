@@ -12,10 +12,12 @@ import {
   Group,
   Loader,
   Modal,
+  NumberInput,
   PasswordInput,
   ScrollArea,
   Select,
   Stack,
+  Switch,
   Table,
   Text,
   TextInput,
@@ -24,11 +26,20 @@ import {
 import { notifications } from "@mantine/notifications";
 import {
   AdminUser,
+  RegistrationInvite,
+  RegistrationSettings,
+  createAdminInvite,
   createAdminUser,
+  deleteAdminInvite,
   disableAdminUser,
+  disableAdminInvite,
   enableAdminUser,
+  enableAdminInvite,
+  getAdminRegistrationSettings,
+  listAdminInvites,
   listAdminUsers,
   resetAdminUserPassword,
+  updateAdminRegistrationSettings,
   updateAdminUser,
 } from "./api";
 import { useAuth } from "./auth";
@@ -38,9 +49,14 @@ type UserRole = AdminUser["role"];
 export function AdminPage() {
   const { currentUser } = useAuth();
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [registrationSettings, setRegistrationSettings] = useState<RegistrationSettings>({ enabled: false, requireInvite: false });
+  const [invites, setInvites] = useState<RegistrationInvite[]>([]);
   const [error, setError] = useState("");
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [loadingInvites, setLoadingInvites] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [activeInviteId, setActiveInviteId] = useState("");
   const [activeUserId, setActiveUserId] = useState("");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [newUsername, setNewUsername] = useState("");
@@ -57,12 +73,17 @@ export function AdminPage() {
   const [editRole, setEditRole] = useState<UserRole>("member");
   const [editError, setEditError] = useState("");
   const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
+  const [newInviteNote, setNewInviteNote] = useState("");
+  const [newInviteMaxUses, setNewInviteMaxUses] = useState<number | string>(1);
+  const [newInviteExpiresAt, setNewInviteExpiresAt] = useState("");
+  const [createdInviteCode, setCreatedInviteCode] = useState("");
 
   const activeUsers = useMemo(() => users.filter((user) => !user.disabled).length, [users]);
   const adminUsers = useMemo(() => users.filter((user) => user.role === "admin" && !user.disabled).length, [users]);
 
   useEffect(() => {
     void refreshUsers();
+    void refreshRegistration();
   }, []);
 
   async function refreshUsers() {
@@ -75,6 +96,79 @@ export function AdminPage() {
       setError(errorMessage(err));
     } finally {
       setLoadingUsers(false);
+    }
+  }
+
+  async function refreshRegistration() {
+    setLoadingInvites(true);
+    setError("");
+    try {
+      const [settings, inviteData] = await Promise.all([getAdminRegistrationSettings(), listAdminInvites()]);
+      setRegistrationSettings(settings);
+      setInvites(inviteData.invites);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoadingInvites(false);
+    }
+  }
+
+  async function updateRegistrationSetting(payload: Partial<RegistrationSettings>) {
+    setError("");
+    try {
+      const settings = await updateAdminRegistrationSettings(payload);
+      setRegistrationSettings(settings);
+      notifications.show({ title: "Registration updated", message: "Registration settings were saved.", color: "green" });
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function submitCreateInvite(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    const maxUses = Number(newInviteMaxUses) || 1;
+    setCreatingInvite(true);
+    try {
+      const expiresAt = newInviteExpiresAt ? new Date(newInviteExpiresAt).toISOString() : undefined;
+      const data = await createAdminInvite({ note: newInviteNote.trim(), maxUses, expiresAt });
+      setCreatedInviteCode(data.code);
+      setNewInviteNote("");
+      setNewInviteMaxUses(1);
+      setNewInviteExpiresAt("");
+      await refreshRegistration();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCreatingInvite(false);
+    }
+  }
+
+  async function setInviteEnabled(invite: RegistrationInvite, enabled: boolean) {
+    setActiveInviteId(invite.id);
+    setError("");
+    try {
+      await (enabled ? enableAdminInvite(invite.id) : disableAdminInvite(invite.id));
+      notifications.show({ title: enabled ? "Invite enabled" : "Invite disabled", message: invite.codePrefix, color: enabled ? "green" : "orange" });
+      await refreshRegistration();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setActiveInviteId("");
+    }
+  }
+
+  async function removeInvite(invite: RegistrationInvite) {
+    setActiveInviteId(invite.id);
+    setError("");
+    try {
+      await deleteAdminInvite(invite.id);
+      notifications.show({ title: "Invite deleted", message: invite.codePrefix, color: "blue" });
+      await refreshRegistration();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setActiveInviteId("");
     }
   }
 
@@ -242,6 +336,16 @@ export function AdminPage() {
         </Stack>
       </Modal>
 
+      <Modal opened={Boolean(createdInviteCode)} onClose={() => setCreatedInviteCode("")} title="Invite code created" centered>
+        <Stack gap="md">
+          <Alert color="blue" title="Copy this code now">The full invite code is only shown once.</Alert>
+          <Code className="wrap-code">{createdInviteCode}</Code>
+          <Group justify="flex-end">
+            <Button onClick={() => setCreatedInviteCode("")}>Close</Button>
+          </Group>
+        </Stack>
+      </Modal>
+
       <AppShell.Header className="admin-header">
         <Group h="100%" px="lg" justify="space-between" wrap="nowrap">
           <Group gap="sm" wrap="nowrap">
@@ -265,7 +369,7 @@ export function AdminPage() {
             <Title order={2} size="h4">控制面板</Title>
           </Box>
           <Button variant="filled" justify="flex-start">用户管理</Button>
-          <Button variant="subtle" justify="flex-start" disabled>设备管理</Button>
+          <Button variant="light" justify="flex-start">注册设置</Button>
           <Button variant="subtle" justify="flex-start" disabled>审计日志</Button>
         </Stack>
       </AppShell.Navbar>
@@ -390,6 +494,99 @@ export function AdminPage() {
               </Stack>
             </Card>
           </Box>
+
+          <Box className="admin-hero">
+            <Box>
+              <Text className="eyebrow">Registration</Text>
+              <Title order={2}>注册设置</Title>
+              <Text c="dimmed" mt={6}>Control public signups and issue invite codes.</Text>
+            </Box>
+            <Button variant="light" onClick={refreshRegistration} loading={loadingInvites}>Refresh</Button>
+          </Box>
+
+          <Box className="admin-content-grid">
+            <Card className="admin-card" shadow="sm" padding="lg" radius="xl" withBorder>
+              <Title order={3} size="h4" mb="md">Signup policy</Title>
+              <Stack gap="md">
+                <Switch
+                  label="Enable registration"
+                  description="When disabled, the login page hides account creation and the API rejects registration."
+                  checked={registrationSettings.enabled}
+                  onChange={(event) => updateRegistrationSetting({ enabled: event.currentTarget.checked })}
+                />
+                <Switch
+                  label="Require invite code"
+                  description="Invite codes are checked before email verification is sent."
+                  checked={registrationSettings.requireInvite}
+                  onChange={(event) => updateRegistrationSetting({ requireInvite: event.currentTarget.checked })}
+                />
+              </Stack>
+            </Card>
+
+            <Card className="admin-card" shadow="sm" padding="lg" radius="xl" withBorder>
+              <Title order={3} size="h4" mb="md">Create invite</Title>
+              <form onSubmit={submitCreateInvite}>
+                <Stack gap="md">
+                  <TextInput label="Note" value={newInviteNote} onChange={(event) => setNewInviteNote(event.currentTarget.value)} placeholder="For a teammate" />
+                  <NumberInput label="Max uses" min={1} value={newInviteMaxUses} onChange={setNewInviteMaxUses} />
+                  <TextInput label="Expires at" type="datetime-local" value={newInviteExpiresAt} onChange={(event) => setNewInviteExpiresAt(event.currentTarget.value)} />
+                  <Button type="submit" loading={creatingInvite}>Create invite</Button>
+                </Stack>
+              </form>
+            </Card>
+          </Box>
+
+          <Card className="admin-card admin-table-card" shadow="sm" padding="lg" radius="xl" withBorder>
+            <Group justify="space-between" mb="md">
+              <Title order={3} size="h4">Invite codes</Title>
+              {loadingInvites && <Loader size="sm" />}
+            </Group>
+            <ScrollArea>
+              <Table verticalSpacing="sm" highlightOnHover>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>Code</Table.Th>
+                    <Table.Th>Note</Table.Th>
+                    <Table.Th>Usage</Table.Th>
+                    <Table.Th>Status</Table.Th>
+                    <Table.Th>Expires</Table.Th>
+                    <Table.Th>Actions</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {invites.map((invite) => (
+                    <Table.Tr key={invite.id}>
+                      <Table.Td><Code>{invite.codePrefix}...</Code></Table.Td>
+                      <Table.Td><Text size="sm">{invite.note || "-"}</Text></Table.Td>
+                      <Table.Td><Text size="sm">{invite.usedCount}/{invite.maxUses}</Text></Table.Td>
+                      <Table.Td><Badge color={invite.disabled ? "red" : invite.usedCount >= invite.maxUses ? "gray" : "green"} variant="light">{invite.disabled ? "disabled" : invite.usedCount >= invite.maxUses ? "used" : "active"}</Badge></Table.Td>
+                      <Table.Td><Text size="sm" c="dimmed">{invite.expiresAt ? formatDate(invite.expiresAt) : "never"}</Text></Table.Td>
+                      <Table.Td>
+                        <Group gap="xs" wrap="nowrap">
+                          {invite.disabled ? (
+                            <Button size="xs" color="green" variant="light" loading={activeInviteId === invite.id} onClick={() => setInviteEnabled(invite, true)}>Enable</Button>
+                          ) : (
+                            <Button size="xs" color="orange" variant="light" loading={activeInviteId === invite.id} onClick={() => setInviteEnabled(invite, false)}>Disable</Button>
+                          )}
+                          <Button size="xs" color="red" variant="light" loading={activeInviteId === invite.id} onClick={() => removeInvite(invite)}>Delete</Button>
+                        </Group>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                  {invites.length === 0 && !loadingInvites && (
+                    <Table.Tr>
+                      <Table.Td colSpan={6}>
+                        <div className="empty-state compact">
+                          <strong>No invites found</strong>
+                          <span>Create an invite code before requiring invite-only registration.</span>
+                        </div>
+                      </Table.Td>
+                    </Table.Tr>
+                  )}
+                </Table.Tbody>
+              </Table>
+            </ScrollArea>
+          </Card>
         </Stack>
       </AppShell.Main>
     </AppShell>

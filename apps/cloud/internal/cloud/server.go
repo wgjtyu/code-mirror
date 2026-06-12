@@ -81,6 +81,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	s.mux.HandleFunc("GET /api/auth/registration-config", s.handleRegistrationConfig)
 	s.mux.HandleFunc("POST /api/auth/register/start", s.handleRegisterStart)
 	s.mux.HandleFunc("POST /api/auth/register/verify", s.handleRegisterVerify)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
@@ -92,6 +93,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/users/{id}/reset-password", s.requireAdmin(s.handleAdminResetUserPassword))
 	s.mux.HandleFunc("POST /api/admin/users/{id}/disable", s.requireAdmin(s.handleAdminDisableUser))
 	s.mux.HandleFunc("POST /api/admin/users/{id}/enable", s.requireAdmin(s.handleAdminEnableUser))
+	s.mux.HandleFunc("GET /api/admin/registration/settings", s.requireAdmin(s.handleAdminRegistrationSettings))
+	s.mux.HandleFunc("PATCH /api/admin/registration/settings", s.requireAdmin(s.handleAdminUpdateRegistrationSettings))
+	s.mux.HandleFunc("GET /api/admin/invites", s.requireAdmin(s.handleAdminListInvites))
+	s.mux.HandleFunc("POST /api/admin/invites", s.requireAdmin(s.handleAdminCreateInvite))
+	s.mux.HandleFunc("POST /api/admin/invites/{id}/disable", s.requireAdmin(s.handleAdminDisableInvite))
+	s.mux.HandleFunc("POST /api/admin/invites/{id}/enable", s.requireAdmin(s.handleAdminEnableInvite))
+	s.mux.HandleFunc("DELETE /api/admin/invites/{id}", s.requireAdmin(s.handleAdminDeleteInvite))
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
@@ -103,10 +111,28 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /", s.handleWeb)
 }
 
+func (s *Server) handleRegistrationConfig(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.auth.registrationSettings()
+	if err != nil {
+		writeJSON(w, http.StatusOK, registrationSettings{})
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
 func (s *Server) handleRegisterStart(w http.ResponseWriter, r *http.Request) {
 	var request registerStartRequest
 	if err := readJSON(r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid registration request")
+		return
+	}
+	settings, err := s.auth.registrationSettings()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "registration_unavailable", "registration is not available")
+		return
+	}
+	if !settings.Enabled {
+		writeError(w, http.StatusForbidden, "registration_disabled", "registration is disabled")
 		return
 	}
 	if s.turnstile == nil {
@@ -123,12 +149,15 @@ func (s *Server) handleRegisterStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, code, err.Error())
 		return
 	}
-	if err := s.auth.startRegistration(request, s.mailer); err != nil {
+	if err := s.auth.startRegistration(request, s.mailer, settings); err != nil {
 		code := "registration_failed"
 		status := http.StatusBadRequest
 		if err.Error() == "email service is not configured" {
 			code = "email_not_configured"
 			status = http.StatusServiceUnavailable
+		} else if err.Error() == "registration is disabled" {
+			code = "registration_disabled"
+			status = http.StatusForbidden
 		}
 		writeError(w, status, code, err.Error())
 		return
@@ -359,6 +388,79 @@ func (s *Server) handleAdminEnableUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, user)
+}
+
+func (s *Server) handleAdminRegistrationSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.auth.registrationSettings()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "registration_settings_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleAdminUpdateRegistrationSettings(w http.ResponseWriter, r *http.Request) {
+	var request updateRegistrationSettingsRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid registration settings request")
+		return
+	}
+	settings, err := s.auth.updateRegistrationSettings(request)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "registration_settings_update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleAdminListInvites(w http.ResponseWriter, r *http.Request) {
+	invites, err := s.auth.listInvites()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "invites_list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invites": invites})
+}
+
+func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request) {
+	var request createInviteRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid invite request")
+		return
+	}
+	user, _ := s.currentUser(r)
+	invite, code, err := s.auth.createInvite(user.ID, request)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invite_create_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"invite": invite, "code": code})
+}
+
+func (s *Server) handleAdminDisableInvite(w http.ResponseWriter, r *http.Request) {
+	invite, err := s.auth.setInviteDisabled(r.PathValue("id"), true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invite_disable_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, invite)
+}
+
+func (s *Server) handleAdminEnableInvite(w http.ResponseWriter, r *http.Request) {
+	invite, err := s.auth.setInviteDisabled(r.PathValue("id"), false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invite_enable_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, invite)
+}
+
+func (s *Server) handleAdminDeleteInvite(w http.ResponseWriter, r *http.Request) {
+	if err := s.auth.deleteInvite(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, "invite_delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {

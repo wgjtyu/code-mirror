@@ -16,7 +16,10 @@ afterEach(() => {
 
 describe("App auth interactions", () => {
   it("renders the login screen for anonymous users", async () => {
-    mockFetch([{ path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } }]);
+    mockFetch([
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
+    ]);
 
     renderApp();
 
@@ -53,6 +56,7 @@ describe("App auth interactions", () => {
   it("logs in and refreshes devices", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
       { path: "/api/auth/login", body: { ok: true } },
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -69,6 +73,7 @@ describe("App auth interactions", () => {
     expect(await screen.findAllByText("Mac")).not.toHaveLength(0);
     expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
       "/api/me",
+      "/api/auth/registration-config",
       "/api/auth/login",
       "/api/me",
       "/api/devices",
@@ -106,6 +111,7 @@ describe("App auth interactions", () => {
   it("registers with Turnstile and email verification", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: true, requireInvite: false } },
       { path: "/api/auth/register/start", body: { ok: true } },
       { path: "/api/auth/register/verify", body: { ok: true, user: user("alice", "member", "alice@example.com") } },
       { path: "/api/me", body: user("alice", "member", "alice@example.com") },
@@ -130,6 +136,7 @@ describe("App auth interactions", () => {
     expect(await screen.findByText("alice")).toBeInTheDocument();
     expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
       "/api/me",
+      "/api/auth/registration-config",
       "/api/auth/register/start",
       "/api/auth/register/verify",
       "/api/me",
@@ -140,11 +147,13 @@ describe("App auth interactions", () => {
   it("clears registration state after registering and logging out", async () => {
     mockFetch([
       { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: true, requireInvite: false } },
       { path: "/api/auth/register/start", body: { ok: true } },
       { path: "/api/auth/register/verify", body: { ok: true, user: user("alice", "member", "alice@example.com") } },
       { path: "/api/me", body: user("alice", "member", "alice@example.com") },
       { path: "/api/devices", body: { devices: [] } },
       { path: "/api/auth/logout", body: { ok: true } },
+      { path: "/api/auth/registration-config", body: { enabled: true, requireInvite: false } },
     ]);
 
     renderApp();
@@ -193,6 +202,7 @@ describe("App auth interactions", () => {
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/auth/logout", status: 500, body: { error: { message: "boom" } } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
     ]);
 
     renderApp();

@@ -274,6 +274,7 @@ func TestAdminCanCreateListAndUserCanLogin(t *testing.T) {
 
 func TestRegisterStartRequiresTurnstileBeforeSendingEmail(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	enableRegistration(t, server)
 	mailer := &captureMailer{}
 	server.mailer = mailer
 	server.turnstile = failingTurnstile{err: errors.New("turnstile verification failed")}
@@ -290,8 +291,27 @@ func TestRegisterStartRequiresTurnstileBeforeSendingEmail(t *testing.T) {
 	}
 }
 
+func TestRegisterStartDisabledByDefault(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	mailer := &captureMailer{}
+	server.mailer = mailer
+	server.turnstile = passingTurnstile{}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","turnstileToken":"ok"}`))
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusForbidden, recorder.Code, recorder.Body.String())
+	}
+	if mailer.sent {
+		t.Fatal("expected email not to be sent when registration is disabled")
+	}
+}
+
 func TestRegisterStartSendsVerificationEmailAfterTurnstile(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	enableRegistration(t, server)
 	mailer := &captureMailer{}
 	server.mailer = mailer
 	server.turnstile = passingTurnstile{}
@@ -310,6 +330,7 @@ func TestRegisterStartSendsVerificationEmailAfterTurnstile(t *testing.T) {
 
 func TestRegisterVerifyCreatesMemberAndLogsIn(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	enableRegistration(t, server)
 	mailer := &captureMailer{}
 	server.mailer = mailer
 	server.turnstile = passingTurnstile{}
@@ -345,8 +366,55 @@ func TestRegisterVerifyCreatesMemberAndLogsIn(t *testing.T) {
 	loginWithCredentials(t, server, "alice@example.com", "password123", http.StatusOK)
 }
 
+func TestRegistrationRequiresInviteAndConsumesOnVerify(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	requireInviteRegistration(t, server)
+	mailer := &captureMailer{}
+	server.mailer = mailer
+	server.turnstile = passingTurnstile{}
+	invite, code, err := server.auth.createInvite("usr_admin", createInviteRequest{MaxUses: 1, Note: "test"})
+	if err != nil {
+		t.Fatalf("create invite: %v", err)
+	}
+
+	missingInviteRecorder := httptest.NewRecorder()
+	missingInviteRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","turnstileToken":"ok"}`))
+	server.Handler().ServeHTTP(missingInviteRecorder, missingInviteRequest)
+	if missingInviteRecorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected missing invite status %d, got %d: %s", http.StatusBadRequest, missingInviteRecorder.Code, missingInviteRecorder.Body.String())
+	}
+	if mailer.sent {
+		t.Fatal("expected email not to be sent without invite")
+	}
+
+	startRecorder := httptest.NewRecorder()
+	startRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/start", bytes.NewBufferString(`{"username":"alice","email":"alice@example.com","password":"password123","turnstileToken":"ok","inviteCode":"`+code+`"}`))
+	server.Handler().ServeHTTP(startRecorder, startRequest)
+	if startRecorder.Code != http.StatusOK {
+		t.Fatalf("expected start status %d, got %d: %s", http.StatusOK, startRecorder.Code, startRecorder.Body.String())
+	}
+	if !mailer.sent || mailer.code == "" {
+		t.Fatalf("expected verification email, got %#v", mailer)
+	}
+
+	verifyRecorder := httptest.NewRecorder()
+	verifyRequest := httptest.NewRequest(http.MethodPost, "/api/auth/register/verify", bytes.NewBufferString(`{"email":"alice@example.com","code":"`+mailer.code+`"}`))
+	server.Handler().ServeHTTP(verifyRecorder, verifyRequest)
+	if verifyRecorder.Code != http.StatusOK {
+		t.Fatalf("expected verify status %d, got %d: %s", http.StatusOK, verifyRecorder.Code, verifyRecorder.Body.String())
+	}
+	updatedInvite, err := server.auth.getInvite(invite.ID)
+	if err != nil {
+		t.Fatalf("get invite: %v", err)
+	}
+	if updatedInvite.UsedCount != 1 {
+		t.Fatalf("expected invite used once, got %#v", updatedInvite)
+	}
+}
+
 func TestRegisterVerifyRejectsWrongCode(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	enableRegistration(t, server)
 	server.mailer = &captureMailer{}
 	server.turnstile = passingTurnstile{}
 
@@ -481,6 +549,24 @@ func login(t *testing.T, server *Server) *http.Cookie {
 	t.Helper()
 
 	return loginWithCredentials(t, server, "admin", "secret", http.StatusOK)
+}
+
+func enableRegistration(t *testing.T, server *Server) {
+	t.Helper()
+	if _, err := server.auth.updateRegistrationSettings(updateRegistrationSettingsRequest{Enabled: boolPtr(true)}); err != nil {
+		t.Fatalf("enable registration: %v", err)
+	}
+}
+
+func requireInviteRegistration(t *testing.T, server *Server) {
+	t.Helper()
+	if _, err := server.auth.updateRegistrationSettings(updateRegistrationSettingsRequest{Enabled: boolPtr(true), RequireInvite: boolPtr(true)}); err != nil {
+		t.Fatalf("require invite registration: %v", err)
+	}
+}
+
+func boolPtr(value bool) *bool {
+	return &value
 }
 
 func loginWithCredentials(t *testing.T, server *Server, username string, password string, expectedStatus int) *http.Cookie {

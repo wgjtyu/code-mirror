@@ -53,6 +53,24 @@ export type AdminUser = {
   updatedAt: string;
 };
 
+export type RegistrationSettings = {
+  enabled: boolean;
+  requireInvite: boolean;
+};
+
+export type RegistrationInvite = {
+  id: string;
+  codePrefix: string;
+  note: string;
+  maxUses: number;
+  usedCount: number;
+  disabled: boolean;
+  expiresAt?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type MessageBundle = {
   info: { id: string; role?: string; time?: number };
   parts: Array<Record<string, unknown>>;
@@ -65,10 +83,14 @@ export async function login(username: string, password: string) {
   });
 }
 
-export async function startRegistration(username: string, email: string, password: string, turnstileToken: string) {
+export async function registrationConfig() {
+  return request<RegistrationSettings>("/api/auth/registration-config");
+}
+
+export async function startRegistration(username: string, email: string, password: string, turnstileToken: string, inviteCode?: string) {
   return request<{ ok: boolean }>("/api/auth/register/start", {
     method: "POST",
-    body: JSON.stringify({ username, email, password, turnstileToken }),
+    body: JSON.stringify({ username, email, password, turnstileToken, inviteCode }),
   });
 }
 
@@ -131,6 +153,40 @@ export async function enableAdminUser(userId: string) {
   return request<AdminUser>(`/api/admin/users/${userId}/enable`, {
     method: "POST",
   });
+}
+
+export async function getAdminRegistrationSettings() {
+  return request<RegistrationSettings>("/api/admin/registration/settings");
+}
+
+export async function updateAdminRegistrationSettings(payload: Partial<RegistrationSettings>) {
+  return request<RegistrationSettings>("/api/admin/registration/settings", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listAdminInvites() {
+  return request<{ invites: RegistrationInvite[] }>("/api/admin/invites");
+}
+
+export async function createAdminInvite(payload: { note?: string; maxUses?: number; expiresAt?: string }) {
+  return request<{ invite: RegistrationInvite; code: string }>("/api/admin/invites", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function disableAdminInvite(inviteId: string) {
+  return request<RegistrationInvite>(`/api/admin/invites/${inviteId}/disable`, { method: "POST" });
+}
+
+export async function enableAdminInvite(inviteId: string) {
+  return request<RegistrationInvite>(`/api/admin/invites/${inviteId}/enable`, { method: "POST" });
+}
+
+export async function deleteAdminInvite(inviteId: string) {
+  return request<{ ok: boolean }>(`/api/admin/invites/${inviteId}`, { method: "DELETE" });
 }
 
 export async function listDevices() {

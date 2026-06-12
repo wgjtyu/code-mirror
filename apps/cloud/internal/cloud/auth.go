@@ -50,6 +50,7 @@ type registerStartRequest struct {
 	Username       string `json:"username"`
 	Email          string `json:"email"`
 	Password       string `json:"password"`
+	InviteCode     string `json:"inviteCode"`
 	TurnstileToken string `json:"turnstileToken"`
 }
 
@@ -78,6 +79,35 @@ type updateUserRequest struct {
 
 type resetPasswordRequest struct {
 	Password string `json:"password"`
+}
+
+type registrationSettings struct {
+	Enabled       bool `json:"enabled"`
+	RequireInvite bool `json:"requireInvite"`
+}
+
+type updateRegistrationSettingsRequest struct {
+	Enabled       *bool `json:"enabled"`
+	RequireInvite *bool `json:"requireInvite"`
+}
+
+type RegistrationInvite struct {
+	ID         string     `json:"id"`
+	CodePrefix string     `json:"codePrefix"`
+	Note       string     `json:"note"`
+	MaxUses    int        `json:"maxUses"`
+	UsedCount  int        `json:"usedCount"`
+	Disabled   bool       `json:"disabled"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	CreatedBy  string     `json:"createdBy,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+}
+
+type createInviteRequest struct {
+	Note      string `json:"note"`
+	MaxUses   int    `json:"maxUses"`
+	ExpiresAt string `json:"expiresAt"`
 }
 
 func newAuthStore(config Config, db *sql.DB) (*authStore, error) {
@@ -322,9 +352,173 @@ func (a *authStore) listUsers() ([]User, error) {
 	return users, rows.Err()
 }
 
-func (a *authStore) startRegistration(req registerStartRequest, mailer mailer) error {
+func (a *authStore) registrationSettings() (registrationSettings, error) {
+	if a.db == nil {
+		return registrationSettings{}, errors.New("registration settings require database auth")
+	}
+	settings := registrationSettings{}
+	rows, err := a.db.Query("SELECT key, value FROM app_settings WHERE key IN ('registration.enabled', 'registration.require_invite')")
+	if err != nil {
+		return settings, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return settings, err
+		}
+		switch key {
+		case "registration.enabled":
+			settings.Enabled = value == "true"
+		case "registration.require_invite":
+			settings.RequireInvite = value == "true"
+		}
+	}
+	return settings, rows.Err()
+}
+
+func (a *authStore) updateRegistrationSettings(req updateRegistrationSettingsRequest) (registrationSettings, error) {
+	if a.db == nil {
+		return registrationSettings{}, errors.New("registration settings require database auth")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if req.Enabled != nil {
+		if _, err := a.db.Exec("INSERT INTO app_settings (key, value, updated_at) VALUES ('registration.enabled', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", boolString(*req.Enabled), now); err != nil {
+			return registrationSettings{}, err
+		}
+	}
+	if req.RequireInvite != nil {
+		if _, err := a.db.Exec("INSERT INTO app_settings (key, value, updated_at) VALUES ('registration.require_invite', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", boolString(*req.RequireInvite), now); err != nil {
+			return registrationSettings{}, err
+		}
+	}
+	return a.registrationSettings()
+}
+
+func (a *authStore) createInvite(userID string, req createInviteRequest) (RegistrationInvite, string, error) {
+	if a.db == nil {
+		return RegistrationInvite{}, "", errors.New("invites require database auth")
+	}
+	maxUses := req.MaxUses
+	if maxUses <= 0 {
+		maxUses = 1
+	}
+	var expiresAt *time.Time
+	if strings.TrimSpace(req.ExpiresAt) != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(req.ExpiresAt))
+		if err != nil {
+			return RegistrationInvite{}, "", errors.New("expiresAt is invalid")
+		}
+		expiresAt = &parsed
+	}
+	idToken, err := randomToken()
+	if err != nil {
+		return RegistrationInvite{}, "", err
+	}
+	codeToken, err := randomToken()
+	if err != nil {
+		return RegistrationInvite{}, "", err
+	}
+	code := "cm_inv_" + codeToken
+	codeHash, err := hashPassword(code)
+	if err != nil {
+		return RegistrationInvite{}, "", err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	inviteID := "inv_" + idToken[:16]
+	_, err = a.db.Exec("INSERT INTO registration_invites (id, code_hash, code_prefix, note, max_uses, used_count, disabled, expires_at, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)",
+		inviteID,
+		codeHash,
+		inviteCodePrefix(code),
+		strings.TrimSpace(req.Note),
+		maxUses,
+		nullTime(expiresAt),
+		nullString(userID),
+		now,
+		now,
+	)
+	if err != nil {
+		return RegistrationInvite{}, "", err
+	}
+	invite, err := a.getInvite(inviteID)
+	return invite, code, err
+}
+
+func (a *authStore) listInvites() ([]RegistrationInvite, error) {
+	rows, err := a.db.Query("SELECT id, code_prefix, note, max_uses, used_count, disabled, expires_at, COALESCE(created_by, ''), created_at, updated_at FROM registration_invites ORDER BY created_at DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var invites []RegistrationInvite
+	for rows.Next() {
+		invite, err := scanInvite(rows)
+		if err != nil {
+			return nil, err
+		}
+		invites = append(invites, invite)
+	}
+	return invites, rows.Err()
+}
+
+func (a *authStore) setInviteDisabled(inviteID string, disabled bool) (RegistrationInvite, error) {
+	disabledValue := 0
+	if disabled {
+		disabledValue = 1
+	}
+	_, err := a.db.Exec("UPDATE registration_invites SET disabled = ?, updated_at = ? WHERE id = ?", disabledValue, time.Now().UTC().Format(time.RFC3339Nano), inviteID)
+	if err != nil {
+		return RegistrationInvite{}, err
+	}
+	return a.getInvite(inviteID)
+}
+
+func (a *authStore) deleteInvite(inviteID string) error {
+	_, err := a.db.Exec("DELETE FROM registration_invites WHERE id = ?", inviteID)
+	return err
+}
+
+func (a *authStore) getInvite(inviteID string) (RegistrationInvite, error) {
+	row := a.db.QueryRow("SELECT id, code_prefix, note, max_uses, used_count, disabled, expires_at, COALESCE(created_by, ''), created_at, updated_at FROM registration_invites WHERE id = ?", inviteID)
+	return scanInvite(row)
+}
+
+func (a *authStore) findValidInvite(code string) (RegistrationInvite, error) {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return RegistrationInvite{}, errors.New("invite code is required")
+	}
+	rows, err := a.db.Query("SELECT id, code_hash, code_prefix, note, max_uses, used_count, disabled, expires_at, COALESCE(created_by, ''), created_at, updated_at FROM registration_invites WHERE code_prefix = ?", inviteCodePrefix(trimmed))
+	if err != nil {
+		return RegistrationInvite{}, err
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	for rows.Next() {
+		invite, hash, err := scanInviteWithHash(rows)
+		if err != nil {
+			return RegistrationInvite{}, err
+		}
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(trimmed)) != nil {
+			continue
+		}
+		if invite.Disabled || invite.UsedCount >= invite.MaxUses || (invite.ExpiresAt != nil && now.After(*invite.ExpiresAt)) {
+			return RegistrationInvite{}, errors.New("invite code is not valid")
+		}
+		return invite, nil
+	}
+	if err := rows.Err(); err != nil {
+		return RegistrationInvite{}, err
+	}
+	return RegistrationInvite{}, errors.New("invite code is not valid")
+}
+
+func (a *authStore) startRegistration(req registerStartRequest, mailer mailer, settings registrationSettings) error {
 	if a.db == nil {
 		return errors.New("registration requires database auth")
+	}
+	if !settings.Enabled {
+		return errors.New("registration is disabled")
 	}
 	username := strings.TrimSpace(req.Username)
 	if err := validateUsername(username); err != nil {
@@ -342,6 +536,14 @@ func (a *authStore) startRegistration(req registerStartRequest, mailer mailer) e
 	}
 	if err := a.ensureEmailAvailable(email); err != nil {
 		return err
+	}
+	inviteID := ""
+	if settings.RequireInvite {
+		invite, err := a.findValidInvite(req.InviteCode)
+		if err != nil {
+			return err
+		}
+		inviteID = invite.ID
 	}
 	if mailer == nil {
 		return errors.New("email service is not configured")
@@ -365,9 +567,9 @@ func (a *authStore) startRegistration(req registerStartRequest, mailer mailer) e
 	}
 	now := time.Now().UTC()
 	_, err = a.db.Exec(`
-INSERT INTO email_verifications (id, email, username, password_hash, code_hash, attempts, expires_at, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)
-ON CONFLICT(email) DO UPDATE SET username = excluded.username, password_hash = excluded.password_hash, code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+INSERT INTO email_verifications (id, email, username, password_hash, code_hash, attempts, expires_at, created_at, updated_at, invite_id)
+VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+ON CONFLICT(email) DO UPDATE SET username = excluded.username, password_hash = excluded.password_hash, code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at, updated_at = excluded.updated_at, invite_id = excluded.invite_id`,
 		"ev_"+idToken[:16],
 		email,
 		username,
@@ -376,6 +578,7 @@ ON CONFLICT(email) DO UPDATE SET username = excluded.username, password_hash = e
 		now.Add(a.verificationTTL).Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano),
+		nullString(inviteID),
 	)
 	if err != nil {
 		return err
@@ -397,9 +600,10 @@ func (a *authStore) verifyRegistration(req registerVerifyRequest) (User, string,
 	}
 
 	var verificationID, username, passwordHash, codeHash, expiresAtText string
+	var inviteID sql.NullString
 	var attempts int
-	err = a.db.QueryRow("SELECT id, username, password_hash, code_hash, attempts, expires_at FROM email_verifications WHERE email = ?", email).
-		Scan(&verificationID, &username, &passwordHash, &codeHash, &attempts, &expiresAtText)
+	err = a.db.QueryRow("SELECT id, username, password_hash, code_hash, attempts, expires_at, invite_id FROM email_verifications WHERE email = ?", email).
+		Scan(&verificationID, &username, &passwordHash, &codeHash, &attempts, &expiresAtText, &inviteID)
 	if err != nil {
 		return User{}, "", errors.New("verification request not found")
 	}
@@ -422,13 +626,29 @@ func (a *authStore) verifyRegistration(req registerVerifyRequest) (User, string,
 		return User{}, "", err
 	}
 
+	tx, err := a.db.Begin()
+	if err != nil {
+		return User{}, "", err
+	}
+	defer tx.Rollback()
+
 	idToken, err := randomToken()
 	if err != nil {
 		return User{}, "", err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	userID := "usr_" + idToken[:16]
-	_, err = a.db.Exec(
+	if inviteID.Valid && inviteID.String != "" {
+		result, err := tx.Exec("UPDATE registration_invites SET used_count = used_count + 1, updated_at = ? WHERE id = ? AND disabled = 0 AND used_count < max_uses AND (expires_at IS NULL OR expires_at > ?)", now, inviteID.String, now)
+		if err != nil {
+			return User{}, "", err
+		}
+		rows, _ := result.RowsAffected()
+		if rows != 1 {
+			return User{}, "", errors.New("invite code is no longer valid")
+		}
+	}
+	_, err = tx.Exec(
 		"INSERT INTO users (id, username, email, password_hash, role, disabled, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, 'member', 0, 1, ?, ?)",
 		userID,
 		username,
@@ -440,7 +660,12 @@ func (a *authStore) verifyRegistration(req registerVerifyRequest) (User, string,
 	if err != nil {
 		return User{}, "", err
 	}
-	_, _ = a.db.Exec("DELETE FROM email_verifications WHERE id = ?", verificationID)
+	if _, err := tx.Exec("DELETE FROM email_verifications WHERE id = ?", verificationID); err != nil {
+		return User{}, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, "", err
+	}
 	token, err := a.createSession(userID)
 	if err != nil {
 		return User{}, "", err
@@ -624,6 +849,43 @@ func scanUser(scanner userScanner) (User, error) {
 	return user, nil
 }
 
+func scanInvite(scanner userScanner) (RegistrationInvite, error) {
+	var invite RegistrationInvite
+	var disabled int
+	var expiresAtText sql.NullString
+	var createdAtText, updatedAtText string
+	if err := scanner.Scan(&invite.ID, &invite.CodePrefix, &invite.Note, &invite.MaxUses, &invite.UsedCount, &disabled, &expiresAtText, &invite.CreatedBy, &createdAtText, &updatedAtText); err != nil {
+		return RegistrationInvite{}, err
+	}
+	invite.Disabled = disabled != 0
+	if expiresAtText.Valid && expiresAtText.String != "" {
+		parsed, _ := time.Parse(time.RFC3339Nano, expiresAtText.String)
+		invite.ExpiresAt = &parsed
+	}
+	invite.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+	invite.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
+	return invite, nil
+}
+
+func scanInviteWithHash(scanner userScanner) (RegistrationInvite, string, error) {
+	var invite RegistrationInvite
+	var hash string
+	var disabled int
+	var expiresAtText sql.NullString
+	var createdAtText, updatedAtText string
+	if err := scanner.Scan(&invite.ID, &hash, &invite.CodePrefix, &invite.Note, &invite.MaxUses, &invite.UsedCount, &disabled, &expiresAtText, &invite.CreatedBy, &createdAtText, &updatedAtText); err != nil {
+		return RegistrationInvite{}, "", err
+	}
+	invite.Disabled = disabled != 0
+	if expiresAtText.Valid && expiresAtText.String != "" {
+		parsed, _ := time.Parse(time.RFC3339Nano, expiresAtText.String)
+		invite.ExpiresAt = &parsed
+	}
+	invite.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+	invite.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
+	return invite, hash, nil
+}
+
 func validateUsername(username string) error {
 	if username == "" {
 		return errors.New("username is required")
@@ -694,6 +956,27 @@ func nullString(value string) any {
 		return nil
 	}
 	return value
+}
+
+func nullTime(value *time.Time) any {
+	if value == nil {
+		return nil
+	}
+	return value.UTC().Format(time.RFC3339Nano)
+}
+
+func boolString(value bool) string {
+	if value {
+		return "true"
+	}
+	return "false"
+}
+
+func inviteCodePrefix(code string) string {
+	if len(code) <= 14 {
+		return code
+	}
+	return code[:14]
 }
 
 func randomToken() (string, error) {

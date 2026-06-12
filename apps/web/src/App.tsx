@@ -27,7 +27,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, startRegistration, verifyRegistration } from "./api";
+import { Device, MessageBundle, ModelLimits, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
@@ -59,7 +59,9 @@ export function App() {
   const [registerEmail, setRegisterEmail] = useState("");
   const [registerPassword, setRegisterPassword] = useState("");
   const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
+  const [registerInviteCode, setRegisterInviteCode] = useState("");
   const [registerCode, setRegisterCode] = useState("");
+  const [registrationSettings, setRegistrationSettings] = useState<RegistrationSettings>({ enabled: false, requireInvite: false });
   const [turnstileToken, setTurnstileToken] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -155,6 +157,21 @@ export function App() {
       window.removeEventListener("unhandledrejection", handleRejection);
     };
   }, []);
+
+  useEffect(() => {
+    if (auth !== "anonymous") return;
+    let cancelled = false;
+    registrationConfig()
+      .then((settings) => {
+        if (cancelled) return;
+        setRegistrationSettings(settings);
+        if (!settings.enabled) setAuthMode("login");
+      })
+      .catch(() => {
+        if (!cancelled) setRegistrationSettings({ enabled: false, requireInvite: false });
+      });
+    return () => { cancelled = true; };
+  }, [auth]);
 
   useEffect(() => {
     if (auth !== "authenticated") return;
@@ -665,13 +682,17 @@ export function App() {
       setError("Passwords do not match.");
       return;
     }
+    if (registrationSettings.requireInvite && !registerInviteCode.trim()) {
+      setError("Invite code is required.");
+      return;
+    }
     if (!turnstileToken) {
       setError("Complete the verification challenge before requesting an email code.");
       return;
     }
     setBusyAction("registerStart");
     try {
-      await startRegistration(registerUsername.trim(), registerEmail.trim(), registerPassword, turnstileToken);
+      await startRegistration(registerUsername.trim(), registerEmail.trim(), registerPassword, turnstileToken, registerInviteCode.trim() || undefined);
       setRegisterStep("verify");
       setRegisterCode("");
       notifications.show({ title: "Verification email sent", message: "Check your inbox for the Code Mirror verification code.", color: "blue" });
@@ -709,6 +730,7 @@ export function App() {
     setRegisterEmail("");
     setRegisterPassword("");
     setRegisterConfirmPassword("");
+    setRegisterInviteCode("");
     setRegisterCode("");
     setTurnstileToken("");
     setError("");
@@ -950,12 +972,14 @@ export function App() {
               <Title order={1} className="hero-title">Remote opencode control plane</Title>
               <Text c="dimmed" mt="md">Sign in to reach your private Agent tunnel. Raw opencode ports stay local.</Text>
             </Box>
-            <SegmentedControl
-              value={authMode}
-              onChange={(value) => { setAuthMode(value as "login" | "register"); setError(""); }}
-              data={[{ value: "login", label: "Sign in" }, { value: "register", label: "Create account" }]}
-              fullWidth
-            />
+            {registrationSettings.enabled && (
+              <SegmentedControl
+                value={authMode}
+                onChange={(value) => { setAuthMode(value as "login" | "register"); setError(""); }}
+                data={[{ value: "login", label: "Sign in" }, { value: "register", label: "Create account" }]}
+                fullWidth
+              />
+            )}
             {authMode === "login" ? (
               <form onSubmit={submitLogin}>
                 <Stack gap="md">
@@ -971,6 +995,9 @@ export function App() {
                   <TextInput label="Email" type="email" value={registerEmail} onChange={(event) => setRegisterEmail(event.currentTarget.value)} />
                   <PasswordInput label="Password" value={registerPassword} onChange={(event) => setRegisterPassword(event.currentTarget.value)} autoComplete="new-password" />
                   <PasswordInput label="Confirm password" value={registerConfirmPassword} onChange={(event) => setRegisterConfirmPassword(event.currentTarget.value)} autoComplete="new-password" />
+                  {registrationSettings.requireInvite && (
+                    <TextInput label="Invite code" value={registerInviteCode} onChange={(event) => setRegisterInviteCode(event.currentTarget.value)} />
+                  )}
                   <TurnstileWidget siteKey={TURNSTILE_SITE_KEY} onToken={setTurnstileToken} />
                   <Button type="submit" loading={busyAction === "registerStart"} size="md">Send verification code</Button>
                 </Stack>
