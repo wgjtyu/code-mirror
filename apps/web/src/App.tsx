@@ -109,6 +109,7 @@ export function App() {
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
@@ -214,6 +215,20 @@ export function App() {
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [setPromptAgent]);
+
+  useEffect(() => {
+    if (auth !== "authenticated") return;
+    const handlePromptFocusKey = (event: KeyboardEvent) => {
+      if (!shouldFocusPromptFromKey(event)) return;
+      const input = promptInputRef.current;
+      if (!input) return;
+      event.preventDefault();
+      input.focus();
+      setPrompt((current) => `${current}${event.key}`);
+    };
+    window.addEventListener("keydown", handlePromptFocusKey);
+    return () => window.removeEventListener("keydown", handlePromptFocusKey);
+  }, [auth]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId || !activeProjectPath) {
@@ -1149,7 +1164,7 @@ export function App() {
           </ScrollArea>
           <form onSubmit={sendPrompt} className="composer">
             <Box className="composer-main">
-              <Textarea minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} onKeyDown={handlePromptKeyDown} placeholder="Ask opencode to work in the selected project..." />
+              <Textarea ref={promptInputRef} minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} onKeyDown={handlePromptKeyDown} placeholder="Ask opencode to work in the selected project..." />
             </Box>
             <Box className="composer-side">
               <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send</Button>
@@ -2083,6 +2098,19 @@ function parseJSON(value: string) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "unknown error";
+}
+
+function shouldFocusPromptFromKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.key.length !== 1) return false;
+  if (event.target instanceof Element && isEditableTarget(event.target)) return false;
+  if (document.querySelector("[role='dialog'], [role='menu'], [data-mantine-modal-root]")) return false;
+  return true;
+}
+
+function isEditableTarget(target: Element) {
+  const editable = target.closest("input, textarea, select, [contenteditable='true']");
+  return Boolean(editable);
 }
 
 export function Root() {

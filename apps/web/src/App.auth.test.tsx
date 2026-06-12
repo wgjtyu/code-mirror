@@ -75,6 +75,34 @@ describe("App auth interactions", () => {
     ]);
   });
 
+  it("focuses the composer from printable keys without stealing editable input", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await userEvent.keyboard("h");
+
+    const composer = screen.getByPlaceholderText("Ask opencode to work in the selected project...");
+    expect(composer).toHaveFocus();
+    expect(composer).toHaveValue("h");
+
+    const projectPath = screen.getByLabelText("Project path");
+    await userEvent.click(projectPath);
+    await userEvent.keyboard("x");
+    expect(projectPath).toHaveFocus();
+    expect(projectPath).toHaveValue("x");
+    expect(composer).toHaveValue("h");
+
+    await userEvent.click(document.body);
+    await userEvent.keyboard("{Control>}j{/Control}");
+    expect(composer).toHaveValue("h");
+    expect(screen.getByRole("radio", { name: "Plan" })).toBeChecked();
+  });
+
   it("registers with Turnstile and email verification", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
