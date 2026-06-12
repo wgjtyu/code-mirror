@@ -72,6 +72,7 @@ type WebState = {
   removePendingPermission: (permissionID: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
   removePendingQuestion: (questionID: string) => void;
+  resetWorkspaceState: () => void;
 };
 
 const MESSAGE_CACHE_LIMIT = 50;
@@ -118,6 +119,18 @@ export const useWebStore = create<WebState>()(
       removePendingQuestion: (questionID) => set((state) => ({
         pendingQuestions: state.pendingQuestions.filter((question) => question.id !== questionID),
       })),
+      resetWorkspaceState: () => set({
+        selectedDeviceId: "",
+        projectPath: "",
+        activeProjectPath: "",
+        sessions: [],
+        selectedSessionId: "",
+        messages: [],
+        modelLimits: {},
+        pendingTaskSessionIds: [],
+        pendingPermissions: [],
+        pendingQuestions: [],
+      }),
     }),
     {
       name: "code-mirror-web-state-v1",

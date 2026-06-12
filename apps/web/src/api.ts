@@ -62,6 +62,12 @@ export async function changePassword(currentPassword: string, newPassword: strin
   });
 }
 
+export async function logout() {
+  return request<{ ok: boolean }>("/api/auth/logout", {
+    method: "POST",
+  });
+}
+
 export async function listDevices() {
   return request<{ devices: Device[] }>("/api/devices");
 }

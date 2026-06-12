@@ -25,7 +25,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { CurrentUser, Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { CurrentUser, Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, login, logout, me, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
@@ -77,6 +77,7 @@ export function App() {
   const pendingQuestions = useWebStore((state) => state.pendingQuestions);
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
   const removePendingQuestion = useWebStore((state) => state.removePendingQuestion);
+  const resetWorkspaceState = useWebStore((state) => state.resetWorkspaceState);
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
@@ -650,6 +651,28 @@ export function App() {
     }
   }
 
+  async function submitLogout() {
+    setError("");
+    try {
+      await logout();
+    } catch (err) {
+      void logFrontend("warn", "logout request failed", { error: errorMessage(err) });
+    } finally {
+      resetWorkspaceState();
+      setCurrentUser(null);
+      setAuth("anonymous");
+      setPassword("");
+      setDevices([]);
+      setNewDeviceId("");
+      setNewDeviceToken("");
+      setPrompt("");
+      setSessionStatus("unknown");
+      setEventState("offline");
+      resetPasswordForm();
+      notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
+    }
+  }
+
   async function submitDevice(event: FormEvent) {
     event.preventDefault();
     setBusyAction("registerDevice");
@@ -875,6 +898,7 @@ export function App() {
             {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
             {currentUser && <Badge color="blue" variant="light">{currentUser.username}</Badge>}
             <Button variant="light" onClick={() => setPasswordModalOpen(true)}>Change password</Button>
+            <Button variant="subtle" color="red" onClick={submitLogout}>Logout</Button>
             <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
           </Group>
         </Box>
