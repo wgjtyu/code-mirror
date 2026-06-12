@@ -117,6 +117,7 @@ export function App() {
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
+  const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
   const audioContextRef = useRef<AudioContext | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
@@ -190,6 +191,29 @@ export function App() {
     if (messages.length === 0) return;
     scrollMessagesToEnd();
   }, [messages.length, selectedSessionId]);
+
+  useEffect(() => {
+    if (!selectedSessionId || messages.length === 0) return;
+    for (const message of messages) {
+      for (const [partIndex, part] of safeParts(message).entries()) {
+        if (!shouldLogUnsupportedPart(part)) continue;
+        const type = stringPartValue(part.type) || "unknown";
+        const messageID = message.info.id;
+        const partID = stringPartValue(part.id) || `part_${partIndex}`;
+        const logKey = `${selectedSessionId}:${messageID}:${partID}:${type}`;
+        if (unsupportedPartLogKeysRef.current.has(logKey)) continue;
+        unsupportedPartLogKeysRef.current.add(logKey);
+        void logFrontend("warn", "unsupported message part", {
+          sessionID: selectedSessionId,
+          messageID,
+          partID,
+          type,
+          keys: Object.keys(part),
+          preview: truncateText(formatJSON(redactMessagePart(part)), 3000),
+        });
+      }
+    }
+  }, [messages, selectedSessionId]);
 
   useEffect(() => {
     if (!selectedSession?.model?.providerID || !selectedSession.model.id) return;
@@ -1305,6 +1329,7 @@ function messageBlocks(message: MessageBundle) {
 function renderPartBlock(part: MessageBundle["parts"][number], index: number) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
+  if (type === "reasoning" && !partText(part).trim()) return null;
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") return <ToolBlock key={partKey(part, index)} part={part} />;
@@ -1332,8 +1357,8 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
-  const input = isObject(state.input) ? state.input : {};
-  const output = stringPartValue(state.output);
+  const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
+  const output = formattedPartValue(state.output ?? part.output);
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   const failed = status === "failed" || status === "error";
 
@@ -1443,18 +1468,27 @@ function EventBlock({ title, detail, badge, color }: { title: string; detail: st
 
 function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const type = stringPartValue(part.type) || "unknown";
+  const extractedText = partText(part).trim();
+  const diff = stringPartValue(part.diff) || stringPartValue(part.patch);
+  if (extractedText) return <MarkdownBlock text={extractedText} muted={type === "reasoning"} />;
   return (
     <Card className="event-card unknown-part-card" withBorder>
       <Group justify="space-between" gap="xs" wrap="nowrap">
         <Box>
-          <Text fw={700} size="sm">Unsupported message part</Text>
+          <Text fw={700} size="sm">Additional message event</Text>
           <Text size="xs" c="dimmed">Type: {type}</Text>
         </Box>
         <Badge color="gray" variant="light">raw</Badge>
       </Group>
+      {diff && (
+        <details className="tool-output" open>
+          <summary>Diff</summary>
+          <Code block>{truncateText(diff, 6000)}</Code>
+        </details>
+      )}
       <details className="tool-output">
         <summary>Details</summary>
-        <Code block>{truncateText(formatJSON(part), 6000)}</Code>
+        <Code block>{truncateText(formatJSON(redactMessagePart(part)), 6000)}</Code>
       </details>
     </Card>
   );
@@ -1715,13 +1749,34 @@ function stringValue(value: unknown, fallback: string) {
 }
 
 function partText(part: MessageBundle["parts"][number]) {
-  const directText = stringPartValue(part.text) || stringPartValue(part.content);
+  const directText = stringPartValue(part.text)
+    || stringPartValue(part.content)
+    || stringPartValue(part.message)
+    || stringPartValue(part.summary)
+    || stringPartValue(part.description)
+    || stringPartValue(part.title)
+    || stringPartValue(part.output)
+    || stringPartValue(part.result);
   if (directText) return directText;
 
-  const nestedText = nestedPartText(part.content) || nestedPartText(part.message) || nestedPartText(part.data);
+  const nestedText = nestedPartText(part.content)
+    || nestedPartText(part.message)
+    || nestedPartText(part.data)
+    || nestedPartText(part.output)
+    || nestedPartText(part.result)
+    || nestedPartText(part.error);
   if (nestedText) return nestedText;
 
   return "";
+}
+
+function shouldLogUnsupportedPart(part: MessageBundle["parts"][number]) {
+  const type = stringPartValue(part.type);
+  if (type === "reasoning" && !partText(part).trim()) return false;
+  if (type === "step-start" || type === "snapshot") return false;
+  if (["step-finish", "patch", "tool", "file", "subtask", "agent", "retry", "compaction"].includes(type)) return false;
+  if (partText(part).trim()) return false;
+  return true;
 }
 
 function partKey(part: MessageBundle["parts"][number], index: number) {
@@ -1771,6 +1826,29 @@ function formatJSON(value: unknown) {
   }
 }
 
+function formattedPartValue(value: unknown) {
+  if (typeof value === "string") return value;
+  if (value === undefined || value === null) return "";
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value) || isObject(value)) return formatJSON(value);
+  return "";
+}
+
+function redactMessagePart(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactMessagePart);
+  if (!isObject(value)) return value;
+
+  const redacted: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (key === "reasoningEncryptedContent") {
+      redacted[key] = typeof item === "string" ? `[redacted encrypted reasoning, ${item.length} chars]` : "[redacted encrypted reasoning]";
+      continue;
+    }
+    redacted[key] = redactMessagePart(item);
+  }
+  return redacted;
+}
+
 function nestedPartText(value: unknown): string {
   if (typeof value === "string") return value;
   if (Array.isArray(value)) {
@@ -1778,8 +1856,17 @@ function nestedPartText(value: unknown): string {
   }
   if (!isObject(value)) return "";
 
-  const directText = stringPartValue(value.text) || stringPartValue(value.content);
+  const directText = stringPartValue(value.text)
+    || stringPartValue(value.content)
+    || stringPartValue(value.message)
+    || stringPartValue(value.summary)
+    || stringPartValue(value.description)
+    || stringPartValue(value.title)
+    || stringPartValue(value.output)
+    || stringPartValue(value.result);
   if (directText) return directText;
+  const error = isObject(value.error) ? nestedPartText(value.error) : stringPartValue(value.error);
+  if (error) return error;
   return "";
 }
 
