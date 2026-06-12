@@ -12,6 +12,7 @@ import {
   Container,
   Group,
   Loader,
+  Modal,
   PasswordInput,
   Popover,
   ScrollArea,
@@ -24,7 +25,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, Session, TokenUsage, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { CurrentUser, Device, MessageBundle, ModelLimits, Session, TokenUsage, changePassword, listDevices, logFrontend, login, me, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, useWebStore } from "./store";
 
 type AuthState = "checking" | "anonymous" | "authenticated";
@@ -41,8 +42,15 @@ const MESSAGE_TAIL_LIMIT = 50;
 
 export function App() {
   const [auth, setAuth] = useState<AuthState>("checking");
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
@@ -104,7 +112,10 @@ export function App() {
 
   useEffect(() => {
     me()
-      .then(() => setAuth("authenticated"))
+      .then((user) => {
+        setCurrentUser(user);
+        setAuth("authenticated");
+      })
       .catch(() => setAuth("anonymous"));
   }, []);
 
@@ -595,11 +606,47 @@ export function App() {
     setError("");
     try {
       await login(username, password);
+      setCurrentUser(await me());
       setAuth("authenticated");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setBusyAction(null);
+    }
+  }
+
+  function resetPasswordForm() {
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setPasswordError("");
+  }
+
+  async function submitPasswordChange(event: FormEvent) {
+    event.preventDefault();
+    setPasswordError("");
+    if (!currentPassword.trim()) {
+      setPasswordError("Current password is required.");
+      return;
+    }
+    if (newPassword.length < 8) {
+      setPasswordError("New password must be at least 8 characters.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError("New passwords do not match.");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await changePassword(currentPassword, newPassword);
+      notifications.show({ title: "Password updated", message: "Your password has been changed.", color: "green" });
+      setPasswordModalOpen(false);
+      resetPasswordForm();
+    } catch (err) {
+      setPasswordError(errorMessage(err));
+    } finally {
+      setChangingPassword(false);
     }
   }
 
@@ -791,6 +838,20 @@ export function App() {
 
   return (
     <AppShell header={{ height: 72 }} className="page-shell console-shell">
+      <Modal opened={passwordModalOpen} onClose={() => { setPasswordModalOpen(false); resetPasswordForm(); }} title="Change password" centered>
+        <form onSubmit={submitPasswordChange}>
+          <Stack gap="md">
+            <PasswordInput label="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.currentTarget.value)} autoComplete="current-password" />
+            <PasswordInput label="New password" value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" />
+            <PasswordInput label="Confirm new password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.currentTarget.value)} autoComplete="new-password" />
+            {passwordError && <Alert color="red" title="Password update failed">{passwordError}</Alert>}
+            <Group justify="flex-end" gap="xs">
+              <Button variant="light" onClick={() => { setPasswordModalOpen(false); resetPasswordForm(); }}>Cancel</Button>
+              <Button type="submit" loading={changingPassword}>Update password</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
       <AppShell.Header className="app-navbar">
         <Box className="app-navbar-inner">
           <Box className="navbar-brand">
@@ -812,6 +873,8 @@ export function App() {
               <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
             )}
             {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
+            {currentUser && <Badge color="blue" variant="light">{currentUser.username}</Badge>}
+            <Button variant="light" onClick={() => setPasswordModalOpen(true)}>Change password</Button>
             <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
           </Group>
         </Box>

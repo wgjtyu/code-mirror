@@ -31,6 +31,14 @@ export type ModelLimit = {
 
 export type ModelLimits = Record<string, ModelLimit>;
 
+export type CurrentUser = {
+  id: string;
+  username: string;
+  role: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
 export type MessageBundle = {
   info: { id: string; role?: string; time?: number };
   parts: Array<Record<string, unknown>>;
@@ -44,7 +52,14 @@ export async function login(username: string, password: string) {
 }
 
 export async function me() {
-  return request<{ username: string }>("/api/me");
+  return request<CurrentUser>("/api/me");
+}
+
+export async function changePassword(currentPassword: string, newPassword: string) {
+  return request<{ ok: boolean }>("/api/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
 }
 
 export async function listDevices() {
