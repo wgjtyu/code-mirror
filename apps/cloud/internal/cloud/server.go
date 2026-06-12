@@ -234,17 +234,12 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
-	currentUser, ok := s.currentUser(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return
-	}
 	var request updateUserRequest
 	if err := readJSON(r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid user request")
 		return
 	}
-	user, err := s.auth.updateUser(r.PathValue("id"), request, currentUser)
+	user, err := s.auth.updateUser(r.PathValue("id"), request)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_update_failed", err.Error())
 		return
@@ -266,12 +261,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) {
-	currentUser, ok := s.currentUser(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return
-	}
-	user, err := s.auth.setUserDisabled(r.PathValue("id"), true, currentUser)
+	user, err := s.auth.setUserDisabled(r.PathValue("id"), true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_disable_failed", err.Error())
 		return
@@ -280,12 +270,7 @@ func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminEnableUser(w http.ResponseWriter, r *http.Request) {
-	currentUser, ok := s.currentUser(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
-		return
-	}
-	user, err := s.auth.setUserDisabled(r.PathValue("id"), false, currentUser)
+	user, err := s.auth.setUserDisabled(r.PathValue("id"), false)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_enable_failed", err.Error())
 		return

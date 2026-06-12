@@ -337,7 +337,7 @@ func TestAdminCanDisableAndEnableUser(t *testing.T) {
 	loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
 }
 
-func TestAdminCannotDisableSelfOrLastAdmin(t *testing.T) {
+func TestAdminCannotRemoveDefaultAdmin(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
@@ -347,18 +347,40 @@ func TestAdminCannotDisableSelfOrLastAdmin(t *testing.T) {
 	request.AddCookie(adminCookie)
 	server.Handler().ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("expected disable self status %d, got %d", http.StatusBadRequest, recorder.Code)
+		t.Fatalf("expected disable default admin status %d, got %d", http.StatusBadRequest, recorder.Code)
 	}
-
-	secondAdmin := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"admin"}`)
-	setUserEnabledForTest(t, server, adminCookie, secondAdmin.ID, false)
 
 	updateRecorder := httptest.NewRecorder()
 	updateRequest := httptest.NewRequest(http.MethodPatch, "/api/admin/users/"+admin.ID, bytes.NewBufferString(`{"role":"member"}`))
 	updateRequest.AddCookie(adminCookie)
 	server.Handler().ServeHTTP(updateRecorder, updateRequest)
 	if updateRecorder.Code != http.StatusBadRequest {
-		t.Fatalf("expected demote self status %d, got %d", http.StatusBadRequest, updateRecorder.Code)
+		t.Fatalf("expected demote default admin status %d, got %d", http.StatusBadRequest, updateRecorder.Code)
+	}
+
+	renameRecorder := httptest.NewRecorder()
+	renameRequest := httptest.NewRequest(http.MethodPatch, "/api/admin/users/"+admin.ID, bytes.NewBufferString(`{"username":"root"}`))
+	renameRequest.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(renameRecorder, renameRequest)
+	if renameRecorder.Code != http.StatusBadRequest {
+		t.Fatalf("expected rename default admin status %d, got %d", http.StatusBadRequest, renameRecorder.Code)
+	}
+}
+
+func TestAdminCanRemoveNonDefaultAdmin(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	nonDefaultAdmin := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"admin"}`)
+
+	demotedUser := updateUserForTest(t, server, adminCookie, nonDefaultAdmin.ID, `{"role":"member"}`)
+	if demotedUser.Role != "member" {
+		t.Fatalf("expected non-default admin demoted to member, got %#v", demotedUser)
+	}
+
+	secondAdmin := createUser(t, server, adminCookie, `{"username":"carol","password":"password123","role":"admin"}`)
+	disabledUser := setUserEnabledForTest(t, server, adminCookie, secondAdmin.ID, false)
+	if !disabledUser.Disabled {
+		t.Fatalf("expected disabled non-default admin, got %#v", disabledUser)
 	}
 }
 
@@ -414,6 +436,23 @@ func currentUser(t *testing.T, server *Server, cookie *http.Cookie) User {
 	var user User
 	if err := json.NewDecoder(recorder.Body).Decode(&user); err != nil {
 		t.Fatalf("decode me: %v", err)
+	}
+	return user
+}
+
+func updateUserForTest(t *testing.T, server *Server, cookie *http.Cookie, userID string, body string) User {
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/api/admin/users/"+userID, bytes.NewBufferString(body))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("update user status: expected %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var user User
+	if err := json.NewDecoder(recorder.Body).Decode(&user); err != nil {
+		t.Fatalf("decode user: %v", err)
 	}
 	return user
 }

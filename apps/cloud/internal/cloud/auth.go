@@ -333,7 +333,7 @@ func (a *authStore) createUser(req createUserRequest) (User, error) {
 	return a.getUser(userID)
 }
 
-func (a *authStore) updateUser(userID string, req updateUserRequest, currentUser User) (User, error) {
+func (a *authStore) updateUser(userID string, req updateUserRequest) (User, error) {
 	user, err := a.getUser(userID)
 	if err != nil {
 		return User{}, err
@@ -352,12 +352,12 @@ func (a *authStore) updateUser(userID string, req updateUserRequest, currentUser
 		}
 		role = *req.Role
 	}
-	if user.Role == "admin" && role != "admin" {
-		if user.ID == currentUser.ID {
-			return User{}, errors.New("cannot demote yourself")
+	if a.isDefaultAdmin(user) {
+		if username != user.Username {
+			return User{}, errors.New("cannot rename the default admin")
 		}
-		if err := a.ensureAnotherActiveAdmin(user.ID); err != nil {
-			return User{}, err
+		if role != "admin" {
+			return User{}, errors.New("cannot demote the default admin")
 		}
 	}
 	_, err = a.db.Exec(
@@ -391,20 +391,13 @@ func (a *authStore) resetUserPassword(userID string, password string) error {
 	return a.deleteUserSessions(userID)
 }
 
-func (a *authStore) setUserDisabled(userID string, disabled bool, currentUser User) (User, error) {
+func (a *authStore) setUserDisabled(userID string, disabled bool) (User, error) {
 	user, err := a.getUser(userID)
 	if err != nil {
 		return User{}, err
 	}
-	if disabled {
-		if user.ID == currentUser.ID {
-			return User{}, errors.New("cannot disable yourself")
-		}
-		if user.Role == "admin" {
-			if err := a.ensureAnotherActiveAdmin(user.ID); err != nil {
-				return User{}, err
-			}
-		}
+	if disabled && a.isDefaultAdmin(user) {
+		return User{}, errors.New("cannot disable the default admin")
 	}
 	disabledValue := 0
 	if disabled {
@@ -427,15 +420,8 @@ func (a *authStore) getUser(userID string) (User, error) {
 	return scanUser(row)
 }
 
-func (a *authStore) ensureAnotherActiveAdmin(userID string) error {
-	var count int
-	if err := a.db.QueryRow("SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled = 0 AND id <> ?", userID).Scan(&count); err != nil {
-		return err
-	}
-	if count == 0 {
-		return errors.New("cannot remove the last active admin")
-	}
-	return nil
+func (a *authStore) isDefaultAdmin(user User) bool {
+	return user.Username == a.username
 }
 
 func (a *authStore) deleteUserSessions(userID string) error {
