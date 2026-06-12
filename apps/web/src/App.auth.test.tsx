@@ -134,7 +134,8 @@ describe("App auth interactions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Verify and create account" }));
     await screen.findByText("alice");
 
-    await userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    await openUserMenu("alice");
+    await userEvent.click(await screen.findByText("Logout"));
 
     expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Sign in" })).toBeChecked();
@@ -169,7 +170,8 @@ describe("App auth interactions", () => {
     renderApp();
 
     await screen.findByText("admin");
-    await userEvent.click(screen.getByRole("button", { name: "Logout" }));
+    await openUserMenu("admin");
+    await userEvent.click(await screen.findByText("Logout"));
 
     expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
     expect(screen.getByLabelText("Username or email")).toHaveValue("");
@@ -199,6 +201,10 @@ function renderApp() {
       </MemoryRouter>
     </MantineProvider>,
   );
+}
+
+async function openUserMenu(username: string) {
+  await userEvent.click(screen.getByRole("button", { name: username }));
 }
 
 function mockFetch(responses: Array<{ path: string; status?: number; body: unknown }>) {

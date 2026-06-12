@@ -13,6 +13,7 @@ import {
   Container,
   Group,
   Loader,
+  Menu,
   Modal,
   PasswordInput,
   Popover,
@@ -1013,11 +1014,18 @@ export function App() {
               <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
             )}
             {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
-            {currentUser && <Badge color="blue" variant="light">{currentUser.username}</Badge>}
+            {currentUser && (
+              <Menu position="bottom-end" shadow="md" width={200}>
+                <Menu.Target>
+                  <Button variant="light" rightSection={<span aria-hidden="true">▾</span>}>{currentUser.username}</Button>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Item onClick={() => setPasswordModalOpen(true)}>Change password</Menu.Item>
+                  <Menu.Item color="red" onClick={submitLogout}>Logout</Menu.Item>
+                </Menu.Dropdown>
+              </Menu>
+            )}
             {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
-            <Button variant="light" onClick={() => setPasswordModalOpen(true)}>Change password</Button>
-            <Button variant="subtle" color="red" onClick={submitLogout}>Logout</Button>
-            <Button variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh devices</Button>
           </Group>
         </Box>
       </AppShell.Header>
@@ -1036,8 +1044,11 @@ export function App() {
         <Box className="console-grid">
         <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md">
-            <Title order={2} size="h4">Devices</Title>
-            <Badge variant="light">{devices.length}</Badge>
+            <Group gap="xs">
+              <Title order={2} size="h4">Devices</Title>
+              <Badge variant="light">{devices.length}</Badge>
+            </Group>
+            <Button size="xs" variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh</Button>
           </Group>
           <Stack gap="sm">
             {devices.length === 0 && (
