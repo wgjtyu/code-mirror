@@ -699,6 +699,13 @@ export function App() {
     window.turnstile?.reset();
   }
 
+  function resetAuthForms() {
+    setAuthMode("login");
+    setUsername("");
+    setPassword("");
+    resetRegisterForm();
+  }
+
   function resetPasswordForm() {
     setCurrentPassword("");
     setNewPassword("");
@@ -743,7 +750,7 @@ export function App() {
       clearLocalAuth();
     } finally {
       resetWorkspaceState();
-      setPassword("");
+      resetAuthForms();
       setDevices([]);
       setNewDeviceId("");
       setNewDeviceToken("");

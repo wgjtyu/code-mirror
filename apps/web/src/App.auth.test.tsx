@@ -109,6 +109,48 @@ describe("App auth interactions", () => {
     ]);
   });
 
+  it("clears registration state after registering and logging out", async () => {
+    mockFetch([
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/register/start", body: { ok: true } },
+      { path: "/api/auth/register/verify", body: { ok: true, user: user("alice", "member", "alice@example.com") } },
+      { path: "/api/me", body: user("alice", "member", "alice@example.com") },
+      { path: "/api/devices", body: { devices: [] } },
+      { path: "/api/auth/logout", body: { ok: true } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("Remote opencode control plane");
+    await userEvent.click(screen.getByRole("radio", { name: "Create account" }));
+    await userEvent.type(screen.getByLabelText("Username"), "alice");
+    await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "password123");
+    await userEvent.type(screen.getByLabelText("Confirm password"), "password123");
+    await waitFor(() => expect(window.turnstile?.render).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+    await screen.findByText(/We sent a verification code/);
+    await userEvent.type(screen.getByLabelText("Verification code"), "123456");
+    await userEvent.click(screen.getByRole("button", { name: "Verify and create account" }));
+    await screen.findByText("alice");
+
+    await userEvent.click(screen.getByRole("button", { name: "Logout" }));
+
+    expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Sign in" })).toBeChecked();
+    expect(screen.getByLabelText("Username or email")).toHaveValue("");
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(screen.queryByText(/We sent a verification code/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Verification code")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("radio", { name: "Create account" }));
+    expect(screen.getByLabelText("Username")).toHaveValue("");
+    expect(screen.getByLabelText("Email")).toHaveValue("");
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(screen.getByLabelText("Confirm password")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Send verification code" })).toBeInTheDocument();
+  });
+
   it("clears workspace state on logout even when the logout request fails", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
@@ -130,6 +172,9 @@ describe("App auth interactions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Logout" }));
 
     expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    expect(screen.getByLabelText("Username or email")).toHaveValue("");
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    expect(screen.queryByText(/We sent a verification code/)).not.toBeInTheDocument();
     await waitFor(() => {
       expect(useWebStore.getState()).toMatchObject({
         selectedDeviceId: "",
