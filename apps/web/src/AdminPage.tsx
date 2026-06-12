@@ -31,6 +31,7 @@ import {
   listAdminUsers,
   me,
   resetAdminUserPassword,
+  updateAdminUser,
 } from "./api";
 
 type AuthState = "checking" | "anonymous" | "forbidden" | "authenticated";
@@ -52,6 +53,11 @@ export function AdminPage() {
   const [resetPassword, setResetPassword] = useState("");
   const [resetConfirm, setResetConfirm] = useState("");
   const [resetError, setResetError] = useState("");
+  const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
+  const [editUsername, setEditUsername] = useState("");
+  const [editRole, setEditRole] = useState<UserRole>("member");
+  const [editError, setEditError] = useState("");
+  const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
 
   const activeUsers = useMemo(() => users.filter((user) => !user.disabled).length, [users]);
   const adminUsers = useMemo(() => users.filter((user) => user.role === "admin" && !user.disabled).length, [users]);
@@ -116,6 +122,34 @@ export function AdminPage() {
     setResetError("");
   }
 
+  function openEditUser(user: AdminUser) {
+    setEditTarget(user);
+    setEditUsername(user.username);
+    setEditRole(user.role);
+    setEditError("");
+  }
+
+  async function submitEditUser(event: FormEvent) {
+    event.preventDefault();
+    if (!editTarget) return;
+    setEditError("");
+    if (!editUsername.trim()) {
+      setEditError("Username is required.");
+      return;
+    }
+    setActiveUserId(editTarget.id);
+    try {
+      await updateAdminUser(editTarget.id, { username: editUsername.trim(), role: editRole });
+      notifications.show({ title: "User updated", message: `${editUsername.trim()} was updated.`, color: "green" });
+      setEditTarget(null);
+      await refreshUsers();
+    } catch (err) {
+      setEditError(errorMessage(err));
+    } finally {
+      setActiveUserId("");
+    }
+  }
+
   async function submitResetPassword(event: FormEvent) {
     event.preventDefault();
     if (!resetTarget) return;
@@ -142,8 +176,6 @@ export function AdminPage() {
   }
 
   async function setUserEnabled(user: AdminUser, enabled: boolean) {
-    const action = enabled ? "enable" : "disable";
-    if (!enabled && !window.confirm(`Disable ${user.username}? Their active sessions will be cleared.`)) return;
     setActiveUserId(user.id);
     setError("");
     try {
@@ -153,12 +185,17 @@ export function AdminPage() {
         message: `${user.username} ${enabled ? "can sign in again" : "was signed out"}.`,
         color: enabled ? "green" : "orange",
       });
+      if (!enabled) setDisableTarget(null);
       await refreshUsers();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setActiveUserId("");
     }
+  }
+
+  function requestDisableUser(user: AdminUser) {
+    setDisableTarget(user);
   }
 
   if (auth === "checking") {
@@ -205,6 +242,38 @@ export function AdminPage() {
             </Group>
           </Stack>
         </form>
+      </Modal>
+
+      <Modal opened={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit ${editTarget?.username || "user"}`} centered>
+        <form onSubmit={submitEditUser}>
+          <Stack gap="md">
+            <TextInput label="Username" value={editUsername} onChange={(event) => setEditUsername(event.currentTarget.value)} />
+            <Select
+              label="Role"
+              value={editRole}
+              onChange={(value) => setEditRole((value || "member") as UserRole)}
+              data={[{ value: "member", label: "Member" }, { value: "admin", label: "Admin" }]}
+              allowDeselect={false}
+            />
+            {editError && <Alert color="red" title="Update failed">{editError}</Alert>}
+            <Group justify="flex-end" gap="xs">
+              <Button variant="light" onClick={() => setEditTarget(null)}>Cancel</Button>
+              <Button type="submit" loading={activeUserId === editTarget?.id}>Save changes</Button>
+            </Group>
+          </Stack>
+        </form>
+      </Modal>
+
+      <Modal opened={Boolean(disableTarget)} onClose={() => setDisableTarget(null)} title="Disable user" centered>
+        <Stack gap="md">
+          <Text c="dimmed">
+            Disable <strong>{disableTarget?.username}</strong>? This will clear active sessions and prevent this user from signing in.
+          </Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="light" onClick={() => setDisableTarget(null)}>Cancel</Button>
+            <Button color="orange" loading={activeUserId === disableTarget?.id} onClick={() => disableTarget && setUserEnabled(disableTarget, false)}>Disable user</Button>
+          </Group>
+        </Stack>
       </Modal>
 
       <AppShell.Header className="admin-header">
@@ -301,7 +370,7 @@ export function AdminPage() {
                           <Table.Td><Badge color={user.role === "admin" ? "blue" : "gray"} variant="light">{user.role}</Badge></Table.Td>
                           <Table.Td><Badge color={user.disabled ? "red" : "green"} variant="light">{user.disabled ? "disabled" : "active"}</Badge></Table.Td>
                           <Table.Td><Text size="sm" c="dimmed">{formatDate(user.createdAt)}</Text></Table.Td>
-                          <Table.Td><UserActions user={user} activeUserId={activeUserId} onReset={openResetPassword} onSetEnabled={setUserEnabled} /></Table.Td>
+                          <Table.Td><UserActions user={user} activeUserId={activeUserId} onEdit={openEditUser} onReset={openResetPassword} onDisable={requestDisableUser} onSetEnabled={setUserEnabled} /></Table.Td>
                         </Table.Tr>
                       ))}
                       {users.length === 0 && !loadingUsers && (
@@ -333,7 +402,7 @@ export function AdminPage() {
                         </Group>
                       </Group>
                       <Text size="sm" c="dimmed">Created {formatDate(user.createdAt)}</Text>
-                      <UserActions user={user} activeUserId={activeUserId} onReset={openResetPassword} onSetEnabled={setUserEnabled} fullWidth />
+                      <UserActions user={user} activeUserId={activeUserId} onEdit={openEditUser} onReset={openResetPassword} onDisable={requestDisableUser} onSetEnabled={setUserEnabled} fullWidth />
                     </Stack>
                   </Card>
                 ))}
@@ -364,23 +433,28 @@ function StatPill({ label, value }: { label: string; value: number }) {
 function UserActions({
   user,
   activeUserId,
+  onEdit,
   onReset,
+  onDisable,
   onSetEnabled,
   fullWidth = false,
 }: {
   user: AdminUser;
   activeUserId: string;
+  onEdit: (user: AdminUser) => void;
   onReset: (user: AdminUser) => void;
+  onDisable: (user: AdminUser) => void;
   onSetEnabled: (user: AdminUser, enabled: boolean) => void;
   fullWidth?: boolean;
 }) {
   return (
     <Group gap="xs" wrap="nowrap" className={fullWidth ? "admin-user-actions full" : "admin-user-actions"}>
+      <Button size="xs" variant="light" onClick={() => onEdit(user)} loading={activeUserId === user.id}>Edit</Button>
       <Button size="xs" variant="light" onClick={() => onReset(user)} loading={activeUserId === user.id}>Reset</Button>
       {user.disabled ? (
         <Button size="xs" color="green" variant="light" onClick={() => onSetEnabled(user, true)} loading={activeUserId === user.id}>Enable</Button>
       ) : (
-        <Button size="xs" color="orange" variant="light" onClick={() => onSetEnabled(user, false)} loading={activeUserId === user.id}>Disable</Button>
+        <Button size="xs" color="orange" variant="light" onClick={() => onDisable(user)} loading={activeUserId === user.id}>Disable</Button>
       )}
     </Group>
   );

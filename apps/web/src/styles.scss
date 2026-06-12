@@ -692,7 +692,7 @@ body {
 
 .admin-user-actions.full {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .admin-user-actions.full .mantine-Button-root {

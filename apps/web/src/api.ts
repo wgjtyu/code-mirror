@@ -89,6 +89,13 @@ export async function createAdminUser(username: string, password: string, role: 
   });
 }
 
+export async function updateAdminUser(userId: string, payload: { username?: string; role?: AdminUser["role"] }) {
+  return request<AdminUser>(`/api/admin/users/${userId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function resetAdminUserPassword(userId: string, password: string) {
   return request<{ ok: boolean }>(`/api/admin/users/${userId}/reset-password`, {
     method: "POST",
