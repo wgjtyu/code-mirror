@@ -44,7 +44,7 @@ const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: 
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth } = useAuth();
-  const [username, setUsername] = useState("admin");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -846,7 +846,7 @@ export function App() {
             </Box>
           <form onSubmit={submitLogin}>
             <Stack gap="md">
-              <TextInput label="Username" value={username} onChange={(event) => setUsername(event.currentTarget.value)} placeholder="admin" />
+              <TextInput label="Username" value={username} onChange={(event) => setUsername(event.currentTarget.value)} />
               <PasswordInput label="Password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} placeholder="Password" />
               <Button type="submit" loading={busyAction === "login"} size="md">Enter console</Button>
             </Stack>

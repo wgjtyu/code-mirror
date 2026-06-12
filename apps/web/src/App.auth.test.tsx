@@ -21,6 +21,9 @@ describe("App auth interactions", () => {
     renderApp();
 
     expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    const usernameInput = screen.getByLabelText("Username");
+    expect(usernameInput).toHaveValue("");
+    expect(usernameInput).not.toHaveAttribute("placeholder");
     expect(screen.getByRole("button", { name: "Enter console" })).toBeInTheDocument();
   });
 
