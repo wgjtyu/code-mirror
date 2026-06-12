@@ -1,0 +1,159 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MantineProvider } from "@mantine/core";
+import { Notifications } from "@mantine/notifications";
+import { MemoryRouter } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { AuthProvider } from "./auth";
+import { useWebStore } from "./store";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  resetStore();
+});
+
+describe("App auth interactions", () => {
+  it("renders the login screen for anonymous users", async () => {
+    mockFetch([{ path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } }]);
+
+    renderApp();
+
+    expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Enter console" })).toBeInTheDocument();
+  });
+
+  it("shows the admin link only for admin users", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [] } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByRole("link", { name: "后台管理" })).toBeInTheDocument();
+  });
+
+  it("hides the admin link for member users", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [] } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("alice");
+    expect(screen.queryByRole("link", { name: "后台管理" })).not.toBeInTheDocument();
+  });
+
+  it("logs in and refreshes devices", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/login", body: { ok: true } },
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("Remote opencode control plane");
+    await userEvent.clear(screen.getByLabelText("Username"));
+    await userEvent.type(screen.getByLabelText("Username"), "admin");
+    await userEvent.type(screen.getByLabelText("Password"), "password123");
+    await userEvent.click(screen.getByRole("button", { name: "Enter console" }));
+
+    expect(await screen.findAllByText("Mac")).not.toHaveLength(0);
+    expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
+      "/api/me",
+      "/api/auth/login",
+      "/api/me",
+      "/api/devices",
+    ]);
+  });
+
+  it("clears workspace state on logout even when the logout request fails", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1" }, parts: [{ type: "text", text: "secret" }] }],
+      promptAgent: "plan",
+    });
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/auth/logout", status: 500, body: { error: { message: "boom" } } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("admin");
+    await userEvent.click(screen.getByRole("button", { name: "Logout" }));
+
+    expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(useWebStore.getState()).toMatchObject({
+        selectedDeviceId: "",
+        projectPath: "",
+        activeProjectPath: "",
+        selectedSessionId: "",
+        messages: [],
+        promptAgent: "plan",
+      });
+    });
+  });
+});
+
+function renderApp() {
+  return render(
+    <MantineProvider>
+      <Notifications />
+      <MemoryRouter>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </MemoryRouter>
+    </MantineProvider>,
+  );
+}
+
+function mockFetch(responses: Array<{ path: string; status?: number; body: unknown }>) {
+  const queue = [...responses];
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const next = queue.shift();
+    if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
+    expect(requestPath(input)).toBe(next.path);
+    return new Response(JSON.stringify(next.body), {
+      status: next.status || 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function requestPath(input: RequestInfo | URL) {
+  return input instanceof Request ? new URL(input.url).pathname : new URL(String(input), window.location.origin).pathname;
+}
+
+function user(username: string, role: string) {
+  return { id: `usr_${username}`, username, role, disabled: false };
+}
+
+function resetStore() {
+  useWebStore.setState({
+    selectedDeviceId: "",
+    projectPath: "",
+    activeProjectPath: "",
+    sessions: [],
+    selectedSessionId: "",
+    messages: [],
+    modelLimits: {},
+    promptAgent: "build",
+    pendingTaskSessionIds: [],
+    pendingPermissions: [],
+    pendingQuestions: [],
+  });
+}
