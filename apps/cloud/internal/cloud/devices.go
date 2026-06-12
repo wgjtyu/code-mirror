@@ -3,12 +3,8 @@ package cloud
 import (
 	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 type deviceStore struct {
@@ -35,26 +31,9 @@ type createDeviceResponse struct {
 	Token  string `json:"token"`
 }
 
-func newDeviceStore(dbPath string) (*deviceStore, error) {
-	store := &deviceStore{devices: make(map[string]*Device)}
-	if dbPath == "" {
-		return store, nil
-	}
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-		return nil, err
-	}
-
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return nil, err
-	}
-	store.db = db
-	if err := store.migrate(); err != nil {
-		db.Close()
-		return nil, err
-	}
+func newDeviceStore(db *sql.DB) (*deviceStore, error) {
+	store := &deviceStore{db: db, devices: make(map[string]*Device)}
 	if err := store.load(); err != nil {
-		db.Close()
 		return nil, err
 	}
 	return store, nil
@@ -146,21 +125,6 @@ func publicDevice(device *Device) Device {
 		Online:    device.Online,
 		CreatedAt: device.CreatedAt,
 	}
-}
-
-func (s *deviceStore) migrate() error {
-	if s.db == nil {
-		return nil
-	}
-	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS devices (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  token TEXT NOT NULL,
-  revoked INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
-)`)
-	return err
 }
 
 func (s *deviceStore) load() error {

@@ -21,14 +21,18 @@ type Server struct {
 
 func NewServer(config Config) *Server {
 	startupErr := config.Validate()
-	devices, err := newDeviceStore(config.DBPath)
+	db, err := openCloudDB(config.DBPath)
+	if err != nil && startupErr == nil {
+		startupErr = err
+	}
+	devices, err := newDeviceStore(db)
 	if err != nil {
 		devices = &deviceStore{devices: make(map[string]*Device)}
 	}
 	if startupErr == nil {
 		startupErr = err
 	}
-	auth, err := newAuthStore(config, devices.db)
+	auth, err := newAuthStore(config, db)
 	if err != nil && startupErr == nil {
 		startupErr = err
 	}

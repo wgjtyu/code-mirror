@@ -36,9 +36,6 @@ func newAuthStore(config Config, db *sql.DB) (*authStore, error) {
 		db:       db,
 		sessions: make(map[string]time.Time),
 	}
-	if err := store.migrate(); err != nil {
-		return nil, err
-	}
 	return store, nil
 }
 
@@ -98,19 +95,6 @@ func (a *authStore) logout(token string) {
 	a.mu.Lock()
 	delete(a.sessions, token)
 	a.mu.Unlock()
-}
-
-func (a *authStore) migrate() error {
-	if a.db == nil {
-		return nil
-	}
-	_, err := a.db.Exec(`
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  token TEXT PRIMARY KEY,
-  expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
-)`)
-	return err
 }
 
 func (a *authStore) insertSession(token string, expiresAt time.Time) error {
