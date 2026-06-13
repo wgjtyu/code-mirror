@@ -11,25 +11,37 @@ import (
 	"testing"
 )
 
-func TestInstanceForProjectAllocatesStableLocalPorts(t *testing.T) {
+func TestInstanceForProjectUsesSingleSharedLocalPort(t *testing.T) {
+	workspace := t.TempDir()
+	firstProject := filepath.Join(workspace, "first")
+	secondProject := filepath.Join(workspace, "second")
+	if err := os.Mkdir(firstProject, 0o755); err != nil {
+		t.Fatalf("mkdir first project: %v", err)
+	}
+	if err := os.Mkdir(secondProject, 0o755); err != nil {
+		t.Fatalf("mkdir second project: %v", err)
+	}
 	manager := NewOpencodeManager(Config{
 		OpencodePath:   "opencode",
 		OpencodeHost:   "127.0.0.1",
 		PortBase:       4100,
-		WorkspaceRoots: []string{"."},
+		WorkspaceRoots: []string{workspace},
 	})
 
-	first, err := manager.InstanceForProject(".")
+	first, err := manager.InstanceForProject(firstProject)
 	if err != nil {
 		t.Fatalf("first instance: %v", err)
 	}
-	second, err := manager.InstanceForProject(".")
+	second, err := manager.InstanceForProject(secondProject)
 	if err != nil {
 		t.Fatalf("second instance: %v", err)
 	}
 
 	if first != second {
-		t.Fatal("expected same project path to reuse the same instance")
+		t.Fatal("expected different project paths to reuse the shared instance")
+	}
+	if first.ProjectPath != workspace {
+		t.Fatalf("expected shared serve to use workspace root %q, got %q", workspace, first.ProjectPath)
 	}
 	if first.Host != "127.0.0.1" {
 		t.Fatalf("expected opencode to bind localhost, got %q", first.Host)
@@ -39,14 +51,19 @@ func TestInstanceForProjectAllocatesStableLocalPorts(t *testing.T) {
 	}
 }
 
-func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
+func TestBuildServeCommandUsesWorkspaceRoot(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
 	manager := NewOpencodeManager(Config{
 		OpencodePath:   "opencode",
 		OpencodeHost:   "127.0.0.1",
 		PortBase:       4100,
-		WorkspaceRoots: []string{"."},
+		WorkspaceRoots: []string{workspace},
 	})
-	instance, err := manager.InstanceForProject(".")
+	instance, err := manager.InstanceForProject(project)
 	if err != nil {
 		t.Fatalf("instance: %v", err)
 	}
@@ -56,8 +73,8 @@ func TestBuildServeCommandUsesProjectDirectory(t *testing.T) {
 	if cmd.Args[0] != "opencode" {
 		t.Fatalf("expected opencode command, got %q", cmd.Args[0])
 	}
-	if cmd.Dir != instance.ProjectPath {
-		t.Fatalf("expected project dir %q, got %q", instance.ProjectPath, cmd.Dir)
+	if cmd.Dir != workspace {
+		t.Fatalf("expected workspace root dir %q, got %q", workspace, cmd.Dir)
 	}
 	if instance.BaseURL() != "http://127.0.0.1:4100" {
 		t.Fatalf("unexpected base url %q", instance.BaseURL())
@@ -240,6 +257,62 @@ func TestRuntimeStatusTracksWrappedEventBody(t *testing.T) {
 	statuses := manager.Status()
 	if len(statuses) != 1 || statuses[0].RuntimeStatus != "busy" || statuses[0].BusySessionCount != 1 {
 		t.Fatalf("expected busy runtime from wrapped event, got %#v", statuses)
+	}
+}
+
+func TestSharedServeStatusAggregatesProjectRuntime(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForProject(project); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.MarkRequest(project, "POST", "/session/ses_123/prompt_async")
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "busy" || statuses[0].BusySessionCount != 1 {
+		t.Fatalf("expected shared serve busy from project runtime, got %#v", statuses)
+	}
+
+	manager.ApplyEvent(project, []byte(`{"type":"session.status","sessionID":"ses_123","status":"idle"}`))
+	statuses = manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "idle" || statuses[0].BusySessionCount != 0 {
+		t.Fatalf("expected shared serve idle after project event, got %#v", statuses)
+	}
+}
+
+func TestSessionProjectMappingResolvesEventProject(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	manager.RememberSessions(project, []byte(`[{"id":"ses_123","directory":"`+project+`"}]`))
+	resolved := manager.ProjectPathForEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_123","status":"idle"}`))
+
+	if resolved != project {
+		t.Fatalf("expected mapped project %q, got %q", project, resolved)
+	}
+}
+
+func TestSessionProjectMappingChecksNestedEventProperties(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	manager.RememberSessions(project, []byte(`{"id":"ses_456","directory":"`+project+`"}`))
+	resolved := manager.ProjectPathForEvent(workspace, []byte(`{"type":"permission.updated","properties":{"sessionID":"ses_456"}}`))
+
+	if resolved != project {
+		t.Fatalf("expected mapped project %q, got %q", project, resolved)
 	}
 }
 

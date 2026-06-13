@@ -139,6 +139,9 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			if !ok {
 				return
 			}
+			if projectPath != "" && event.ProjectPath != "" && event.ProjectPath != projectPath {
+				continue
+			}
 			name := event.Event
 			if name == "" {
 				name = "message"

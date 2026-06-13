@@ -104,6 +104,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	} else {
 		envelope, stats, err = readLimitedResponse(response)
 	}
+	if err == nil && envelope.OK && p.Manager != nil && strings.HasPrefix(request.Path, "/session") {
+		p.Manager.RememberSessions(request.ProjectPath, envelope.Body)
+	}
 	readDuration := time.Since(readStarted)
 	fields := []zap.Field{
 		zap.String("method", request.Method),
@@ -351,9 +354,6 @@ func (p *OpencodeProxy) baseURL(ctx context.Context, projectPath string) (string
 	}
 	if p.Manager == nil {
 		return "", fmt.Errorf("opencode manager is not configured")
-	}
-	if projectPath == "" {
-		projectPath = "."
 	}
 	instance, err := p.Manager.EnsureRunning(ctx, projectPath)
 	if err != nil {

@@ -129,7 +129,7 @@ describe("App auth interactions", () => {
   });
 
   it("shows recent opencode projects and fills project path", async () => {
-    mockFetch([
+    const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
@@ -143,6 +143,11 @@ describe("App auth interactions", () => {
     await userEvent.click(screen.getByText("code-mirror"));
     expect(screen.getByLabelText("Project path")).toHaveValue("/Users/alice/work/code-mirror");
     expect(await screen.findAllByText("Project session")).not.toHaveLength(0);
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toMatchObject({
+      path: "/session",
+      query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror",
+      projectPath: "/Users/alice/work/code-mirror",
+    });
   });
 
   it("opens the add device modal from the devices header", async () => {
@@ -300,7 +305,7 @@ async function openUserMenu(username: string) {
 
 function mockFetch(responses: Array<{ path: string; status?: number; body: unknown }>) {
   const queue = [...responses];
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const next = queue.shift();
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
     expect(requestPath(input)).toBe(next.path);

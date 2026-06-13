@@ -923,6 +923,7 @@ export function App() {
       const data = await opencode<Session[]>(selectedDeviceId, {
         method: "GET",
         path: "/session",
+        query: new URLSearchParams({ directory: requestProjectPath }).toString(),
         projectPath: requestProjectPath,
       });
       const nextSessions = normalizeSessions(data);

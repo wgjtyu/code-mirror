@@ -17,16 +17,17 @@ import (
 )
 
 type OpencodeManager struct {
-	config         Config
-	logger         *zap.Logger
-	healthy        func(context.Context, string) (bool, error)
-	store          *OpencodeServeStore
-	OnStatusChange func()
-	mu             sync.Mutex
-	instances      map[string]*ProjectInstance
-	processes      map[string]*exec.Cmd
-	restored       map[string]int
-	runtime        map[string]opencodeRuntimeState
+	config          Config
+	logger          *zap.Logger
+	healthy         func(context.Context, string) (bool, error)
+	store           *OpencodeServeStore
+	OnStatusChange  func()
+	mu              sync.Mutex
+	instances       map[string]*ProjectInstance
+	processes       map[string]*exec.Cmd
+	restored        map[string]int
+	runtime         map[string]opencodeRuntimeState
+	sessionProjects map[string]string
 }
 
 type ProjectInstance struct {
@@ -71,13 +72,14 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		logger = loggers[0]
 	}
 	return &OpencodeManager{
-		config:    config,
-		logger:    logger,
-		healthy:   opencodeHealthy,
-		instances: make(map[string]*ProjectInstance),
-		processes: make(map[string]*exec.Cmd),
-		restored:  make(map[string]int),
-		runtime:   make(map[string]opencodeRuntimeState),
+		config:          config,
+		logger:          logger,
+		healthy:         opencodeHealthy,
+		instances:       make(map[string]*ProjectInstance),
+		processes:       make(map[string]*exec.Cmd),
+		restored:        make(map[string]int),
+		runtime:         make(map[string]opencodeRuntimeState),
+		sessionProjects: make(map[string]string),
 	}
 }
 
@@ -92,25 +94,36 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	serveRoot, err := m.serveRoot()
+	if err != nil {
+		_ = store.deleteAll()
+		m.notifyStatusChange()
+		return nil
+	}
+	restoredShared := false
 	for _, serve := range serves {
 		absolutePath, err := filepath.Abs(serve.ProjectPath)
-		if err != nil || !m.isWorkspaceAllowed(absolutePath) {
+		if err != nil || !m.isWorkspaceAllowed(absolutePath) || restoredShared {
 			_ = store.delete(serve.ProjectPath)
 			continue
 		}
-		instance := &ProjectInstance{ProjectPath: absolutePath, Host: serve.Host, Port: serve.Port}
+		instance := &ProjectInstance{ProjectPath: serveRoot, Host: serve.Host, Port: serve.Port}
 		ready, err := m.healthy(ctx, instance.BaseURL())
 		if err != nil || !ready {
 			_ = store.delete(serve.ProjectPath)
 			continue
 		}
 		m.mu.Lock()
-		m.instances[absolutePath] = instance
-		m.restored[absolutePath] = serve.PID
+		m.instances[serveRoot] = instance
+		m.restored[serveRoot] = serve.PID
 		m.mu.Unlock()
-		_ = store.upsert(persistedOpencodeServe{ProjectPath: absolutePath, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
+		if serve.ProjectPath != serveRoot {
+			_ = store.delete(serve.ProjectPath)
+		}
+		_ = store.upsert(persistedOpencodeServe{ProjectPath: serveRoot, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
+		restoredShared = true
 		m.logger.Info("opencode serve restored",
-			zap.String("projectPath", absolutePath),
+			zap.String("projectPath", serveRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Int("pid", serve.PID),
 		)
@@ -120,18 +133,24 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 }
 
 func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstance, error) {
-	absolutePath, err := filepath.Abs(projectPath)
-	if err != nil {
-		return nil, fmt.Errorf("resolve project path: %w", err)
+	if projectPath != "" {
+		absolutePath, err := filepath.Abs(projectPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve project path: %w", err)
+		}
+		if !m.isWorkspaceAllowed(absolutePath) {
+			return nil, fmt.Errorf("project path is outside allowed workspace roots")
+		}
 	}
-	if !m.isWorkspaceAllowed(absolutePath) {
-		return nil, fmt.Errorf("project path is outside allowed workspace roots")
+	serveRoot, err := m.serveRoot()
+	if err != nil {
+		return nil, err
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if instance, ok := m.instances[absolutePath]; ok {
+	if instance, ok := m.instances[serveRoot]; ok {
 		return instance, nil
 	}
 
@@ -140,12 +159,23 @@ func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstan
 		return nil, err
 	}
 	instance := &ProjectInstance{
-		ProjectPath: absolutePath,
+		ProjectPath: serveRoot,
 		Host:        m.config.OpencodeHost,
 		Port:        port,
 	}
-	m.instances[absolutePath] = instance
+	m.instances[serveRoot] = instance
 	return instance, nil
+}
+
+func (m *OpencodeManager) serveRoot() (string, error) {
+	if len(m.config.WorkspaceRoots) == 0 || strings.TrimSpace(m.config.WorkspaceRoots[0]) == "" {
+		return "", fmt.Errorf("workspace root is not configured")
+	}
+	absoluteRoot, err := filepath.Abs(m.config.WorkspaceRoots[0])
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace root: %w", err)
+	}
+	return absoluteRoot, nil
 }
 
 func (m *OpencodeManager) allocatePortLocked() (int, error) {
@@ -284,7 +314,7 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 }
 
 func (m *OpencodeManager) Forget(projectPath string) {
-	absolutePath, err := filepath.Abs(projectPath)
+	absolutePath, err := m.serveRoot()
 	if err != nil {
 		absolutePath = projectPath
 	}
@@ -403,6 +433,44 @@ func (m *OpencodeManager) runtimeStateLocked(projectPath string) opencodeRuntime
 	return state
 }
 
+func (m *OpencodeManager) aggregateRuntimeStateLocked() opencodeRuntimeState {
+	aggregated := opencodeRuntimeState{Status: "unknown", BusySessions: map[string]bool{}}
+	for _, state := range m.runtime {
+		if state.StatusError != "" && aggregated.StatusError == "" {
+			aggregated.StatusError = state.StatusError
+		}
+		if state.LastRequest.After(aggregated.LastRequest) {
+			aggregated.LastRequest = state.LastRequest
+		}
+		if state.LastEvent.After(aggregated.LastEvent) {
+			aggregated.LastEvent = state.LastEvent
+		}
+		for sessionID := range state.BusySessions {
+			aggregated.BusySessions[sessionID] = true
+		}
+		switch state.Status {
+		case "busy":
+			aggregated.Status = "busy"
+		case "error":
+			if aggregated.Status != "busy" {
+				aggregated.Status = "error"
+			}
+		case "retry":
+			if aggregated.Status != "busy" && aggregated.Status != "error" {
+				aggregated.Status = "retry"
+			}
+		case "idle":
+			if aggregated.Status == "unknown" {
+				aggregated.Status = "idle"
+			}
+		}
+	}
+	if len(aggregated.BusySessions) > 0 {
+		aggregated.Status = "busy"
+	}
+	return aggregated
+}
+
 func isTaskStartRequest(method string, path string) bool {
 	if method != http.MethodPost || !strings.HasPrefix(path, "/session/") {
 		return false
@@ -419,7 +487,7 @@ func sessionIDFromPath(path string) string {
 }
 
 func (m *OpencodeManager) IsRestored(projectPath string) bool {
-	absolutePath, err := filepath.Abs(projectPath)
+	absolutePath, err := m.serveRoot()
 	if err != nil {
 		absolutePath = projectPath
 	}
@@ -427,6 +495,100 @@ func (m *OpencodeManager) IsRestored(projectPath string) bool {
 	defer m.mu.Unlock()
 	_, ok := m.restored[absolutePath]
 	return ok
+}
+
+func (m *OpencodeManager) RememberSessions(projectPath string, body json.RawMessage) {
+	absolutePath, err := filepath.Abs(projectPath)
+	if err != nil || absolutePath == "" {
+		return
+	}
+	var sessions []struct {
+		ID        string `json:"id"`
+		Directory string `json:"directory"`
+	}
+	if err := json.Unmarshal(body, &sessions); err == nil {
+		m.mu.Lock()
+		for _, session := range sessions {
+			if session.ID == "" {
+				continue
+			}
+			mappedPath := absolutePath
+			if session.Directory != "" {
+				if sessionPath, err := filepath.Abs(session.Directory); err == nil && m.isWorkspaceAllowed(sessionPath) {
+					mappedPath = sessionPath
+				}
+			}
+			m.sessionProjects[session.ID] = mappedPath
+		}
+		m.mu.Unlock()
+		return
+	}
+	var session struct {
+		ID        string `json:"id"`
+		Directory string `json:"directory"`
+	}
+	if err := json.Unmarshal(body, &session); err != nil || session.ID == "" {
+		return
+	}
+	mappedPath := absolutePath
+	if session.Directory != "" {
+		if sessionPath, err := filepath.Abs(session.Directory); err == nil && m.isWorkspaceAllowed(sessionPath) {
+			mappedPath = sessionPath
+		}
+	}
+	m.mu.Lock()
+	m.sessionProjects[session.ID] = mappedPath
+	m.mu.Unlock()
+}
+
+func (m *OpencodeManager) ProjectPathForEvent(fallbackProjectPath string, body json.RawMessage) string {
+	sessionID := eventSessionID(body)
+	m.mu.Lock()
+	mappedPath := m.sessionProjects[sessionID]
+	m.mu.Unlock()
+	if mappedPath != "" {
+		return mappedPath
+	}
+	if fallbackProjectPath != "" {
+		return fallbackProjectPath
+	}
+	if serveRoot, err := m.serveRoot(); err == nil {
+		return serveRoot
+	}
+	return fallbackProjectPath
+}
+
+func eventSessionID(body json.RawMessage) string {
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		return ""
+	}
+	return findSessionID(value)
+}
+
+func findSessionID(value any) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"sessionID", "sessionId"} {
+			if raw, ok := typed[key].(string); ok && raw != "" {
+				return raw
+			}
+		}
+		for _, key := range []string{"body", "properties", "permission", "question"} {
+			if nested, ok := typed[key]; ok {
+				if sessionID := findSessionID(nested); sessionID != "" {
+					return sessionID
+				}
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if sessionID := findSessionID(item); sessionID != "" {
+				return sessionID
+			}
+		}
+	}
+	return ""
 }
 
 func (m *OpencodeManager) persist(instance *ProjectInstance, pid int) {
@@ -495,6 +657,7 @@ func (m *OpencodeManager) StopAll() {
 	m.restored = make(map[string]int)
 	m.instances = make(map[string]*ProjectInstance)
 	m.runtime = make(map[string]opencodeRuntimeState)
+	m.sessionProjects = make(map[string]string)
 	m.mu.Unlock()
 	if m.store != nil {
 		if err := m.store.deleteAll(); err != nil {
@@ -536,7 +699,7 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 			RuntimeStatus:    "unknown",
 			BusySessionCount: 0,
 		}
-		runtimeState := m.runtimeStateLocked(projectPath)
+		runtimeState := m.aggregateRuntimeStateLocked()
 		status.RuntimeStatus = runtimeState.Status
 		status.BusySessionCount = len(runtimeState.BusySessions)
 		status.StatusError = runtimeState.StatusError
