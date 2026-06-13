@@ -67,6 +67,7 @@ export function App() {
   const [turnstileToken, setTurnstileToken] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -911,9 +912,11 @@ export function App() {
     }
   }
 
-  async function loadSessions() {
+  async function loadSessions(pathOverride?: string) {
     if (!selectedDeviceId) return;
-    const requestProjectPath = projectPath.trim();
+    const requestProjectPath = (pathOverride ?? projectPath).trim();
+    if (!requestProjectPath) return;
+    if (pathOverride !== undefined) setProjectPath(requestProjectPath);
     setBusyAction("loadSessions");
     setError("");
     try {
@@ -934,6 +937,12 @@ export function App() {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  function openProject(path: string) {
+    const nextPath = path.trim();
+    if (!nextPath) return;
+    void loadSessions(nextPath);
   }
 
   async function refreshModelLimits(requestProjectPath = activeProjectPath || projectPath.trim()) {
@@ -1170,6 +1179,24 @@ export function App() {
           </Stack>
         </Stack>
       </Modal>
+      <Modal opened={deviceModalOpen} onClose={() => setDeviceModalOpen(false)} title="Add device" centered>
+        <Stack gap="md">
+          {newDeviceToken && (
+            <Alert color="cyan" title="Device registered">
+              <Stack gap={4}>
+                <Text size="sm">Device ID: <Code>{newDeviceId}</Code></Text>
+                <Text size="sm">Device token: <Code>{newDeviceToken}</Code></Text>
+              </Stack>
+            </Alert>
+          )}
+          <form onSubmit={submitDevice}>
+            <Stack gap="sm">
+              <TextInput label="New device" value={deviceName} onChange={(event) => setDeviceName(event.currentTarget.value)} placeholder="Mac Studio" />
+              <Button type="submit" disabled={!deviceName.trim()} loading={busyAction === "registerDevice"}>Register device</Button>
+            </Stack>
+          </form>
+        </Stack>
+      </Modal>
       <AppShell.Header className="app-navbar">
         <Box className="app-navbar-inner">
           <Box className="navbar-brand">
@@ -1210,23 +1237,19 @@ export function App() {
       <AppShell.Main className="app-main">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
-      {newDeviceToken && (
-        <Alert color="cyan" title="Device registered" mb="md">
-          <Stack gap={4}>
-            <Text size="sm">Device ID: <Code>{newDeviceId}</Code></Text>
-            <Text size="sm">Device token: <Code>{newDeviceToken}</Code></Text>
-          </Stack>
-        </Alert>
-      )}
 
         <Box className="console-grid">
+        <Box className="left-sidebar">
         <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md">
             <Group gap="xs">
               <Title order={2} size="h4">Devices</Title>
               <Badge variant="light">{devices.length}</Badge>
             </Group>
-            <Button size="xs" variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh</Button>
+            <Group gap="xs">
+              <Button size="xs" variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh</Button>
+              <Button size="xs" onClick={() => setDeviceModalOpen(true)}>Add device</Button>
+            </Group>
           </Group>
           <Stack gap="sm">
             {devices.length === 0 && (
@@ -1249,13 +1272,20 @@ export function App() {
               </Card>
             ))}
           </Stack>
-          <form onSubmit={submitDevice} className="panel-form">
-            <Stack gap="sm">
-              <TextInput label="New device" value={deviceName} onChange={(event) => setDeviceName(event.currentTarget.value)} placeholder="Mac Studio" />
-              <Button type="submit" disabled={!deviceName.trim()} loading={busyAction === "registerDevice"}>Register device</Button>
-            </Stack>
-          </form>
         </Card>
+
+        <Card className="console-panel project-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+          <Group justify="space-between" mb="md">
+            <Title order={2} size="h4">Project</Title>
+            <Button size="xs" variant="light" onClick={() => refreshProjects()}>Refresh projects</Button>
+          </Group>
+          <Stack gap="sm">
+            <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
+            <RecentProjectsList projects={recentProjects} currentPath={projectPath} onSelect={openProject} />
+            <Button onClick={() => loadSessions()} disabled={!selectedDeviceId || !projectPath.trim()} loading={busyAction === "loadSessions"}>Open project</Button>
+          </Stack>
+        </Card>
+        </Box>
 
         <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md">
@@ -1263,17 +1293,13 @@ export function App() {
             <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
           </Group>
           {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
-          <Stack gap="sm">
-            <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
-            <RecentProjectsList projects={recentProjects} currentPath={projectPath} onSelect={setProjectPath} onRefresh={() => refreshProjects()} />
-            <Button onClick={loadSessions} disabled={!selectedDeviceId} loading={busyAction === "loadSessions"}>Load sessions</Button>
-          </Stack>
+          {activeProjectPath && <Text size="sm" c="dimmed" mb="md">Project: <Code className="wrap-code">{activeProjectPath}</Code></Text>}
           <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
           <Stack gap="sm" pr="xs">
             {sessions.length === 0 && (
               <div className="empty-state">
                 <strong>No sessions loaded</strong>
-                <span>Set a project path and load sessions from the connected device.</span>
+                <span>Choose a recent project or enter a path from the Project card.</span>
               </div>
             )}
             {sessions.map((session) => {
@@ -1681,19 +1707,17 @@ function RecentProjectsList({
   projects,
   currentPath,
   onSelect,
-  onRefresh,
 }: {
   projects: OpencodeProject[];
   currentPath: string;
   onSelect: (path: string) => void;
-  onRefresh: () => void;
 }) {
   const visibleProjects = projects.slice(0, 5);
   return (
     <Card className="recent-projects-card" withBorder>
       <Group justify="space-between" mb="xs">
         <Text fw={800} size="sm">Recent projects</Text>
-        <Button size="compact-xs" variant="subtle" onClick={onRefresh}>Refresh</Button>
+        <Badge size="xs" variant="light">{projects.length}</Badge>
       </Group>
       {visibleProjects.length === 0 ? (
         <Text size="xs" c="dimmed">No recent opencode projects found. Enter a path manually.</Text>

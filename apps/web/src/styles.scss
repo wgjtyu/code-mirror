@@ -146,7 +146,15 @@ body {
   align-items: stretch;
 }
 
+.left-sidebar {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .device-panel,
+.project-panel,
 .session-list-panel,
 .chat-panel {
   min-width: 0;

@@ -133,6 +133,8 @@ describe("App auth interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: {} } },
     ]);
 
     renderApp();
@@ -140,6 +142,23 @@ describe("App auth interactions", () => {
     expect(await screen.findByText("code-mirror")).toBeInTheDocument();
     await userEvent.click(screen.getByText("code-mirror"));
     expect(screen.getByLabelText("Project path")).toHaveValue("/Users/alice/work/code-mirror");
+    expect(await screen.findAllByText("Project session")).not.toHaveLength(0);
+  });
+
+  it("opens the add device modal from the devices header", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [] } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await userEvent.click(screen.getByRole("button", { name: "Add device" }));
+
+    expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
+    expect(screen.getByLabelText("New device")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Register device" })).toBeInTheDocument();
   });
 
   it("registers with Turnstile and email verification", async () => {
