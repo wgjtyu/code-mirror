@@ -80,7 +80,9 @@ export function SettingsModal({
 function sendShortcutOptions() {
   return [
     { value: "shift-enter", label: "Shift + Enter" },
+    { value: "ctrl-enter", label: "Ctrl + Enter" },
     { value: "meta-enter", label: "Cmd/Ctrl + Enter" },
+    { value: "enter", label: "Enter" },
   ];
 }
 

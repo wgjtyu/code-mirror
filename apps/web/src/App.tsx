@@ -1,5 +1,5 @@
 import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
-import { BrowserRouter, Link, Route, Routes } from "react-router";
+import { BrowserRouter, Route, Routes } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -13,28 +13,22 @@ import {
   Container,
   Group,
   Loader,
-  Menu,
   Modal,
   PasswordInput,
-  SegmentedControl,
   Stack,
   Text,
-  TextInput,
   Title,
-  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, Session, TokenUsage, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, Session, TokenUsage, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
-import { Composer } from "./Composer";
-import { MessageList } from "./MessageList";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import { PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { DevicePanel } from "./DevicePanel";
@@ -44,6 +38,10 @@ import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
+import { AuthPage } from "./AuthPage";
+import { ConsoleHeader } from "./ConsoleHeader";
+import { ChatPanel } from "./ChatPanel";
+import { contextUsage, formatTokenCount } from "./contextUsage";
 
 declare global {
   interface Window {
@@ -55,7 +53,6 @@ declare global {
     };
   }
 }
-const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || "";
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 
 export function App() {
@@ -630,58 +627,36 @@ export function App() {
 
   if (auth === "anonymous") {
     return (
-      <Box className="page-shell login-shell">
-        <Card className="login-card" shadow="xl" padding="xl" radius="xl" withBorder>
-          <Stack gap="lg">
-            <Box>
-              <Text className="eyebrow">Code Mirror</Text>
-              <Title order={1} className="hero-title">Remote opencode control plane</Title>
-              <Text c="dimmed" mt="md">Sign in to reach your private Agent tunnel. Raw opencode ports stay local.</Text>
-            </Box>
-            {registrationSettings.enabled && (
-              <SegmentedControl
-                value={authMode}
-                onChange={(value) => { setAuthMode(value as "login" | "register"); setError(""); }}
-                data={[{ value: "login", label: "Sign in" }, { value: "register", label: "Create account" }]}
-                fullWidth
-              />
-            )}
-            {authMode === "login" ? (
-              <form onSubmit={submitLogin}>
-                <Stack gap="md">
-                  <TextInput label="Username or email" value={username} onChange={(event) => setUsername(event.currentTarget.value)} />
-                  <PasswordInput label="Password" value={password} onChange={(event) => setPassword(event.currentTarget.value)} placeholder="Password" />
-                  <Button type="submit" loading={busyAction === "login"} size="md">Enter console</Button>
-                </Stack>
-              </form>
-            ) : registerStep === "details" ? (
-              <form onSubmit={submitRegisterStart}>
-                <Stack gap="md">
-                  <TextInput label="Username" value={registerUsername} onChange={(event) => setRegisterUsername(event.currentTarget.value)} />
-                  <TextInput label="Email" type="email" value={registerEmail} onChange={(event) => setRegisterEmail(event.currentTarget.value)} />
-                  <PasswordInput label="Password" value={registerPassword} onChange={(event) => setRegisterPassword(event.currentTarget.value)} autoComplete="new-password" />
-                  <PasswordInput label="Confirm password" value={registerConfirmPassword} onChange={(event) => setRegisterConfirmPassword(event.currentTarget.value)} autoComplete="new-password" />
-                  {registrationSettings.requireInvite && (
-                    <TextInput label="Invite code" value={registerInviteCode} onChange={(event) => setRegisterInviteCode(event.currentTarget.value)} />
-                  )}
-                  <TurnstileWidget siteKey={TURNSTILE_SITE_KEY} onToken={setTurnstileToken} />
-                  <Button type="submit" loading={busyAction === "registerStart"} size="md">Send verification code</Button>
-                </Stack>
-              </form>
-            ) : (
-              <form onSubmit={submitRegisterVerify}>
-                <Stack gap="md">
-                  <Alert color="blue" title="Check your email">We sent a verification code to {registerEmail.trim()}.</Alert>
-                  <TextInput label="Verification code" value={registerCode} onChange={(event) => setRegisterCode(event.currentTarget.value)} />
-                  <Button type="submit" loading={busyAction === "registerVerify"} size="md">Verify and create account</Button>
-                  <Button type="button" variant="subtle" onClick={resetRegisterForm}>Use a different email</Button>
-                </Stack>
-              </form>
-            )}
-            {error && <Alert color="red" title={authMode === "login" ? "Sign in failed" : "Registration failed"}>{error}</Alert>}
-          </Stack>
-        </Card>
-      </Box>
+      <AuthPage
+        authMode={authMode}
+        busyAction={busyAction}
+        error={error}
+        password={password}
+        registerCode={registerCode}
+        registerConfirmPassword={registerConfirmPassword}
+        registerEmail={registerEmail}
+        registerInviteCode={registerInviteCode}
+        registerPassword={registerPassword}
+        registerStep={registerStep}
+        registerUsername={registerUsername}
+        registrationSettings={registrationSettings}
+        resetRegisterForm={resetRegisterForm}
+        setAuthMode={setAuthMode}
+        setError={setError}
+        setPassword={setPassword}
+        setRegisterCode={setRegisterCode}
+        setRegisterConfirmPassword={setRegisterConfirmPassword}
+        setRegisterEmail={setRegisterEmail}
+        setRegisterInviteCode={setRegisterInviteCode}
+        setRegisterPassword={setRegisterPassword}
+        setRegisterUsername={setRegisterUsername}
+        setTurnstileToken={setTurnstileToken}
+        setUsername={setUsername}
+        submitLogin={submitLogin}
+        submitRegisterStart={submitRegisterStart}
+        submitRegisterVerify={submitRegisterVerify}
+        username={username}
+      />
     );
   }
 
@@ -726,43 +701,22 @@ export function App() {
         onSubmit={submitDevice}
         opened={deviceModalOpen}
       />
-      <AppShell.Header className="app-navbar">
-        <Box className="app-navbar-inner">
-          <Box className="navbar-brand">
-            <Text className="eyebrow" mb={2}>Code Mirror</Text>
-            <Title order={1} className="navbar-title">Remote work console</Title>
-          </Box>
-          <Group gap="xs" className="topbar-actions">
-            <NavbarInboxPopover
-              count={pendingInteractionCount}
-              questions={devicePendingQuestions}
-              permissions={devicePendingPermissions}
-              answeringQuestionId={answeringQuestionId}
-              approvingPermissionId={approvingPermissionId}
-              onRespondQuestion={respondToQuestion}
-              onRejectQuestion={rejectQuestion}
-              onRespondPermission={respondToPermission}
-            />
-            {notificationPermission === "default" && (
-              <Button variant="light" onClick={requestNotifications}>Enable notifications</Button>
-            )}
-            {notificationPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
-            {currentUser && (
-              <Menu position="bottom-end" shadow="md" width={200}>
-                <Menu.Target>
-                  <Button variant="light" rightSection={<span aria-hidden="true">▾</span>}>{currentUser.username}</Button>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  <Menu.Item onClick={() => setSettingsModalOpen(true)}>Settings</Menu.Item>
-                  <Menu.Item onClick={() => setPasswordModalOpen(true)}>Change password</Menu.Item>
-                  <Menu.Item color="red" onClick={submitLogout}>Logout</Menu.Item>
-                </Menu.Dropdown>
-              </Menu>
-            )}
-            {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
-          </Group>
-        </Box>
-      </AppShell.Header>
+      <ConsoleHeader
+        answeringQuestionId={answeringQuestionId}
+        approvingPermissionId={approvingPermissionId}
+        currentUser={currentUser}
+        desktopPermission={notificationPermission}
+        onChangePassword={() => setPasswordModalOpen(true)}
+        onLogout={submitLogout}
+        onRejectQuestion={rejectQuestion}
+        onRequestNotifications={requestNotifications}
+        onRespondPermission={respondToPermission}
+        onRespondQuestion={respondToQuestion}
+        onSettings={() => setSettingsModalOpen(true)}
+        pendingInteractionCount={pendingInteractionCount}
+        permissions={devicePendingPermissions}
+        questions={devicePendingQuestions}
+      />
       <AppShell.Main className="app-main">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
       {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
@@ -801,36 +755,29 @@ export function App() {
           sessions={sessions}
         />
 
-        <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-          <Group justify="space-between" mb="md" className="session-header">
-            <Box>
-              <Title order={2} size="h4">{selectedSession?.title || "Session"}</Title>
-              {selectedSessionId && <Text size="xs" c="dimmed"><Code>{selectedSessionId}</Code></Text>}
-            </Box>
-            <Group gap="xs">
-              {selectedContextUsage && <ContextUsageBadge usage={selectedContextUsage} />}
-              <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
-              <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
-              {currentSessionQuestions.length > 0 && <Badge color="orange" variant="filled">{currentSessionQuestions.length} question</Badge>}
-              {currentSessionPermissions.length > 0 && <Badge color="orange" variant="filled">{currentSessionPermissions.length} approval</Badge>}
-              <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
-            </Group>
-          </Group>
-          <MessageList messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
-          <Composer
-            busy={busyAction === "sendPrompt"}
-            disabled={!selectedSessionId || !prompt.trim()}
-            onAgentChange={setPromptAgent}
-            onKeyDown={handlePromptKeyDown}
-            onPromptChange={setPrompt}
-            onSubmit={sendPrompt}
-            prompt={prompt}
-            promptAgent={promptAgent}
-            promptInputRef={promptInputRef}
-            sendShortcut={sendShortcut}
-            sendShortcutLabel={sendShortcutLabel}
-          />
-        </Card>
+        <ChatPanel
+          busy={busyAction === "sendPrompt"}
+          contextUsage={selectedContextUsage}
+          currentSessionPermissionCount={currentSessionPermissions.length}
+          currentSessionQuestionCount={currentSessionQuestions.length}
+          disabled={!selectedSessionId || !prompt.trim()}
+          eventState={eventState}
+          handlePromptKeyDown={handlePromptKeyDown}
+          messageBlocks={messageBlocks}
+          messageViewport={messageViewport}
+          messages={messages}
+          onAgentChange={setPromptAgent}
+          onPromptChange={setPrompt}
+          onSubmit={sendPrompt}
+          prompt={prompt}
+          promptAgent={promptAgent}
+          promptInputRef={promptInputRef}
+          selectedSession={selectedSession}
+          selectedSessionId={selectedSessionId}
+          sendShortcut={sendShortcut}
+          sendShortcutLabel={sendShortcutLabel}
+          sessionStatus={sessionStatus}
+        />
         </Box>
       </Container>
       </AppShell.Main>
@@ -1050,44 +997,6 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-type ContextUsage = {
-  used: number;
-  limit?: number;
-  percent?: number;
-  tokens?: TokenUsage;
-  modelKey?: string;
-  modelName?: string;
-  cost?: number;
-};
-
-function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
-  const color = usage.percent === undefined ? "blue" : usage.percent >= 90 ? "red" : usage.percent >= 70 ? "orange" : "blue";
-  const summary = usage.percent === undefined
-    ? `${formatTokenCount(usage.used)} tokens`
-    : `${formatTokenCount(usage.used)} / ${formatTokenCount(usage.limit || 0)} · ${usage.percent}% used`;
-  return (
-    <Tooltip
-      withArrow
-      multiline
-      w={280}
-      label={(
-        <Stack gap={4}>
-          <Text size="xs" fw={800}>Context</Text>
-          <Text size="xs">{summary}</Text>
-          {usage.modelKey && <Text size="xs">Model: {usage.modelName || usage.modelKey}</Text>}
-          {usage.tokens && <Text size="xs">Input {formatTokenCount(usage.tokens.input || 0)} · Output {formatTokenCount(usage.tokens.output || 0)} · Reasoning {formatTokenCount(usage.tokens.reasoning || 0)}</Text>}
-          {usage.tokens?.cache && <Text size="xs">Cache read {formatTokenCount(usage.tokens.cache.read || 0)} · write {formatTokenCount(usage.tokens.cache.write || 0)}</Text>}
-          {usage.cost !== undefined && usage.cost > 0 && <Text size="xs">Cost ${usage.cost.toFixed(4)}</Text>}
-        </Stack>
-      )}
-    >
-      <Badge className="context-usage-badge" color={color} variant="light">
-        Context {usage.percent === undefined ? formatTokenCount(usage.used) : `${usage.percent}%`}
-      </Badge>
-    </Tooltip>
-  );
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -1238,50 +1147,10 @@ function optionalNumberValue(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function contextUsage(session: Session | undefined, messages: MessageBundle[], modelLimits: ModelLimits): ContextUsage | null {
-  if (!session) return null;
-  const stepTokens = latestStepFinishTokens(messages);
-  const tokens = stepTokens || session.tokens;
-  const used = tokenTotal(tokens);
-  if (!used) return null;
-  const modelKey = session.model?.providerID && session.model?.id ? `${session.model.providerID}/${session.model.id}` : undefined;
-  const modelLimit = modelKey ? modelLimits[modelKey] : undefined;
-  const limit = modelLimit?.context;
-  const percent = limit && limit > 0 ? Math.round((used / limit) * 100) : undefined;
-  return {
-    used,
-    limit,
-    percent,
-    tokens,
-    modelKey,
-    modelName: modelLimit?.name,
-    cost: session.cost,
-  };
-}
-
-function latestStepFinishTokens(messages: MessageBundle[]): TokenUsage | undefined {
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const parts = safeParts(messages[messageIndex]);
-    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex--) {
-      const part = parts[partIndex];
-      if (stringPartValue(part.type) !== "step-finish") continue;
-      const tokens = normalizeTokens(part.tokens);
-      if (tokenTotal(tokens)) return tokens;
-    }
-  }
-  return undefined;
-}
-
 function tokenTotal(tokens?: TokenUsage) {
   if (!tokens) return 0;
   if (tokens.total && tokens.total > 0) return tokens.total;
   return (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0) + (tokens.cache?.read || 0) + (tokens.cache?.write || 0);
-}
-
-function formatTokenCount(value: number) {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 1 : 2)}M`;
-  if (value >= 10_000) return `${Math.round(value / 1000)}K`;
-  return value.toLocaleString();
 }
 
 function formatTime(value: number) {
@@ -1385,47 +1254,4 @@ function RouteLoader({ label }: { label: string }) {
       <Text c="dimmed">{label}</Text>
     </Box>
   );
-}
-
-function TurnstileWidget({ siteKey, onToken }: { siteKey: string; onToken: (token: string) => void }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const widgetIDRef = useRef("");
-
-  useEffect(() => {
-    if (!siteKey || !containerRef.current) return;
-    let cancelled = false;
-    const renderWidget = () => {
-      if (cancelled || !containerRef.current || !window.turnstile || widgetIDRef.current) return;
-      widgetIDRef.current = window.turnstile.render(containerRef.current, {
-        sitekey: siteKey,
-        callback: (token: string) => onToken(token),
-        "expired-callback": () => onToken(""),
-        "error-callback": () => onToken(""),
-      });
-    };
-
-    if (window.turnstile) {
-      renderWidget();
-    } else {
-      const script = document.createElement("script");
-      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-      script.async = true;
-      script.defer = true;
-      script.onload = renderWidget;
-      document.head.append(script);
-    }
-
-    return () => {
-      cancelled = true;
-      if (widgetIDRef.current) {
-        window.turnstile?.remove(widgetIDRef.current);
-        widgetIDRef.current = "";
-      }
-    };
-  }, [onToken, siteKey]);
-
-  if (!siteKey) {
-    return <Alert color="orange" title="Registration unavailable">Turnstile site key is not configured.</Alert>;
-  }
-  return <div ref={containerRef} />;
 }

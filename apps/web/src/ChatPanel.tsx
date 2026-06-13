@@ -1,0 +1,86 @@
+import { RefObject } from "react";
+import { Badge, Box, Card, Code, Group, Text, Title } from "@mantine/core";
+import { MessageBundle, Session } from "./api";
+import { Composer } from "./Composer";
+import { MessageList } from "./MessageList";
+import { ContextUsage, ContextUsageBadge } from "./contextUsage";
+import { PromptAgent, SendShortcut } from "./store";
+
+export function ChatPanel({
+  busy,
+  contextUsage,
+  currentSessionPermissionCount,
+  currentSessionQuestionCount,
+  disabled,
+  eventState,
+  handlePromptKeyDown,
+  messageBlocks,
+  messageViewport,
+  messages,
+  onAgentChange,
+  onPromptChange,
+  onSubmit,
+  prompt,
+  promptAgent,
+  promptInputRef,
+  selectedSession,
+  selectedSessionId,
+  sendShortcut,
+  sendShortcutLabel,
+  sessionStatus,
+}: {
+  busy: boolean;
+  contextUsage: ContextUsage | null;
+  currentSessionPermissionCount: number;
+  currentSessionQuestionCount: number;
+  disabled: boolean;
+  eventState: "offline" | "connecting" | "live" | "reconnecting";
+  handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  messageBlocks: (message: MessageBundle) => React.ReactNode[];
+  messageViewport: RefObject<HTMLDivElement | null>;
+  messages: MessageBundle[];
+  onAgentChange: (agent: PromptAgent) => void;
+  onPromptChange: (prompt: string) => void;
+  onSubmit: (event: React.FormEvent) => void;
+  prompt: string;
+  promptAgent: PromptAgent;
+  promptInputRef: RefObject<HTMLTextAreaElement | null>;
+  selectedSession?: Session;
+  selectedSessionId: string;
+  sendShortcut: SendShortcut;
+  sendShortcutLabel: (shortcut: SendShortcut) => string;
+  sessionStatus: string;
+}) {
+  return (
+    <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+      <Group justify="space-between" mb="md" className="session-header">
+        <Box>
+          <Title order={2} size="h4">{selectedSession?.title || "Session"}</Title>
+          {selectedSessionId && <Text size="xs" c="dimmed"><Code>{selectedSessionId}</Code></Text>}
+        </Box>
+        <Group gap="xs">
+          {contextUsage && <ContextUsageBadge usage={contextUsage} />}
+          <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
+          <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
+          {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled">{currentSessionQuestionCount} question</Badge>}
+          {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled">{currentSessionPermissionCount} approval</Badge>}
+          <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
+        </Group>
+      </Group>
+      <MessageList messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
+      <Composer
+        busy={busy}
+        disabled={disabled}
+        onAgentChange={onAgentChange}
+        onKeyDown={handlePromptKeyDown}
+        onPromptChange={onPromptChange}
+        onSubmit={onSubmit}
+        prompt={prompt}
+        promptAgent={promptAgent}
+        promptInputRef={promptInputRef}
+        sendShortcut={sendShortcut}
+        sendShortcutLabel={sendShortcutLabel}
+      />
+    </Card>
+  );
+}
