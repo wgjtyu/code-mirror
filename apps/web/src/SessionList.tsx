@@ -4,7 +4,7 @@ import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
 
 export function SessionList({
-  activeProjectPath,
+  activeDirectory,
   devicePendingPermissions,
   devicePendingQuestions,
   onLoadMessages,
@@ -12,7 +12,7 @@ export function SessionList({
   selectedSessionId,
   sessions,
 }: {
-  activeProjectPath: string;
+  activeDirectory: string;
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
   onLoadMessages: (sessionId: string) => void;
@@ -27,7 +27,7 @@ export function SessionList({
         <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
       </Group>
       {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
-      {activeProjectPath && <Text size="sm" c="dimmed" mb="md">Project: <Code className="wrap-code">{activeProjectPath}</Code></Text>}
+      {activeDirectory && <Text size="sm" c="dimmed" mb="md">Project: <Code className="wrap-code">{activeDirectory}</Code></Text>}
       <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
         <Stack gap="sm" pr="xs">
           {sessions.length === 0 && (

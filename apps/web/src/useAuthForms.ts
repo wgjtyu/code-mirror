@@ -44,7 +44,9 @@ export function useAuthForms({
         if (!settings.enabled) setAuthMode("login");
       })
       .catch(() => {
-        if (!cancelled) setRegistrationSettings({ enabled: false, requireInvite: false });
+        if (!cancelled) {
+          setRegistrationSettings((current) => current.enabled ? current : { enabled: false, requireInvite: false });
+        }
       });
     return () => {
       cancelled = true;

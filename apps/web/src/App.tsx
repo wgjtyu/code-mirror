@@ -63,9 +63,9 @@ export function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
-  const projectPath = useWebStore((state) => state.projectPath);
+  const projectPathInput = useWebStore((state) => state.projectPath);
   const setProjectPath = useWebStore((state) => state.setProjectPath);
-  const activeProjectPath = useWebStore((state) => state.activeProjectPath);
+  const activeDirectory = useWebStore((state) => state.activeProjectPath);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
@@ -139,7 +139,7 @@ export function App() {
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
   const selectedDeviceIdRef = useRef(selectedDeviceId);
-  const activeProjectPathRef = useRef(activeProjectPath);
+  const activeDirectoryRef = useRef(activeDirectory);
   const selectedSessionIdRef = useRef(selectedSessionId);
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
@@ -183,8 +183,8 @@ export function App() {
     sessionProjectIndex,
   } = usePendingInteractions({
     selectedDeviceId,
-    activeProjectPath,
-    projectPath,
+    activeProjectPath: activeDirectory,
+    projectPath: projectPathInput,
     selectedSessionId,
     selectedDeviceIdRef,
     resolvingSessionProjectIdsRef,
@@ -199,8 +199,8 @@ export function App() {
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
   const { loadMessages, loadSessions, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
-    activeProjectPath,
-    projectPath,
+    activeProjectPath: activeDirectory,
+    projectPath: projectPathInput,
     scrollMessagesToEnd,
     selectedDeviceId,
     selectedSessionId,
@@ -209,7 +209,7 @@ export function App() {
     setSessionStatus,
   });
   const { applyOpencodeEvent } = useOpencodeEvents({
-    activeProjectPathRef,
+    activeProjectPathRef: activeDirectoryRef,
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
     selectedDeviceIdRef,
@@ -238,9 +238,9 @@ export function App() {
 
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
-    activeProjectPathRef.current = activeProjectPath;
+    activeDirectoryRef.current = activeDirectory;
     selectedSessionIdRef.current = selectedSessionId;
-  }, [selectedDeviceId, activeProjectPath, selectedSessionId]);
+  }, [selectedDeviceId, activeDirectory, selectedSessionId]);
 
   useEffect(() => {
     return () => {
@@ -322,23 +322,23 @@ export function App() {
     void logFrontend(hasLimit ? "info" : "warn", hasLimit ? "context model limit resolved" : "context model limit missing", {
       sessionID: selectedSession.id,
       modelKey,
-      projectPath: activeProjectPath,
+        projectPath: activeDirectory,
       loadedModelLimitCount: Object.keys(modelLimits).length,
       contextLimit: modelLimits[modelKey]?.context,
     });
-  }, [activeProjectPath, modelLimits, selectedSession]);
+  }, [activeDirectory, modelLimits, selectedSession]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath) return;
+    if (auth !== "authenticated" || !selectedDeviceId || !activeDirectory) return;
     if (!selectedSession?.model?.providerID || !selectedSession.model.id) return;
     const modelKey = `${selectedSession.model.providerID}/${selectedSession.model.id}`;
     if (modelLimits[modelKey]?.context) return;
 
-    const refreshKey = `${selectedDeviceId}:${activeProjectPath}:${modelKey}`;
+    const refreshKey = `${selectedDeviceId}:${activeDirectory}:${modelKey}`;
     if (modelLimitRefreshKeyRef.current === refreshKey) return;
     modelLimitRefreshKeyRef.current = refreshKey;
-    void refreshModelLimits(activeProjectPath);
-  }, [activeProjectPath, auth, modelLimits, selectedDeviceId, selectedSession]);
+    void refreshModelLimits(activeDirectory);
+  }, [activeDirectory, auth, modelLimits, selectedDeviceId, selectedSession]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -395,14 +395,14 @@ export function App() {
   }, [auth, selectedDeviceId]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessionIds.length === 0 || eventState === "live") return;
+    if (auth !== "authenticated" || !selectedDeviceId || !activeDirectory || pendingTaskSessionIds.length === 0 || eventState === "live") return;
     let cancelled = false;
     const checkStatus = async () => {
       try {
         const statuses = await opencode<Record<string, { type?: string }>>(selectedDeviceId, {
           method: "GET",
           path: "/session/status",
-          projectPath: activeProjectPath,
+          projectPath: activeDirectory,
         });
         if (cancelled) return;
         for (const sessionID of pendingTaskSessionIds) {
@@ -434,7 +434,7 @@ export function App() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskSessionIds, eventState]);
+  }, [auth, selectedDeviceId, selectedSessionId, activeDirectory, pendingTaskSessionIds, eventState]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
@@ -574,7 +574,7 @@ export function App() {
       await opencode(selectedDeviceId, {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
-        projectPath: activeProjectPath || projectPath.trim(),
+        projectPath: activeDirectory || projectPathInput.trim(),
         body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
       });
       addPendingTaskSession(selectedSessionId);
@@ -602,7 +602,7 @@ export function App() {
       await opencode<boolean>(permission.deviceId || selectedDeviceId, {
         method: "POST",
         path: `/session/${permission.sessionID}/permissions/${permission.id}`,
-        projectPath: permission.projectPath || activeProjectPath || projectPath.trim(),
+        projectPath: permission.projectPath || activeDirectory || projectPathInput.trim(),
         body: { response },
       });
       removePendingPermission(permission.id);
@@ -734,7 +734,7 @@ export function App() {
 
         <ProjectPanel
           busy={busyAction === "loadSessions"}
-          currentPath={projectPath}
+          currentPath={projectPathInput}
           onOpen={() => loadSessions()}
           onPathChange={setProjectPath}
           onRefreshProjects={() => refreshProjects()}
@@ -746,7 +746,7 @@ export function App() {
         </Box>
 
         <SessionList
-          activeProjectPath={activeProjectPath}
+          activeDirectory={activeDirectory}
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
           onLoadMessages={loadMessages}

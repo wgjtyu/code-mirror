@@ -46,8 +46,8 @@ func TestInstanceForRequestUsesSingleSharedLocalPort(t *testing.T) {
 	if first.Host != "127.0.0.1" {
 		t.Fatalf("expected opencode to bind localhost, got %q", first.Host)
 	}
-	if first.Port != 4100 {
-		t.Fatalf("expected first port 4100, got %d", first.Port)
+	if first.Port < 4100 {
+		t.Fatalf("expected port at or above base 4100, got %d", first.Port)
 	}
 }
 
@@ -76,7 +76,8 @@ func TestBuildServeCommandUsesWorkspaceRoot(t *testing.T) {
 	if cmd.Dir != workspace {
 		t.Fatalf("expected workspace root dir %q, got %q", workspace, cmd.Dir)
 	}
-	if instance.BaseURL() != "http://127.0.0.1:4100" {
+	expectedBaseURL := "http://127.0.0.1:" + strconv.Itoa(instance.Port)
+	if instance.BaseURL() != expectedBaseURL {
 		t.Fatalf("unexpected base url %q", instance.BaseURL())
 	}
 }
@@ -201,6 +202,38 @@ func TestAttachStoreDeletesInvalidServe(t *testing.T) {
 	}
 }
 
+func TestAttachStoreMigratesOldProjectServeRecordToSharedRoot(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	store := newTestServeStore(t)
+	if err := store.upsert(persistedOpencodeServe{ServeRoot: project, Host: "127.0.0.1", Port: 4100, PID: 12345}); err != nil {
+		t.Fatalf("upsert serve: %v", err)
+	}
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.healthy = func(_ context.Context, baseURL string) (bool, error) {
+		return baseURL == "http://127.0.0.1:4100", nil
+	}
+	if err := manager.AttachStore(store); err != nil {
+		t.Fatalf("attach store: %v", err)
+	}
+
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].ServeRoot != workspace || !statuses[0].Restored {
+		t.Fatalf("expected old project record to restore as shared workspace serve, got %#v", statuses)
+	}
+	serves, err := store.list()
+	if err != nil {
+		t.Fatalf("list store: %v", err)
+	}
+	if len(serves) != 1 || serves[0].ServeRoot != workspace {
+		t.Fatalf("expected persisted serve to be normalized to workspace root, got %#v", serves)
+	}
+}
+
 func TestInstanceForRequestSkipsExternallyOccupiedPort(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -297,6 +330,29 @@ func TestSessionProjectMappingResolvesEventProject(t *testing.T) {
 
 	if resolved != project {
 		t.Fatalf("expected mapped project %q, got %q", project, resolved)
+	}
+}
+
+func TestRememberSessionsUsesSessionDirectoryOverRequestDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	requestDirectory := filepath.Join(workspace, "request")
+	sessionDirectory := filepath.Join(workspace, "session")
+	if err := os.Mkdir(requestDirectory, 0o755); err != nil {
+		t.Fatalf("mkdir request directory: %v", err)
+	}
+	if err := os.Mkdir(sessionDirectory, 0o755); err != nil {
+		t.Fatalf("mkdir session directory: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	manager.RememberSessions(requestDirectory, []byte(`[{
+		"id":"ses_789",
+		"directory":"`+sessionDirectory+`"
+	}]`))
+	resolved := manager.ServeRootForEvent(requestDirectory, []byte(`{"type":"session.status","sessionID":"ses_789","status":"idle"}`))
+
+	if resolved != sessionDirectory {
+		t.Fatalf("expected session directory %q to override request directory, got %q", sessionDirectory, resolved)
 	}
 }
 

@@ -8,8 +8,8 @@ const MESSAGE_TAIL_LIMIT = 50;
 type BusyAction = "loadSessions" | "loadMessages" | null;
 
 export function useProjectSessions({
-  activeProjectPath,
-  projectPath,
+  activeProjectPath: activeDirectory,
+  projectPath: projectPathInput,
   scrollMessagesToEnd,
   selectedDeviceId,
   selectedSessionId,
@@ -50,26 +50,26 @@ export function useProjectSessions({
 
   async function loadSessions(pathOverride?: string) {
     if (!selectedDeviceId) return;
-    const requestProjectPath = (pathOverride ?? projectPath).trim();
-    if (!requestProjectPath) return;
-    if (pathOverride !== undefined) setProjectPath(requestProjectPath);
+    const requestDirectory = (pathOverride ?? projectPathInput).trim();
+    if (!requestDirectory) return;
+    if (pathOverride !== undefined) setProjectPath(requestDirectory);
     setBusyAction("loadSessions");
     setError("");
     try {
       const data = await opencode<Session[]>(selectedDeviceId, {
         method: "GET",
         path: "/session",
-        query: new URLSearchParams({ directory: requestProjectPath }).toString(),
-        projectPath: requestProjectPath,
+        query: new URLSearchParams({ directory: requestDirectory }).toString(),
+        projectPath: requestDirectory,
       });
       const nextSessions = normalizeSessions(data);
-      rememberSessionProjects(nextSessions, requestProjectPath);
-      setActiveProjectPath(requestProjectPath);
+      rememberSessionProjects(nextSessions, requestDirectory);
+      setActiveProjectPath(requestDirectory);
       setSessions(nextSessions);
       setSelectedSessionId(nextSessions[0]?.id || "");
       setMessages([]);
       setSessionStatus("unknown");
-      await refreshModelLimits(requestProjectPath);
+      await refreshModelLimits(requestDirectory);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -83,30 +83,30 @@ export function useProjectSessions({
     void loadSessions(nextPath);
   }
 
-  async function refreshModelLimits(requestProjectPath = activeProjectPath || projectPath.trim()) {
-    if (!selectedDeviceId || !requestProjectPath) return;
+  async function refreshModelLimits(requestDirectory = activeDirectory || projectPathInput.trim()) {
+    if (!selectedDeviceId || !requestDirectory) return;
     void logFrontend("info", "model limits refresh started", {
       deviceID: selectedDeviceId,
-      projectPath: requestProjectPath,
+      requestDirectory,
       selectedSessionID: selectedSessionId,
     });
     try {
       const limits = await opencode<ModelLimits>(selectedDeviceId, {
         method: "GET",
         path: "/cm/model-limits",
-        projectPath: requestProjectPath,
+        projectPath: requestDirectory,
       });
       setModelLimits(limits || {});
       void logFrontend("info", "model limits refresh loaded", {
         deviceID: selectedDeviceId,
-        projectPath: requestProjectPath,
+        requestDirectory,
         modelLimitCount: Object.keys(limits || {}).length,
         selectedSessionID: selectedSessionId,
       });
     } catch (err) {
       void logFrontend("warn", "model limits refresh failed", {
         deviceID: selectedDeviceId,
-        projectPath: requestProjectPath,
+        requestDirectory,
         selectedSessionID: selectedSessionId,
         error: errorMessage(err),
       });
@@ -124,7 +124,7 @@ export function useProjectSessions({
         method: "GET",
         path: `/session/${sessionId}/message`,
         query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
-        projectPath: activeProjectPath || projectPath.trim(),
+        projectPath: activeDirectory || projectPathInput.trim(),
       });
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);

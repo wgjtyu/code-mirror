@@ -60,13 +60,27 @@ opencode serve --hostname 127.0.0.1 --port <allocated-port>
 
 The localhost bind is mandatory. Do not expose raw `opencode serve` to the internet.
 
-Project selection happens through opencode request parameters, not by starting a new process per project. For example, the Web console asks the Agent for sessions with:
+Project selection happens through opencode request parameters, not by starting a new process per project. The shared serve root is the process working directory. The request directory is the project/directory selected by the Web console and is forwarded to opencode through query parameters or request metadata.
+
+For example, the Web console asks the Agent for sessions with:
 
 ```text
 GET /session?directory=/path/to/project
 ```
 
-The Agent validates every requested project directory against `workspaceRoots`, forwards the request through the device tunnel, and keeps raw `opencode serve` bound to `127.0.0.1`.
+The Agent validates every requested directory against `workspaceRoots`, forwards the request through the device tunnel, and keeps raw `opencode serve` bound to `127.0.0.1`.
+
+Shared serve data flow:
+
+- `serveRoot`: workspace root used as the local `opencode serve` working directory.
+- `requestDirectory`: selected project/directory for a proxied request, usually serialized as the compatibility `projectPath` tunnel field.
+- `sessionID`: primary routing key for messages, events, permissions, questions, and task status.
+- `sessionID -> directory`: Agent/Web auxiliary index learned from session responses and session events.
+- pending `projectPath`: attribution/display metadata for Inbox and project badges, not the primary routing key.
+
+When opencode returns session records with a `directory`, that directory overrides the request directory for session attribution. Events for unknown session IDs are not assigned to the fallback request directory; they remain unattributed until a session lookup resolves them. This avoids showing permissions or questions under the wrong project when one shared serve handles multiple directories.
+
+Persisted Agent state still uses the legacy SQLite column name `project_path`, but its value is normalized to the shared `serveRoot`. Old per-project records are migrated or removed during Agent startup.
 
 ## Web
 

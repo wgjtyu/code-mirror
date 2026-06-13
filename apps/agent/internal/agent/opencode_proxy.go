@@ -37,7 +37,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	}
 	if request.Method == http.MethodGet && request.Path == "/cm/model-limits" {
 		zap.L().Info("opencode model limits requested",
-			zap.String("projectPath", request.ProjectPath),
+			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("baseURL", baseURL),
 		)
 		return p.handleModelLimits(ctx, baseURL)
@@ -69,7 +69,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.String("query", request.Query),
 		zap.String("proxyQuery", proxyQuery),
 		zap.Int("cmTail", paging.tail),
-		zap.String("projectPath", request.ProjectPath),
+		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
 		zap.Int("requestBytes", len(request.Body)),
 	)
@@ -82,7 +82,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.String("path", request.Path),
 			zap.String("query", request.Query),
 			zap.Int("cmTail", paging.tail),
-			zap.String("projectPath", request.ProjectPath),
+			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("targetURL", targetURL),
 			zap.Duration("duration", upstreamDuration),
 			zap.Error(err),
@@ -115,7 +115,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.String("query", request.Query),
 		zap.String("proxyQuery", proxyQuery),
 		zap.Int("cmTail", paging.tail),
-		zap.String("projectPath", request.ProjectPath),
+		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
 		zap.Int("upstreamStatus", response.StatusCode),
 		zap.Bool("ok", envelope.OK),

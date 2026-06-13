@@ -98,7 +98,7 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 	defer p.markEventStreamStopped()
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		zap.L().Warn("opencode event request failed", zap.String("projectPath", request.ProjectPath), zap.Error(err))
+		zap.L().Warn("opencode event request failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
 		return
 	}
 	client := p.HTTPClient
@@ -108,13 +108,13 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 	response, err := client.Do(httpRequest)
 	if err != nil {
 		if ctx.Err() == nil {
-			zap.L().Warn("opencode event stream failed", zap.String("projectPath", request.ProjectPath), zap.String("targetURL", targetURL), zap.Error(err))
+			zap.L().Warn("opencode event stream failed", zap.String("requestDirectory", request.ProjectPath), zap.String("targetURL", targetURL), zap.Error(err))
 		}
 		return
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		zap.L().Warn("opencode event stream returned error", zap.String("projectPath", request.ProjectPath), zap.Int("status", response.StatusCode))
+		zap.L().Warn("opencode event stream returned error", zap.String("requestDirectory", request.ProjectPath), zap.Int("status", response.StatusCode))
 		return
 	}
 
@@ -143,7 +143,7 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 		eventName = "message"
 		if err != nil {
 			if ctx.Err() == nil {
-				zap.L().Warn("opencode event emit failed", zap.String("projectPath", request.ProjectPath), zap.Error(err))
+				zap.L().Warn("opencode event emit failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
 			}
 			return false
 		}
@@ -178,7 +178,7 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 		return
 	}
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		zap.L().Warn("opencode event stream scanner failed", zap.String("projectPath", request.ProjectPath), zap.Error(fmt.Errorf("scan event stream: %w", err)))
+		zap.L().Warn("opencode event stream scanner failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(fmt.Errorf("scan event stream: %w", err)))
 	}
 }
 

@@ -108,7 +108,7 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 		_ = store.upsert(persistedOpencodeServe{ServeRoot: serveRoot, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
 		restoredShared = true
 		m.logger.Info("opencode serve restored",
-			zap.String("projectPath", serveRoot),
+			zap.String("serveRoot", serveRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Int("pid", serve.PID),
 		)
