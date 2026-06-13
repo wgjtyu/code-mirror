@@ -3,8 +3,10 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"code-mirror/packages/protocol"
@@ -22,6 +24,25 @@ type eventSubscriber struct {
 	ch chan protocol.Envelope
 }
 
+type deviceEventBridges struct {
+	mu      sync.Mutex
+	bridges map[string]*deviceEventBridge
+}
+
+type deviceEventBridge struct {
+	deviceID       string
+	subscriptionID string
+	tunnel         *agentTunnel
+	hub            *eventHub
+	events         chan protocol.Envelope
+	subscribers    map[string]deviceEventSubscriber
+}
+
+type deviceEventSubscriber struct {
+	projectPath string
+	ch          chan protocol.Envelope
+}
+
 func newEventHub() *eventHub {
 	hub := &eventHub{
 		register:   make(chan eventSubscriber),
@@ -30,6 +51,129 @@ func newEventHub() *eventHub {
 	}
 	go hub.run()
 	return hub
+}
+
+func newDeviceEventBridges() *deviceEventBridges {
+	return &deviceEventBridges{bridges: map[string]*deviceEventBridge{}}
+}
+
+func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, projectPath string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
+	b.mu.Lock()
+	bridge := b.bridges[deviceID]
+	if bridge == nil {
+		subscriptionID, err := randomToken()
+		if err != nil {
+			b.mu.Unlock()
+			return nil, nil, err
+		}
+		subscriptionID = "devsub_" + subscriptionID[:16]
+		eventCh := events.subscribe(subscriptionID)
+		bridge = &deviceEventBridge{
+			deviceID:       deviceID,
+			subscriptionID: subscriptionID,
+			tunnel:         tunnel,
+			hub:            events,
+			events:         eventCh,
+			subscribers:    map[string]deviceEventSubscriber{},
+		}
+		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID})
+		cancel()
+		if err != nil {
+			events.unsubscribe(subscriptionID)
+			b.mu.Unlock()
+			return nil, nil, err
+		}
+		if !response.OK {
+			events.unsubscribe(subscriptionID)
+			b.mu.Unlock()
+			return nil, nil, errors.New(response.Error)
+		}
+		b.bridges[deviceID] = bridge
+		go b.runBridge(deviceID, bridge)
+	}
+
+	subscriberID, err := randomToken()
+	if err != nil {
+		b.mu.Unlock()
+		return nil, nil, err
+	}
+	subscriberID = "websub_" + subscriberID[:16]
+	ch := make(chan protocol.Envelope, 64)
+	bridge.subscribers[subscriberID] = deviceEventSubscriber{projectPath: projectPath, ch: ch}
+	b.mu.Unlock()
+
+	release := func() { b.unsubscribe(deviceID, subscriberID) }
+	return ch, release, nil
+}
+
+func (b *deviceEventBridges) runBridge(deviceID string, bridge *deviceEventBridge) {
+	for event := range bridge.events {
+		b.mu.Lock()
+		if b.bridges[deviceID] != bridge {
+			b.mu.Unlock()
+			return
+		}
+		subscribers := make([]deviceEventSubscriber, 0, len(bridge.subscribers))
+		for _, subscriber := range bridge.subscribers {
+			subscribers = append(subscribers, subscriber)
+		}
+		b.mu.Unlock()
+
+		for _, subscriber := range subscribers {
+			if subscriber.projectPath != "" && event.ProjectPath != "" && event.ProjectPath != subscriber.projectPath {
+				continue
+			}
+			select {
+			case subscriber.ch <- event:
+			default:
+			}
+		}
+	}
+}
+
+func (b *deviceEventBridges) unsubscribe(deviceID string, subscriberID string) {
+	var cleanup *deviceEventBridge
+	b.mu.Lock()
+	bridge := b.bridges[deviceID]
+	if bridge != nil {
+		if subscriber := bridge.subscribers[subscriberID]; subscriber.ch != nil {
+			delete(bridge.subscribers, subscriberID)
+			close(subscriber.ch)
+		}
+		if len(bridge.subscribers) == 0 {
+			delete(b.bridges, deviceID)
+			cleanup = bridge
+		}
+	}
+	b.mu.Unlock()
+	if cleanup != nil {
+		b.closeBridge(cleanup)
+	}
+}
+
+func (b *deviceEventBridges) removeDevice(deviceID string) {
+	var cleanup *deviceEventBridge
+	b.mu.Lock()
+	if bridge := b.bridges[deviceID]; bridge != nil {
+		delete(b.bridges, deviceID)
+		cleanup = bridge
+		for subscriberID, subscriber := range bridge.subscribers {
+			delete(bridge.subscribers, subscriberID)
+			close(subscriber.ch)
+		}
+	}
+	b.mu.Unlock()
+	if cleanup != nil {
+		b.closeBridge(cleanup)
+	}
+}
+
+func (b *deviceEventBridges) closeBridge(bridge *deviceEventBridge) {
+	bridge.hub.unsubscribe(bridge.subscriptionID)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = bridge.tunnel.request(ctx, protocol.Envelope{Method: http.MethodDelete, Path: "/event", SubscriptionID: bridge.subscriptionID})
 }
 
 func (h *eventHub) run() {
@@ -87,43 +231,19 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	subscriptionID, err := randomToken()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "subscription_failed", "failed to create subscription")
-		return
-	}
-	subscriptionID = "sub_" + subscriptionID[:16]
 	projectPath := r.URL.Query().Get("projectPath")
-	events := s.events.subscribe(subscriptionID)
-	defer s.events.unsubscribe(subscriptionID)
-
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	response, err := tunnel.request(ctx, protocol.Envelope{
-		Method:         http.MethodGet,
-		Path:           "/event",
-		ProjectPath:    projectPath,
-		SubscriptionID: subscriptionID,
-	})
-	cancel()
+	events, release, err := s.eventBridges.subscribe(r.Context(), deviceID, projectPath, tunnel, s.events)
 	if err != nil {
 		writeError(w, http.StatusGatewayTimeout, "event_subscribe_failed", fmt.Sprintf("event subscribe failed: %v", err))
 		return
 	}
-	if !response.OK {
-		writeError(w, http.StatusBadGateway, "event_subscribe_failed", response.Error)
-		return
-	}
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _ = tunnel.request(ctx, protocol.Envelope{Method: http.MethodDelete, Path: "/event", SubscriptionID: subscriptionID})
-	}()
+	defer release()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	_, _ = fmt.Fprintf(w, "event: connected\ndata: %s\n\n", mustJSON(map[string]string{"subscriptionId": subscriptionID}))
+	_, _ = fmt.Fprintf(w, "event: connected\ndata: %s\n\n", mustJSON(map[string]string{"deviceId": deviceID}))
 	flusher.Flush()
 
 	keepalive := time.NewTicker(20 * time.Second)

@@ -28,7 +28,10 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	tunnel := newAgentTunnel(conn)
 
 	s.tunnels.set(deviceID, tunnel)
-	defer s.tunnels.remove(deviceID, tunnel)
+	defer func() {
+		s.eventBridges.removeDevice(deviceID)
+		s.tunnels.remove(deviceID, tunnel)
+	}()
 	s.devices.setOnline(deviceID, true)
 	defer s.devices.setOnline(deviceID, false)
 

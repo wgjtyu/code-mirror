@@ -11,15 +11,16 @@ import (
 var Version = "dev"
 
 type Server struct {
-	config     Config
-	auth       *authStore
-	mailer     mailer
-	turnstile  turnstileVerifier
-	devices    *deviceStore
-	tunnels    *tunnelRegistry
-	events     *eventHub
-	mux        *http.ServeMux
-	startupErr error
+	config       Config
+	auth         *authStore
+	mailer       mailer
+	turnstile    turnstileVerifier
+	devices      *deviceStore
+	tunnels      *tunnelRegistry
+	events       *eventHub
+	eventBridges *deviceEventBridges
+	mux          *http.ServeMux
+	startupErr   error
 }
 
 func NewServer(config Config) *Server {
@@ -43,15 +44,16 @@ func NewServer(config Config) *Server {
 		auth, _ = newAuthStore(config, nil)
 	}
 	server := &Server{
-		config:     config,
-		auth:       auth,
-		mailer:     newMailsDevMailer(config),
-		turnstile:  newTurnstileVerifier(config),
-		devices:    devices,
-		tunnels:    newTunnelRegistry(),
-		events:     newEventHub(),
-		mux:        http.NewServeMux(),
-		startupErr: startupErr,
+		config:       config,
+		auth:         auth,
+		mailer:       newMailsDevMailer(config),
+		turnstile:    newTurnstileVerifier(config),
+		devices:      devices,
+		tunnels:      newTunnelRegistry(),
+		events:       newEventHub(),
+		eventBridges: newDeviceEventBridges(),
+		mux:          http.NewServeMux(),
+		startupErr:   startupErr,
 	}
 	server.routes()
 	return server

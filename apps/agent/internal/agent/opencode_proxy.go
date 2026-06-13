@@ -20,6 +20,7 @@ type OpencodeProxy struct {
 	Manager        *OpencodeManager
 	HTTPClient     *http.Client
 	ResolveBaseURL func(projectPath string) (string, error)
+	eventFanout    *eventFanout
 }
 
 func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
