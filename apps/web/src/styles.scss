@@ -170,6 +170,10 @@ body {
   grid-column: span 1;
 }
 
+.device-panel {
+  flex: 0 0 auto;
+}
+
 .project-panel {
   display: flex;
   min-height: 0;
