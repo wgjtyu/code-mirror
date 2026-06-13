@@ -19,7 +19,7 @@ import (
 type OpencodeProxy struct {
 	Manager        *OpencodeManager
 	HTTPClient     *http.Client
-	ResolveBaseURL func(projectPath string) (string, error)
+	ResolveBaseURL func(requestDirectory string) (string, error)
 	eventFanout    *eventFanout
 }
 
@@ -349,17 +349,17 @@ func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeRe
 	return protocol.Envelope{OK: response.StatusCode >= 200 && response.StatusCode < 300, Status: response.StatusCode, Body: json.RawMessage(body)}, stats, nil
 }
 
-func (p *OpencodeProxy) baseURL(ctx context.Context, projectPath string) (string, error) {
+func (p *OpencodeProxy) baseURL(ctx context.Context, requestDirectory string) (string, error) {
 	if p.ResolveBaseURL != nil {
-		return p.ResolveBaseURL(projectPath)
+		return p.ResolveBaseURL(requestDirectory)
 	}
 	if p.Manager == nil {
 		return "", fmt.Errorf("opencode manager is not configured")
 	}
-	instance, err := p.Manager.EnsureRunning(ctx, projectPath)
+	instance, err := p.Manager.EnsureRunning(ctx, requestDirectory)
 	if err != nil {
 		zap.L().Error("opencode proxy request failed",
-			zap.String("projectPath", projectPath),
+			zap.String("requestDirectory", requestDirectory),
 			zap.Error(err),
 		)
 		return "", err

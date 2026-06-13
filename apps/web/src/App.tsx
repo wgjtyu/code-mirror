@@ -16,7 +16,6 @@ import {
   Menu,
   Modal,
   PasswordInput,
-  ScrollArea,
   Select,
   SegmentedControl,
   Stack,
@@ -30,19 +29,21 @@ import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
-import { pendingCountForSession, pendingCountsByProject } from "./pending";
+import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
-import { RecentProjectsList } from "./ProjectList";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
+import { useNotifications } from "./useNotifications";
+import { DevicePanel } from "./DevicePanel";
+import { ProjectPanel } from "./ProjectPanel";
+import { SessionList } from "./SessionList";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
-type BrowserNotificationPermission = NotificationPermission | "unsupported";
 declare global {
   interface Window {
     webkitAudioContext?: typeof AudioContext;
@@ -118,10 +119,6 @@ export function App() {
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
-  const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
-    "Notification" in window ? window.Notification.permission : "unsupported"
-  ));
-  const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeProjectPathRef = useRef(activeProjectPath);
   const selectedSessionIdRef = useRef(selectedSessionId);
@@ -136,7 +133,19 @@ export function App() {
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
-  const audioContextRef = useRef<AudioContext | null>(null);
+  const {
+    notificationPermission,
+    notifyPermissionRequested,
+    notifyQuestionRequested,
+    notifyTaskCompleted,
+    playAlertSound,
+    requestNotifications,
+  } = useNotifications({
+    notifiedPermissionIdsRef,
+    notifiedQuestionIdsRef,
+    scrollMessagesToEnd,
+    sessionsRef,
+  });
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
@@ -266,10 +275,6 @@ export function App() {
     if (auth !== "authenticated" || !selectedDeviceId) return;
     void refreshProjects(selectedDeviceId);
   }, [auth, selectedDeviceId]);
-
-  useEffect(() => {
-    notificationPermissionRef.current = notificationPermission;
-  }, [notificationPermission]);
 
   useEffect(() => {
     sessionsRef.current = sessions;
@@ -496,86 +501,6 @@ export function App() {
     scrollFrameRef.current = window.requestAnimationFrame(tick);
   }
 
-  async function requestNotifications() {
-    if (!("Notification" in window)) {
-      setNotificationPermission("unsupported");
-      void logFrontend("warn", "browser notifications unsupported");
-      return;
-    }
-    const permission = await window.Notification.requestPermission();
-    setNotificationPermission(permission);
-    void logFrontend("info", "browser notification permission requested", { permission });
-  }
-
-  function notifyTaskCompleted(sessionID: string) {
-    const pendingSessions = useWebStore.getState().pendingTaskSessionIds;
-    if (!pendingSessions.includes(sessionID)) {
-      void logFrontend("info", "task notification skipped: session is not pending", { sessionID });
-      return;
-    }
-    useWebStore.getState().removePendingTaskSession(sessionID);
-    const title = sessionsRef.current.find((session) => session.id === sessionID)?.title || "Current session";
-    const message = `${title} is idle.`;
-    if (toastNotificationsEnabled) {
-      notifications.show({
-        title: "opencode task completed",
-        message,
-        color: "green",
-      });
-    }
-    playAlertSound("done");
-    if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { sessionID });
-      return;
-    }
-    const pageFocused = document.hasFocus();
-    if (pageFocused) {
-      void logFrontend("info", "desktop notification skipped: page focused", { sessionID, visibilityState: document.visibilityState, pageFocused });
-      return;
-    }
-    if (notificationPermissionRef.current !== "granted") {
-      void logFrontend("info", "desktop notification skipped: permission not granted", { sessionID, permission: notificationPermissionRef.current, visibilityState: document.visibilityState, pageFocused });
-      return;
-    }
-    if (!("Notification" in window)) {
-      void logFrontend("warn", "desktop notification skipped: unsupported", { sessionID, visibilityState: document.visibilityState, pageFocused });
-      return;
-    }
-    const notification = new window.Notification("opencode task completed", { body: message });
-    void logFrontend("info", "desktop notification shown", { sessionID, visibilityState: document.visibilityState, pageFocused });
-    notification.onclick = () => {
-      window.focus();
-      scrollMessagesToEnd();
-      notification.close();
-    };
-  }
-
-  function notifyPermissionRequested(permission: PendingPermission) {
-    if (notifiedPermissionIdsRef.current.has(permission.id)) return;
-    notifiedPermissionIdsRef.current.add(permission.id);
-    const title = permission.title || permission.type || "Permission requested";
-    const message = `${title} needs approval.`;
-    if (toastNotificationsEnabled) {
-      notifications.show({
-        title: "opencode needs approval",
-        message,
-        color: "orange",
-      });
-    }
-    playAlertSound("input");
-    if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { permissionID: permission.id });
-      return;
-    }
-    const pageFocused = document.hasFocus();
-    if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
-    const notification = new window.Notification("opencode needs approval", { body: message });
-    notification.onclick = () => {
-      window.focus();
-      notification.close();
-    };
-  }
-
   function logPermissionRequested(permission: PendingPermission) {
     if (loggedPermissionIdsRef.current.has(permission.id)) return;
     loggedPermissionIdsRef.current.add(permission.id);
@@ -590,77 +515,6 @@ export function App() {
       metadataKeys: permission.metadata ? Object.keys(permission.metadata) : [],
       preview: permission.metadata ? truncateText(formatJSON(redactMessagePart(permission.metadata)), 3000) : undefined,
     });
-  }
-
-  function notifyQuestionRequested(question: PendingQuestion) {
-    if (notifiedQuestionIdsRef.current.has(question.id)) return;
-    notifiedQuestionIdsRef.current.add(question.id);
-    const title = question.questions[0]?.header || "Question requested";
-    const message = `${title} needs your input.`;
-    if (toastNotificationsEnabled) {
-      notifications.show({
-        title: "opencode needs input",
-        message,
-        color: "orange",
-      });
-    }
-    playAlertSound("input");
-    if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { questionID: question.id });
-      return;
-    }
-    const pageFocused = document.hasFocus();
-    if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
-    const notification = new window.Notification("opencode needs input", { body: message });
-    notification.onclick = () => {
-      window.focus();
-      notification.close();
-    };
-  }
-
-  function ensureAudioContext() {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return null;
-    if (!audioContextRef.current) audioContextRef.current = new AudioContextClass();
-    return audioContextRef.current;
-  }
-
-  function playAlertSound(kind: "done" | "input") {
-    if (!soundAlertsEnabled) {
-      void logFrontend("info", "alert sound skipped: disabled by user", { kind });
-      return;
-    }
-    const context = ensureAudioContext();
-    if (!context) {
-      void logFrontend("warn", "alert sound skipped: web audio unsupported");
-      return;
-    }
-    const play = () => {
-      const now = context.currentTime;
-      const frequencies = kind === "done" ? [660, 880] : [880, 660];
-      frequencies.forEach((frequency, index) => {
-        const start = now + index * 0.12;
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
-        oscillator.type = "sine";
-        oscillator.frequency.setValueAtTime(frequency, start);
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.08, start + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.11);
-        oscillator.connect(gain);
-        gain.connect(context.destination);
-        oscillator.start(start);
-        oscillator.stop(start + 0.12);
-      });
-      void logFrontend("info", "alert sound played", { kind });
-    };
-    if (context.state === "suspended") {
-      context.resume().then(play).catch((err) => {
-        void logFrontend("warn", "alert sound skipped: resume failed", { kind, error: errorMessage(err) });
-      });
-      return;
-    }
-    play();
   }
 
   async function submitLogin(event: FormEvent) {
@@ -1072,85 +926,37 @@ export function App() {
 
         <Box className="console-grid">
         <Box className="left-sidebar">
-        <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-          <Group justify="space-between" mb="md">
-            <Group gap="xs">
-              <Title order={2} size="h4">Devices</Title>
-              <Badge variant="light">{devices.length}</Badge>
-            </Group>
-            <Group gap="xs">
-              <Button size="xs" variant="light" onClick={() => refreshDevices()} loading={busyAction === "refreshDevices"}>Refresh</Button>
-              <Button size="xs" onClick={() => setDeviceModalOpen(true)}>Add device</Button>
-            </Group>
-          </Group>
-          <Stack gap="sm">
-            {devices.length === 0 && (
-              <div className="empty-state">
-                <strong>No devices yet</strong>
-                <span>Register an agent device to start a tunnel.</span>
-              </div>
-            )}
-            {devices.map((device) => (
-              <Card key={device.id} component="button" type="button" className={device.id === selectedDeviceId ? "select-card active" : "select-card"} onClick={() => setSelectedDeviceId(device.id)} withBorder>
-                <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
-                  <Box>
-                    <Group gap="xs"><span className={device.online ? "device-dot online" : "device-dot"} /><Text fw={700}>{device.name}</Text></Group>
-                    <Code className="wrap-code">{device.id}</Code>
-                  </Box>
-                  <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light">
-                    {device.online ? "online" : device.revoked ? "revoked" : "offline"}
-                  </Badge>
-                </Group>
-              </Card>
-            ))}
-          </Stack>
-        </Card>
+        <DevicePanel
+          busy={busyAction === "refreshDevices"}
+          devices={devices}
+          onAddDevice={() => setDeviceModalOpen(true)}
+          onRefresh={() => refreshDevices()}
+          onSelectDevice={setSelectedDeviceId}
+          selectedDeviceId={selectedDeviceId}
+        />
 
-        <Card className="console-panel project-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-          <Group justify="space-between" mb="md">
-            <Title order={2} size="h4">Project</Title>
-            <Button size="xs" variant="light" onClick={() => refreshProjects()}>Refresh projects</Button>
-          </Group>
-          <Stack className="project-content" gap="sm">
-            <RecentProjectsList projects={recentProjects} currentPath={projectPath} pendingCounts={projectPendingCounts} onSelect={openProject} />
-            <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
-              <TextInput className="project-path-input" label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
-              <Button onClick={() => loadSessions()} disabled={!selectedDeviceId || !projectPath.trim()} loading={busyAction === "loadSessions"}>Open</Button>
-            </Group>
-          </Stack>
-        </Card>
+        <ProjectPanel
+          busy={busyAction === "loadSessions"}
+          currentPath={projectPath}
+          onOpen={() => loadSessions()}
+          onPathChange={setProjectPath}
+          onRefreshProjects={() => refreshProjects()}
+          onSelectProject={openProject}
+          pendingCounts={projectPendingCounts}
+          projects={recentProjects}
+          selectedDeviceId={selectedDeviceId}
+        />
         </Box>
 
-        <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-          <Group justify="space-between" mb="md">
-            <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
-            <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
-          </Group>
-          {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
-          {activeProjectPath && <Text size="sm" c="dimmed" mb="md">Project: <Code className="wrap-code">{activeProjectPath}</Code></Text>}
-          <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
-          <Stack gap="sm" pr="xs">
-            {sessions.length === 0 && (
-              <div className="empty-state">
-                <strong>No sessions loaded</strong>
-                <span>Choose a recent project or enter a path from the Project card.</span>
-              </div>
-            )}
-            {sessions.map((session) => {
-              const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
-              const sessionNeedsInput = sessionPendingCount > 0;
-              return (
-              <Card key={session.id} component="button" type="button" className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => loadMessages(session.id)} withBorder>
-                <Group justify="space-between" gap="xs" wrap="nowrap">
-                  <Text fw={700}>{session.title || "Untitled session"}</Text>
-                  {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
-                </Group>
-                <Code className="wrap-code">{session.id}</Code>
-              </Card>
-            );})}
-          </Stack>
-          </ScrollArea>
-        </Card>
+        <SessionList
+          activeProjectPath={activeProjectPath}
+          devicePendingPermissions={devicePendingPermissions}
+          devicePendingQuestions={devicePendingQuestions}
+          onLoadMessages={loadMessages}
+          selectedDevice={selectedDevice}
+          selectedSessionId={selectedSessionId}
+          sessions={sessions}
+        />
 
         <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
           <Group justify="space-between" mb="md" className="session-header">

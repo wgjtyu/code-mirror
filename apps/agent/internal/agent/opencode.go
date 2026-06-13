@@ -117,14 +117,14 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 	return nil
 }
 
-func (m *OpencodeManager) InstanceForRequest(projectPath string) (*ServeInstance, error) {
-	if projectPath != "" {
-		absolutePath, err := filepath.Abs(projectPath)
+func (m *OpencodeManager) InstanceForRequest(requestDirectory string) (*ServeInstance, error) {
+	if requestDirectory != "" {
+		absolutePath, err := filepath.Abs(requestDirectory)
 		if err != nil {
-			return nil, fmt.Errorf("resolve project path: %w", err)
+			return nil, fmt.Errorf("resolve request directory: %w", err)
 		}
 		if !m.isWorkspaceAllowed(absolutePath) {
-			return nil, fmt.Errorf("project path is outside allowed workspace roots")
+			return nil, fmt.Errorf("request directory is outside allowed workspace roots")
 		}
 	}
 	serveRoot, err := m.serveRoot()
@@ -194,7 +194,7 @@ func portAvailable(host string, port int) bool {
 	return true
 }
 
-func (m *OpencodeManager) isWorkspaceAllowed(projectPath string) bool {
+func (m *OpencodeManager) isWorkspaceAllowed(requestDirectory string) bool {
 	if len(m.config.WorkspaceRoots) == 0 {
 		return false
 	}
@@ -203,7 +203,7 @@ func (m *OpencodeManager) isWorkspaceAllowed(projectPath string) bool {
 		if err != nil {
 			continue
 		}
-		relative, err := filepath.Rel(absoluteRoot, projectPath)
+		relative, err := filepath.Rel(absoluteRoot, requestDirectory)
 		if err != nil {
 			continue
 		}
@@ -225,8 +225,8 @@ func (m *OpencodeManager) BuildServeCommand(instance *ServeInstance) *exec.Cmd {
 	return cmd
 }
 
-func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string) (*ServeInstance, error) {
-	instance, err := m.InstanceForRequest(projectPath)
+func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory string) (*ServeInstance, error) {
+	instance, err := m.InstanceForRequest(requestDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -298,10 +298,10 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	return instance, nil
 }
 
-func (m *OpencodeManager) Forget(projectPath string) {
+func (m *OpencodeManager) Forget(requestDirectory string) {
 	absolutePath, err := m.serveRoot()
 	if err != nil {
-		absolutePath = projectPath
+		absolutePath = requestDirectory
 	}
 	m.mu.Lock()
 	delete(m.processes, absolutePath)
@@ -313,10 +313,10 @@ func (m *OpencodeManager) Forget(projectPath string) {
 	m.notifyStatusChange()
 }
 
-func (m *OpencodeManager) IsRestored(projectPath string) bool {
+func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
 	absolutePath, err := m.serveRoot()
 	if err != nil {
-		absolutePath = projectPath
+		absolutePath = requestDirectory
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -333,12 +333,12 @@ func (m *OpencodeManager) persist(instance *ServeInstance, pid int) {
 	}
 }
 
-func (m *OpencodeManager) deletePersisted(projectPath string) {
+func (m *OpencodeManager) deletePersisted(serveRoot string) {
 	if m.store == nil {
 		return
 	}
-	if err := m.store.delete(projectPath); err != nil {
-		m.logger.Warn("delete persisted opencode serve failed", zap.String("projectPath", projectPath), zap.Error(err))
+	if err := m.store.delete(serveRoot); err != nil {
+		m.logger.Warn("delete persisted opencode serve failed", zap.String("serveRoot", serveRoot), zap.Error(err))
 	}
 }
 

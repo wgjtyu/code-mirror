@@ -23,13 +23,13 @@ type opencodeEventPayload struct {
 	Body      *opencodeEventPayload `json:"body"`
 }
 
-func (m *OpencodeManager) MarkRequest(projectPath string, method string, path string) {
+func (m *OpencodeManager) MarkRequest(requestDirectory string, method string, path string) {
 	if !isTaskStartRequest(method, path) {
 		return
 	}
-	absolutePath, err := filepath.Abs(projectPath)
+	absolutePath, err := filepath.Abs(requestDirectory)
 	if err != nil {
-		absolutePath = projectPath
+		absolutePath = requestDirectory
 	}
 	sessionID := sessionIDFromPath(path)
 
@@ -46,10 +46,10 @@ func (m *OpencodeManager) MarkRequest(projectPath string, method string, path st
 	m.notifyStatusChange()
 }
 
-func (m *OpencodeManager) ApplyEvent(projectPath string, body json.RawMessage) {
-	absolutePath, err := filepath.Abs(projectPath)
+func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessage) {
+	absolutePath, err := filepath.Abs(requestDirectory)
 	if err != nil {
-		absolutePath = projectPath
+		absolutePath = requestDirectory
 	}
 	var event opencodeEventPayload
 	if err := json.Unmarshal(body, &event); err != nil {
@@ -100,13 +100,13 @@ func (m *OpencodeManager) ApplyEvent(projectPath string, body json.RawMessage) {
 	m.notifyStatusChange()
 }
 
-func (m *OpencodeManager) MarkRuntimeError(projectPath string, err error) {
+func (m *OpencodeManager) MarkRuntimeError(requestDirectory string, err error) {
 	if err == nil {
 		return
 	}
-	absolutePath, absErr := filepath.Abs(projectPath)
+	absolutePath, absErr := filepath.Abs(requestDirectory)
 	if absErr != nil {
-		absolutePath = projectPath
+		absolutePath = requestDirectory
 	}
 	m.mu.Lock()
 	state := m.runtimeStateLocked(absolutePath)
@@ -117,8 +117,8 @@ func (m *OpencodeManager) MarkRuntimeError(projectPath string, err error) {
 	m.notifyStatusChange()
 }
 
-func (m *OpencodeManager) runtimeStateLocked(projectPath string) opencodeRuntimeState {
-	state := m.runtime[projectPath]
+func (m *OpencodeManager) runtimeStateLocked(requestDirectory string) opencodeRuntimeState {
+	state := m.runtime[requestDirectory]
 	if state.Status == "" {
 		state.Status = "unknown"
 	}

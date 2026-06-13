@@ -120,8 +120,8 @@ ON CONFLICT(project_path) DO UPDATE SET
 	return err
 }
 
-func (s *OpencodeServeStore) delete(projectPath string) error {
-	_, err := s.db.Exec("DELETE FROM opencode_serves WHERE project_path = ?", projectPath)
+func (s *OpencodeServeStore) delete(serveRoot string) error {
+	_, err := s.db.Exec("DELETE FROM opencode_serves WHERE project_path = ?", serveRoot)
 	return err
 }
 

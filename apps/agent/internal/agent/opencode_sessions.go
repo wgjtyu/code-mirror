@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 )
 
-func (m *OpencodeManager) RememberSessions(projectPath string, body json.RawMessage) {
-	absolutePath, err := filepath.Abs(projectPath)
+func (m *OpencodeManager) RememberSessions(requestDirectory string, body json.RawMessage) {
+	absolutePath, err := filepath.Abs(requestDirectory)
 	if err != nil || absolutePath == "" {
 		return
 	}
@@ -49,7 +49,7 @@ func (m *OpencodeManager) RememberSessions(projectPath string, body json.RawMess
 	m.mu.Unlock()
 }
 
-func (m *OpencodeManager) ServeRootForEvent(fallbackProjectPath string, body json.RawMessage) string {
+func (m *OpencodeManager) ServeRootForEvent(fallbackDirectory string, body json.RawMessage) string {
 	sessionID := eventSessionID(body)
 	m.mu.Lock()
 	mappedPath := m.sessionProjects[sessionID]
@@ -60,13 +60,13 @@ func (m *OpencodeManager) ServeRootForEvent(fallbackProjectPath string, body jso
 	if sessionID != "" {
 		return ""
 	}
-	if fallbackProjectPath != "" {
-		return fallbackProjectPath
+	if fallbackDirectory != "" {
+		return fallbackDirectory
 	}
 	if serveRoot, err := m.serveRoot(); err == nil {
 		return serveRoot
 	}
-	return fallbackProjectPath
+	return fallbackDirectory
 }
 
 func eventSessionID(body json.RawMessage) string {
