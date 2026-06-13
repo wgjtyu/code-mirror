@@ -148,7 +148,9 @@ body {
 
 .left-sidebar {
   display: flex;
+  height: 100%;
   min-width: 0;
+  min-height: 0;
   flex-direction: column;
   gap: 16px;
 }
@@ -162,6 +164,23 @@ body {
 
 .chat-panel {
   grid-column: span 1;
+}
+
+.project-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.project-panel > .mantine-Card-section,
+.project-panel > .mantine-Stack-root {
+  min-height: 0;
+}
+
+.project-content {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .select-card {
@@ -189,6 +208,7 @@ body {
 
 .project-open-row {
   width: 100%;
+  flex-shrink: 0;
 }
 
 .project-path-input {
@@ -197,11 +217,30 @@ body {
 }
 
 .recent-projects-list {
-  max-height: min(320px, 34vh);
-  min-height: 44px;
+  flex: 1 1 auto;
+  min-height: 80px;
   padding-right: 4px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-color: rgba(37, 99, 235, 0.30) transparent;
+  scrollbar-width: thin;
+}
+
+.recent-projects-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.recent-projects-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.recent-projects-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.24);
+}
+
+.recent-projects-list:hover::-webkit-scrollbar-thumb {
+  background: rgba(37, 99, 235, 0.38);
 }
 
 .recent-project {
@@ -784,6 +823,18 @@ body {
 @media (max-width: 48em) {
   .console-grid {
     grid-template-columns: 1fr;
+  }
+
+  .left-sidebar {
+    height: auto;
+  }
+
+  .project-panel {
+    flex: initial;
+  }
+
+  .recent-projects-list {
+    max-height: 300px;
   }
 
   .chat-panel {

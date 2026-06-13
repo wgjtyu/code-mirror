@@ -1279,7 +1279,7 @@ export function App() {
             <Title order={2} size="h4">Project</Title>
             <Button size="xs" variant="light" onClick={() => refreshProjects()}>Refresh projects</Button>
           </Group>
-          <Stack gap="sm">
+          <Stack className="project-content" gap="sm">
             <RecentProjectsList projects={recentProjects} currentPath={projectPath} onSelect={openProject} />
             <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
               <TextInput className="project-path-input" label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
