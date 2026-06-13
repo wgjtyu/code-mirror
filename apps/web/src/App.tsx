@@ -23,7 +23,6 @@ import {
   Stack,
   Switch,
   Text,
-  Textarea,
   TextInput,
   Title,
   Tooltip,
@@ -31,11 +30,15 @@ import {
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountForSession, pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
 import { RecentProjectsList } from "./ProjectList";
+import { Composer } from "./Composer";
+import { MessageList } from "./MessageList";
+import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
+import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -1260,46 +1263,20 @@ export function App() {
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
-          <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={messageViewport}>
-          <Stack gap="sm" pr="xs">
-            {messages.length === 0 && (
-              <div className="empty-state">
-                <strong>No messages in this view</strong>
-                <span>Select a session to load its latest messages.</span>
-              </div>
-            )}
-            {messages.map((message) => {
-              const blocks = messageBlocks(message);
-              if (blocks.length === 0) return null;
-              return (
-                <Card key={message.info.id} className="message-card" withBorder>
-                  <Badge color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
-                  <Stack gap="xs">{blocks}</Stack>
-                </Card>
-              );
-            })}
-          </Stack>
-          </ScrollArea>
-          <form onSubmit={sendPrompt} className="composer">
-            <Box className="composer-main">
-              <Textarea ref={promptInputRef} minRows={4} value={prompt} onChange={(event) => setPrompt(event.currentTarget.value)} onKeyDown={handlePromptKeyDown} placeholder="Ask opencode to work in the selected project..." />
-            </Box>
-            <Box className="composer-side">
-              <Button className="composer-send" type="submit" disabled={!selectedSessionId || !prompt.trim()} loading={busyAction === "sendPrompt"}>Send</Button>
-              <Text size="xs" c="dimmed" ta="center">Send: {sendShortcutLabel(sendShortcut)}</Text>
-                <Box className="composer-mode" data-mode={promptAgent}>
-                  <SegmentedControl
-                    size="xs"
-                    value={promptAgent}
-                    onChange={(value) => setPromptAgent(value as PromptAgent)}
-                    data={[
-                      { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
-                      { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
-                    ]}
-                  />
-                </Box>
-            </Box>
-          </form>
+          <MessageList messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
+          <Composer
+            busy={busyAction === "sendPrompt"}
+            disabled={!selectedSessionId || !prompt.trim()}
+            onAgentChange={setPromptAgent}
+            onKeyDown={handlePromptKeyDown}
+            onPromptChange={setPrompt}
+            onSubmit={sendPrompt}
+            prompt={prompt}
+            promptAgent={promptAgent}
+            promptInputRef={promptInputRef}
+            sendShortcut={sendShortcut}
+            sendShortcutLabel={sendShortcutLabel}
+          />
         </Card>
         </Box>
       </Container>
@@ -2114,193 +2091,13 @@ function sendShortcutOptions() {
   ];
 }
 
-function isMacPlatform() {
-  return /Mac|iPhone|iPad|iPod/.test(window.navigator.platform);
-}
-
-function parseOpencodeEvent(data: string): OpencodeEvent | null {
-  const wrapper = parseJSON(data);
-  if (!isObject(wrapper)) return null;
-
-  const rawBody = parseEventBody(wrapper.body);
-  const payload = isObject(rawBody) && isObject(rawBody.payload) ? rawBody.payload : rawBody;
-  const wrapperProjectPath = stringPartValue(wrapper.projectPath);
-  const context = isObject(rawBody) ? { ...rawBody, projectPath: stringPartValue(rawBody.projectPath) || wrapperProjectPath } : wrapper;
-  if (!isObject(payload)) return null;
-
-  const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
-  const properties = isObject(payload.properties) ? payload.properties : {};
-  const sessionID = eventSessionID(properties);
-  const event: OpencodeEvent = { type, sessionID, projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
-
-  if (type === "session.idle") return { ...event, completed: true, status: "idle" };
-  if (type === "session.status") {
-    const status = properties.status;
-    const statusType = isObject(status) ? stringPartValue(status.type) : stringPartValue(status);
-    return { ...event, status: normalizeSessionStatus(statusType), completed: statusType === "idle" };
-  }
-  if (type === "permission.asked" || type === "permission.updated") {
-    const permission = normalizePermission(properties, context, type);
-    return permission ? { ...event, sessionID: permission.sessionID, permissionID: permission.id, permission } : event;
-  }
-  if (type === "permission.replied") {
-    return {
-      ...event,
-      permissionID: stringPartValue(properties.permissionID) || stringPartValue(properties.requestID) || stringPartValue(properties.id),
-    };
-  }
-  if (type === "question.asked") {
-    const question = normalizeQuestion(properties, context);
-    return question ? { ...event, sessionID: question.sessionID, questionID: question.id, question } : event;
-  }
-  if (type === "question.replied" || type === "question.rejected") {
-    return {
-      ...event,
-      questionID: stringPartValue(properties.requestID) || stringPartValue(properties.questionID) || stringPartValue(properties.id),
-    };
-  }
-  if (type === "session.updated") {
-    const info = isObject(properties.info) ? properties.info : properties;
-    const session = normalizeSession(info);
-    return { ...event, sessionID: session.id || sessionID, session };
-  }
-  if (type === "message.updated") {
-    const info = isObject(properties.info) ? properties.info : {};
-    return { ...event, sessionID: stringPartValue(info.sessionID) || sessionID, messageID: stringPartValue(info.id), messageInfo: info };
-  }
-  if (type === "message.removed") {
-    return { ...event, messageID: stringPartValue(properties.messageID) || stringPartValue(properties.messageId) };
-  }
-  if (type === "message.part.updated") {
-    const part = isObject(properties.part) ? properties.part : undefined;
-    return {
-      ...event,
-      sessionID: stringPartValue(part?.sessionID) || sessionID,
-      messageID: stringPartValue(part?.messageID),
-      partID: stringPartValue(part?.id),
-      part,
-      delta: stringPartValue(properties.delta),
-    };
-  }
-  if (type === "message.part.removed") {
-    return {
-      ...event,
-      messageID: stringPartValue(properties.messageID) || stringPartValue(properties.messageId),
-      partID: stringPartValue(properties.partID) || stringPartValue(properties.partId),
-    };
-  }
-  return event;
-}
-
-function eventSessionID(properties: Record<string, unknown>) {
-  return stringPartValue(properties.sessionID) || stringPartValue(properties.sessionId);
-}
-
 function normalizeSessionStatus(value: string): SessionStatusType {
   if (value === "idle" || value === "busy" || value === "retry" || value === "attention") return value;
   return "unknown";
 }
 
-function normalizePermission(properties: Record<string, unknown>, context: Record<string, unknown>, eventType: string): PendingPermission | null {
-  const source = isObject(properties.permission) ? properties.permission : properties;
-  const id = stringPartValue(source.id) || stringPartValue(source.permissionID) || stringPartValue(source.requestID);
-  const sessionID = stringPartValue(source.sessionID) || stringPartValue(source.sessionId);
-  if (!id || !sessionID) return null;
-
-  const rawPattern = source.pattern;
-  const pattern = typeof rawPattern === "string"
-    ? rawPattern
-    : Array.isArray(rawPattern)
-      ? rawPattern.map(stringPartValue).filter(Boolean)
-      : undefined;
-
-  return {
-    id,
-    deviceId: stringPartValue(context.deviceId),
-    projectPath: stringPartValue(context.projectPath) || stringPartValue(context.directory),
-    sessionID,
-    messageID: stringPartValue(source.messageID) || stringPartValue(source.messageId),
-    callID: stringPartValue(source.callID) || stringPartValue(source.callId),
-    type: stringPartValue(source.type) || eventType,
-    title: stringPartValue(source.title) || "opencode requests permission",
-    pattern,
-    metadata: isObject(source.metadata) ? source.metadata : undefined,
-    createdAt: numberValue(isObject(source.time) ? source.time.created : undefined) || Date.now(),
-  };
-}
-
-function normalizeQuestionList(value: unknown, deviceId: string, projectPath: string) {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => isObject(item) ? normalizeQuestion(item, { deviceId, projectPath }) : null).filter((item): item is PendingQuestion => Boolean(item));
-}
-
-function normalizeQuestion(properties: Record<string, unknown>, context: Record<string, unknown>): PendingQuestion | null {
-  const source = isObject(properties.question) ? properties.question : properties;
-  const id = stringPartValue(source.id) || stringPartValue(source.requestID) || stringPartValue(source.questionID);
-  const sessionID = stringPartValue(source.sessionID) || stringPartValue(source.sessionId);
-  if (!id || !sessionID) return null;
-
-  const questions = Array.isArray(source.questions)
-    ? source.questions.map(normalizeQuestionInfo).filter((item): item is PendingQuestionInfo => Boolean(item))
-    : [];
-  if (questions.length === 0) return null;
-
-  const tool = isObject(source.tool) ? source.tool : undefined;
-  return {
-    id,
-    deviceId: stringPartValue(context.deviceId),
-    projectPath: stringPartValue(context.projectPath) || stringPartValue(context.directory),
-    sessionID,
-    questions,
-    tool: tool ? {
-      messageID: stringPartValue(tool.messageID) || stringPartValue(tool.messageId),
-      callID: stringPartValue(tool.callID) || stringPartValue(tool.callId),
-    } : undefined,
-    createdAt: numberValue(source.createdAt) || numberValue(isObject(source.time) ? source.time.created : undefined) || Date.now(),
-  };
-}
-
-function normalizeQuestionInfo(value: unknown): PendingQuestionInfo | null {
-  if (!isObject(value)) return null;
-  const question = stringPartValue(value.question);
-  const header = stringPartValue(value.header);
-  if (!question || !header) return null;
-  const options = Array.isArray(value.options) ? value.options.map(normalizeQuestionOption).filter((item): item is QuestionOption => Boolean(item)) : [];
-  return {
-    question,
-    header,
-    options,
-    multiple: value.multiple === true,
-    custom: value.custom !== false,
-  };
-}
-
-function normalizeQuestionOption(value: unknown): QuestionOption | null {
-  if (!isObject(value)) return null;
-  const label = stringPartValue(value.label);
-  if (!label) return null;
-  return {
-    label,
-    description: stringPartValue(value.description),
-  };
-}
-
-function normalizeSession(value: Record<string, unknown>): Session {
-  const model = isObject(value.model) ? value.model : undefined;
-  return {
-    id: stringValue(value.id, ""),
-    title: typeof value.title === "string" ? value.title : undefined,
-    directory: stringPartValue(value.directory),
-    projectID: stringPartValue(value.projectID) || stringPartValue(value.projectId),
-    updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : undefined,
-    cost: optionalNumberValue(value.cost),
-    tokens: normalizeTokens(value.tokens),
-    model: model ? {
-      id: stringPartValue(model.id),
-      providerID: stringPartValue(model.providerID),
-      variant: stringPartValue(model.variant),
-    } : undefined,
-  };
+function isMacPlatform() {
+  return /Mac|iPhone|iPad|iPod/.test(window.navigator.platform);
 }
 
 function normalizeTokens(value: unknown): TokenUsage | undefined {
@@ -2324,78 +2121,6 @@ function upsertSession(sessions: Session[], session: Session) {
   const index = sessions.findIndex((item) => item.id === session.id);
   if (index < 0) return [session, ...sessions];
   return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);
-}
-
-function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
-  return {
-    id: stringValue(info.id, fallbackId),
-    role: typeof info.role === "string" ? info.role : undefined,
-    time: typeof info.time === "number" ? info.time : undefined,
-  };
-}
-
-function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
-  const id = stringPartValue(info.id);
-  if (!id) return messages;
-  const normalized = normalizeMessageInfo(info, id);
-  const index = messages.findIndex((message) => message.info.id === id);
-  if (index < 0) return [...messages, { info: normalized, parts: [] }];
-  return messages.map((message, messageIndex) => (
-    messageIndex === index ? { ...message, info: { ...message.info, ...normalized } } : message
-  ));
-}
-
-function upsertMessagePart(messages: MessageBundle[], part: Record<string, unknown>, delta?: string) {
-  const messageID = stringPartValue(part.messageID);
-  const partID = stringPartValue(part.id);
-  if (!messageID || !partID) return messages;
-
-  const nextPart = { ...part };
-  const messageIndex = messages.findIndex((message) => message.info.id === messageID);
-  if (messageIndex < 0) {
-    return [...messages, { info: { id: messageID }, parts: [nextPart] }];
-  }
-
-  return messages.map((message, index) => {
-    if (index !== messageIndex) return message;
-    const partIndex = message.parts.findIndex((item) => stringPartValue(item.id) === partID);
-    if (partIndex < 0) return { ...message, parts: [...message.parts, nextPart] };
-
-    const existing = message.parts[partIndex];
-    const merged = mergePart(existing, nextPart, delta);
-    return {
-      ...message,
-      parts: message.parts.map((item, itemIndex) => itemIndex === partIndex ? merged : item),
-    };
-  });
-}
-
-function mergePart(existing: Record<string, unknown>, next: Record<string, unknown>, delta?: string) {
-  if (!delta) return next;
-  const type = stringPartValue(next.type) || stringPartValue(existing.type);
-  if (type !== "text" && type !== "reasoning") return next;
-  const currentText = stringPartValue(existing.text);
-  return { ...existing, ...next, text: `${currentText}${delta}` };
-}
-
-function removeMessagePart(messages: MessageBundle[], messageID: string, partID: string) {
-  return messages.map((message) => {
-    if (message.info.id !== messageID) return message;
-    return { ...message, parts: message.parts.filter((part) => stringPartValue(part.id) !== partID) };
-  });
-}
-
-function parseEventBody(value: unknown) {
-  if (typeof value !== "string") return value;
-  return parseJSON(value) ?? value;
-}
-
-function parseJSON(value: string) {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
 }
 
 function errorMessage(error: unknown) {

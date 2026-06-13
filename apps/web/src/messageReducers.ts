@@ -1,0 +1,70 @@
+import { MessageBundle } from "./api";
+
+export function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
+  const id = stringPartValue(info.id);
+  if (!id) return messages;
+  const normalized = normalizeMessageInfo(info, id);
+  const index = messages.findIndex((message) => message.info.id === id);
+  if (index < 0) return [...messages, { info: normalized, parts: [] }];
+  return messages.map((message, messageIndex) => (
+    messageIndex === index ? { ...message, info: { ...message.info, ...normalized } } : message
+  ));
+}
+
+export function upsertMessagePart(messages: MessageBundle[], part: Record<string, unknown>, delta?: string) {
+  const messageID = stringPartValue(part.messageID);
+  const partID = stringPartValue(part.id);
+  if (!messageID || !partID) return messages;
+
+  const nextPart = { ...part };
+  const messageIndex = messages.findIndex((message) => message.info.id === messageID);
+  if (messageIndex < 0) {
+    return [...messages, { info: { id: messageID }, parts: [nextPart] }];
+  }
+
+  return messages.map((message, index) => {
+    if (index !== messageIndex) return message;
+    const partIndex = message.parts.findIndex((item) => stringPartValue(item.id) === partID);
+    if (partIndex < 0) return { ...message, parts: [...message.parts, nextPart] };
+
+    const existing = message.parts[partIndex];
+    const merged = mergePart(existing, nextPart, delta);
+    return {
+      ...message,
+      parts: message.parts.map((item, itemIndex) => itemIndex === partIndex ? merged : item),
+    };
+  });
+}
+
+export function removeMessagePart(messages: MessageBundle[], messageID: string, partID: string) {
+  return messages.map((message) => {
+    if (message.info.id !== messageID) return message;
+    return { ...message, parts: message.parts.filter((part) => stringPartValue(part.id) !== partID) };
+  });
+}
+
+function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
+  return {
+    id: stringValue(info.id, fallbackId),
+    role: typeof info.role === "string" ? info.role : undefined,
+    time: typeof info.time === "number" ? info.time : undefined,
+  };
+}
+
+function mergePart(existing: Record<string, unknown>, next: Record<string, unknown>, delta?: string) {
+  if (!delta) return next;
+  const type = stringPartValue(next.type) || stringPartValue(existing.type);
+  if (type !== "text" && type !== "reasoning") return next;
+  const currentText = stringPartValue(existing.text);
+  return { ...existing, ...next, text: `${currentText}${delta}` };
+}
+
+function stringValue(value: unknown, fallback: string) {
+  return typeof value === "string" && value ? value : fallback;
+}
+
+function stringPartValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}
