@@ -123,6 +123,9 @@ export function App() {
     "Notification" in window ? window.Notification.permission : "unsupported"
   ));
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  const activeProjectPathRef = useRef(activeProjectPath);
+  const selectedSessionIdRef = useRef(selectedSessionId);
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -146,6 +149,12 @@ export function App() {
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const pendingInteractionCount = visiblePermissions.length + visibleQuestions.length;
+
+  useEffect(() => {
+    selectedDeviceIdRef.current = selectedDeviceId;
+    activeProjectPathRef.current = activeProjectPath;
+    selectedSessionIdRef.current = selectedSessionId;
+  }, [selectedDeviceId, activeProjectPath, selectedSessionId]);
 
   useEffect(() => {
     return () => {
@@ -293,17 +302,17 @@ export function App() {
   }, [auth]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId || !activeProjectPath) {
+    if (auth !== "authenticated" || !selectedDeviceId) {
       setEventState("offline");
       return;
     }
     setEventState("connecting");
-    const source = new EventSource(opencodeEventsURL(selectedDeviceId, activeProjectPath), { withCredentials: true });
+    const source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
     const handleOpencodeEvent = (event: MessageEvent) => {
       const opencodeEvent = parseOpencodeEvent(event.data);
       if (!opencodeEvent) return;
       applyOpencodeEvent(opencodeEvent);
-      if (opencodeEvent.sessionID === selectedSessionId && opencodeEvent.completed) {
+      if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         void logFrontend("info", "task completed from sse", { sessionID: opencodeEvent.sessionID, type: opencodeEvent.type });
         notifyTaskCompleted(opencodeEvent.sessionID);
         scrollMessagesToEnd();
@@ -316,7 +325,7 @@ export function App() {
       source.close();
       setEventState("offline");
     };
-  }, [auth, selectedDeviceId, activeProjectPath, selectedSessionId]);
+  }, [auth, selectedDeviceId]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath || pendingTaskSessionIds.length === 0 || eventState === "live") return;
@@ -366,16 +375,19 @@ export function App() {
   }, [auth, selectedDeviceId, activeProjectPath]);
 
   function applyOpencodeEvent(event: OpencodeEvent) {
+    const currentDeviceId = selectedDeviceIdRef.current;
+    const currentProjectPath = activeProjectPathRef.current;
+    const currentSessionId = selectedSessionIdRef.current;
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
       const permission = {
         ...event.permission,
-        deviceId: event.permission.deviceId || selectedDeviceId,
-        projectPath: event.permission.projectPath || activeProjectPath,
+        deviceId: event.permission.deviceId || currentDeviceId,
+        projectPath: event.permission.projectPath || event.projectPath || currentProjectPath,
       };
       const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
       upsertPendingPermission(permission);
       logPermissionRequested(permission);
-      if (permission.sessionID === selectedSessionId) setSessionStatus("attention");
+      if (permission.sessionID === currentSessionId) setSessionStatus("attention");
       if (!alreadyPending) notifyPermissionRequested(permission);
       return;
     }
@@ -387,12 +399,12 @@ export function App() {
     if (event.type === "question.asked" && event.question) {
       const question = {
         ...event.question,
-        deviceId: event.question.deviceId || selectedDeviceId,
-        projectPath: event.question.projectPath || activeProjectPath,
+        deviceId: event.question.deviceId || currentDeviceId,
+        projectPath: event.question.projectPath || event.projectPath || currentProjectPath,
       };
       const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id);
       upsertPendingQuestion(question);
-      if (question.sessionID === selectedSessionId) setSessionStatus("attention");
+      if (question.sessionID === currentSessionId) setSessionStatus("attention");
       if (!alreadyPending) notifyQuestionRequested(question);
       return;
     }
@@ -401,11 +413,11 @@ export function App() {
       notifiedQuestionIdsRef.current.delete(event.questionID);
       return;
     }
-    if (event.type === "session.status" && event.sessionID === selectedSessionId) {
+    if (event.type === "session.status" && event.sessionID === currentSessionId) {
       setSessionStatus(hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown");
       return;
     }
-    if (event.type === "session.idle" && event.sessionID === selectedSessionId) {
+    if (event.type === "session.idle" && event.sessionID === currentSessionId) {
       setSessionStatus("idle");
       return;
     }
@@ -414,22 +426,22 @@ export function App() {
       setSessions((current) => upsertSession(current, session));
       return;
     }
-    if (event.type === "message.updated" && event.messageInfo?.sessionID === selectedSessionId) {
+    if (event.type === "message.updated" && event.messageInfo?.sessionID === currentSessionId) {
       const messageInfo = event.messageInfo;
       setMessages((current) => upsertMessageInfo(current, messageInfo));
       scrollMessagesToEnd();
       return;
     }
-    if (event.type === "message.removed" && event.sessionID === selectedSessionId && event.messageID) {
+    if (event.type === "message.removed" && event.sessionID === currentSessionId && event.messageID) {
       setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
       return;
     }
-    if (event.type === "message.part.updated" && event.part && stringPartValue(event.part.sessionID) === selectedSessionId) {
+    if (event.type === "message.part.updated" && event.part && stringPartValue(event.part.sessionID) === currentSessionId) {
       setMessages((current) => upsertMessagePart(current, event.part!, event.delta));
       scrollMessagesToEnd();
       return;
     }
-    if (event.type === "message.part.removed" && event.sessionID === selectedSessionId && event.messageID && event.partID) {
+    if (event.type === "message.part.removed" && event.sessionID === currentSessionId && event.messageID && event.partID) {
       setMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
     }
   }
@@ -1476,6 +1488,7 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
 
 type OpencodeEvent = {
   type: string;
+  projectPath?: string;
   sessionID?: string;
   permissionID?: string;
   questionID?: string;
@@ -2263,13 +2276,14 @@ function parseOpencodeEvent(data: string): OpencodeEvent | null {
 
   const rawBody = parseEventBody(wrapper.body);
   const payload = isObject(rawBody) && isObject(rawBody.payload) ? rawBody.payload : rawBody;
-  const context = isObject(rawBody) ? rawBody : wrapper;
+  const wrapperProjectPath = stringPartValue(wrapper.projectPath);
+  const context = isObject(rawBody) ? { ...rawBody, projectPath: stringPartValue(rawBody.projectPath) || wrapperProjectPath } : wrapper;
   if (!isObject(payload)) return null;
 
   const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
   const properties = isObject(payload.properties) ? payload.properties : {};
   const sessionID = eventSessionID(properties);
-  const event: OpencodeEvent = { type, sessionID };
+  const event: OpencodeEvent = { type, sessionID, projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
 
   if (type === "session.idle") return { ...event, completed: true, status: "idle" };
   if (type === "session.status") {

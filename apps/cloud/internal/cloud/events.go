@@ -146,7 +146,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			if name == "" {
 				name = "message"
 			}
-			payload := mustJSON(map[string]any{"event": name, "body": json.RawMessage(event.Body)})
+			payload := mustJSON(map[string]any{"event": name, "projectPath": event.ProjectPath, "body": json.RawMessage(event.Body)})
 			_, _ = fmt.Fprint(w, "event: opencode\n")
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 			flusher.Flush()

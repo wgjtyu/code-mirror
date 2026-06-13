@@ -29,6 +29,7 @@ class MockEventSource extends EventTarget {
 
 Object.defineProperty(window, "EventSource", {
   value: MockEventSource,
+  configurable: true,
   writable: true,
 });
 
