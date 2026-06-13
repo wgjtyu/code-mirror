@@ -1,4 +1,4 @@
-import { Badge, Button, Modal, Select, Stack, Switch, Text, Title } from "@mantine/core";
+import { Badge, Button, Group, Modal, Select, Slider, Stack, Switch, Text, Title } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { SendShortcut } from "./store";
 
@@ -9,11 +9,14 @@ export function SettingsModal({
   onRequestNotifications,
   onDesktopNotificationsChange,
   onSendShortcutChange,
+  onSoundAlertVolumeChange,
   onSoundAlertsChange,
-  onTestSound,
+  onPreviewDoneSound,
+  onPreviewInputSound,
   onToastNotificationsChange,
   opened,
   sendShortcut,
+  soundAlertVolume,
   soundAlertsEnabled,
   toastNotificationsEnabled,
 }: {
@@ -23,11 +26,14 @@ export function SettingsModal({
   onRequestNotifications: () => void;
   onDesktopNotificationsChange: (enabled: boolean) => void;
   onSendShortcutChange: (value: SendShortcut) => void;
+  onSoundAlertVolumeChange: (volume: number) => void;
   onSoundAlertsChange: (enabled: boolean) => void;
-  onTestSound: () => void;
+  onPreviewDoneSound: () => void;
+  onPreviewInputSound: () => void;
   onToastNotificationsChange: (enabled: boolean) => void;
   opened: boolean;
   sendShortcut: SendShortcut;
+  soundAlertVolume: number;
   soundAlertsEnabled: boolean;
   toastNotificationsEnabled: boolean;
 }) {
@@ -70,7 +76,26 @@ export function SettingsModal({
             checked={soundAlertsEnabled}
             onChange={(event) => onSoundAlertsChange(event.currentTarget.checked)}
           />
-          <Button variant="light" disabled={!soundAlertsEnabled} onClick={onTestSound}>Test sound</Button>
+          <Stack gap={6}>
+            <Group justify="space-between" gap="xs">
+              <Text size="sm" fw={600}>Volume</Text>
+              <Text size="sm" c="dimmed">{Math.round(soundAlertVolume * 100)}%</Text>
+            </Group>
+            <Slider
+              aria-label="Sound alert volume"
+              disabled={!soundAlertsEnabled}
+              label={(value) => `${value}%`}
+              max={100}
+              min={0}
+              onChange={(value) => onSoundAlertVolumeChange(value / 100)}
+              step={5}
+              value={Math.round(soundAlertVolume * 100)}
+            />
+          </Stack>
+          <Group gap="xs">
+            <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewInputSound}>Preview input</Button>
+            <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewDoneSound}>Preview done</Button>
+          </Group>
         </Stack>
       </Stack>
     </Modal>

@@ -84,6 +84,8 @@ export function App() {
   const setDesktopNotificationsEnabled = useWebStore((state) => state.setDesktopNotificationsEnabled);
   const soundAlertsEnabled = useWebStore((state) => state.soundAlertsEnabled);
   const setSoundAlertsEnabled = useWebStore((state) => state.setSoundAlertsEnabled);
+  const soundAlertVolume = useWebStore((state) => state.soundAlertVolume);
+  const setSoundAlertVolume = useWebStore((state) => state.setSoundAlertVolume);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
@@ -683,11 +685,14 @@ export function App() {
         onDesktopNotificationsChange={setDesktopNotificationsEnabled}
         onRequestNotifications={requestNotifications}
         onSendShortcutChange={setSendShortcut}
+        onSoundAlertVolumeChange={setSoundAlertVolume}
         onSoundAlertsChange={setSoundAlertsEnabled}
-        onTestSound={() => playAlertSound("input")}
+        onPreviewDoneSound={() => playAlertSound("done")}
+        onPreviewInputSound={() => playAlertSound("input")}
         onToastNotificationsChange={setToastNotificationsEnabled}
         opened={settingsModalOpen}
         sendShortcut={sendShortcut}
+        soundAlertVolume={soundAlertVolume}
         soundAlertsEnabled={soundAlertsEnabled}
         toastNotificationsEnabled={toastNotificationsEnabled}
       />

@@ -19,6 +19,7 @@ export function useNotifications({
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
   const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
   const soundAlertsEnabled = useWebStore((state) => state.soundAlertsEnabled);
+  const soundAlertVolume = useWebStore((state) => state.soundAlertVolume);
   const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>(() => (
     "Notification" in window ? window.Notification.permission : "unsupported"
   ));
@@ -128,6 +129,10 @@ export function useNotifications({
       void logFrontend("info", "alert sound skipped: disabled by user", { kind });
       return;
     }
+    if (soundAlertVolume <= 0) {
+      void logFrontend("info", "alert sound skipped: volume muted", { kind });
+      return;
+    }
     const context = ensureAudioContext();
     if (!context) {
       void logFrontend("warn", "alert sound skipped: web audio unsupported");
@@ -136,6 +141,7 @@ export function useNotifications({
     const play = () => {
       const now = context.currentTime;
       const frequencies = kind === "done" ? [660, 880] : [880, 660];
+      const peakGain = 0.1 * Math.min(1, Math.max(0, soundAlertVolume));
       frequencies.forEach((frequency, index) => {
         const start = now + index * 0.12;
         const oscillator = context.createOscillator();
@@ -143,14 +149,14 @@ export function useNotifications({
         oscillator.type = "sine";
         oscillator.frequency.setValueAtTime(frequency, start);
         gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.08, start + 0.015);
+        gain.gain.exponentialRampToValueAtTime(peakGain, start + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.11);
         oscillator.connect(gain);
         gain.connect(context.destination);
         oscillator.start(start);
         oscillator.stop(start + 0.12);
       });
-      void logFrontend("info", "alert sound played", { kind });
+      void logFrontend("info", "alert sound played", { kind, volume: soundAlertVolume });
     };
     if (context.state === "suspended") {
       context.resume().then(play).catch((err) => {

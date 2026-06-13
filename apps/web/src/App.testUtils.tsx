@@ -64,6 +64,7 @@ export function resetStore() {
     toastNotificationsEnabled: true,
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
+    soundAlertVolume: 0.6,
     pendingTaskSessionIds: [],
     pendingPermissions: [],
     pendingQuestions: [],

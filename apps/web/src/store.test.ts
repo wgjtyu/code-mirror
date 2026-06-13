@@ -18,6 +18,7 @@ afterEach(() => {
     toastNotificationsEnabled: true,
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
+    soundAlertVolume: 0.6,
     pendingTaskSessionIds: [],
     pendingPermissions: [],
     pendingQuestions: [],
@@ -41,6 +42,7 @@ describe("web store", () => {
       toastNotificationsEnabled: false,
       desktopNotificationsEnabled: false,
       soundAlertsEnabled: false,
+      soundAlertVolume: 0.35,
       pendingTaskSessionIds: ["ses_1"],
       pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
       pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
@@ -63,9 +65,18 @@ describe("web store", () => {
       toastNotificationsEnabled: false,
       desktopNotificationsEnabled: false,
       soundAlertsEnabled: false,
+      soundAlertVolume: 0.35,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
     });
+  });
+
+  it("clamps sound alert volume", () => {
+    useWebStore.getState().setSoundAlertVolume(2);
+    expect(useWebStore.getState().soundAlertVolume).toBe(1);
+
+    useWebStore.getState().setSoundAlertVolume(-1);
+    expect(useWebStore.getState().soundAlertVolume).toBe(0);
   });
 });

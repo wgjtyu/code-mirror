@@ -68,6 +68,7 @@ type WebState = {
   toastNotificationsEnabled: boolean;
   desktopNotificationsEnabled: boolean;
   soundAlertsEnabled: boolean;
+  soundAlertVolume: number;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
@@ -85,6 +86,7 @@ type WebState = {
   setToastNotificationsEnabled: (value: boolean) => void;
   setDesktopNotificationsEnabled: (value: boolean) => void;
   setSoundAlertsEnabled: (value: boolean) => void;
+  setSoundAlertVolume: (value: number) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -113,6 +115,7 @@ export const useWebStore = create<WebState>()(
       toastNotificationsEnabled: true,
       desktopNotificationsEnabled: true,
       soundAlertsEnabled: true,
+      soundAlertVolume: 0.6,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -144,6 +147,7 @@ export const useWebStore = create<WebState>()(
       setToastNotificationsEnabled: (toastNotificationsEnabled) => set({ toastNotificationsEnabled }),
       setDesktopNotificationsEnabled: (desktopNotificationsEnabled) => set({ desktopNotificationsEnabled }),
       setSoundAlertsEnabled: (soundAlertsEnabled) => set({ soundAlertsEnabled }),
+      setSoundAlertVolume: (soundAlertVolume) => set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
       addPendingTaskSession: (sessionID) => set((state) => (
         state.pendingTaskSessionIds.includes(sessionID)
           ? {}
@@ -198,6 +202,7 @@ export const useWebStore = create<WebState>()(
         toastNotificationsEnabled: state.toastNotificationsEnabled,
         desktopNotificationsEnabled: state.desktopNotificationsEnabled,
         soundAlertsEnabled: state.soundAlertsEnabled,
+        soundAlertVolume: state.soundAlertVolume,
         pendingTaskSessionIds: state.pendingTaskSessionIds,
         pendingPermissions: state.pendingPermissions,
         pendingQuestions: state.pendingQuestions,
@@ -226,10 +231,15 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     sessions: state.sessions || [],
     messages: state.messages || [],
     modelLimits: state.modelLimits || {},
+    soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     pendingTaskSessionIds: state.pendingTaskSessionIds || [],
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
+}
+
+function clampVolume(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.6;
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {
