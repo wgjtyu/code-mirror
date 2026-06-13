@@ -187,10 +187,21 @@ body {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10), 0 14px 34px rgba(37, 99, 235, 0.12);
 }
 
-.recent-projects-card {
-  padding: 10px !important;
-  background: #f8fbff !important;
-  border-color: #dbeafe !important;
+.project-open-row {
+  width: 100%;
+}
+
+.project-path-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.recent-projects-list {
+  max-height: min(320px, 34vh);
+  min-height: 44px;
+  padding-right: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .recent-project {

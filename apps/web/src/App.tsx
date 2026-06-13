@@ -1280,9 +1280,11 @@ export function App() {
             <Button size="xs" variant="light" onClick={() => refreshProjects()}>Refresh projects</Button>
           </Group>
           <Stack gap="sm">
-            <TextInput label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
             <RecentProjectsList projects={recentProjects} currentPath={projectPath} onSelect={openProject} />
-            <Button onClick={() => loadSessions()} disabled={!selectedDeviceId || !projectPath.trim()} loading={busyAction === "loadSessions"}>Open project</Button>
+            <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
+              <TextInput className="project-path-input" label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
+              <Button onClick={() => loadSessions()} disabled={!selectedDeviceId || !projectPath.trim()} loading={busyAction === "loadSessions"}>Open</Button>
+            </Group>
           </Stack>
         </Card>
         </Box>
@@ -1712,18 +1714,13 @@ function RecentProjectsList({
   currentPath: string;
   onSelect: (path: string) => void;
 }) {
-  const visibleProjects = projects.slice(0, 5);
   return (
-    <Card className="recent-projects-card" withBorder>
-      <Group justify="space-between" mb="xs">
-        <Text fw={800} size="sm">Recent projects</Text>
-        <Badge size="xs" variant="light">{projects.length}</Badge>
-      </Group>
-      {visibleProjects.length === 0 ? (
+    <Box className="recent-projects-list">
+      {projects.length === 0 ? (
         <Text size="xs" c="dimmed">No recent opencode projects found. Enter a path manually.</Text>
       ) : (
         <Stack gap={6}>
-          {visibleProjects.map((project) => {
+          {projects.map((project) => {
             const active = project.worktree === currentPath.trim();
             return (
               <button key={project.id || project.worktree} type="button" className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)}>
@@ -1741,7 +1738,7 @@ function RecentProjectsList({
           })}
         </Stack>
       )}
-    </Card>
+    </Box>
   );
 }
 
