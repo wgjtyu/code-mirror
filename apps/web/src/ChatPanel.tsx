@@ -16,6 +16,7 @@ export function ChatPanel({
   handlePromptKeyDown,
   messageBlocks,
   messageViewport,
+  messagesLoading,
   messages,
   onAgentChange,
   onPromptChange,
@@ -38,6 +39,7 @@ export function ChatPanel({
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   messageBlocks: (message: MessageBundle) => React.ReactNode[];
   messageViewport: RefObject<HTMLDivElement | null>;
+  messagesLoading: boolean;
   messages: MessageBundle[];
   onAgentChange: (agent: PromptAgent) => void;
   onPromptChange: (prompt: string) => void;
@@ -67,7 +69,7 @@ export function ChatPanel({
           <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
         </Group>
       </Group>
-      <MessageList messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
+      <MessageList loading={messagesLoading} messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
       <Composer
         busy={busy}
         disabled={disabled}

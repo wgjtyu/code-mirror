@@ -98,6 +98,7 @@ export function App() {
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  const [messagesLoading, setMessagesLoading] = useState(false);
   const {
     authMode,
     changingPassword,
@@ -208,6 +209,7 @@ export function App() {
     selectedSessionId,
     setBusyAction,
     setError,
+    setMessagesLoading,
     setSessionStatus,
   });
   const { applyOpencodeEvent } = useOpencodeEvents({
@@ -770,6 +772,7 @@ export function App() {
           handlePromptKeyDown={handlePromptKeyDown}
           messageBlocks={messageBlocks}
           messageViewport={messageViewport}
+          messagesLoading={messagesLoading}
           messages={messages}
           onAgentChange={setPromptAgent}
           onPromptChange={setPrompt}

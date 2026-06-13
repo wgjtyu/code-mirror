@@ -15,6 +15,7 @@ export function useProjectSessions({
   selectedSessionId,
   setBusyAction,
   setError,
+  setMessagesLoading,
   setSessionStatus,
 }: {
   activeProjectPath: string;
@@ -24,6 +25,7 @@ export function useProjectSessions({
   selectedSessionId: string;
   setBusyAction: (value: BusyAction) => void;
   setError: (value: string) => void;
+  setMessagesLoading: (value: boolean) => void;
   setSessionStatus: (value: SessionStatusType) => void;
 }) {
   const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
@@ -119,6 +121,7 @@ export function useProjectSessions({
 
   async function loadMessages(sessionId = selectedSessionId, options: { requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean } = {}) {
     if (!selectedDeviceId || !sessionId) return;
+    setMessagesLoading(true);
     if (!options.silent) {
       setBusyAction("loadMessages");
       setError("");
@@ -137,6 +140,7 @@ export function useProjectSessions({
     } catch (err) {
       if (!options.silent) setError(errorMessage(err));
     } finally {
+      setMessagesLoading(false);
       if (!options.silent) setBusyAction(null);
     }
   }

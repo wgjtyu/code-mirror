@@ -1,12 +1,14 @@
 import { ReactNode, RefObject } from "react";
-import { Badge, Card, ScrollArea, Stack } from "@mantine/core";
+import { Badge, Card, Loader, ScrollArea, Stack, Text } from "@mantine/core";
 import { MessageBundle } from "./api";
 
 export function MessageList({
+  loading,
   messages,
   viewportRef,
   renderBlocks,
 }: {
+  loading: boolean;
   messages: MessageBundle[];
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
@@ -14,13 +16,18 @@ export function MessageList({
   return (
     <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={viewportRef}>
       <Stack gap="sm" pr="xs">
-        {messages.length === 0 && (
+        {loading ? (
+          <div className="empty-state">
+            <Loader color="blue" size="sm" />
+            <Text size="sm" c="dimmed">Loading messages...</Text>
+          </div>
+        ) : messages.length === 0 && (
           <div className="empty-state">
             <strong>No messages in this view</strong>
             <span>Select a session to load its latest messages.</span>
           </div>
         )}
-        {messages.map((message) => {
+        {!loading && messages.map((message) => {
           const blocks = renderBlocks(message);
           if (blocks.length === 0) return null;
           return (
