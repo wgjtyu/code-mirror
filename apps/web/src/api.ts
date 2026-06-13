@@ -1,6 +1,7 @@
 export type Device = {
   id: string;
   name: string;
+  ownerUserId?: string;
   revoked: boolean;
   online: boolean;
   createdAt: string;

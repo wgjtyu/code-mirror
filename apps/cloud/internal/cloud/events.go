@@ -216,6 +216,15 @@ func (h *eventHub) send(event protocol.Envelope) {
 
 func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.devices.canAccess(user, deviceID) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")

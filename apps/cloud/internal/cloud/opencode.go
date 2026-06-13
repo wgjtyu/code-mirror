@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"code-mirror/packages/protocol"
@@ -11,6 +12,11 @@ import (
 
 func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
 	var request protocol.Envelope
 	if err := readJSON(r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid opencode request")
@@ -25,6 +31,10 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 			)
 		}
 		writeError(w, http.StatusForbidden, "opencode_request_denied", "opencode request is not allowed")
+		return
+	}
+	if !s.devices.canAccess(user, deviceID) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	if request.Path == "/cm/model-limits" {
@@ -82,5 +92,24 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 			zap.String("error", response.Error),
 		)
 	}
+	if response.OK {
+		s.cacheOpencodeMetadata(user.ID, deviceID, request, response)
+	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, request protocol.Envelope, response protocol.Envelope) {
+	if s.resources == nil || len(response.Body) == 0 {
+		return
+	}
+	if request.Method == http.MethodGet && request.Path == "/project" {
+		s.resources.upsertProjects(ownerUserID, deviceID, response.Body)
+		return
+	}
+	if request.Method != http.MethodGet {
+		return
+	}
+	if request.Path == "/session" || (strings.HasPrefix(request.Path, "/session/") && !strings.HasSuffix(request.Path, "/message")) {
+		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
+	}
 }

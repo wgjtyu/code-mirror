@@ -16,6 +16,7 @@ type Server struct {
 	mailer       mailer
 	turnstile    turnstileVerifier
 	devices      *deviceStore
+	resources    *resourceStore
 	tunnels      *tunnelRegistry
 	events       *eventHub
 	eventBridges *deviceEventBridges
@@ -49,6 +50,7 @@ func NewServer(config Config) *Server {
 		mailer:       newMailsDevMailer(config),
 		turnstile:    newTurnstileVerifier(config),
 		devices:      devices,
+		resources:    newResourceStore(db),
 		tunnels:      newTunnelRegistry(),
 		events:       newEventHub(),
 		eventBridges: newDeviceEventBridges(),
@@ -321,7 +323,12 @@ func remoteIP(r *http.Request) string {
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list()})
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user)})
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -466,13 +473,18 @@ func (s *Server) handleAdminDeleteInvite(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
 	var request createDeviceRequest
 	if err := readJSON(r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid device request")
 		return
 	}
 
-	device, token, err := s.devices.create(request.Name)
+	device, token, err := s.devices.create(user.ID, request.Name)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_device", err.Error())
 		return
@@ -485,8 +497,13 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
 	id := r.PathValue("id")
-	if !s.devices.revoke(id) {
+	if !s.devices.revoke(user, id) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}

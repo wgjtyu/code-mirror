@@ -17,7 +17,7 @@ import (
 
 func TestDeviceRPC(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
-	device, token, err := server.devices.create("macbook")
+	device, token, err := server.devices.create("", "macbook")
 	if err != nil {
 		t.Fatalf("create device: %v", err)
 	}

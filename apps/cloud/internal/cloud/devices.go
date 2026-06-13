@@ -14,12 +14,13 @@ type deviceStore struct {
 }
 
 type Device struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Token     string    `json:"-"`
-	Revoked   bool      `json:"revoked"`
-	Online    bool      `json:"online"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Token       string    `json:"-"`
+	OwnerUserID string    `json:"ownerUserId,omitempty"`
+	Revoked     bool      `json:"revoked"`
+	Online      bool      `json:"online"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 type createDeviceRequest struct {
@@ -39,18 +40,21 @@ func newDeviceStore(db *sql.DB) (*deviceStore, error) {
 	return store, nil
 }
 
-func (s *deviceStore) list() []Device {
+func (s *deviceStore) list(user User) []Device {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	devices := make([]Device, 0, len(s.devices))
 	for _, device := range s.devices {
+		if !canAccessDevice(user, device) {
+			continue
+		}
 		devices = append(devices, publicDevice(device))
 	}
 	return devices
 }
 
-func (s *deviceStore) create(name string) (*Device, string, error) {
+func (s *deviceStore) create(ownerUserID string, name string) (*Device, string, error) {
 	if name == "" {
 		return nil, "", fmt.Errorf("device name is required")
 	}
@@ -65,10 +69,11 @@ func (s *deviceStore) create(name string) (*Device, string, error) {
 	}
 
 	device := &Device{
-		ID:        "dev_" + id[:16],
-		Name:      name,
-		Token:     token,
-		CreatedAt: time.Now().UTC(),
+		ID:          "dev_" + id[:16],
+		Name:        name,
+		Token:       token,
+		OwnerUserID: ownerUserID,
+		CreatedAt:   time.Now().UTC(),
 	}
 
 	if err := s.insert(device); err != nil {
@@ -81,12 +86,12 @@ func (s *deviceStore) create(name string) (*Device, string, error) {
 	return device, token, nil
 }
 
-func (s *deviceStore) revoke(id string) bool {
+func (s *deviceStore) revoke(user User, id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	device, ok := s.devices[id]
-	if !ok {
+	if !ok || !canAccessDevice(user, device) {
 		return false
 	}
 	if err := s.persistRevoked(id); err != nil {
@@ -96,6 +101,13 @@ func (s *deviceStore) revoke(id string) bool {
 	device.Online = false
 	device.Token = ""
 	return true
+}
+
+func (s *deviceStore) canAccess(user User, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, ok := s.devices[id]
+	return ok && canAccessDevice(user, device)
 }
 
 func (s *deviceStore) authenticate(id string, token string) bool {
@@ -119,11 +131,12 @@ func (s *deviceStore) setOnline(id string, online bool) {
 
 func publicDevice(device *Device) Device {
 	return Device{
-		ID:        device.ID,
-		Name:      device.Name,
-		Revoked:   device.Revoked,
-		Online:    device.Online,
-		CreatedAt: device.CreatedAt,
+		ID:          device.ID,
+		Name:        device.Name,
+		OwnerUserID: device.OwnerUserID,
+		Revoked:     device.Revoked,
+		Online:      device.Online,
+		CreatedAt:   device.CreatedAt,
 	}
 }
 
@@ -131,7 +144,7 @@ func (s *deviceStore) load() error {
 	if s.db == nil {
 		return nil
 	}
-	rows, err := s.db.Query("SELECT id, name, token, revoked, created_at FROM devices")
+	rows, err := s.db.Query("SELECT id, name, token, COALESCE(owner_user_id, ''), revoked, created_at FROM devices")
 	if err != nil {
 		return err
 	}
@@ -141,7 +154,7 @@ func (s *deviceStore) load() error {
 		var device Device
 		var revoked int
 		var createdAt string
-		if err := rows.Scan(&device.ID, &device.Name, &device.Token, &revoked, &createdAt); err != nil {
+		if err := rows.Scan(&device.ID, &device.Name, &device.Token, &device.OwnerUserID, &revoked, &createdAt); err != nil {
 			return err
 		}
 		device.Revoked = revoked != 0
@@ -160,14 +173,28 @@ func (s *deviceStore) insert(device *Device) error {
 		return nil
 	}
 	_, err := s.db.Exec(
-		"INSERT INTO devices (id, name, token, revoked, created_at) VALUES (?, ?, ?, ?, ?)",
+		"INSERT INTO devices (id, name, token, owner_user_id, revoked, created_at) VALUES (?, ?, ?, ?, ?, ?)",
 		device.ID,
 		device.Name,
 		device.Token,
+		nullString(device.OwnerUserID),
 		boolInt(device.Revoked),
 		device.CreatedAt.Format(time.RFC3339Nano),
 	)
 	return err
+}
+
+func canAccessDevice(user User, device *Device) bool {
+	if device == nil {
+		return false
+	}
+	if user.Role == "admin" {
+		return true
+	}
+	if device.OwnerUserID == "" {
+		return true
+	}
+	return user.ID != "" && device.OwnerUserID == user.ID
 }
 
 func (s *deviceStore) persistRevoked(id string) error {

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"code-mirror/packages/protocol"
 )
 
 func TestHealth(t *testing.T) {
@@ -224,6 +226,58 @@ func TestDevicesPersistAcrossServerRestart(t *testing.T) {
 	}
 	if len(response.Devices) != 1 || response.Devices[0].Name != "macbook" {
 		t.Fatalf("expected persisted device, got %#v", response.Devices)
+	}
+}
+
+func TestDevicesAreScopedToOwner(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+
+	memberDeviceID := createDeviceForTest(t, server, memberCookie, "alice-mac").Device.ID
+	adminDeviceID := createDeviceForTest(t, server, adminCookie, "admin-mac").Device.ID
+
+	memberDevices := listDevicesForTest(t, server, memberCookie)
+	if len(memberDevices) != 1 || memberDevices[0].ID != memberDeviceID || memberDevices[0].OwnerUserID != member.ID {
+		t.Fatalf("expected member to see only owned device, got %#v", memberDevices)
+	}
+	adminDevices := listDevicesForTest(t, server, adminCookie)
+	if len(adminDevices) != 2 {
+		t.Fatalf("expected admin to see all devices, got %#v", adminDevices)
+	}
+
+	revokeRecorder := httptest.NewRecorder()
+	revokeRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+adminDeviceID+"/revoke", nil)
+	revokeRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(revokeRecorder, revokeRequest)
+	if revokeRecorder.Code != http.StatusNotFound {
+		t.Fatalf("expected member revoke of admin device to be hidden, got %d", revokeRecorder.Code)
+	}
+}
+
+func TestOpencodeMetadataRecordsOwner(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	device := createDeviceForTest(t, server, cookie, "mac").Device
+
+	server.cacheOpencodeMetadata(user.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(user.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/app"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_1","title":"Work","directory":"/workspace/app"}]`)})
+
+	var projectOwner string
+	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE device_id = ? AND directory = ?", device.ID, "/workspace/app").Scan(&projectOwner); err != nil {
+		t.Fatalf("query project owner: %v", err)
+	}
+	if projectOwner != user.ID {
+		t.Fatalf("expected project owner %q, got %q", user.ID, projectOwner)
+	}
+	var sessionOwner, sessionProjectID string
+	if err := server.devices.db.QueryRow("SELECT owner_user_id, COALESCE(project_id, '') FROM opencode_sessions WHERE id = ?", "ses_1").Scan(&sessionOwner, &sessionProjectID); err != nil {
+		t.Fatalf("query session owner: %v", err)
+	}
+	if sessionOwner != user.ID || sessionProjectID == "" {
+		t.Fatalf("expected session owner %q and project id, got owner=%q project=%q", user.ID, sessionOwner, sessionProjectID)
 	}
 }
 
@@ -625,6 +679,40 @@ func createUser(t *testing.T, server *Server, cookie *http.Cookie, body string) 
 		t.Fatalf("decode user: %v", err)
 	}
 	return user
+}
+
+func createDeviceForTest(t *testing.T, server *Server, cookie *http.Cookie, name string) createDeviceResponse {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/devices", bytes.NewBufferString(`{"name":"`+name+`"}`))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create device status: expected %d, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
+	}
+	var response createDeviceResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode create device: %v", err)
+	}
+	return response
+}
+
+func listDevicesForTest(t *testing.T, server *Server, cookie *http.Cookie) []Device {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/devices", nil)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("list devices status: expected %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Devices []Device `json:"devices"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode devices: %v", err)
+	}
+	return response.Devices
 }
 
 func currentUser(t *testing.T, server *Server, cookie *http.Cookie) User {

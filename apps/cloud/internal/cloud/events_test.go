@@ -19,9 +19,13 @@ import (
 func TestDeviceOpencodeEventsRequiresOnlineAgent(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
 	cookie := login(t, server)
+	device, _, err := server.devices.create("", "macbook")
+	if err != nil {
+		t.Fatalf("create device: %v", err)
+	}
 
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/devices/dev_missing/opencode/events?projectPath=/tmp/project", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/devices/"+device.ID+"/opencode/events?projectPath=/tmp/project", nil)
 	request.AddCookie(cookie)
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -32,7 +36,7 @@ func TestDeviceOpencodeEventsRequiresOnlineAgent(t *testing.T) {
 
 func TestDeviceOpencodeEventsSharesAgentSubscriptionPerDevice(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
-	device, token, err := server.devices.create("macbook")
+	device, token, err := server.devices.create("", "macbook")
 	if err != nil {
 		t.Fatalf("create device: %v", err)
 	}
