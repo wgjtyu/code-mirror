@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
+
+describe("opencodeEventParser", () => {
+  it("parses question events with wrapper project path", () => {
+    const event = parseOpencodeEvent(JSON.stringify({
+      event: "question.asked",
+      projectPath: "/repo",
+      body: JSON.stringify({
+        payload: {
+          type: "question.asked",
+          properties: {
+            question: {
+              id: "q1",
+              sessionID: "s1",
+              questions: [{ header: "Choose", question: "Which option?", options: [{ label: "A" }] }],
+            },
+          },
+        },
+      }),
+    }));
+
+    expect(event?.type).toBe("question.asked");
+    expect(event?.sessionID).toBe("s1");
+    expect(event?.questionID).toBe("q1");
+    expect(event?.question?.projectPath).toBe("/repo");
+    expect(event?.question?.questions[0]?.options[0]?.label).toBe("A");
+  });
+
+  it("normalizes session status events", () => {
+    const event = parseOpencodeEvent(JSON.stringify({
+      body: {
+        payload: {
+          type: "session.status",
+          properties: { sessionID: "s1", status: { type: "idle" } },
+        },
+      },
+    }));
+
+    expect(event).toMatchObject({ type: "session.status", sessionID: "s1", status: "idle", completed: true });
+  });
+
+  it("normalizes question lists and sessions", () => {
+    expect(normalizeQuestionList([{
+      requestID: "q2",
+      sessionId: "s2",
+      questions: [{ header: "Run", question: "Continue?", multiple: true, custom: false }],
+    }], "dev1", "/repo")).toMatchObject([{ id: "q2", deviceId: "dev1", projectPath: "/repo", sessionID: "s2" }]);
+
+    expect(normalizeSession({ id: "s3", title: "Work", directory: "/repo", tokens: { input: 2, output: 3 } })).toMatchObject({
+      id: "s3",
+      title: "Work",
+      directory: "/repo",
+      tokens: { input: 2, output: 3 },
+    });
+  });
+});

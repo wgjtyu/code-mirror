@@ -16,17 +16,15 @@ import {
   Menu,
   Modal,
   PasswordInput,
-  Select,
   SegmentedControl,
   Stack,
-  Switch,
   Text,
   TextInput,
   Title,
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
+import { Device, MessageBundle, ModelLimits, Session, TokenUsage, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -42,8 +40,11 @@ import { useNotifications } from "./useNotifications";
 import { DevicePanel } from "./DevicePanel";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
+import { BusyAction } from "./appTypes";
+import { useAuthForms } from "./useAuthForms";
+import { SettingsModal } from "./SettingsModal";
+import { DeviceRegisterModal } from "./DeviceRegisterModal";
 
-type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 declare global {
   interface Window {
     webkitAudioContext?: typeof AudioContext;
@@ -59,26 +60,9 @@ const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: 
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [registerStep, setRegisterStep] = useState<"details" | "verify">("details");
-  const [registerUsername, setRegisterUsername] = useState("");
-  const [registerEmail, setRegisterEmail] = useState("");
-  const [registerPassword, setRegisterPassword] = useState("");
-  const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
-  const [registerInviteCode, setRegisterInviteCode] = useState("");
-  const [registerCode, setRegisterCode] = useState("");
-  const [registrationSettings, setRegistrationSettings] = useState<RegistrationSettings>({ enabled: false, requireInvite: false });
-  const [turnstileToken, setTurnstileToken] = useState("");
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [passwordError, setPasswordError] = useState("");
-  const [changingPassword, setChangingPassword] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
@@ -115,6 +99,44 @@ export function App() {
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  const {
+    authMode,
+    changingPassword,
+    confirmPassword,
+    currentPassword,
+    newPassword,
+    password,
+    passwordError,
+    registerCode,
+    registerConfirmPassword,
+    registerEmail,
+    registerInviteCode,
+    registerPassword,
+    registerStep,
+    registerUsername,
+    registrationSettings,
+    resetAuthForms,
+    resetPasswordForm,
+    resetRegisterForm,
+    setAuthMode,
+    setConfirmPassword,
+    setCurrentPassword,
+    setNewPassword,
+    setPassword,
+    setRegisterCode,
+    setRegisterConfirmPassword,
+    setRegisterEmail,
+    setRegisterInviteCode,
+    setRegisterPassword,
+    setRegisterUsername,
+    setTurnstileToken,
+    setUsername,
+    submitLogin,
+    submitPasswordChange,
+    submitRegisterStart,
+    submitRegisterVerify,
+    username,
+  } = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
   const [approvingPermissionId, setApprovingPermissionId] = useState("");
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
@@ -250,21 +272,6 @@ export function App() {
       window.removeEventListener("unhandledrejection", handleRejection);
     };
   }, []);
-
-  useEffect(() => {
-    if (auth !== "anonymous") return;
-    let cancelled = false;
-    registrationConfig()
-      .then((settings) => {
-        if (cancelled) return;
-        setRegistrationSettings(settings);
-        if (!settings.enabled) setAuthMode("login");
-      })
-      .catch(() => {
-        if (!cancelled) setRegistrationSettings({ enabled: false, requireInvite: false });
-      });
-    return () => { cancelled = true; };
-  }, [auth]);
 
   useEffect(() => {
     if (auth !== "authenticated") return;
@@ -517,135 +524,6 @@ export function App() {
     });
   }
 
-  async function submitLogin(event: FormEvent) {
-    event.preventDefault();
-    setBusyAction("login");
-    setError("");
-    try {
-      await signIn(username, password);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function submitRegisterStart(event: FormEvent) {
-    event.preventDefault();
-    setError("");
-    if (!registerUsername.trim()) {
-      setError("Username is required.");
-      return;
-    }
-    if (!registerEmail.trim()) {
-      setError("Email is required.");
-      return;
-    }
-    if (registerPassword.length < 8) {
-      setError("Password must be at least 8 characters.");
-      return;
-    }
-    if (registerPassword !== registerConfirmPassword) {
-      setError("Passwords do not match.");
-      return;
-    }
-    if (registrationSettings.requireInvite && !registerInviteCode.trim()) {
-      setError("Invite code is required.");
-      return;
-    }
-    if (!turnstileToken) {
-      setError("Complete the verification challenge before requesting an email code.");
-      return;
-    }
-    setBusyAction("registerStart");
-    try {
-      await startRegistration(registerUsername.trim(), registerEmail.trim(), registerPassword, turnstileToken, registerInviteCode.trim() || undefined);
-      setRegisterStep("verify");
-      setRegisterCode("");
-      notifications.show({ title: "Verification email sent", message: "Check your inbox for the Code Mirror verification code.", color: "blue" });
-    } catch (err) {
-      setError(errorMessage(err));
-      setTurnstileToken("");
-      window.turnstile?.reset();
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function submitRegisterVerify(event: FormEvent) {
-    event.preventDefault();
-    setError("");
-    if (!registerCode.trim()) {
-      setError("Verification code is required.");
-      return;
-    }
-    setBusyAction("registerVerify");
-    try {
-      await verifyRegistration(registerEmail.trim(), registerCode.trim());
-      await refreshCurrentUser();
-      notifications.show({ title: "Account created", message: "Welcome to Code Mirror.", color: "green" });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function resetRegisterForm() {
-    setRegisterStep("details");
-    setRegisterUsername("");
-    setRegisterEmail("");
-    setRegisterPassword("");
-    setRegisterConfirmPassword("");
-    setRegisterInviteCode("");
-    setRegisterCode("");
-    setTurnstileToken("");
-    setError("");
-    window.turnstile?.reset();
-  }
-
-  function resetAuthForms() {
-    setAuthMode("login");
-    setUsername("");
-    setPassword("");
-    resetRegisterForm();
-  }
-
-  function resetPasswordForm() {
-    setCurrentPassword("");
-    setNewPassword("");
-    setConfirmPassword("");
-    setPasswordError("");
-  }
-
-  async function submitPasswordChange(event: FormEvent) {
-    event.preventDefault();
-    setPasswordError("");
-    if (!currentPassword.trim()) {
-      setPasswordError("Current password is required.");
-      return;
-    }
-    if (newPassword.length < 8) {
-      setPasswordError("New password must be at least 8 characters.");
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      setPasswordError("New passwords do not match.");
-      return;
-    }
-    setChangingPassword(true);
-    try {
-      await changePassword(currentPassword, newPassword);
-      notifications.show({ title: "Password updated", message: "Your password has been changed.", color: "green" });
-      setPasswordModalOpen(false);
-      resetPasswordForm();
-    } catch (err) {
-      setPasswordError(errorMessage(err));
-    } finally {
-      setChangingPassword(false);
-    }
-  }
-
   async function submitLogout() {
     setError("");
     try {
@@ -810,7 +688,7 @@ export function App() {
   return (
     <AppShell header={{ height: 72 }} className="page-shell console-shell">
       <Modal opened={passwordModalOpen} onClose={() => { setPasswordModalOpen(false); resetPasswordForm(); }} title="Change password" centered>
-        <form onSubmit={submitPasswordChange}>
+        <form onSubmit={(event) => submitPasswordChange(event, () => setPasswordModalOpen(false))}>
           <Stack gap="md">
             <PasswordInput label="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.currentTarget.value)} autoComplete="current-password" />
             <PasswordInput label="New password" value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" />
@@ -823,66 +701,31 @@ export function App() {
           </Stack>
         </form>
       </Modal>
-      <Modal opened={settingsModalOpen} onClose={() => setSettingsModalOpen(false)} title="Settings" centered>
-        <Stack gap="lg">
-          <Stack gap="xs">
-            <Title order={3} size="h5">Composer</Title>
-            <Select
-              label="Send shortcut"
-              value={sendShortcut}
-              onChange={(value) => setSendShortcut((value || "shift-enter") as SendShortcut)}
-              data={sendShortcutOptions()}
-              allowDeselect={false}
-            />
-            <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
-          </Stack>
-          <Stack gap="xs">
-            <Title order={3} size="h5">Notifications</Title>
-            <Switch
-              label="In-app toast notifications"
-              checked={toastNotificationsEnabled}
-              onChange={(event) => setToastNotificationsEnabled(event.currentTarget.checked)}
-            />
-            <Switch
-              label="Desktop notifications"
-              description={notificationPermission === "denied" ? "Browser permission is denied. Enable notifications in browser settings." : "Only shown when this page is not focused."}
-              checked={desktopNotificationsEnabled}
-              onChange={(event) => setDesktopNotificationsEnabled(event.currentTarget.checked)}
-            />
-            {notificationPermission === "default" && desktopNotificationsEnabled && (
-              <Button variant="light" onClick={requestNotifications}>Enable browser notifications</Button>
-            )}
-            {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
-          </Stack>
-          <Stack gap="xs">
-            <Title order={3} size="h5">Sound alerts</Title>
-            <Switch
-              label="Play sounds for completions and input requests"
-              checked={soundAlertsEnabled}
-              onChange={(event) => setSoundAlertsEnabled(event.currentTarget.checked)}
-            />
-            <Button variant="light" disabled={!soundAlertsEnabled} onClick={() => playAlertSound("input")}>Test sound</Button>
-          </Stack>
-        </Stack>
-      </Modal>
-      <Modal opened={deviceModalOpen} onClose={() => setDeviceModalOpen(false)} title="Add device" centered>
-        <Stack gap="md">
-          {newDeviceToken && (
-            <Alert color="cyan" title="Device registered">
-              <Stack gap={4}>
-                <Text size="sm">Device ID: <Code>{newDeviceId}</Code></Text>
-                <Text size="sm">Device token: <Code>{newDeviceToken}</Code></Text>
-              </Stack>
-            </Alert>
-          )}
-          <form onSubmit={submitDevice}>
-            <Stack gap="sm">
-              <TextInput label="New device" value={deviceName} onChange={(event) => setDeviceName(event.currentTarget.value)} placeholder="Mac Studio" />
-              <Button type="submit" disabled={!deviceName.trim()} loading={busyAction === "registerDevice"}>Register device</Button>
-            </Stack>
-          </form>
-        </Stack>
-      </Modal>
+      <SettingsModal
+        desktopNotificationsEnabled={desktopNotificationsEnabled}
+        notificationPermission={notificationPermission}
+        onClose={() => setSettingsModalOpen(false)}
+        onDesktopNotificationsChange={setDesktopNotificationsEnabled}
+        onRequestNotifications={requestNotifications}
+        onSendShortcutChange={setSendShortcut}
+        onSoundAlertsChange={setSoundAlertsEnabled}
+        onTestSound={() => playAlertSound("input")}
+        onToastNotificationsChange={setToastNotificationsEnabled}
+        opened={settingsModalOpen}
+        sendShortcut={sendShortcut}
+        soundAlertsEnabled={soundAlertsEnabled}
+        toastNotificationsEnabled={toastNotificationsEnabled}
+      />
+      <DeviceRegisterModal
+        busy={busyAction === "registerDevice"}
+        deviceName={deviceName}
+        newDeviceId={newDeviceId}
+        newDeviceToken={newDeviceToken}
+        onClose={() => setDeviceModalOpen(false)}
+        onDeviceNameChange={setDeviceName}
+        onSubmit={submitDevice}
+        opened={deviceModalOpen}
+      />
       <AppShell.Header className="app-navbar">
         <Box className="app-navbar-inner">
           <Box className="navbar-brand">
