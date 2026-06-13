@@ -1,0 +1,103 @@
+package agent
+
+import (
+	"encoding/json"
+	"path/filepath"
+)
+
+func (m *OpencodeManager) RememberSessions(projectPath string, body json.RawMessage) {
+	absolutePath, err := filepath.Abs(projectPath)
+	if err != nil || absolutePath == "" {
+		return
+	}
+	var sessions []struct {
+		ID        string `json:"id"`
+		Directory string `json:"directory"`
+	}
+	if err := json.Unmarshal(body, &sessions); err == nil {
+		m.mu.Lock()
+		for _, session := range sessions {
+			if session.ID == "" {
+				continue
+			}
+			mappedPath := absolutePath
+			if session.Directory != "" {
+				if sessionPath, err := filepath.Abs(session.Directory); err == nil && m.isWorkspaceAllowed(sessionPath) {
+					mappedPath = sessionPath
+				}
+			}
+			m.sessionProjects[session.ID] = mappedPath
+		}
+		m.mu.Unlock()
+		return
+	}
+	var session struct {
+		ID        string `json:"id"`
+		Directory string `json:"directory"`
+	}
+	if err := json.Unmarshal(body, &session); err != nil || session.ID == "" {
+		return
+	}
+	mappedPath := absolutePath
+	if session.Directory != "" {
+		if sessionPath, err := filepath.Abs(session.Directory); err == nil && m.isWorkspaceAllowed(sessionPath) {
+			mappedPath = sessionPath
+		}
+	}
+	m.mu.Lock()
+	m.sessionProjects[session.ID] = mappedPath
+	m.mu.Unlock()
+}
+
+func (m *OpencodeManager) ServeRootForEvent(fallbackProjectPath string, body json.RawMessage) string {
+	sessionID := eventSessionID(body)
+	m.mu.Lock()
+	mappedPath := m.sessionProjects[sessionID]
+	m.mu.Unlock()
+	if mappedPath != "" {
+		return mappedPath
+	}
+	if sessionID != "" {
+		return ""
+	}
+	if fallbackProjectPath != "" {
+		return fallbackProjectPath
+	}
+	if serveRoot, err := m.serveRoot(); err == nil {
+		return serveRoot
+	}
+	return fallbackProjectPath
+}
+
+func eventSessionID(body json.RawMessage) string {
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		return ""
+	}
+	return findSessionID(value)
+}
+
+func findSessionID(value any) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		for _, key := range []string{"sessionID", "sessionId"} {
+			if raw, ok := typed[key].(string); ok && raw != "" {
+				return raw
+			}
+		}
+		for _, key := range []string{"body", "properties", "permission", "question"} {
+			if nested, ok := typed[key]; ok {
+				if sessionID := findSessionID(nested); sessionID != "" {
+					return sessionID
+				}
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if sessionID := findSessionID(item); sessionID != "" {
+				return sessionID
+			}
+		}
+	}
+	return ""
+}

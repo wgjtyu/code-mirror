@@ -34,10 +34,11 @@ import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
 import { pendingCountForSession, pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
+import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
+import { RecentProjectsList } from "./ProjectList";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
-type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
 type PermissionResponse = "once" | "always" | "reject";
 declare global {
   interface Window {
@@ -173,6 +174,33 @@ export function App() {
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
+  const { applyOpencodeEvent } = useOpencodeEvents({
+    activeProjectPathRef,
+    notifiedPermissionIdsRef,
+    notifiedQuestionIdsRef,
+    selectedDeviceIdRef,
+    selectedSessionIdRef,
+    hasPendingInteractionForSession,
+    logPermissionRequested,
+    notifyPermissionRequested,
+    notifyQuestionRequested,
+    removePendingPermission,
+    removePendingQuestion,
+    rememberSessionProjects,
+    resolvePendingProjectPath,
+    resolvePendingSessionProject,
+    setMessages,
+    setSessionStatus,
+    setSessions,
+    scrollMessagesToEnd,
+    stringPartValue,
+    upsertMessageInfo,
+    upsertMessagePart,
+    upsertPendingPermission,
+    upsertPendingQuestion,
+    upsertSession,
+    removeMessagePart,
+  });
 
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
@@ -397,83 +425,6 @@ export function App() {
     if (auth !== "authenticated" || !selectedDeviceId) return;
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
-
-  function applyOpencodeEvent(event: OpencodeEvent) {
-    const currentDeviceId = selectedDeviceIdRef.current;
-    const currentProjectPath = activeProjectPathRef.current;
-    const currentSessionId = selectedSessionIdRef.current;
-    if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
-      const projectPath = resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath);
-      const permission = {
-        ...event.permission,
-        deviceId: event.permission.deviceId || currentDeviceId,
-        projectPath,
-      };
-      if (!projectPath) void resolvePendingSessionProject(event.permission.sessionID);
-      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
-      upsertPendingPermission(permission);
-      logPermissionRequested(permission);
-      if (permission.sessionID === currentSessionId) setSessionStatus("attention");
-      if (!alreadyPending) notifyPermissionRequested(permission);
-      return;
-    }
-    if (event.type === "permission.replied" && event.permissionID) {
-      removePendingPermission(event.permissionID);
-      notifiedPermissionIdsRef.current.delete(event.permissionID);
-      return;
-    }
-    if (event.type === "question.asked" && event.question) {
-      const projectPath = resolvePendingProjectPath(event.question.sessionID, event.question.projectPath || event.projectPath);
-      const question = {
-        ...event.question,
-        deviceId: event.question.deviceId || currentDeviceId,
-        projectPath,
-      };
-      if (!projectPath) void resolvePendingSessionProject(event.question.sessionID);
-      const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id);
-      upsertPendingQuestion(question);
-      if (question.sessionID === currentSessionId) setSessionStatus("attention");
-      if (!alreadyPending) notifyQuestionRequested(question);
-      return;
-    }
-    if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
-      removePendingQuestion(event.questionID);
-      notifiedQuestionIdsRef.current.delete(event.questionID);
-      return;
-    }
-    if (event.type === "session.status" && event.sessionID === currentSessionId) {
-      setSessionStatus(hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown");
-      return;
-    }
-    if (event.type === "session.idle" && event.sessionID === currentSessionId) {
-      setSessionStatus("idle");
-      return;
-    }
-    if (event.type === "session.updated" && event.session) {
-      const session = event.session;
-      rememberSessionProjects([session], event.projectPath || currentProjectPath);
-      setSessions((current) => upsertSession(current, session));
-      return;
-    }
-    if (event.type === "message.updated" && event.messageInfo?.sessionID === currentSessionId) {
-      const messageInfo = event.messageInfo;
-      setMessages((current) => upsertMessageInfo(current, messageInfo));
-      scrollMessagesToEnd();
-      return;
-    }
-    if (event.type === "message.removed" && event.sessionID === currentSessionId && event.messageID) {
-      setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
-      return;
-    }
-    if (event.type === "message.part.updated" && event.part && stringPartValue(event.part.sessionID) === currentSessionId) {
-      setMessages((current) => upsertMessagePart(current, event.part!, event.delta));
-      scrollMessagesToEnd();
-      return;
-    }
-    if (event.type === "message.part.removed" && event.sessionID === currentSessionId && event.messageID && event.partID) {
-      setMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
-    }
-  }
 
   async function refreshDevices(options: { silent?: boolean } = {}) {
     if (!options.silent) setBusyAction("refreshDevices");
@@ -1421,16 +1372,6 @@ function projectSortTime(project: OpencodeProject) {
   return project.time?.initialized || project.time?.created || 0;
 }
 
-function projectDisplayName(path: string) {
-  return path.split("/").filter(Boolean).pop() || path || "project";
-}
-
-function formatProjectTime(project: OpencodeProject) {
-  const time = projectSortTime(project);
-  if (!time) return "";
-  return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
 function normalizeMessageBundles(value: unknown): MessageBundle[] {
   if (!Array.isArray(value)) {
     throw new Error(`unexpected message response shape: ${typeof value}`);
@@ -1447,24 +1388,6 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
     };
   });
 }
-
-type OpencodeEvent = {
-  type: string;
-  projectPath?: string;
-  sessionID?: string;
-  permissionID?: string;
-  questionID?: string;
-  messageID?: string;
-  partID?: string;
-  status?: SessionStatusType;
-  completed?: boolean;
-  messageInfo?: Record<string, unknown>;
-  part?: Record<string, unknown>;
-  delta?: string;
-  session?: Session;
-  permission?: PendingPermission;
-  question?: PendingQuestion;
-};
 
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
@@ -1678,47 +1601,6 @@ function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
         Context {usage.percent === undefined ? formatTokenCount(usage.used) : `${usage.percent}%`}
       </Badge>
     </Tooltip>
-  );
-}
-
-function RecentProjectsList({
-  projects,
-  currentPath,
-  pendingCounts,
-  onSelect,
-}: {
-  projects: OpencodeProject[];
-  currentPath: string;
-  pendingCounts: Record<string, number>;
-  onSelect: (path: string) => void;
-}) {
-  return (
-    <Box className="recent-projects-list">
-      {projects.length === 0 ? (
-        <Text size="xs" c="dimmed">No recent opencode projects found. Enter a path manually.</Text>
-      ) : (
-        <Stack gap={6}>
-          {projects.map((project) => {
-            const active = project.worktree === currentPath.trim();
-            const pendingCount = pendingCounts[project.worktree] || 0;
-            return (
-              <button key={project.id || project.worktree} type="button" className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)}>
-                <span>
-                  <strong>{projectDisplayName(project.worktree)}</strong>
-                  <small>{project.worktree}</small>
-                </span>
-                <span className="recent-project-meta">
-                  {pendingCount > 0 && <Badge color="orange" variant="filled" size="xs">{pendingCount}</Badge>}
-                  {project.vcs && <Badge color="gray" variant="light" size="xs">{project.vcs}</Badge>}
-                  {active && <Badge color="blue" variant="filled" size="xs">current</Badge>}
-                  <small>{formatProjectTime(project)}</small>
-                </span>
-              </button>
-            );
-          })}
-        </Stack>
-      )}
-    </Box>
   );
 }
 

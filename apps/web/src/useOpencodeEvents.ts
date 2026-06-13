@@ -1,0 +1,132 @@
+import { RefObject } from "react";
+import { MessageBundle, Session } from "./api";
+import { PendingPermission, PendingQuestion, useWebStore } from "./store";
+
+export type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
+
+export type OpencodeEvent = {
+  type: string;
+  projectPath?: string;
+  sessionID?: string;
+  permissionID?: string;
+  questionID?: string;
+  messageID?: string;
+  partID?: string;
+  status?: SessionStatusType;
+  completed?: boolean;
+  messageInfo?: Record<string, unknown>;
+  part?: Record<string, unknown>;
+  delta?: string;
+  session?: Session;
+  permission?: PendingPermission;
+  question?: PendingQuestion;
+};
+
+type UseOpencodeEventsOptions = {
+  activeProjectPathRef: RefObject<string>;
+  notifiedPermissionIdsRef: RefObject<Set<string>>;
+  notifiedQuestionIdsRef: RefObject<Set<string>>;
+  selectedDeviceIdRef: RefObject<string>;
+  selectedSessionIdRef: RefObject<string>;
+  hasPendingInteractionForSession: (sessionID: string) => boolean;
+  logPermissionRequested: (permission: PendingPermission) => void;
+  notifyPermissionRequested: (permission: PendingPermission) => void;
+  notifyQuestionRequested: (question: PendingQuestion) => void;
+  removePendingPermission: (permissionID: string) => void;
+  removePendingQuestion: (questionID: string) => void;
+  rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
+  resolvePendingProjectPath: (sessionID: string, explicitProjectPath?: string) => string;
+  resolvePendingSessionProject: (sessionID: string) => void;
+  setMessages: (value: MessageBundle[] | ((current: MessageBundle[]) => MessageBundle[])) => void;
+  setSessionStatus: (status: SessionStatusType) => void;
+  setSessions: (value: Session[] | ((current: Session[]) => Session[])) => void;
+  scrollMessagesToEnd: () => void;
+  stringPartValue: (value: unknown) => string;
+  upsertMessageInfo: (messages: MessageBundle[], info: Record<string, unknown>) => MessageBundle[];
+  upsertMessagePart: (messages: MessageBundle[], part: Record<string, unknown>, delta?: string) => MessageBundle[];
+  upsertPendingPermission: (permission: PendingPermission) => void;
+  upsertPendingQuestion: (question: PendingQuestion) => void;
+  upsertSession: (sessions: Session[], session: Session) => Session[];
+  removeMessagePart: (messages: MessageBundle[], messageID: string, partID: string) => MessageBundle[];
+};
+
+export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
+  function applyOpencodeEvent(event: OpencodeEvent) {
+    const currentDeviceId = options.selectedDeviceIdRef.current;
+    const currentProjectPath = options.activeProjectPathRef.current;
+    const currentSessionId = options.selectedSessionIdRef.current;
+    if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
+      const projectPath = options.resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath);
+      const permission = {
+        ...event.permission,
+        deviceId: event.permission.deviceId || currentDeviceId,
+        projectPath,
+      };
+      if (!projectPath) void options.resolvePendingSessionProject(event.permission.sessionID);
+      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
+      options.upsertPendingPermission(permission);
+      options.logPermissionRequested(permission);
+      if (permission.sessionID === currentSessionId) options.setSessionStatus("attention");
+      if (!alreadyPending) options.notifyPermissionRequested(permission);
+      return;
+    }
+    if (event.type === "permission.replied" && event.permissionID) {
+      options.removePendingPermission(event.permissionID);
+      options.notifiedPermissionIdsRef.current.delete(event.permissionID);
+      return;
+    }
+    if (event.type === "question.asked" && event.question) {
+      const projectPath = options.resolvePendingProjectPath(event.question.sessionID, event.question.projectPath || event.projectPath);
+      const question = {
+        ...event.question,
+        deviceId: event.question.deviceId || currentDeviceId,
+        projectPath,
+      };
+      if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID);
+      const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id);
+      options.upsertPendingQuestion(question);
+      if (question.sessionID === currentSessionId) options.setSessionStatus("attention");
+      if (!alreadyPending) options.notifyQuestionRequested(question);
+      return;
+    }
+    if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
+      options.removePendingQuestion(event.questionID);
+      options.notifiedQuestionIdsRef.current.delete(event.questionID);
+      return;
+    }
+    if (event.type === "session.status" && event.sessionID === currentSessionId) {
+      options.setSessionStatus(options.hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown");
+      return;
+    }
+    if (event.type === "session.idle" && event.sessionID === currentSessionId) {
+      options.setSessionStatus("idle");
+      return;
+    }
+    if (event.type === "session.updated" && event.session) {
+      const session = event.session;
+      options.rememberSessionProjects([session], event.projectPath || currentProjectPath);
+      options.setSessions((current) => options.upsertSession(current, session));
+      return;
+    }
+    if (event.type === "message.updated" && event.messageInfo?.sessionID === currentSessionId) {
+      const messageInfo = event.messageInfo;
+      options.setMessages((current) => options.upsertMessageInfo(current, messageInfo));
+      options.scrollMessagesToEnd();
+      return;
+    }
+    if (event.type === "message.removed" && event.sessionID === currentSessionId && event.messageID) {
+      options.setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
+      return;
+    }
+    if (event.type === "message.part.updated" && event.part && options.stringPartValue(event.part.sessionID) === currentSessionId) {
+      options.setMessages((current) => options.upsertMessagePart(current, event.part!, event.delta));
+      options.scrollMessagesToEnd();
+      return;
+    }
+    if (event.type === "message.part.removed" && event.sessionID === currentSessionId && event.messageID && event.partID) {
+      options.setMessages((current) => options.removeMessagePart(current, event.messageID!, event.partID!));
+    }
+  }
+
+  return { applyOpencodeEvent };
+}
