@@ -31,7 +31,8 @@ import {
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, SessionProjectInfo, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
+import { pendingCountForSession, pendingCountsByProject, pendingProjectPath, questionDirectoryQuery } from "./pending";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -660,8 +661,7 @@ export function App() {
   }
 
   function resolvePendingProjectPath(sessionID: string, explicitProjectPath = "") {
-    if (explicitProjectPath) return explicitProjectPath;
-    return useWebStore.getState().sessionProjectIndex[sessionID]?.projectPath || "";
+    return pendingProjectPath(sessionID, explicitProjectPath, useWebStore.getState().sessionProjectIndex);
   }
 
   async function resolvePendingSessionProject(sessionID: string) {
@@ -763,7 +763,7 @@ export function App() {
       await opencode<boolean>(question.deviceId || selectedDeviceId, {
         method: "POST",
         path: `/question/${question.id}/reply`,
-        query: question.projectPath ? new URLSearchParams({ directory: question.projectPath }).toString() : undefined,
+        query: questionDirectoryQuery(question.projectPath),
         projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
         body: { answers },
       });
@@ -786,7 +786,7 @@ export function App() {
       await opencode<boolean>(question.deviceId || selectedDeviceId, {
         method: "POST",
         path: `/question/${question.id}/reject`,
-        query: question.projectPath ? new URLSearchParams({ directory: question.projectPath }).toString() : undefined,
+        query: questionDirectoryQuery(question.projectPath),
         projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
       });
       removePendingQuestion(question.id);
@@ -1763,21 +1763,6 @@ function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
       </Badge>
     </Tooltip>
   );
-}
-
-function pendingCountForSession(sessionID: string, permissions: PendingPermission[], questions: PendingQuestion[]) {
-  return permissions.filter((permission) => permission.sessionID === sessionID).length
-    + questions.filter((question) => question.sessionID === sessionID).length;
-}
-
-function pendingCountsByProject(permissions: PendingPermission[], questions: PendingQuestion[], sessionProjectIndex: Record<string, SessionProjectInfo>) {
-  const counts: Record<string, number> = {};
-  for (const item of [...permissions, ...questions]) {
-    const projectPath = item.projectPath || sessionProjectIndex[item.sessionID]?.projectPath;
-    if (!projectPath) continue;
-    counts[projectPath] = (counts[projectPath] || 0) + 1;
-  }
-  return counts;
 }
 
 function RecentProjectsList({

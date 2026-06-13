@@ -20,6 +20,7 @@ type AgentConfig = {
 type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting";
 
 type OpencodeServe = {
+  serveRoot?: string;
   projectPath: string;
   baseURL: string;
   host: string;
@@ -203,7 +204,7 @@ type CommonPageProps = {
 
 function DashboardPage(props: CommonPageProps) {
   const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
-  const runningServes = opencodeServes.filter((serve) => serve.running);
+  const runningServe = opencodeServes.find((serve) => serve.running);
   const busyServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "busy");
   const idleServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "idle");
   const errorServes = opencodeServes.filter((serve) => !serve.running || serve.runtimeStatus === "error");
@@ -245,7 +246,7 @@ function DashboardPage(props: CommonPageProps) {
         <div className="panel-head">
           <div>
             <p className="eyebrow">Dashboard</p>
-            <h2>{runningServes.length} active opencode serve{runningServes.length === 1 ? "" : "s"}</h2>
+            <h2>{runningServe ? "Shared opencode serve active" : "Shared opencode serve idle"}</h2>
           </div>
           <div className="nav-actions">
             <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
@@ -352,7 +353,7 @@ function SettingsPage(props: SettingsPageProps) {
         <section className="form-section">
           <div className="section-copy">
             <h3>Opencode Runtime</h3>
-            <p>The Agent starts local opencode servers behind the tunnel. Keep the host loopback-only.</p>
+            <p>The Agent starts one shared local opencode serve behind the tunnel. Keep the host loopback-only.</p>
           </div>
           <div className="field-grid three">
             <label className="field">
@@ -422,8 +423,8 @@ function ServeList(props: { serves: OpencodeServe[] }) {
   if (props.serves.length === 0) {
     return (
       <div className="empty-card">
-        <span>No opencode servers started yet</span>
-        <p>Open a project from the Web console to start a local loopback serve process.</p>
+        <span>No shared opencode serve started yet</span>
+        <p>Open a project from the Web console to start the local loopback serve process.</p>
       </div>
     );
   }
@@ -431,12 +432,13 @@ function ServeList(props: { serves: OpencodeServe[] }) {
   return (
     <div className="serve-list">
       {props.serves.map((serve) => (
-        <div className={`serve-card ${serveTone(serve)}`} key={`${serve.projectPath}:${serve.port}`}>
+        <div className={`serve-card ${serveTone(serve)}`} key={`${serve.serveRoot || serve.projectPath}:${serve.port}`}>
           <div className="serve-card-top">
             <div className="serve-main">
               <span className={`serve-dot ${serveTone(serve)}`} />
               <div>
-                <strong>{serve.projectPath}</strong>
+                <strong>{serve.serveRoot || serve.projectPath}</strong>
+                <small>Serve root</small>
                 <code>{serve.baseURL}</code>
               </div>
             </div>

@@ -23,20 +23,21 @@ type OpencodeManager struct {
 	store           *OpencodeServeStore
 	OnStatusChange  func()
 	mu              sync.Mutex
-	instances       map[string]*ProjectInstance
+	serves          map[string]*ServeInstance
 	processes       map[string]*exec.Cmd
 	restored        map[string]int
 	runtime         map[string]opencodeRuntimeState
 	sessionProjects map[string]string
 }
 
-type ProjectInstance struct {
-	ProjectPath string
-	Host        string
-	Port        int
+type ServeInstance struct {
+	ServeRoot string
+	Host      string
+	Port      int
 }
 
 type OpencodeServeStatus struct {
+	ServeRoot        string `json:"serveRoot"`
 	ProjectPath      string `json:"projectPath"`
 	BaseURL          string `json:"baseURL"`
 	Host             string `json:"host"`
@@ -75,7 +76,7 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		config:          config,
 		logger:          logger,
 		healthy:         opencodeHealthy,
-		instances:       make(map[string]*ProjectInstance),
+		serves:          make(map[string]*ServeInstance),
 		processes:       make(map[string]*exec.Cmd),
 		restored:        make(map[string]int),
 		runtime:         make(map[string]opencodeRuntimeState),
@@ -102,25 +103,25 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 	}
 	restoredShared := false
 	for _, serve := range serves {
-		absolutePath, err := filepath.Abs(serve.ProjectPath)
+		absolutePath, err := filepath.Abs(serve.ServeRoot)
 		if err != nil || !m.isWorkspaceAllowed(absolutePath) || restoredShared {
-			_ = store.delete(serve.ProjectPath)
+			_ = store.delete(serve.ServeRoot)
 			continue
 		}
-		instance := &ProjectInstance{ProjectPath: serveRoot, Host: serve.Host, Port: serve.Port}
+		instance := &ServeInstance{ServeRoot: serveRoot, Host: serve.Host, Port: serve.Port}
 		ready, err := m.healthy(ctx, instance.BaseURL())
 		if err != nil || !ready {
-			_ = store.delete(serve.ProjectPath)
+			_ = store.delete(serve.ServeRoot)
 			continue
 		}
 		m.mu.Lock()
-		m.instances[serveRoot] = instance
+		m.serves[serveRoot] = instance
 		m.restored[serveRoot] = serve.PID
 		m.mu.Unlock()
-		if serve.ProjectPath != serveRoot {
-			_ = store.delete(serve.ProjectPath)
+		if serve.ServeRoot != serveRoot {
+			_ = store.delete(serve.ServeRoot)
 		}
-		_ = store.upsert(persistedOpencodeServe{ProjectPath: serveRoot, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
+		_ = store.upsert(persistedOpencodeServe{ServeRoot: serveRoot, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
 		restoredShared = true
 		m.logger.Info("opencode serve restored",
 			zap.String("projectPath", serveRoot),
@@ -132,7 +133,7 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 	return nil
 }
 
-func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstance, error) {
+func (m *OpencodeManager) InstanceForRequest(projectPath string) (*ServeInstance, error) {
 	if projectPath != "" {
 		absolutePath, err := filepath.Abs(projectPath)
 		if err != nil {
@@ -150,7 +151,7 @@ func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstan
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if instance, ok := m.instances[serveRoot]; ok {
+	if instance, ok := m.serves[serveRoot]; ok {
 		return instance, nil
 	}
 
@@ -158,12 +159,12 @@ func (m *OpencodeManager) InstanceForProject(projectPath string) (*ProjectInstan
 	if err != nil {
 		return nil, err
 	}
-	instance := &ProjectInstance{
-		ProjectPath: serveRoot,
-		Host:        m.config.OpencodeHost,
-		Port:        port,
+	instance := &ServeInstance{
+		ServeRoot: serveRoot,
+		Host:      m.config.OpencodeHost,
+		Port:      port,
 	}
-	m.instances[serveRoot] = instance
+	m.serves[serveRoot] = instance
 	return instance, nil
 }
 
@@ -192,7 +193,7 @@ func (m *OpencodeManager) allocatePortLocked() (int, error) {
 }
 
 func (m *OpencodeManager) portManagedLocked(port int) bool {
-	for _, instance := range m.instances {
+	for _, instance := range m.serves {
 		if instance.Port == port && instance.Host == m.config.OpencodeHost {
 			return true
 		}
@@ -229,30 +230,30 @@ func (m *OpencodeManager) isWorkspaceAllowed(projectPath string) bool {
 	return false
 }
 
-func (m *OpencodeManager) BuildServeCommand(instance *ProjectInstance) *exec.Cmd {
+func (m *OpencodeManager) BuildServeCommand(instance *ServeInstance) *exec.Cmd {
 	cmd := exec.Command(
 		m.config.OpencodePath,
 		"serve",
 		"--hostname", instance.Host,
 		"--port", fmt.Sprintf("%d", instance.Port),
 	)
-	cmd.Dir = instance.ProjectPath
+	cmd.Dir = instance.ServeRoot
 	return cmd
 }
 
-func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string) (*ProjectInstance, error) {
-	instance, err := m.InstanceForProject(projectPath)
+func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string) (*ServeInstance, error) {
+	instance, err := m.InstanceForRequest(projectPath)
 	if err != nil {
 		return nil, err
 	}
 
 	m.mu.Lock()
-	cmd := m.processes[instance.ProjectPath]
+	cmd := m.processes[instance.ServeRoot]
 	if cmd != nil && cmd.Process != nil && cmd.ProcessState == nil {
 		m.mu.Unlock()
 		return instance, nil
 	}
-	if _, ok := m.restored[instance.ProjectPath]; ok {
+	if _, ok := m.restored[instance.ServeRoot]; ok {
 		m.mu.Unlock()
 		return instance, nil
 	}
@@ -260,14 +261,14 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 
 	cmd = m.BuildServeCommand(instance)
 	m.logger.Info("opencode serve starting",
-		zap.String("projectPath", instance.ProjectPath),
+		zap.String("serveRoot", instance.ServeRoot),
 		zap.String("host", instance.Host),
 		zap.Int("port", instance.Port),
 		zap.String("opencodePath", m.config.OpencodePath),
 	)
 	if err := cmd.Start(); err != nil {
 		m.logger.Error("opencode serve readiness failed",
-			zap.String("projectPath", instance.ProjectPath),
+			zap.String("serveRoot", instance.ServeRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Error(err),
 		)
@@ -275,8 +276,8 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	}
 
 	m.mu.Lock()
-	m.processes[instance.ProjectPath] = cmd
-	delete(m.restored, instance.ProjectPath)
+	m.processes[instance.ServeRoot] = cmd
+	delete(m.restored, instance.ServeRoot)
 	m.mu.Unlock()
 	m.persist(instance, cmd.Process.Pid)
 	m.notifyStatusChange()
@@ -284,13 +285,13 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 	go func() {
 		err := cmd.Wait()
 		m.mu.Lock()
-		if m.processes[instance.ProjectPath] == cmd {
-			delete(m.processes, instance.ProjectPath)
+		if m.processes[instance.ServeRoot] == cmd {
+			delete(m.processes, instance.ServeRoot)
 		}
 		m.mu.Unlock()
-		m.deletePersisted(instance.ProjectPath)
+		m.deletePersisted(instance.ServeRoot)
 		m.logger.Info("opencode serve exited",
-			zap.String("projectPath", instance.ProjectPath),
+			zap.String("serveRoot", instance.ServeRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Error(err),
 		)
@@ -299,14 +300,14 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, projectPath string)
 
 	if err := m.waitReady(instance, cmd); err != nil {
 		m.logger.Error("opencode serve readiness failed",
-			zap.String("projectPath", instance.ProjectPath),
+			zap.String("serveRoot", instance.ServeRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Error(err),
 		)
 		return nil, err
 	}
 	m.logger.Info("opencode serve ready",
-		zap.String("projectPath", instance.ProjectPath),
+		zap.String("serveRoot", instance.ServeRoot),
 		zap.String("baseURL", instance.BaseURL()),
 	)
 
@@ -321,7 +322,7 @@ func (m *OpencodeManager) Forget(projectPath string) {
 	m.mu.Lock()
 	delete(m.processes, absolutePath)
 	delete(m.restored, absolutePath)
-	delete(m.instances, absolutePath)
+	delete(m.serves, absolutePath)
 	delete(m.runtime, absolutePath)
 	m.mu.Unlock()
 	m.deletePersisted(absolutePath)
@@ -541,7 +542,7 @@ func (m *OpencodeManager) RememberSessions(projectPath string, body json.RawMess
 	m.mu.Unlock()
 }
 
-func (m *OpencodeManager) ProjectPathForEvent(fallbackProjectPath string, body json.RawMessage) string {
+func (m *OpencodeManager) ServeRootForEvent(fallbackProjectPath string, body json.RawMessage) string {
 	sessionID := eventSessionID(body)
 	m.mu.Lock()
 	mappedPath := m.sessionProjects[sessionID]
@@ -594,12 +595,12 @@ func findSessionID(value any) string {
 	return ""
 }
 
-func (m *OpencodeManager) persist(instance *ProjectInstance, pid int) {
+func (m *OpencodeManager) persist(instance *ServeInstance, pid int) {
 	if m.store == nil || pid == 0 {
 		return
 	}
-	if err := m.store.upsert(persistedOpencodeServe{ProjectPath: instance.ProjectPath, Host: instance.Host, Port: instance.Port, PID: pid}); err != nil {
-		m.logger.Warn("persist opencode serve failed", zap.String("projectPath", instance.ProjectPath), zap.Error(err))
+	if err := m.store.upsert(persistedOpencodeServe{ServeRoot: instance.ServeRoot, Host: instance.Host, Port: instance.Port, PID: pid}); err != nil {
+		m.logger.Warn("persist opencode serve failed", zap.String("serveRoot", instance.ServeRoot), zap.Error(err))
 	}
 }
 
@@ -612,7 +613,7 @@ func (m *OpencodeManager) deletePersisted(projectPath string) {
 	}
 }
 
-func (m *OpencodeManager) waitReady(instance *ProjectInstance, cmd *exec.Cmd) error {
+func (m *OpencodeManager) waitReady(instance *ServeInstance, cmd *exec.Cmd) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -658,7 +659,7 @@ func (m *OpencodeManager) StopAll() {
 	}
 	m.processes = make(map[string]*exec.Cmd)
 	m.restored = make(map[string]int)
-	m.instances = make(map[string]*ProjectInstance)
+	m.serves = make(map[string]*ServeInstance)
 	m.runtime = make(map[string]opencodeRuntimeState)
 	m.sessionProjects = make(map[string]string)
 	m.mu.Unlock()
@@ -679,21 +680,22 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	statuses := make([]OpencodeServeStatus, 0, len(m.instances))
-	for projectPath, instance := range m.instances {
-		cmd := m.processes[projectPath]
+	statuses := make([]OpencodeServeStatus, 0, len(m.serves))
+	for serveRoot, instance := range m.serves {
+		cmd := m.processes[serveRoot]
 		running := cmd != nil && cmd.Process != nil && cmd.ProcessState == nil
 		pid := 0
 		restored := false
 		if running {
 			pid = cmd.Process.Pid
-		} else if restoredPID, ok := m.restored[projectPath]; ok {
+		} else if restoredPID, ok := m.restored[serveRoot]; ok {
 			running = true
 			restored = true
 			pid = restoredPID
 		}
 		status := OpencodeServeStatus{
-			ProjectPath:      instance.ProjectPath,
+			ServeRoot:        instance.ServeRoot,
+			ProjectPath:      instance.ServeRoot,
 			BaseURL:          instance.BaseURL(),
 			Host:             instance.Host,
 			Port:             instance.Port,
@@ -726,7 +728,7 @@ func (m *OpencodeManager) notifyStatusChange() {
 	}
 }
 
-func (i *ProjectInstance) BaseURL() string {
+func (i *ServeInstance) BaseURL() string {
 	return (&url.URL{
 		Scheme: "http",
 		Host:   fmt.Sprintf("%s:%d", i.Host, i.Port),

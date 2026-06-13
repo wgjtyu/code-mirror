@@ -139,7 +139,7 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 		}
 		projectPath := request.ProjectPath
 		if p.Manager != nil {
-			projectPath = p.Manager.ProjectPathForEvent(request.ProjectPath, body)
+			projectPath = p.Manager.ServeRootForEvent(request.ProjectPath, body)
 			p.Manager.ApplyEvent(projectPath, body)
 		}
 		err := emit(protocol.Envelope{Event: eventName, ProjectPath: projectPath, Body: body})

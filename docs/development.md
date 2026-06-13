@@ -52,13 +52,21 @@ The Agent reads local configuration from the OS user config directory:
 
 Use the Wails desktop Agent settings page to save Cloud URL, Device ID, Device Token, workspace roots, opencode path, and update settings. Environment variables are not used for Agent runtime configuration.
 
-The Agent is designed to start per-project opencode instances with:
+The Agent starts one shared local opencode serve rooted at the first configured workspace root:
 
 ```sh
 opencode serve --hostname 127.0.0.1 --port <allocated-port>
 ```
 
 The localhost bind is mandatory. Do not expose raw `opencode serve` to the internet.
+
+Project selection happens through opencode request parameters, not by starting a new process per project. For example, the Web console asks the Agent for sessions with:
+
+```text
+GET /session?directory=/path/to/project
+```
+
+The Agent validates every requested project directory against `workspaceRoots`, forwards the request through the device tunnel, and keeps raw `opencode serve` bound to `127.0.0.1`.
 
 ## Web
 

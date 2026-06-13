@@ -14,12 +14,12 @@ type OpencodeServeStore struct {
 }
 
 type persistedOpencodeServe struct {
-	ProjectPath string
-	Host        string
-	Port        int
-	PID         int
-	StartedAt   time.Time
-	UpdatedAt   time.Time
+	ServeRoot string
+	Host      string
+	Port      int
+	PID       int
+	StartedAt time.Time
+	UpdatedAt time.Time
 }
 
 func OpenOpencodeServeStore() (*OpencodeServeStore, error) {
@@ -84,7 +84,7 @@ func (s *OpencodeServeStore) list() ([]persistedOpencodeServe, error) {
 	for rows.Next() {
 		var serve persistedOpencodeServe
 		var startedAtText, updatedAtText string
-		if err := rows.Scan(&serve.ProjectPath, &serve.Host, &serve.Port, &serve.PID, &startedAtText, &updatedAtText); err != nil {
+		if err := rows.Scan(&serve.ServeRoot, &serve.Host, &serve.Port, &serve.PID, &startedAtText, &updatedAtText); err != nil {
 			return nil, err
 		}
 		serve.StartedAt, _ = time.Parse(time.RFC3339Nano, startedAtText)
@@ -109,10 +109,10 @@ ON CONFLICT(project_path) DO UPDATE SET
   base_url = excluded.base_url,
   pid = excluded.pid,
   updated_at = excluded.updated_at`,
-		serve.ProjectPath,
+		serve.ServeRoot,
 		serve.Host,
 		serve.Port,
-		((&ProjectInstance{ProjectPath: serve.ProjectPath, Host: serve.Host, Port: serve.Port}).BaseURL()),
+		((&ServeInstance{ServeRoot: serve.ServeRoot, Host: serve.Host, Port: serve.Port}).BaseURL()),
 		serve.PID,
 		startedAt.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano),
