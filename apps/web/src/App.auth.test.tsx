@@ -155,7 +155,7 @@ describe("App auth interactions", () => {
     renderApp();
 
     await screen.findByText("Remote opencode control plane");
-    await userEvent.click(screen.getByRole("radio", { name: "Create account" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Create account" }));
     await userEvent.type(screen.getByLabelText("Username"), "alice");
     await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "password123");

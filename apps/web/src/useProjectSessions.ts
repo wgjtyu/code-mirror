@@ -66,9 +66,13 @@ export function useProjectSessions({
       rememberSessionProjects(nextSessions, requestDirectory);
       setActiveProjectPath(requestDirectory);
       setSessions(nextSessions);
-      setSelectedSessionId(nextSessions[0]?.id || "");
       setMessages([]);
       setSessionStatus("unknown");
+      const firstSessionId = nextSessions[0]?.id || "";
+      setSelectedSessionId(firstSessionId);
+      if (firstSessionId) {
+        await loadMessages(firstSessionId, { requestDirectory, silent: true, scrollToEnd: true });
+      }
       await refreshModelLimits(requestDirectory);
     } catch (err) {
       setError(errorMessage(err));
@@ -113,7 +117,7 @@ export function useProjectSessions({
     }
   }
 
-  async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean; scrollToEnd?: boolean } = {}) {
+  async function loadMessages(sessionId = selectedSessionId, options: { requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean } = {}) {
     if (!selectedDeviceId || !sessionId) return;
     if (!options.silent) {
       setBusyAction("loadMessages");
@@ -124,7 +128,7 @@ export function useProjectSessions({
         method: "GET",
         path: `/session/${sessionId}/message`,
         query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
-        projectPath: activeDirectory || projectPathInput.trim(),
+        projectPath: options.requestDirectory || activeDirectory || projectPathInput.trim(),
       });
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
