@@ -141,7 +141,7 @@ export function useNotifications({
     const play = () => {
       const now = context.currentTime;
       const frequencies = kind === "done" ? [660, 880] : [880, 660];
-      const peakGain = 0.1 * Math.min(1, Math.max(0, soundAlertVolume));
+      const peakGain = 0.28 * Math.min(1, Math.max(0, soundAlertVolume));
       frequencies.forEach((frequency, index) => {
         const start = now + index * 0.12;
         const oscillator = context.createOscillator();
