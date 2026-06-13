@@ -1,0 +1,101 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { useWebStore } from "./store";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+  resetStore();
+});
+
+describe("App pending interactions", () => {
+  it("shows global inbox count and project pending badge across projects", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/current",
+      activeProjectPath: "/Users/alice/work/current",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_current", worktree: "/Users/alice/work/current" },
+          { id: "proj_other", worktree: "/Users/alice/work/other" },
+        ],
+      },
+      sessions: [{ id: "ses_current", title: "Current session", directory: "/Users/alice/work/current" }],
+      sessionProjectIndex: { ses_other: { projectPath: "/Users/alice/work/other", title: "Other session" } },
+      selectedSessionId: "ses_current",
+      pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/Users/alice/work/other", sessionID: "ses_other", title: "Approve write", createdAt: 1 }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [
+        { id: "proj_current", worktree: "/Users/alice/work/current" },
+        { id: "proj_other", worktree: "/Users/alice/work/other" },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
+    const otherProject = await screen.findByRole("button", { name: /other/ });
+    expect(otherProject).toHaveTextContent("1");
+    expect(screen.queryByText("1 input")).not.toBeInTheDocument();
+  });
+
+  it("resolves pending question project from session detail", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "q_1", sessionID: "ses_other", questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }] }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: { id: "ses_other", title: "Other", directory: "/Users/alice/work/other" } } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
+    await waitFor(() => expect(useWebStore.getState().pendingQuestions[0]?.projectPath).toBe("/Users/alice/work/other"));
+    const otherProject = await screen.findByRole("button", { name: /other/ });
+    expect(otherProject).toHaveTextContent("1");
+  });
+
+  it("replies to questions with directory query", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingQuestions: [{
+        id: "q_1",
+        deviceId: "dev_1",
+        projectPath: "/Users/alice/work/other",
+        sessionID: "ses_other",
+        questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }],
+        createdAt: 1,
+      }],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: true } },
+    ]);
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("Inbox(1)"));
+    await userEvent.click(await screen.findByLabelText(/A/));
+    await userEvent.click(screen.getByText("Submit answer"));
+
+    await waitFor(() => {
+      const body = JSON.parse(String(fetchMock.mock.calls[4][1]?.body));
+      expect(body).toMatchObject({
+        path: "/question/q_1/reply",
+        query: "directory=%2FUsers%2Falice%2Fwork%2Fother",
+        projectPath: "/Users/alice/work/other",
+      });
+    });
+  });
+});

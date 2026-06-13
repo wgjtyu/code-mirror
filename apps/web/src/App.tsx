@@ -16,7 +16,6 @@ import {
   Menu,
   Modal,
   PasswordInput,
-  Popover,
   ScrollArea,
   Select,
   SegmentedControl,
@@ -28,9 +27,9 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ModelLimits, OpencodeProject, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
+import { Device, MessageBundle, ModelLimits, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, SendShortcut, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountForSession, pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
@@ -39,10 +38,11 @@ import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import { useProjectSessions } from "./useProjectSessions";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
-type PermissionResponse = "once" | "always" | "reject";
 declare global {
   interface Window {
     webkitAudioContext?: typeof AudioContext;
@@ -53,7 +53,6 @@ declare global {
     };
   }
 }
-const MESSAGE_TAIL_LIMIT = 50;
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || "";
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 
@@ -85,18 +84,13 @@ export function App() {
   const projectPath = useWebStore((state) => state.projectPath);
   const setProjectPath = useWebStore((state) => state.setProjectPath);
   const activeProjectPath = useWebStore((state) => state.activeProjectPath);
-  const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
-  const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
-  const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const selectedSessionId = useWebStore((state) => state.selectedSessionId);
-  const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
   const messages = useWebStore((state) => state.messages);
   const setMessages = useWebStore((state) => state.setMessages);
   const modelLimits = useWebStore((state) => state.modelLimits);
-  const setModelLimits = useWebStore((state) => state.setModelLimits);
   const [prompt, setPrompt] = useState("");
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
@@ -145,7 +139,6 @@ export function App() {
   const audioContextRef = useRef<AudioContext | null>(null);
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
-  const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
@@ -177,6 +170,16 @@ export function App() {
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
+  const { loadMessages, loadSessions, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
+    activeProjectPath,
+    projectPath,
+    scrollMessagesToEnd,
+    selectedDeviceId,
+    selectedSessionId,
+    setBusyAction,
+    setError,
+    setSessionStatus,
+  });
   const { applyOpencodeEvent } = useOpencodeEvents({
     activeProjectPathRef,
     notifiedPermissionIdsRef,
@@ -438,16 +441,6 @@ export function App() {
       setSelectedDeviceId(nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "");
     } finally {
       if (!options.silent) setBusyAction(null);
-    }
-  }
-
-  async function refreshProjects(deviceId = selectedDeviceId) {
-    if (!deviceId) return;
-    try {
-      const projects = await opencode<unknown>(deviceId, { method: "GET", path: "/project" });
-      setDeviceProjects(deviceId, normalizeProjects(projects));
-    } catch (err) {
-      void logFrontend("warn", "recent projects refresh failed", { deviceID: deviceId, error: errorMessage(err) });
     }
   }
 
@@ -835,95 +828,6 @@ export function App() {
       setError(errorMessage(err));
     } finally {
       setBusyAction(null);
-    }
-  }
-
-  async function loadSessions(pathOverride?: string) {
-    if (!selectedDeviceId) return;
-    const requestProjectPath = (pathOverride ?? projectPath).trim();
-    if (!requestProjectPath) return;
-    if (pathOverride !== undefined) setProjectPath(requestProjectPath);
-    setBusyAction("loadSessions");
-    setError("");
-    try {
-      const data = await opencode<Session[]>(selectedDeviceId, {
-        method: "GET",
-        path: "/session",
-        query: new URLSearchParams({ directory: requestProjectPath }).toString(),
-        projectPath: requestProjectPath,
-      });
-      const nextSessions = normalizeSessions(data);
-      rememberSessionProjects(nextSessions, requestProjectPath);
-      setActiveProjectPath(requestProjectPath);
-      setSessions(nextSessions);
-      setSelectedSessionId(nextSessions[0]?.id || "");
-      setMessages([]);
-      setSessionStatus("unknown");
-      await refreshModelLimits(requestProjectPath);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function openProject(path: string) {
-    const nextPath = path.trim();
-    if (!nextPath) return;
-    void loadSessions(nextPath);
-  }
-
-  async function refreshModelLimits(requestProjectPath = activeProjectPath || projectPath.trim()) {
-    if (!selectedDeviceId || !requestProjectPath) return;
-    void logFrontend("info", "model limits refresh started", {
-      deviceID: selectedDeviceId,
-      projectPath: requestProjectPath,
-      selectedSessionID: selectedSessionId,
-    });
-    try {
-      const limits = await opencode<ModelLimits>(selectedDeviceId, {
-        method: "GET",
-        path: "/cm/model-limits",
-        projectPath: requestProjectPath,
-      });
-      setModelLimits(limits || {});
-      void logFrontend("info", "model limits refresh loaded", {
-        deviceID: selectedDeviceId,
-        projectPath: requestProjectPath,
-        modelLimitCount: Object.keys(limits || {}).length,
-        selectedSessionID: selectedSessionId,
-      });
-    } catch (err) {
-      void logFrontend("warn", "model limits refresh failed", {
-        deviceID: selectedDeviceId,
-        projectPath: requestProjectPath,
-        selectedSessionID: selectedSessionId,
-        error: errorMessage(err),
-      });
-    }
-  }
-
-  async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean; scrollToEnd?: boolean } = {}) {
-    if (!selectedDeviceId || !sessionId) return;
-    if (!options.silent) {
-      setBusyAction("loadMessages");
-      setError("");
-    }
-    try {
-      const data = await opencode<MessageBundle[]>(selectedDeviceId, {
-        method: "GET",
-        path: `/session/${sessionId}/message`,
-        query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
-        projectPath: activeProjectPath || projectPath.trim(),
-      });
-      setMessages(normalizeMessageBundles(data));
-      setSelectedSessionId(sessionId);
-      setSessionStatus("unknown");
-      if (options.scrollToEnd !== false) scrollMessagesToEnd();
-    } catch (err) {
-      if (!options.silent) setError(errorMessage(err));
-    } finally {
-      if (!options.silent) setBusyAction(null);
     }
   }
 
@@ -1320,52 +1224,6 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
-function normalizeSessions(value: unknown): Session[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isObject).map((session, index) => ({
-    ...normalizeSession(session),
-    id: stringValue(session.id, `session_${index}`),
-  }));
-}
-
-function normalizeProjects(value: unknown): OpencodeProject[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isObject).map((project, index) => {
-    const time = isObject(project.time) ? project.time : {};
-    return {
-      id: stringValue(project.id, `project_${index}`),
-      worktree: stringValue(project.worktree, stringPartValue(project.directory)),
-      vcsDir: stringPartValue(project.vcsDir),
-      vcs: stringPartValue(project.vcs),
-      time: {
-        created: optionalNumberValue(time.created),
-        initialized: optionalNumberValue(time.initialized),
-      },
-    };
-  }).filter((project) => project.worktree).sort((a, b) => projectSortTime(b) - projectSortTime(a));
-}
-
-function projectSortTime(project: OpencodeProject) {
-  return project.time?.initialized || project.time?.created || 0;
-}
-
-function normalizeMessageBundles(value: unknown): MessageBundle[] {
-  if (!Array.isArray(value)) {
-    throw new Error(`unexpected message response shape: ${typeof value}`);
-  }
-  return value.filter(isObject).map((message, index) => {
-    const info = isObject(message.info) ? message.info : {};
-    return {
-      info: {
-        id: stringValue(info.id, `message_${index}`),
-        role: typeof info.role === "string" ? info.role : undefined,
-        time: typeof info.time === "number" ? info.time : undefined,
-      },
-      parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
-    };
-  });
-}
-
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
 }
@@ -1581,296 +1439,12 @@ function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
   );
 }
 
-function NavbarInboxPopover({
-  count,
-  questions,
-  permissions,
-  answeringQuestionId,
-  approvingPermissionId,
-  onRespondQuestion,
-  onRejectQuestion,
-  onRespondPermission,
-}: {
-  count: number;
-  questions: PendingQuestion[];
-  permissions: PendingPermission[];
-  answeringQuestionId: string;
-  approvingPermissionId: string;
-  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
-  onRejectQuestion: (question: PendingQuestion) => void;
-  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
-}) {
-  return (
-    <Popover width={420} position="bottom-end" shadow="xl" withArrow>
-      <Popover.Target>
-        <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"}>
-          Inbox({count})
-        </Button>
-      </Popover.Target>
-      <Popover.Dropdown className="navbar-inbox-dropdown">
-        {count === 0 ? (
-          <div className="empty-state compact">
-            <strong>No pending interactions</strong>
-            <span>Questions and permission requests will appear here.</span>
-          </div>
-        ) : (
-          <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-            <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
-            <PermissionInbox permissions={permissions} approvingPermissionId={approvingPermissionId} onRespond={onRespondPermission} />
-          </ScrollArea.Autosize>
-        )}
-      </Popover.Dropdown>
-    </Popover>
-  );
-}
-
-function QuestionInbox({
-  questions,
-  answeringQuestionId,
-  onRespond,
-  onReject,
-}: {
-  questions: PendingQuestion[];
-  answeringQuestionId: string;
-  onRespond: (question: PendingQuestion, answers: string[][]) => void;
-  onReject: (question: PendingQuestion) => void;
-}) {
-  if (questions.length === 0) return null;
-
-  return (
-    <Stack gap="sm" mb="md">
-      {questions.map((question) => (
-        <QuestionCard
-          key={question.id}
-          question={question}
-          busy={answeringQuestionId === question.id}
-          onRespond={onRespond}
-          onReject={onReject}
-        />
-      ))}
-    </Stack>
-  );
-}
-
-function QuestionCard({
-  question,
-  busy,
-  onRespond,
-  onReject,
-}: {
-  question: PendingQuestion;
-  busy: boolean;
-  onRespond: (question: PendingQuestion, answers: string[][]) => void;
-  onReject: (question: PendingQuestion) => void;
-}) {
-  const [selected, setSelected] = useState<Record<number, string[]>>({});
-  const [custom, setCustom] = useState<Record<number, string>>({});
-  const answers = question.questions.map((item, index) => {
-    const values = selected[index] || [];
-    const customValue = item.custom ? (custom[index] || "").trim() : "";
-    return customValue ? [...values, customValue] : values;
-  });
-  const canSubmit = answers.every((answer) => answer.length > 0);
-
-  function toggleOption(item: PendingQuestionInfo, index: number, label: string) {
-    setSelected((current) => {
-      const values = current[index] || [];
-      if (!item.multiple) return { ...current, [index]: [label] };
-      return values.includes(label)
-        ? { ...current, [index]: values.filter((value) => value !== label) }
-        : { ...current, [index]: [...values, label] };
-    });
-  }
-
-  return (
-    <Card className="question-card" withBorder>
-      <Group justify="space-between" align="flex-start" gap="sm">
-        <Box>
-          <Group gap="xs" mb={6}>
-            <Badge color="orange" variant="filled">question</Badge>
-            <Badge color="blue" variant="light">{question.questions.length} prompt{question.questions.length === 1 ? "" : "s"}</Badge>
-          </Group>
-          <Text fw={800}>opencode needs input</Text>
-          <Text size="xs" c="dimmed">Session <Code>{question.sessionID}</Code></Text>
-        </Box>
-        <Text size="xs" c="dimmed">{formatTime(question.createdAt)}</Text>
-      </Group>
-      <Stack gap="sm" mt="md">
-        {question.questions.map((item, index) => (
-          <Card key={`${question.id}_${index}`} className="question-item" withBorder>
-            <Group gap="xs" mb="xs">
-              <Badge color="blue" variant="light">{item.header || `Question ${index + 1}`}</Badge>
-              {item.multiple && <Badge color="cyan" variant="light">multi-select</Badge>}
-              {item.custom && <Badge color="gray" variant="light">custom</Badge>}
-            </Group>
-            <Text fw={700} size="sm">{item.question}</Text>
-            <Stack gap={6} mt="sm">
-              {item.options.map((option) => {
-                const checked = (selected[index] || []).includes(option.label);
-                return (
-                  <label key={option.label} className={checked ? "question-option active" : "question-option"}>
-                    <input
-                      type={item.multiple ? "checkbox" : "radio"}
-                      checked={checked}
-                      onChange={() => toggleOption(item, index, option.label)}
-                    />
-                    <span>
-                      <strong>{option.label}</strong>
-                      <small>{option.description}</small>
-                    </span>
-                  </label>
-                );
-              })}
-            </Stack>
-            {item.custom && (
-              <TextInput
-                mt="sm"
-                size="xs"
-                label="Custom answer"
-                value={custom[index] || ""}
-                onChange={(event) => setCustom((current) => ({ ...current, [index]: event.currentTarget.value }))}
-                placeholder="Type your answer"
-              />
-            )}
-          </Card>
-        ))}
-      </Stack>
-      <Group gap="xs" mt="md">
-        <Button size="xs" color="green" loading={busy} disabled={!canSubmit} onClick={() => onRespond(question, answers)}>Submit answer</Button>
-        <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onReject(question)}>Reject</Button>
-      </Group>
-    </Card>
-  );
-}
-
-function PermissionInbox({
-  permissions,
-  approvingPermissionId,
-  onRespond,
-}: {
-  permissions: PendingPermission[];
-  approvingPermissionId: string;
-  onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
-}) {
-  if (permissions.length === 0) return null;
-
-  return (
-    <Stack gap="sm" mb="md">
-      {permissions.map((permission) => (
-        <Card key={permission.id} className="permission-card" withBorder>
-          <Group justify="space-between" align="flex-start" gap="sm">
-            <Box>
-              <Group gap="xs" mb={6}>
-                <Badge color="orange" variant="filled">approval</Badge>
-                {permission.type && <Badge color="blue" variant="light">{permission.type}</Badge>}
-              </Group>
-              <Text fw={800}>{permission.title || "opencode requests permission"}</Text>
-              <Text size="xs" c="dimmed">Session <Code>{permission.sessionID}</Code></Text>
-            </Box>
-            <Text size="xs" c="dimmed">{formatTime(permission.createdAt)}</Text>
-          </Group>
-          {permission.pattern && (
-            <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
-          )}
-          <PermissionRequestSummary permission={permission} />
-          {permission.metadata && Object.keys(permission.metadata).length > 0 && (
-            <details className="permission-metadata">
-              <summary>Details</summary>
-              <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
-            </details>
-          )}
-          <Group gap="xs" mt="md">
-            <Button size="xs" color="green" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "once")}>Allow once</Button>
-            <Button size="xs" color="blue" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "always")}>Always allow</Button>
-            <Button size="xs" color="red" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "reject")}>Reject</Button>
-          </Group>
-        </Card>
-      ))}
-    </Stack>
-  );
-}
-
-function PermissionRequestSummary({ permission }: { permission: PendingPermission }) {
-  const summary = permissionSummary(permission);
-  if (!summary.hasContent) return null;
-
-  return (
-    <Stack gap={6} mt="sm">
-      {(summary.tool || summary.action) && (
-        <Group gap="xs">
-          {summary.tool && <Badge color="blue" variant="light">tool: {summary.tool}</Badge>}
-          {summary.action && <Badge color="cyan" variant="light">action: {summary.action}</Badge>}
-        </Group>
-      )}
-      {summary.description && <Text size="sm">{summary.description}</Text>}
-      {summary.path && <Text size="sm">Target: <Code>{summary.path}</Code></Text>}
-      {summary.command && (
-        <Box>
-          <Text size="xs" c="dimmed" mb={4}>Command</Text>
-          <Code block>{truncateText(summary.command, 1600)}</Code>
-        </Box>
-      )}
-      {summary.input && (
-        <details className="permission-metadata">
-          <summary>Request input</summary>
-          <Code block>{truncateText(formatJSON(redactMessagePart(summary.input)), 3000)}</Code>
-        </details>
-      )}
-    </Stack>
-  );
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
 function stringValue(value: unknown, fallback: string) {
   return typeof value === "string" && value ? value : fallback;
-}
-
-function permissionSummary(permission: PendingPermission) {
-  const metadata = permission.metadata || {};
-  const input = firstObjectValue(metadata.input, metadata.params, metadata.arguments, metadata.arg, metadata.call);
-  const tool = firstStringValue(metadata.tool, metadata.toolName, metadata.name, input?.tool, input?.toolName);
-  const action = firstStringValue(metadata.action, metadata.type, input?.action, input?.type);
-  const description = firstStringValue(metadata.description, metadata.summary, metadata.message, input?.description, input?.summary, input?.message);
-  const command = firstStringValue(metadata.command, input?.command, metadata.cmd, input?.cmd);
-  const path = firstStringValue(
-    metadata.path,
-    metadata.filePath,
-    metadata.filename,
-    metadata.url,
-    input?.path,
-    input?.filePath,
-    input?.filename,
-    input?.url,
-  );
-  const compactInput = input && Object.keys(input).length > 0 ? input : undefined;
-
-  return {
-    tool,
-    action,
-    description,
-    command,
-    path,
-    input: compactInput,
-    hasContent: Boolean(tool || action || description || command || path || compactInput),
-  };
-}
-
-function firstStringValue(...values: unknown[]) {
-  for (const value of values) {
-    const text = stringPartValue(value).trim();
-    if (text) return text;
-  }
-  return "";
-}
-
-function firstObjectValue(...values: unknown[]) {
-  for (const value of values) {
-    if (isObject(value)) return value;
-  }
-  return undefined;
 }
 
 function partText(part: MessageBundle["parts"][number]) {

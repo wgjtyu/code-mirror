@@ -1,0 +1,327 @@
+import { useState } from "react";
+import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo } from "./store";
+
+export type PermissionResponse = "once" | "always" | "reject";
+
+export function NavbarInboxPopover({
+  count,
+  questions,
+  permissions,
+  answeringQuestionId,
+  approvingPermissionId,
+  onRespondQuestion,
+  onRejectQuestion,
+  onRespondPermission,
+}: {
+  count: number;
+  questions: PendingQuestion[];
+  permissions: PendingPermission[];
+  answeringQuestionId: string;
+  approvingPermissionId: string;
+  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
+  onRejectQuestion: (question: PendingQuestion) => void;
+  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+}) {
+  return (
+    <Popover width={420} position="bottom-end" shadow="xl" withArrow>
+      <Popover.Target>
+        <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"}>
+          Inbox({count})
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown className="navbar-inbox-dropdown">
+        {count === 0 ? (
+          <div className="empty-state compact">
+            <strong>No pending interactions</strong>
+            <span>Questions and permission requests will appear here.</span>
+          </div>
+        ) : (
+          <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
+            <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
+            <PermissionInbox permissions={permissions} approvingPermissionId={approvingPermissionId} onRespond={onRespondPermission} />
+          </ScrollArea.Autosize>
+        )}
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+function QuestionInbox({
+  questions,
+  answeringQuestionId,
+  onRespond,
+  onReject,
+}: {
+  questions: PendingQuestion[];
+  answeringQuestionId: string;
+  onRespond: (question: PendingQuestion, answers: string[][]) => void;
+  onReject: (question: PendingQuestion) => void;
+}) {
+  if (questions.length === 0) return null;
+
+  return (
+    <Stack gap="sm" mb="md">
+      {questions.map((question) => (
+        <QuestionCard
+          key={question.id}
+          question={question}
+          busy={answeringQuestionId === question.id}
+          onRespond={onRespond}
+          onReject={onReject}
+        />
+      ))}
+    </Stack>
+  );
+}
+
+function QuestionCard({
+  question,
+  busy,
+  onRespond,
+  onReject,
+}: {
+  question: PendingQuestion;
+  busy: boolean;
+  onRespond: (question: PendingQuestion, answers: string[][]) => void;
+  onReject: (question: PendingQuestion) => void;
+}) {
+  const [selected, setSelected] = useState<Record<number, string[]>>({});
+  const [custom, setCustom] = useState<Record<number, string>>({});
+  const answers = question.questions.map((item, index) => {
+    const values = selected[index] || [];
+    const customValue = item.custom ? (custom[index] || "").trim() : "";
+    return customValue ? [...values, customValue] : values;
+  });
+  const canSubmit = answers.every((answer) => answer.length > 0);
+
+  function toggleOption(item: PendingQuestionInfo, index: number, label: string) {
+    setSelected((current) => {
+      const values = current[index] || [];
+      if (!item.multiple) return { ...current, [index]: [label] };
+      return values.includes(label)
+        ? { ...current, [index]: values.filter((value) => value !== label) }
+        : { ...current, [index]: [...values, label] };
+    });
+  }
+
+  return (
+    <Card className="question-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="orange" variant="filled">question</Badge>
+            <Badge color="blue" variant="light">{question.questions.length} prompt{question.questions.length === 1 ? "" : "s"}</Badge>
+          </Group>
+          <Text fw={800}>opencode needs input</Text>
+          <Text size="xs" c="dimmed">Session <Code>{question.sessionID}</Code></Text>
+        </Box>
+        <Text size="xs" c="dimmed">{formatTime(question.createdAt)}</Text>
+      </Group>
+      <Stack gap="sm" mt="md">
+        {question.questions.map((item, index) => (
+          <Card key={`${question.id}_${index}`} className="question-item" withBorder>
+            <Group gap="xs" mb="xs">
+              <Badge color="blue" variant="light">{item.header || `Question ${index + 1}`}</Badge>
+              {item.multiple && <Badge color="cyan" variant="light">multi-select</Badge>}
+              {item.custom && <Badge color="gray" variant="light">custom</Badge>}
+            </Group>
+            <Text fw={700} size="sm">{item.question}</Text>
+            <Stack gap={6} mt="sm">
+              {item.options.map((option) => {
+                const checked = (selected[index] || []).includes(option.label);
+                return (
+                  <label key={option.label} className={checked ? "question-option active" : "question-option"}>
+                    <input
+                      type={item.multiple ? "checkbox" : "radio"}
+                      checked={checked}
+                      onChange={() => toggleOption(item, index, option.label)}
+                    />
+                    <span>
+                      <strong>{option.label}</strong>
+                      <small>{option.description}</small>
+                    </span>
+                  </label>
+                );
+              })}
+            </Stack>
+            {item.custom && (
+              <TextInput
+                mt="sm"
+                size="xs"
+                label="Custom answer"
+                value={custom[index] || ""}
+                onChange={(event) => setCustom((current) => ({ ...current, [index]: event.currentTarget.value }))}
+                placeholder="Type your answer"
+              />
+            )}
+          </Card>
+        ))}
+      </Stack>
+      <Group gap="xs" mt="md">
+        <Button size="xs" color="green" loading={busy} disabled={!canSubmit} onClick={() => onRespond(question, answers)}>Submit answer</Button>
+        <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onReject(question)}>Reject</Button>
+      </Group>
+    </Card>
+  );
+}
+
+function PermissionInbox({
+  permissions,
+  approvingPermissionId,
+  onRespond,
+}: {
+  permissions: PendingPermission[];
+  approvingPermissionId: string;
+  onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
+}) {
+  if (permissions.length === 0) return null;
+
+  return (
+    <Stack gap="sm" mb="md">
+      {permissions.map((permission) => (
+        <Card key={permission.id} className="permission-card" withBorder>
+          <Group justify="space-between" align="flex-start" gap="sm">
+            <Box>
+              <Group gap="xs" mb={6}>
+                <Badge color="orange" variant="filled">approval</Badge>
+                {permission.type && <Badge color="blue" variant="light">{permission.type}</Badge>}
+              </Group>
+              <Text fw={800}>{permission.title || "opencode requests permission"}</Text>
+              <Text size="xs" c="dimmed">Session <Code>{permission.sessionID}</Code></Text>
+            </Box>
+            <Text size="xs" c="dimmed">{formatTime(permission.createdAt)}</Text>
+          </Group>
+          {permission.pattern && (
+            <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
+          )}
+          <PermissionRequestSummary permission={permission} />
+          {permission.metadata && Object.keys(permission.metadata).length > 0 && (
+            <details className="permission-metadata">
+              <summary>Details</summary>
+              <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
+            </details>
+          )}
+          <Group gap="xs" mt="md">
+            <Button size="xs" color="green" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "once")}>Allow once</Button>
+            <Button size="xs" color="blue" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "always")}>Always allow</Button>
+            <Button size="xs" color="red" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "reject")}>Reject</Button>
+          </Group>
+        </Card>
+      ))}
+    </Stack>
+  );
+}
+
+function PermissionRequestSummary({ permission }: { permission: PendingPermission }) {
+  const summary = permissionSummary(permission);
+  if (!summary.hasContent) return null;
+
+  return (
+    <Stack gap={6} mt="sm">
+      {(summary.tool || summary.action) && (
+        <Group gap="xs">
+          {summary.tool && <Badge color="blue" variant="light">tool: {summary.tool}</Badge>}
+          {summary.action && <Badge color="cyan" variant="light">action: {summary.action}</Badge>}
+        </Group>
+      )}
+      {summary.description && <Text size="sm">{summary.description}</Text>}
+      {summary.path && <Text size="sm">Target: <Code>{summary.path}</Code></Text>}
+      {summary.command && (
+        <Box>
+          <Text size="xs" c="dimmed" mb={4}>Command</Text>
+          <Code block>{truncateText(summary.command, 1600)}</Code>
+        </Box>
+      )}
+      {summary.input && (
+        <details className="permission-metadata">
+          <summary>Request input</summary>
+          <Code block>{truncateText(formatJSON(redactMessagePart(summary.input)), 3000)}</Code>
+        </details>
+      )}
+    </Stack>
+  );
+}
+
+function permissionSummary(permission: PendingPermission) {
+  const metadata = permission.metadata || {};
+  const input = firstObjectValue(metadata.input, metadata.params, metadata.arguments, metadata.arg, metadata.call);
+  const tool = firstStringValue(metadata.tool, metadata.toolName, metadata.name, input?.tool, input?.toolName);
+  const action = firstStringValue(metadata.action, metadata.type, input?.action, input?.type);
+  const description = firstStringValue(metadata.description, metadata.summary, metadata.message, input?.description, input?.summary, input?.message);
+  const command = firstStringValue(metadata.command, input?.command, metadata.cmd, input?.cmd);
+  const path = firstStringValue(
+    metadata.path,
+    metadata.filePath,
+    metadata.filename,
+    metadata.url,
+    input?.path,
+    input?.filePath,
+    input?.filename,
+    input?.url,
+  );
+  const compactInput = input && Object.keys(input).length > 0 ? input : undefined;
+
+  return {
+    tool,
+    action,
+    description,
+    command,
+    path,
+    input: compactInput,
+    hasContent: Boolean(tool || action || description || command || path || compactInput),
+  };
+}
+
+function firstStringValue(...values: unknown[]) {
+  for (const value of values) {
+    const text = stringPartValue(value).trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function firstObjectValue(...values: unknown[]) {
+  for (const value of values) {
+    if (isObject(value)) return value;
+  }
+  return undefined;
+}
+
+function formatTime(value: number) {
+  if (!value) return "";
+  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatJSON(value: unknown) {
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
+function truncateText(value: string, limit: number) {
+  if (value.length <= limit) return value;
+  return `${value.slice(0, limit)}...`;
+}
+
+function redactMessagePart(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactMessagePart);
+  if (!isObject(value)) return value;
+  const redacted: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    redacted[key] = /token|secret|password|authorization|cookie/i.test(key) ? "[redacted]" : redactMessagePart(entry);
+  }
+  return redacted;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function stringPartValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}

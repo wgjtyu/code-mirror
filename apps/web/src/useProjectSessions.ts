@@ -1,0 +1,216 @@
+import { MessageBundle, ModelLimits, OpencodeProject, Session, logFrontend, opencode } from "./api";
+import { useWebStore } from "./store";
+import { normalizeSession } from "./opencodeEventParser";
+import { SessionStatusType } from "./useOpencodeEvents";
+
+const MESSAGE_TAIL_LIMIT = 50;
+
+type BusyAction = "loadSessions" | "loadMessages" | null;
+
+export function useProjectSessions({
+  activeProjectPath,
+  projectPath,
+  scrollMessagesToEnd,
+  selectedDeviceId,
+  selectedSessionId,
+  setBusyAction,
+  setError,
+  setSessionStatus,
+}: {
+  activeProjectPath: string;
+  projectPath: string;
+  scrollMessagesToEnd: () => void;
+  selectedDeviceId: string;
+  selectedSessionId: string;
+  setBusyAction: (value: BusyAction) => void;
+  setError: (value: string) => void;
+  setSessionStatus: (value: SessionStatusType) => void;
+}) {
+  const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
+  const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
+  const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
+  const setMessages = useWebStore((state) => state.setMessages);
+  const setModelLimits = useWebStore((state) => state.setModelLimits);
+  const setProjectPath = useWebStore((state) => state.setProjectPath);
+  const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
+  const setSessions = useWebStore((state) => state.setSessions);
+  const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
+
+  const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
+
+  async function refreshProjects(deviceId = selectedDeviceId) {
+    if (!deviceId) return;
+    try {
+      const projects = await opencode<unknown>(deviceId, { method: "GET", path: "/project" });
+      setDeviceProjects(deviceId, normalizeProjects(projects));
+    } catch (err) {
+      void logFrontend("warn", "recent projects refresh failed", { deviceID: deviceId, error: errorMessage(err) });
+    }
+  }
+
+  async function loadSessions(pathOverride?: string) {
+    if (!selectedDeviceId) return;
+    const requestProjectPath = (pathOverride ?? projectPath).trim();
+    if (!requestProjectPath) return;
+    if (pathOverride !== undefined) setProjectPath(requestProjectPath);
+    setBusyAction("loadSessions");
+    setError("");
+    try {
+      const data = await opencode<Session[]>(selectedDeviceId, {
+        method: "GET",
+        path: "/session",
+        query: new URLSearchParams({ directory: requestProjectPath }).toString(),
+        projectPath: requestProjectPath,
+      });
+      const nextSessions = normalizeSessions(data);
+      rememberSessionProjects(nextSessions, requestProjectPath);
+      setActiveProjectPath(requestProjectPath);
+      setSessions(nextSessions);
+      setSelectedSessionId(nextSessions[0]?.id || "");
+      setMessages([]);
+      setSessionStatus("unknown");
+      await refreshModelLimits(requestProjectPath);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  function openProject(path: string) {
+    const nextPath = path.trim();
+    if (!nextPath) return;
+    void loadSessions(nextPath);
+  }
+
+  async function refreshModelLimits(requestProjectPath = activeProjectPath || projectPath.trim()) {
+    if (!selectedDeviceId || !requestProjectPath) return;
+    void logFrontend("info", "model limits refresh started", {
+      deviceID: selectedDeviceId,
+      projectPath: requestProjectPath,
+      selectedSessionID: selectedSessionId,
+    });
+    try {
+      const limits = await opencode<ModelLimits>(selectedDeviceId, {
+        method: "GET",
+        path: "/cm/model-limits",
+        projectPath: requestProjectPath,
+      });
+      setModelLimits(limits || {});
+      void logFrontend("info", "model limits refresh loaded", {
+        deviceID: selectedDeviceId,
+        projectPath: requestProjectPath,
+        modelLimitCount: Object.keys(limits || {}).length,
+        selectedSessionID: selectedSessionId,
+      });
+    } catch (err) {
+      void logFrontend("warn", "model limits refresh failed", {
+        deviceID: selectedDeviceId,
+        projectPath: requestProjectPath,
+        selectedSessionID: selectedSessionId,
+        error: errorMessage(err),
+      });
+    }
+  }
+
+  async function loadMessages(sessionId = selectedSessionId, options: { silent?: boolean; scrollToEnd?: boolean } = {}) {
+    if (!selectedDeviceId || !sessionId) return;
+    if (!options.silent) {
+      setBusyAction("loadMessages");
+      setError("");
+    }
+    try {
+      const data = await opencode<MessageBundle[]>(selectedDeviceId, {
+        method: "GET",
+        path: `/session/${sessionId}/message`,
+        query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
+        projectPath: activeProjectPath || projectPath.trim(),
+      });
+      setMessages(normalizeMessageBundles(data));
+      setSelectedSessionId(sessionId);
+      setSessionStatus("unknown");
+      if (options.scrollToEnd !== false) scrollMessagesToEnd();
+    } catch (err) {
+      if (!options.silent) setError(errorMessage(err));
+    } finally {
+      if (!options.silent) setBusyAction(null);
+    }
+  }
+
+  return {
+    loadMessages,
+    loadSessions,
+    openProject,
+    recentProjects,
+    refreshModelLimits,
+    refreshProjects,
+  };
+}
+
+function normalizeSessions(value: unknown): Session[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((session, index) => ({
+    ...normalizeSession(session),
+    id: stringValue(session.id, `session_${index}`),
+  }));
+}
+
+function normalizeProjects(value: unknown): OpencodeProject[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((project, index) => {
+    const time = isObject(project.time) ? project.time : {};
+    return {
+      id: stringValue(project.id, `project_${index}`),
+      worktree: stringValue(project.worktree, stringPartValue(project.directory)),
+      vcsDir: stringPartValue(project.vcsDir),
+      vcs: stringPartValue(project.vcs),
+      time: {
+        created: optionalNumberValue(time.created),
+        initialized: optionalNumberValue(time.initialized),
+      },
+    };
+  }).filter((project) => project.worktree).sort((a, b) => projectSortTime(b) - projectSortTime(a));
+}
+
+function normalizeMessageBundles(value: unknown): MessageBundle[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`unexpected message response shape: ${typeof value}`);
+  }
+  return value.filter(isObject).map((message, index) => {
+    const info = isObject(message.info) ? message.info : {};
+    return {
+      info: {
+        id: stringValue(info.id, `message_${index}`),
+        role: typeof info.role === "string" ? info.role : undefined,
+        time: typeof info.time === "number" ? info.time : undefined,
+      },
+      parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
+    };
+  });
+}
+
+function projectSortTime(project: OpencodeProject) {
+  return project.time?.initialized || project.time?.created || 0;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function stringValue(value: unknown, fallback: string) {
+  return typeof value === "string" && value ? value : fallback;
+}
+
+function stringPartValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}
+
+function optionalNumberValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "unknown error";
+}
