@@ -549,6 +549,9 @@ func (m *OpencodeManager) ProjectPathForEvent(fallbackProjectPath string, body j
 	if mappedPath != "" {
 		return mappedPath
 	}
+	if sessionID != "" {
+		return ""
+	}
 	if fallbackProjectPath != "" {
 		return fallbackProjectPath
 	}

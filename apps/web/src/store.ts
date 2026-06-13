@@ -45,6 +45,12 @@ export type PendingQuestion = {
   createdAt: number;
 };
 
+export type SessionProjectInfo = {
+  projectPath: string;
+  projectID?: string;
+  title?: string;
+};
+
 type Updater<T> = T | ((current: T) => T);
 
 type WebState = {
@@ -52,6 +58,7 @@ type WebState = {
   projectPath: string;
   activeProjectPath: string;
   sessions: Session[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
   projectsByDeviceId: Record<string, OpencodeProject[]>;
   selectedSessionId: string;
   messages: MessageBundle[];
@@ -68,6 +75,7 @@ type WebState = {
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
   setSessions: (value: Updater<Session[]>) => void;
+  rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
   setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
@@ -95,6 +103,7 @@ export const useWebStore = create<WebState>()(
       projectPath: "",
       activeProjectPath: "",
       sessions: [],
+      sessionProjectIndex: {},
       projectsByDeviceId: {},
       selectedSessionId: "",
       messages: [],
@@ -111,6 +120,19 @@ export const useWebStore = create<WebState>()(
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
       setSessions: (value) => set((state) => ({ sessions: applyUpdater(value, state.sessions) })),
+      rememberSessionProjects: (sessions, fallbackProjectPath = "") => set((state) => {
+        const sessionProjectIndex = { ...state.sessionProjectIndex };
+        for (const session of sessions) {
+          const projectPath = session.directory || fallbackProjectPath;
+          if (!session.id || !projectPath) continue;
+          sessionProjectIndex[session.id] = {
+            projectPath,
+            projectID: session.projectID,
+            title: session.title,
+          };
+        }
+        return { sessionProjectIndex };
+      }),
       setDeviceProjects: (deviceId, projects) => set((state) => ({
         projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: projects },
       })),
@@ -147,6 +169,7 @@ export const useWebStore = create<WebState>()(
         projectPath: "",
         activeProjectPath: "",
         sessions: [],
+        sessionProjectIndex: {},
         projectsByDeviceId: {},
         selectedSessionId: "",
         messages: [],
@@ -163,6 +186,7 @@ export const useWebStore = create<WebState>()(
         projectPath: state.projectPath,
         activeProjectPath: state.activeProjectPath,
         sessions: state.sessions,
+        sessionProjectIndex: state.sessionProjectIndex,
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
         messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),

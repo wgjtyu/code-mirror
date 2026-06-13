@@ -9,6 +9,8 @@ export type Device = {
 export type Session = {
   id: string;
   title?: string;
+  directory?: string;
+  projectID?: string;
   updatedAt?: string;
   cost?: number;
   tokens?: TokenUsage;

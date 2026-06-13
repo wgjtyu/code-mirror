@@ -31,7 +31,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, SessionProjectInfo, useWebStore } from "./store";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -84,6 +84,8 @@ export function App() {
   const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
+  const sessionProjectIndex = useWebStore((state) => state.sessionProjectIndex);
+  const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const selectedSessionId = useWebStore((state) => state.selectedSessionId);
   const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
   const messages = useWebStore((state) => state.messages);
@@ -133,6 +135,7 @@ export function App() {
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
+  const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
@@ -140,15 +143,14 @@ export function App() {
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
-  const visiblePermissions = pendingPermissions.filter((permission) => (
-    permission.deviceId === selectedDeviceId && permission.projectPath === activeProjectPath
-  ));
-  const visibleQuestions = pendingQuestions.filter((question) => (
-    question.deviceId === selectedDeviceId && question.projectPath === activeProjectPath
-  ));
+  const devicePendingPermissions = pendingPermissions.filter((permission) => permission.deviceId === selectedDeviceId);
+  const devicePendingQuestions = pendingQuestions.filter((question) => question.deviceId === selectedDeviceId);
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
-  const pendingInteractionCount = visiblePermissions.length + visibleQuestions.length;
+  const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
+  const currentSessionPermissions = devicePendingPermissions.filter((permission) => permission.sessionID === selectedSessionId);
+  const currentSessionQuestions = devicePendingQuestions.filter((question) => question.sessionID === selectedSessionId);
+  const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
 
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
@@ -370,20 +372,22 @@ export function App() {
   }, [auth, selectedDeviceId, selectedSessionId, activeProjectPath, pendingTaskSessionIds, eventState]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeProjectPath) return;
+    if (auth !== "authenticated" || !selectedDeviceId) return;
     void refreshPendingQuestions();
-  }, [auth, selectedDeviceId, activeProjectPath]);
+  }, [auth, selectedDeviceId]);
 
   function applyOpencodeEvent(event: OpencodeEvent) {
     const currentDeviceId = selectedDeviceIdRef.current;
     const currentProjectPath = activeProjectPathRef.current;
     const currentSessionId = selectedSessionIdRef.current;
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
+      const projectPath = resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath);
       const permission = {
         ...event.permission,
         deviceId: event.permission.deviceId || currentDeviceId,
-        projectPath: event.permission.projectPath || event.projectPath || currentProjectPath,
+        projectPath,
       };
+      if (!projectPath) void resolvePendingSessionProject(event.permission.sessionID);
       const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
       upsertPendingPermission(permission);
       logPermissionRequested(permission);
@@ -397,11 +401,13 @@ export function App() {
       return;
     }
     if (event.type === "question.asked" && event.question) {
+      const projectPath = resolvePendingProjectPath(event.question.sessionID, event.question.projectPath || event.projectPath);
       const question = {
         ...event.question,
         deviceId: event.question.deviceId || currentDeviceId,
-        projectPath: event.question.projectPath || event.projectPath || currentProjectPath,
+        projectPath,
       };
+      if (!projectPath) void resolvePendingSessionProject(event.question.sessionID);
       const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id);
       upsertPendingQuestion(question);
       if (question.sessionID === currentSessionId) setSessionStatus("attention");
@@ -423,6 +429,7 @@ export function App() {
     }
     if (event.type === "session.updated" && event.session) {
       const session = event.session;
+      rememberSessionProjects([session], event.projectPath || currentProjectPath);
       setSessions((current) => upsertSession(current, session));
       return;
     }
@@ -644,12 +651,42 @@ export function App() {
 
   function hasPendingInteractionForSession(sessionID: string) {
     const hasPermission = useWebStore.getState().pendingPermissions.some((permission) => (
-      permission.deviceId === selectedDeviceId && permission.projectPath === activeProjectPath && permission.sessionID === sessionID
+      permission.deviceId === selectedDeviceId && permission.sessionID === sessionID
     ));
     const hasQuestion = useWebStore.getState().pendingQuestions.some((question) => (
-      question.deviceId === selectedDeviceId && question.projectPath === activeProjectPath && question.sessionID === sessionID
+      question.deviceId === selectedDeviceId && question.sessionID === sessionID
     ));
     return hasPermission || hasQuestion;
+  }
+
+  function resolvePendingProjectPath(sessionID: string, explicitProjectPath = "") {
+    if (explicitProjectPath) return explicitProjectPath;
+    return useWebStore.getState().sessionProjectIndex[sessionID]?.projectPath || "";
+  }
+
+  async function resolvePendingSessionProject(sessionID: string) {
+    const deviceId = selectedDeviceIdRef.current;
+    if (!deviceId || !sessionID || resolvingSessionProjectIdsRef.current.has(sessionID)) return;
+    resolvingSessionProjectIdsRef.current.add(sessionID);
+    try {
+      const session = normalizeSession(await opencode<Record<string, unknown>>(deviceId, {
+        method: "GET",
+        path: `/session/${sessionID}`,
+      }));
+      rememberSessionProjects([session]);
+      const projectPath = session.directory || "";
+      if (!projectPath) return;
+      for (const permission of useWebStore.getState().pendingPermissions) {
+        if (permission.sessionID === sessionID && !permission.projectPath) upsertPendingPermission({ ...permission, projectPath });
+      }
+      for (const question of useWebStore.getState().pendingQuestions) {
+        if (question.sessionID === sessionID && !question.projectPath) upsertPendingQuestion({ ...question, projectPath });
+      }
+    } catch (err) {
+      void logFrontend("warn", "pending session project resolve failed", { sessionID, error: errorMessage(err) });
+    } finally {
+      resolvingSessionProjectIdsRef.current.delete(sessionID);
+    }
   }
 
   function ensureAudioContext() {
@@ -698,15 +735,20 @@ export function App() {
   }
 
   async function refreshPendingQuestions() {
-    if (!selectedDeviceId || !activeProjectPath) return;
+    if (!selectedDeviceId) return;
     try {
       const data = await opencode<unknown[]>(selectedDeviceId, {
         method: "GET",
         path: "/question",
-        projectPath: activeProjectPath,
       });
-      const questions = normalizeQuestionList(data, selectedDeviceId, activeProjectPath);
+      const questions = normalizeQuestionList(data, selectedDeviceId, "").map((question) => ({
+        ...question,
+        projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath),
+      }));
       for (const question of questions) upsertPendingQuestion(question);
+      for (const question of questions) {
+        if (!question.projectPath) void resolvePendingSessionProject(question.sessionID);
+      }
       if (questions.some((question) => question.sessionID === selectedSessionId)) setSessionStatus("attention");
     } catch (err) {
       void logFrontend("warn", "pending question refresh failed", { error: errorMessage(err) });
@@ -721,6 +763,7 @@ export function App() {
       await opencode<boolean>(question.deviceId || selectedDeviceId, {
         method: "POST",
         path: `/question/${question.id}/reply`,
+        query: question.projectPath ? new URLSearchParams({ directory: question.projectPath }).toString() : undefined,
         projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
         body: { answers },
       });
@@ -743,6 +786,7 @@ export function App() {
       await opencode<boolean>(question.deviceId || selectedDeviceId, {
         method: "POST",
         path: `/question/${question.id}/reject`,
+        query: question.projectPath ? new URLSearchParams({ directory: question.projectPath }).toString() : undefined,
         projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
       });
       removePendingQuestion(question.id);
@@ -939,6 +983,7 @@ export function App() {
         projectPath: requestProjectPath,
       });
       const nextSessions = normalizeSessions(data);
+      rememberSessionProjects(nextSessions, requestProjectPath);
       setActiveProjectPath(requestProjectPath);
       setSessions(nextSessions);
       setSelectedSessionId(nextSessions[0]?.id || "");
@@ -1219,8 +1264,8 @@ export function App() {
           <Group gap="xs" className="topbar-actions">
             <NavbarInboxPopover
               count={pendingInteractionCount}
-              questions={visibleQuestions}
-              permissions={visiblePermissions}
+              questions={devicePendingQuestions}
+              permissions={devicePendingPermissions}
               answeringQuestionId={answeringQuestionId}
               approvingPermissionId={approvingPermissionId}
               onRespondQuestion={respondToQuestion}
@@ -1293,7 +1338,7 @@ export function App() {
             <Button size="xs" variant="light" onClick={() => refreshProjects()}>Refresh projects</Button>
           </Group>
           <Stack className="project-content" gap="sm">
-            <RecentProjectsList projects={recentProjects} currentPath={projectPath} onSelect={openProject} />
+            <RecentProjectsList projects={recentProjects} currentPath={projectPath} pendingCounts={projectPendingCounts} onSelect={openProject} />
             <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
               <TextInput className="project-path-input" label="Project path" value={projectPath} onChange={(event) => setProjectPath(event.currentTarget.value)} placeholder="/Users/you/project" />
               <Button onClick={() => loadSessions()} disabled={!selectedDeviceId || !projectPath.trim()} loading={busyAction === "loadSessions"}>Open</Button>
@@ -1318,12 +1363,13 @@ export function App() {
               </div>
             )}
             {sessions.map((session) => {
-              const sessionNeedsInput = visiblePermissions.some((permission) => permission.sessionID === session.id) || visibleQuestions.some((question) => question.sessionID === session.id);
+              const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
+              const sessionNeedsInput = sessionPendingCount > 0;
               return (
               <Card key={session.id} component="button" type="button" className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => loadMessages(session.id)} withBorder>
                 <Group justify="space-between" gap="xs" wrap="nowrap">
                   <Text fw={700}>{session.title || "Untitled session"}</Text>
-                  {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">input</Badge>}
+                  {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
                 </Group>
                 <Code className="wrap-code">{session.id}</Code>
               </Card>
@@ -1342,8 +1388,8 @@ export function App() {
               {selectedContextUsage && <ContextUsageBadge usage={selectedContextUsage} />}
               <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
               <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
-              {visibleQuestions.length > 0 && <Badge color="orange" variant="filled">{visibleQuestions.length} question</Badge>}
-              {visiblePermissions.length > 0 && <Badge color="orange" variant="filled">{visiblePermissions.length} approval</Badge>}
+              {currentSessionQuestions.length > 0 && <Badge color="orange" variant="filled">{currentSessionQuestions.length} question</Badge>}
+              {currentSessionPermissions.length > 0 && <Badge color="orange" variant="filled">{currentSessionPermissions.length} approval</Badge>}
               <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
             </Group>
           </Group>
@@ -1719,13 +1765,30 @@ function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
   );
 }
 
+function pendingCountForSession(sessionID: string, permissions: PendingPermission[], questions: PendingQuestion[]) {
+  return permissions.filter((permission) => permission.sessionID === sessionID).length
+    + questions.filter((question) => question.sessionID === sessionID).length;
+}
+
+function pendingCountsByProject(permissions: PendingPermission[], questions: PendingQuestion[], sessionProjectIndex: Record<string, SessionProjectInfo>) {
+  const counts: Record<string, number> = {};
+  for (const item of [...permissions, ...questions]) {
+    const projectPath = item.projectPath || sessionProjectIndex[item.sessionID]?.projectPath;
+    if (!projectPath) continue;
+    counts[projectPath] = (counts[projectPath] || 0) + 1;
+  }
+  return counts;
+}
+
 function RecentProjectsList({
   projects,
   currentPath,
+  pendingCounts,
   onSelect,
 }: {
   projects: OpencodeProject[];
   currentPath: string;
+  pendingCounts: Record<string, number>;
   onSelect: (path: string) => void;
 }) {
   return (
@@ -1736,6 +1799,7 @@ function RecentProjectsList({
         <Stack gap={6}>
           {projects.map((project) => {
             const active = project.worktree === currentPath.trim();
+            const pendingCount = pendingCounts[project.worktree] || 0;
             return (
               <button key={project.id || project.worktree} type="button" className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)}>
                 <span>
@@ -1743,6 +1807,7 @@ function RecentProjectsList({
                   <small>{project.worktree}</small>
                 </span>
                 <span className="recent-project-meta">
+                  {pendingCount > 0 && <Badge color="orange" variant="filled" size="xs">{pendingCount}</Badge>}
                   {project.vcs && <Badge color="gray" variant="light" size="xs">{project.vcs}</Badge>}
                   {active && <Badge color="blue" variant="filled" size="xs">current</Badge>}
                   <small>{formatProjectTime(project)}</small>
@@ -2442,6 +2507,8 @@ function normalizeSession(value: Record<string, unknown>): Session {
   return {
     id: stringValue(value.id, ""),
     title: typeof value.title === "string" ? value.title : undefined,
+    directory: stringPartValue(value.directory),
+    projectID: stringPartValue(value.projectID) || stringPartValue(value.projectId),
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : undefined,
     cost: optionalNumberValue(value.cost),
     tokens: normalizeTokens(value.tokens),

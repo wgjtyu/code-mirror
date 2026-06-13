@@ -316,6 +316,17 @@ func TestSessionProjectMappingChecksNestedEventProperties(t *testing.T) {
 	}
 }
 
+func TestProjectPathForEventDoesNotFallbackForUnknownSession(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	resolved := manager.ProjectPathForEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_unknown","status":"idle"}`))
+
+	if resolved != "" {
+		t.Fatalf("expected unknown session event to have no project path, got %q", resolved)
+	}
+}
+
 func newTestServeStore(t *testing.T) *OpencodeServeStore {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "state.db"))

@@ -61,6 +61,7 @@ describe("App auth interactions", () => {
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
     ]);
 
     renderApp();
@@ -78,6 +79,7 @@ describe("App auth interactions", () => {
       "/api/auth/login",
       "/api/me",
       "/api/devices",
+      "/api/devices/dev_1/opencode",
       "/api/devices/dev_1/opencode",
     ]);
   });
@@ -133,6 +135,7 @@ describe("App auth interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: {} } },
     ]);
@@ -143,11 +146,45 @@ describe("App auth interactions", () => {
     await userEvent.click(screen.getByText("code-mirror"));
     expect(screen.getByLabelText("Project path")).toHaveValue("/Users/alice/work/code-mirror");
     expect(await screen.findAllByText("Project session")).not.toHaveLength(0);
-    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toMatchObject({
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toMatchObject({
       path: "/session",
       query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror",
       projectPath: "/Users/alice/work/code-mirror",
     });
+  });
+
+  it("shows global inbox count and project pending badge across projects", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/current",
+      activeProjectPath: "/Users/alice/work/current",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_current", worktree: "/Users/alice/work/current" },
+          { id: "proj_other", worktree: "/Users/alice/work/other" },
+        ],
+      },
+      sessions: [{ id: "ses_current", title: "Current session", directory: "/Users/alice/work/current" }],
+      sessionProjectIndex: { ses_other: { projectPath: "/Users/alice/work/other", title: "Other session" } },
+      selectedSessionId: "ses_current",
+      pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/Users/alice/work/other", sessionID: "ses_other", title: "Approve write", createdAt: 1 }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [
+        { id: "proj_current", worktree: "/Users/alice/work/current" },
+        { id: "proj_other", worktree: "/Users/alice/work/other" },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
+    const otherProject = await screen.findByRole("button", { name: /other/ });
+    expect(otherProject).toHaveTextContent("1");
+    expect(screen.queryByText("1 input")).not.toBeInTheDocument();
   });
 
   it("subscribes to opencode events once per device", async () => {
@@ -360,6 +397,7 @@ function resetStore() {
     projectPath: "",
     activeProjectPath: "",
     sessions: [],
+    sessionProjectIndex: {},
     projectsByDeviceId: {},
     selectedSessionId: "",
     messages: [],
