@@ -39,8 +39,7 @@ type deviceEventBridge struct {
 }
 
 type deviceEventSubscriber struct {
-	projectPath string
-	ch          chan protocol.Envelope
+	ch chan protocol.Envelope
 }
 
 func newEventHub() *eventHub {
@@ -57,7 +56,7 @@ func newDeviceEventBridges() *deviceEventBridges {
 	return &deviceEventBridges{bridges: map[string]*deviceEventBridge{}}
 }
 
-func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, projectPath string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
+func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
 	b.mu.Lock()
 	bridge := b.bridges[deviceID]
 	if bridge == nil {
@@ -100,7 +99,7 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, pro
 	}
 	subscriberID = "websub_" + subscriberID[:16]
 	ch := make(chan protocol.Envelope, 64)
-	bridge.subscribers[subscriberID] = deviceEventSubscriber{projectPath: projectPath, ch: ch}
+	bridge.subscribers[subscriberID] = deviceEventSubscriber{ch: ch}
 	b.mu.Unlock()
 
 	release := func() { b.unsubscribe(deviceID, subscriberID) }
@@ -121,9 +120,6 @@ func (b *deviceEventBridges) runBridge(deviceID string, bridge *deviceEventBridg
 		b.mu.Unlock()
 
 		for _, subscriber := range subscribers {
-			if subscriber.projectPath != "" && event.ProjectPath != "" && event.ProjectPath != subscriber.projectPath {
-				continue
-			}
 			select {
 			case subscriber.ch <- event:
 			default:
@@ -231,8 +227,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	projectPath := r.URL.Query().Get("projectPath")
-	events, release, err := s.eventBridges.subscribe(r.Context(), deviceID, projectPath, tunnel, s.events)
+	events, release, err := s.eventBridges.subscribe(r.Context(), deviceID, tunnel, s.events)
 	if err != nil {
 		writeError(w, http.StatusGatewayTimeout, "event_subscribe_failed", fmt.Sprintf("event subscribe failed: %v", err))
 		return
@@ -258,9 +253,6 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		case event, ok := <-events:
 			if !ok {
 				return
-			}
-			if projectPath != "" && event.ProjectPath != "" && event.ProjectPath != projectPath {
-				continue
 			}
 			name := event.Event
 			if name == "" {

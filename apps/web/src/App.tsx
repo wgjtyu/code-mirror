@@ -32,7 +32,8 @@ import { notifications } from "@mantine/notifications";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, RegistrationSettings, Session, TokenUsage, changePassword, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice, registrationConfig, startRegistration, verifyRegistration } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, PromptAgent, QuestionOption, SendShortcut, useWebStore } from "./store";
-import { pendingCountForSession, pendingCountsByProject, pendingProjectPath, questionDirectoryQuery } from "./pending";
+import { pendingCountForSession, pendingCountsByProject } from "./pending";
+import { usePendingInteractions } from "./usePendingInteractions";
 
 type BusyAction = "login" | "registerStart" | "registerVerify" | "refreshDevices" | "registerDevice" | "loadSessions" | "loadMessages" | "sendPrompt";
 type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -85,7 +86,6 @@ export function App() {
   const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
-  const sessionProjectIndex = useWebStore((state) => state.sessionProjectIndex);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const selectedSessionId = useWebStore((state) => state.selectedSessionId);
   const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
@@ -106,10 +106,8 @@ export function App() {
   const setSoundAlertsEnabled = useWebStore((state) => state.setSoundAlertsEnabled);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
-  const pendingPermissions = useWebStore((state) => state.pendingPermissions);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
-  const pendingQuestions = useWebStore((state) => state.pendingQuestions);
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
   const removePendingQuestion = useWebStore((state) => state.removePendingQuestion);
   const resetWorkspaceState = useWebStore((state) => state.resetWorkspaceState);
@@ -144,13 +142,36 @@ export function App() {
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
-  const devicePendingPermissions = pendingPermissions.filter((permission) => permission.deviceId === selectedDeviceId);
-  const devicePendingQuestions = pendingQuestions.filter((question) => question.deviceId === selectedDeviceId);
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
+  const {
+    currentSessionPermissions,
+    currentSessionQuestions,
+    devicePendingPermissions,
+    devicePendingQuestions,
+    hasPendingInteractionForSession,
+    refreshPendingQuestions,
+    rejectQuestion,
+    resolvePendingProjectPath,
+    resolvePendingSessionProject,
+    respondToQuestion,
+    sessionProjectIndex,
+  } = usePendingInteractions({
+    selectedDeviceId,
+    activeProjectPath,
+    projectPath,
+    selectedSessionId,
+    selectedDeviceIdRef,
+    resolvingSessionProjectIdsRef,
+    notifiedQuestionIdsRef,
+    setAnsweringQuestionId,
+    setError,
+    setSessionAttention: () => setSessionStatus("attention"),
+    normalizeSession,
+    normalizeQuestionList,
+    errorMessage,
+  });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
-  const currentSessionPermissions = devicePendingPermissions.filter((permission) => permission.sessionID === selectedSessionId);
-  const currentSessionQuestions = devicePendingQuestions.filter((question) => question.sessionID === selectedSessionId);
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
 
   useEffect(() => {
@@ -650,45 +671,6 @@ export function App() {
     };
   }
 
-  function hasPendingInteractionForSession(sessionID: string) {
-    const hasPermission = useWebStore.getState().pendingPermissions.some((permission) => (
-      permission.deviceId === selectedDeviceId && permission.sessionID === sessionID
-    ));
-    const hasQuestion = useWebStore.getState().pendingQuestions.some((question) => (
-      question.deviceId === selectedDeviceId && question.sessionID === sessionID
-    ));
-    return hasPermission || hasQuestion;
-  }
-
-  function resolvePendingProjectPath(sessionID: string, explicitProjectPath = "") {
-    return pendingProjectPath(sessionID, explicitProjectPath, useWebStore.getState().sessionProjectIndex);
-  }
-
-  async function resolvePendingSessionProject(sessionID: string) {
-    const deviceId = selectedDeviceIdRef.current;
-    if (!deviceId || !sessionID || resolvingSessionProjectIdsRef.current.has(sessionID)) return;
-    resolvingSessionProjectIdsRef.current.add(sessionID);
-    try {
-      const session = normalizeSession(await opencode<Record<string, unknown>>(deviceId, {
-        method: "GET",
-        path: `/session/${sessionID}`,
-      }));
-      rememberSessionProjects([session]);
-      const projectPath = session.directory || "";
-      if (!projectPath) return;
-      for (const permission of useWebStore.getState().pendingPermissions) {
-        if (permission.sessionID === sessionID && !permission.projectPath) upsertPendingPermission({ ...permission, projectPath });
-      }
-      for (const question of useWebStore.getState().pendingQuestions) {
-        if (question.sessionID === sessionID && !question.projectPath) upsertPendingQuestion({ ...question, projectPath });
-      }
-    } catch (err) {
-      void logFrontend("warn", "pending session project resolve failed", { sessionID, error: errorMessage(err) });
-    } finally {
-      resolvingSessionProjectIdsRef.current.delete(sessionID);
-    }
-  }
-
   function ensureAudioContext() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!AudioContextClass) return null;
@@ -732,72 +714,6 @@ export function App() {
       return;
     }
     play();
-  }
-
-  async function refreshPendingQuestions() {
-    if (!selectedDeviceId) return;
-    try {
-      const data = await opencode<unknown[]>(selectedDeviceId, {
-        method: "GET",
-        path: "/question",
-      });
-      const questions = normalizeQuestionList(data, selectedDeviceId, "").map((question) => ({
-        ...question,
-        projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath),
-      }));
-      for (const question of questions) upsertPendingQuestion(question);
-      for (const question of questions) {
-        if (!question.projectPath) void resolvePendingSessionProject(question.sessionID);
-      }
-      if (questions.some((question) => question.sessionID === selectedSessionId)) setSessionStatus("attention");
-    } catch (err) {
-      void logFrontend("warn", "pending question refresh failed", { error: errorMessage(err) });
-    }
-  }
-
-  async function respondToQuestion(question: PendingQuestion, answers: string[][]) {
-    if (!selectedDeviceId) return;
-    setAnsweringQuestionId(question.id);
-    setError("");
-    try {
-      await opencode<boolean>(question.deviceId || selectedDeviceId, {
-        method: "POST",
-        path: `/question/${question.id}/reply`,
-        query: questionDirectoryQuery(question.projectPath),
-        projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
-        body: { answers },
-      });
-      removePendingQuestion(question.id);
-      notifiedQuestionIdsRef.current.delete(question.id);
-      void logFrontend("info", "question response sent", { questionID: question.id, sessionID: question.sessionID });
-    } catch (err) {
-      setError(errorMessage(err));
-      void logFrontend("warn", "question response failed", { questionID: question.id, error: errorMessage(err) });
-    } finally {
-      setAnsweringQuestionId("");
-    }
-  }
-
-  async function rejectQuestion(question: PendingQuestion) {
-    if (!selectedDeviceId) return;
-    setAnsweringQuestionId(question.id);
-    setError("");
-    try {
-      await opencode<boolean>(question.deviceId || selectedDeviceId, {
-        method: "POST",
-        path: `/question/${question.id}/reject`,
-        query: questionDirectoryQuery(question.projectPath),
-        projectPath: question.projectPath || activeProjectPath || projectPath.trim(),
-      });
-      removePendingQuestion(question.id);
-      notifiedQuestionIdsRef.current.delete(question.id);
-      void logFrontend("info", "question rejected", { questionID: question.id, sessionID: question.sessionID });
-    } catch (err) {
-      setError(errorMessage(err));
-      void logFrontend("warn", "question reject failed", { questionID: question.id, error: errorMessage(err) });
-    } finally {
-      setAnsweringQuestionId("");
-    }
   }
 
   async function submitLogin(event: FormEvent) {

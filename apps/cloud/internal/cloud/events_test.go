@@ -47,10 +47,10 @@ func TestDeviceOpencodeEventsSharesAgentSubscriptionPerDevice(t *testing.T) {
 	waitForTunnel(t, server, device.ID)
 
 	cookie := login(t, server)
-	firstResponse, firstReader := openEventStream(t, testServer.URL, device.ID, cookie)
+	firstResponse, firstReader := openEventStream(t, testServer.URL, device.ID, cookie, "?projectPath=/workspace/other")
 	defer firstResponse.Body.Close()
 	waitForSSE(t, firstReader, "event: connected")
-	secondResponse, secondReader := openEventStream(t, testServer.URL, device.ID, cookie)
+	secondResponse, secondReader := openEventStream(t, testServer.URL, device.ID, cookie, "")
 	defer secondResponse.Body.Close()
 	waitForSSE(t, secondReader, "event: connected")
 
@@ -107,9 +107,9 @@ func runEventAgent(t *testing.T, ctx context.Context, serverURL string, deviceID
 	}
 }
 
-func openEventStream(t *testing.T, serverURL string, deviceID string, cookie *http.Cookie) (*http.Response, *bufio.Reader) {
+func openEventStream(t *testing.T, serverURL string, deviceID string, cookie *http.Cookie, query string) (*http.Response, *bufio.Reader) {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, serverURL+"/api/devices/"+deviceID+"/opencode/events", nil)
+	request, err := http.NewRequest(http.MethodGet, serverURL+"/api/devices/"+deviceID+"/opencode/events"+query, nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}

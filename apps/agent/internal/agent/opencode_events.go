@@ -14,8 +14,7 @@ import (
 )
 
 type eventSubscriber struct {
-	projectPath string
-	emit        func(protocol.Envelope) error
+	emit func(protocol.Envelope) error
 }
 
 type eventFanout struct {
@@ -39,7 +38,7 @@ func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.En
 	}
 	p.ensureEventFanout()
 	p.eventFanout.mu.Lock()
-	p.eventFanout.subscribers[request.SubscriptionID] = eventSubscriber{projectPath: request.ProjectPath, emit: emit}
+	p.eventFanout.subscribers[request.SubscriptionID] = eventSubscriber{emit: emit}
 	if !p.eventFanout.running {
 		streamCtx, cancel := context.WithCancel(context.Background())
 		p.eventFanout.cancel = cancel
@@ -88,11 +87,8 @@ func (p *OpencodeProxy) broadcastEvent(event protocol.Envelope) error {
 	p.eventFanout.mu.Unlock()
 
 	for _, subscriber := range subscribers {
-		if event.ProjectPath != "" && subscriber.projectPath != "" && event.ProjectPath != subscriber.projectPath {
-			continue
-		}
 		if err := subscriber.emit(event); err != nil {
-			zap.L().Warn("opencode event subscriber emit failed", zap.String("projectPath", subscriber.projectPath), zap.Error(err))
+			zap.L().Warn("opencode event subscriber emit failed", zap.Error(err))
 		}
 	}
 	return nil

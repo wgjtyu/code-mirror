@@ -181,6 +181,8 @@ export const useWebStore = create<WebState>()(
     }),
     {
       name: "code-mirror-web-state-v1",
+      version: 2,
+      migrate: (persistedState) => migratePersistedState(persistedState) as WebState,
       partialize: (state) => ({
         selectedDeviceId: state.selectedDeviceId,
         projectPath: state.projectPath,
@@ -212,4 +214,25 @@ function upsertById<T extends { id: string }>(items: T[], item: T) {
   const index = items.findIndex((current) => current.id === item.id);
   if (index < 0) return [item, ...items];
   return items.map((current, currentIndex) => currentIndex === index ? { ...current, ...item } : current);
+}
+
+function migratePersistedState(persistedState: unknown): Partial<WebState> {
+  if (!persistedState || typeof persistedState !== "object") return {};
+  const state = persistedState as Partial<WebState>;
+  return {
+    ...state,
+    sessionProjectIndex: state.sessionProjectIndex || {},
+    projectsByDeviceId: state.projectsByDeviceId || {},
+    sessions: state.sessions || [],
+    messages: state.messages || [],
+    modelLimits: state.modelLimits || {},
+    pendingTaskSessionIds: state.pendingTaskSessionIds || [],
+    pendingPermissions: normalizePendingItems(state.pendingPermissions),
+    pendingQuestions: normalizePendingItems(state.pendingQuestions),
+  };
+}
+
+function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {
+  if (!Array.isArray(items)) return [];
+  return items.filter((item) => item && item.id && item.sessionID && item.deviceId);
 }
