@@ -25,12 +25,14 @@ export async function openUserMenu(username: string) {
   await userEvent.click(screen.getByRole("button", { name: username }));
 }
 
-export function mockFetch(responses: Array<{ path: string; status?: number; delay?: Promise<void>; body: unknown }>) {
+export function mockFetch(responses: Array<{ path: string; status?: number; delay?: Promise<void>; body: unknown }>, options: { matchByPath?: boolean } = {}) {
   const queue = [...responses];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const next = queue.shift();
+    const path = requestPath(input);
+    const nextIndex = options.matchByPath ? queue.findIndex((response) => response.path === path) : 0;
+    const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
-    expect(requestPath(input)).toBe(next.path);
+    expect(path).toBe(next.path);
     await next.delay;
     return new Response(JSON.stringify(next.body), {
       status: next.status || 200,

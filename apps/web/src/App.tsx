@@ -167,6 +167,7 @@ export function App() {
   const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
+  const projectResourceRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
   const {
     notificationPermission,
@@ -309,6 +310,14 @@ export function App() {
     if (auth !== "authenticated" || !selectedDeviceId) return;
     void refreshProjects(selectedDeviceId);
   }, [auth, selectedDeviceId]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || recentProjects.length === 0) return;
+    const refreshKey = `${selectedDeviceId}:${recentProjects.map((project) => project.worktree).join("|")}`;
+    if (projectResourceRefreshKeyRef.current === refreshKey) return;
+    projectResourceRefreshKeyRef.current = refreshKey;
+    void refreshProjectResources();
+  }, [auth, selectedDeviceId, recentProjects]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || sessions.length === 0) return;
@@ -518,6 +527,7 @@ export function App() {
   }
 
   function clearDeviceWorkspaceState() {
+    projectResourceRefreshKeyRef.current = "";
     setProjectResources([]);
     setSessionResources([]);
     setProjectPath("");
@@ -614,6 +624,7 @@ export function App() {
       clearLocalAuth();
     } finally {
       resetWorkspaceState();
+      projectResourceRefreshKeyRef.current = "";
       resetAuthForms();
       setDevices([]);
       setProjectResources([]);

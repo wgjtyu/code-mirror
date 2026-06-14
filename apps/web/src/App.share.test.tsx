@@ -127,7 +127,6 @@ describe("App sharing", () => {
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_raw", worktree: "/workspace/app", vcs: "git" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_raw", worktree: "/workspace/app", vcs: "git" }] } },
       { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" }] } },
       { path: "/api/shares", body: { shares: [] } },
       { path: "/api/shares", body: { id: "grant_1", resourceType: "project", resourceId: "projmeta_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" } },
@@ -138,7 +137,6 @@ describe("App sharing", () => {
 
     renderApp();
 
-    await userEvent.click(await screen.findByRole("button", { name: "Refresh projects" }));
     await userEvent.click(await screen.findByRole("button", { name: "Share project app" }));
     await userEvent.type(await screen.findByLabelText("User"), "alice");
     await userEvent.click(screen.getByRole("button", { name: "Share project" }));

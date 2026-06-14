@@ -16,12 +16,13 @@ describe("App project interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
       { path: "/api/devices/dev_1/opencode", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded first session" }] }] } },
-      { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: {} } },
-    ]);
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
 
     renderApp();
 

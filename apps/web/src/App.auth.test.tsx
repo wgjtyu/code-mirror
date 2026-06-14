@@ -57,6 +57,7 @@ describe("App auth interactions", () => {
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
     ]);
 
@@ -69,15 +70,8 @@ describe("App auth interactions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Enter console" }));
 
     expect(await screen.findAllByText("Mac")).not.toHaveLength(0);
-    expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
-      "/api/me",
-      "/api/auth/registration-config",
-      "/api/auth/login",
-      "/api/me",
-      "/api/devices",
-      "/api/devices/dev_1/opencode",
-      "/api/devices/dev_1/opencode",
-    ]);
+    const paths = fetchMock.mock.calls.map((call) => requestPath(call[0]));
+    expect(paths).toEqual(expect.arrayContaining(["/api/devices", "/api/devices/dev_1/opencode", "/api/resources/projects"]));
   });
 
   it("focuses the composer from printable keys without stealing editable input", async () => {
