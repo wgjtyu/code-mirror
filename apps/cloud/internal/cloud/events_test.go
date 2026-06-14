@@ -33,6 +33,85 @@ func TestDeviceOpencodeEventsWaitsForAgentWhenOffline(t *testing.T) {
 	waitForSSE(t, reader, `"event":"agent_offline"`)
 }
 
+func TestProjectShareCanOpenOpencodeEventsWhenAgentOffline(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: t.TempDir() + "/code-mirror.db"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+	projectID := projectMetadataID(device.ID, projectDir)
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	response, reader := openEventStream(t, testServer.URL, device.ID, memberCookie, "")
+	defer response.Body.Close()
+
+	waitForSSE(t, reader, "event: connected")
+	waitForSSE(t, reader, `"event":"agent_offline"`)
+}
+
+func TestOpencodeEventScopeFiltersProjectShare(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: t.TempDir() + "/code-mirror.db"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+	otherDir := "/workspace/other"
+	projectID := projectMetadataID(device.ID, projectDir)
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_app","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_app","title":"App","directory":"/workspace/app"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: otherDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_other","title":"Other","directory":"/workspace/other"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.Allowed() || scope.FullDevice {
+		t.Fatalf("expected scoped project access, got %#v", scope)
+	}
+	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: projectDir, Body: []byte(`{"type":"session.status","sessionID":"ses_app"}`)}) {
+		t.Fatal("expected project share to receive project session event")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: otherDir, Body: []byte(`{"type":"session.status","sessionID":"ses_other"}`)}) {
+		t.Fatal("expected project share to reject other project session event")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{Body: []byte(`{"type":"global"}`)}) {
+		t.Fatal("expected project share to reject global event without resource reference")
+	}
+}
+
+func TestOpencodeEventScopeFiltersSessionShare(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: t.TempDir() + "/code-mirror.db"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_app","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared","title":"Shared","directory":"/workspace/app"},{"id":"ses_private","title":"Private","directory":"/workspace/app"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, "ses_shared", member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.Allowed() || scope.FullDevice || len(scope.ProjectIDs) != 0 || len(scope.ProjectPaths) != 0 {
+		t.Fatalf("expected session-only access, got %#v", scope)
+	}
+	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: projectDir, Body: []byte(`{"type":"session.status","sessionID":"ses_shared"}`)}) {
+		t.Fatal("expected session share to receive shared session event")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: projectDir, Body: []byte(`{"type":"session.status","sessionID":"ses_private"}`)}) {
+		t.Fatal("expected session share to reject other session in same project")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: projectDir, Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("expected session share to reject project-level event")
+	}
+}
+
 func TestDeviceOpencodeEventsSubscribesAfterOfflineAgentReconnects(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
 	device, token, err := server.devices.create("", "macbook")

@@ -222,7 +222,8 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+	scope := s.opencodeEventScope(user, deviceID, resourceRoleViewer)
+	if !scope.Allowed() {
 		zap.L().Warn("opencode events device access denied", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
@@ -255,6 +256,8 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	defer keepalive.Stop()
 	retrySubscribe := time.NewTicker(2 * time.Second)
 	defer retrySubscribe.Stop()
+	refreshScope := time.NewTicker(30 * time.Second)
+	defer refreshScope.Stop()
 
 	var events chan protocol.Envelope
 	lastAgentOffline := false
@@ -295,6 +298,8 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			flusher.Flush()
 		case <-retrySubscribe.C:
 			trySubscribe()
+		case <-refreshScope.C:
+			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 		case event, ok := <-events:
 			if !ok {
 				events = nil
@@ -306,15 +311,119 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 				trySubscribe()
 				continue
 			}
-			eventsSent++
 			name := event.Event
 			if name == "" {
 				name = "message"
 			}
+			if !s.canSendOpencodeEvent(scope, event) {
+				continue
+			}
+			eventsSent++
 			writeOpencodeSSE(w, name, event.ProjectPath, json.RawMessage(event.Body))
 			flusher.Flush()
 		}
 	}
+}
+
+type opencodeEventScope struct {
+	FullDevice   bool
+	ProjectIDs   map[string]bool
+	ProjectPaths map[string]bool
+	SessionIDs   map[string]bool
+}
+
+func (s opencodeEventScope) Allowed() bool {
+	return s.FullDevice || len(s.ProjectIDs) > 0 || len(s.ProjectPaths) > 0 || len(s.SessionIDs) > 0
+}
+
+func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) opencodeEventScope {
+	scope := opencodeEventScope{ProjectIDs: map[string]bool{}, ProjectPaths: map[string]bool{}, SessionIDs: map[string]bool{}}
+	if s.canAccessDevice(user, deviceID, minRole) {
+		scope.FullDevice = true
+		return scope
+	}
+	projects, _ := s.resources.listProjects()
+	for _, project := range projects {
+		if project.DeviceID != deviceID || !s.canAccessProject(user, project.ID, minRole) {
+			continue
+		}
+		scope.ProjectIDs[project.ID] = true
+		if project.Directory != "" {
+			scope.ProjectPaths[project.Directory] = true
+		}
+	}
+	sessions, _ := s.resources.listSessions()
+	for _, session := range sessions {
+		if session.DeviceID != deviceID {
+			continue
+		}
+		if scope.ProjectIDs[session.ProjectID] || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
+			scope.SessionIDs[session.ID] = true
+			continue
+		}
+		if s.canAccessSession(user, session.ID, minRole) {
+			scope.SessionIDs[session.ID] = true
+		}
+	}
+	return scope
+}
+
+type opencodeEventResource struct {
+	ProjectPath string
+	SessionID   string
+}
+
+func (s *Server) canSendOpencodeEvent(scope opencodeEventScope, event protocol.Envelope) bool {
+	if scope.FullDevice {
+		return true
+	}
+	resource := extractOpencodeEventResource(event)
+	if resource.SessionID != "" {
+		if scope.SessionIDs[resource.SessionID] {
+			return true
+		}
+		if session, err := s.resources.sessionByID(resource.SessionID); err == nil {
+			return scope.ProjectIDs[session.ProjectID] || (session.Directory != "" && scope.ProjectPaths[session.Directory])
+		}
+	}
+	return resource.ProjectPath != "" && scope.ProjectPaths[resource.ProjectPath]
+}
+
+func extractOpencodeEventResource(event protocol.Envelope) opencodeEventResource {
+	resource := opencodeEventResource{ProjectPath: cleanDirectory(event.ProjectPath)}
+	var body any
+	if len(event.Body) > 0 && json.Unmarshal(event.Body, &body) == nil {
+		if value := stringFromNested(body, "sessionID", "sessionId"); value != "" {
+			resource.SessionID = value
+		}
+		if resource.ProjectPath == "" {
+			resource.ProjectPath = cleanDirectory(stringFromNested(body, "projectPath", "directory"))
+		}
+	}
+	return resource
+}
+
+func stringFromNested(value any, keys ...string) string {
+	switch typed := value.(type) {
+	case map[string]any:
+		for _, key := range keys {
+			if raw, ok := typed[key].(string); ok && raw != "" {
+				return raw
+			}
+		}
+		for _, raw := range typed {
+			if result := stringFromNested(raw, keys...); result != "" {
+				return result
+			}
+		}
+	case []any:
+		for _, raw := range typed {
+			if result := stringFromNested(raw, keys...); result != "" {
+				return result
+			}
+		}
+	}
+	return ""
 }
 
 func writeOpencodeSSE(w http.ResponseWriter, name string, projectPath string, body any) {
