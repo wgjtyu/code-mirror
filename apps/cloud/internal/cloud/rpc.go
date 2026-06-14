@@ -115,6 +115,10 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.canAccessDevice(user, deviceID, resourceRoleOperator) {
+		if s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+			writeError(w, http.StatusForbidden, "insufficient_role", "operator access required")
+			return
+		}
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}

@@ -18,6 +18,7 @@ type Device struct {
 	Name        string    `json:"name"`
 	Token       string    `json:"-"`
 	OwnerUserID string    `json:"ownerUserId,omitempty"`
+	AccessRole  string    `json:"accessRole,omitempty"`
 	Revoked     bool      `json:"revoked"`
 	Online      bool      `json:"online"`
 	CreatedAt   time.Time `json:"createdAt"`
@@ -40,16 +41,19 @@ func newDeviceStore(db *sql.DB) (*deviceStore, error) {
 	return store, nil
 }
 
-func (s *deviceStore) list(user User, sharedDeviceIDs map[string]bool) []Device {
+func (s *deviceStore) list(user User, sharedDeviceRoles map[string]string) []Device {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	devices := make([]Device, 0, len(s.devices))
 	for _, device := range s.devices {
-		if !canAccessDevice(user, device, sharedDeviceIDs[device.ID]) {
+		accessRole := deviceAccessRole(user, device, sharedDeviceRoles[device.ID])
+		if accessRole == "" {
 			continue
 		}
-		devices = append(devices, publicDevice(device))
+		public := publicDevice(device)
+		public.AccessRole = accessRole
+		devices = append(devices, public)
 	}
 	return devices
 }
@@ -192,19 +196,30 @@ func (s *deviceStore) insert(device *Device) error {
 }
 
 func canAccessDevice(user User, device *Device, shared bool) bool {
+	grantRole := ""
+	if shared {
+		grantRole = resourceRoleViewer
+	}
+	return deviceAccessRole(user, device, grantRole) != ""
+}
+
+func deviceAccessRole(user User, device *Device, grantRole string) string {
 	if device == nil {
-		return false
+		return ""
 	}
 	if user.Role == "admin" {
-		return true
-	}
-	if shared {
-		return true
+		return "owner"
 	}
 	if device.OwnerUserID == "" {
-		return true
+		return "owner"
 	}
-	return user.ID != "" && device.OwnerUserID == user.ID
+	if user.ID != "" && device.OwnerUserID == user.ID {
+		return "owner"
+	}
+	if grantRole == resourceRoleOperator || grantRole == resourceRoleViewer {
+		return grantRole
+	}
+	return ""
 }
 
 func (s *deviceStore) persistRevoked(id string) error {

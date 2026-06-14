@@ -38,6 +38,10 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		requiredRole = resourceRoleViewer
 	}
 	if !s.canAccessDevice(user, deviceID, requiredRole) {
+		if requiredRole == resourceRoleOperator && s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+			writeError(w, http.StatusForbidden, "insufficient_role", "operator access required")
+			return
+		}
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}

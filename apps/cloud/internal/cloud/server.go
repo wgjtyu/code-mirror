@@ -331,7 +331,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user, s.resources.sharedDeviceIDs(user.ID, resourceRoleViewer))})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user, s.resources.sharedDeviceRoles(user.ID))})
 }
 
 func (s *Server) canAccessDevice(user User, deviceID string, minRole string) bool {

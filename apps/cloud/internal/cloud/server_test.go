@@ -271,6 +271,9 @@ func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
 	if len(viewerDevices) != 1 || viewerDevices[0].ID != device.ID {
 		t.Fatalf("expected viewer to see shared device, got %#v", viewerDevices)
 	}
+	if viewerDevices[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected viewer access role, got %#v", viewerDevices[0])
+	}
 
 	getRecorder := httptest.NewRecorder()
 	getRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/project"}`))
@@ -284,7 +287,7 @@ func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
 	postRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_1/prompt_async"}`))
 	postRequest.AddCookie(memberCookie)
 	server.Handler().ServeHTTP(postRecorder, postRequest)
-	if postRecorder.Code != http.StatusNotFound {
+	if postRecorder.Code != http.StatusForbidden {
 		t.Fatalf("expected viewer POST to be denied before tunnel, got %d", postRecorder.Code)
 	}
 
@@ -295,6 +298,10 @@ func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
 	server.Handler().ServeHTTP(operatorRecorder, operatorRequest)
 	if operatorRecorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected operator POST to pass access and fail only because agent is offline, got %d", operatorRecorder.Code)
+	}
+	operatorDevices := listDevicesForTest(t, server, memberCookie)
+	if len(operatorDevices) != 1 || operatorDevices[0].AccessRole != resourceRoleOperator {
+		t.Fatalf("expected operator access role, got %#v", operatorDevices)
 	}
 }
 

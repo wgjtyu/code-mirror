@@ -68,13 +68,16 @@ export function App() {
   const projectPathInput = useWebStore((state) => state.projectPath);
   const setProjectPath = useWebStore((state) => state.setProjectPath);
   const activeDirectory = useWebStore((state) => state.activeProjectPath);
+  const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const selectedSessionId = useWebStore((state) => state.selectedSessionId);
+  const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
   const messages = useWebStore((state) => state.messages);
   const setMessages = useWebStore((state) => state.setMessages);
   const modelLimits = useWebStore((state) => state.modelLimits);
+  const setModelLimits = useWebStore((state) => state.setModelLimits);
   const [prompt, setPrompt] = useState("");
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
@@ -178,7 +181,8 @@ export function App() {
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
-  const sharedDeviceIds = new Set(devices.filter((device) => currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id).map((device) => device.id));
+  const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
+  const selectedDeviceViewOnly = selectedDevice?.accessRole === "viewer";
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
@@ -459,11 +463,33 @@ export function App() {
     try {
       const data = await listDevices();
       const nextDevices = Array.isArray(data.devices) ? data.devices : [];
+      const nextSelectedDeviceId = nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "";
       setDevices(nextDevices);
-      setSelectedDeviceId(nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "");
+      setSelectedDeviceId(nextSelectedDeviceId);
+      if (selectedDeviceId && nextSelectedDeviceId !== selectedDeviceId) {
+        clearDeviceWorkspaceState();
+      }
     } finally {
       if (!options.silent) setBusyAction(null);
     }
+  }
+
+  function clearDeviceWorkspaceState() {
+    setProjectPath("");
+    setActiveProjectPath("");
+    setSessions([]);
+    setSelectedSessionId("");
+    setMessages([]);
+    setModelLimits({});
+    setPrompt("");
+    setSessionStatus("unknown");
+  }
+
+  function selectDevice(deviceId: string) {
+    if (deviceId !== selectedDeviceId) {
+      clearDeviceWorkspaceState();
+    }
+    setSelectedDeviceId(deviceId);
   }
 
   function scrollMessagesToEnd() {
@@ -635,6 +661,10 @@ export function App() {
 
   async function submitPrompt() {
     if (!selectedDeviceId || !selectedSessionId || !prompt.trim()) return;
+    if (selectedDeviceViewOnly) {
+      setError("operator access required");
+      return;
+    }
     if (busyAction === "sendPrompt") return;
     setBusyAction("sendPrompt");
     setError("");
@@ -814,7 +844,7 @@ export function App() {
           onAddDevice={() => setDeviceModalOpen(true)}
           onRefresh={() => refreshDevices()}
           onShareDevice={openDeviceShare}
-          onSelectDevice={setSelectedDeviceId}
+          onSelectDevice={selectDevice}
           shareDisabled={!canShareSelectedDevice}
           sharedDeviceIds={sharedDeviceIds}
           selectedDeviceId={selectedDeviceId}
@@ -848,7 +878,7 @@ export function App() {
           contextUsage={selectedContextUsage}
           currentSessionPermissionCount={currentSessionPermissions.length}
           currentSessionQuestionCount={currentSessionQuestions.length}
-          disabled={!selectedSessionId || !prompt.trim()}
+          disabled={!selectedSessionId || !prompt.trim() || selectedDeviceViewOnly}
           eventState={eventState}
           handlePromptKeyDown={handlePromptKeyDown}
           messageBlocks={messageBlocks}
@@ -861,6 +891,7 @@ export function App() {
           prompt={prompt}
           promptAgent={promptAgent}
           promptInputRef={promptInputRef}
+          readOnlyNotice={selectedDeviceViewOnly ? "You have view-only access to this device." : ""}
           selectedSession={selectedSession}
           selectedSessionId={selectedSessionId}
           sendShortcut={sendShortcut}

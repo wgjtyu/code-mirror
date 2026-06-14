@@ -2,6 +2,7 @@ export type Device = {
   id: string;
   name: string;
   ownerUserId?: string;
+  accessRole?: "owner" | "operator" | "viewer";
   revoked: boolean;
   online: boolean;
   createdAt: string;

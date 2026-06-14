@@ -158,6 +158,25 @@ func (s *resourceStore) sharedDeviceIDs(userID string, minRole string) map[strin
 	return ids
 }
 
+func (s *resourceStore) sharedDeviceRoles(userID string) map[string]string {
+	roles := map[string]string{}
+	if s == nil || s.db == nil || userID == "" {
+		return roles
+	}
+	rows, err := s.db.Query("SELECT resource_id, role FROM resource_grants WHERE resource_type = ? AND user_id = ?", resourceTypeDevice, userID)
+	if err != nil {
+		return roles
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, role string
+		if err := rows.Scan(&id, &role); err == nil && (role == resourceRoleViewer || role == resourceRoleOperator) {
+			roles[id] = role
+		}
+	}
+	return roles
+}
+
 func (s *resourceStore) hasGrant(resourceType string, resourceID string, userID string, minRole string) bool {
 	if s == nil || s.db == nil || userID == "" || resourceID == "" {
 		return false

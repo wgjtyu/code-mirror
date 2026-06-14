@@ -24,6 +24,7 @@ export function ChatPanel({
   prompt,
   promptAgent,
   promptInputRef,
+  readOnlyNotice,
   selectedSession,
   selectedSessionId,
   sendShortcut,
@@ -47,6 +48,7 @@ export function ChatPanel({
   prompt: string;
   promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
+  readOnlyNotice: string;
   selectedSession?: Session;
   selectedSessionId: string;
   sendShortcut: SendShortcut;
@@ -70,6 +72,7 @@ export function ChatPanel({
         </Group>
       </Group>
       <MessageList loading={messagesLoading} messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
+      {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
         busy={busy}
         disabled={disabled}

@@ -2,6 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, requestPath, resetStore, user } from "./App.testUtils";
+import { useWebStore } from "./store";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -45,7 +46,7 @@ describe("App sharing", () => {
   it("marks devices shared from another owner", async () => {
     mockFetch([
       { path: "/api/me", body: user("member", "member") },
-      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
     ]);
@@ -53,5 +54,40 @@ describe("App sharing", () => {
     renderApp();
 
     expect(await screen.findByText("shared with me")).toBeInTheDocument();
+  });
+
+  it("prevents viewer devices from sending prompts", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
+    ]);
+    useWebStore.setState({ selectedSessionId: "ses_1", sessions: [{ id: "ses_1", title: "Read only" }], messages: [] });
+
+    renderApp();
+
+    expect(await screen.findByText("You have view-only access to this device.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  });
+
+  it("clears sessions when a previously selected shared device disappears", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [] } },
+    ]);
+    useWebStore.setState({
+      selectedDeviceId: "dev_shared",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Old shared session" }],
+      messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "old message" }] }],
+      activeProjectPath: "/old/project",
+      projectPath: "/old/project",
+    });
+
+    renderApp();
+
+    await waitFor(() => expect(screen.queryByText("Old shared session")).not.toBeInTheDocument());
+    expect(screen.queryByText("old message")).not.toBeInTheDocument();
   });
 });
