@@ -16,22 +16,47 @@ import (
 	"nhooyr.io/websocket/wsjson"
 )
 
-func TestDeviceOpencodeEventsRequiresOnlineAgent(t *testing.T) {
+func TestDeviceOpencodeEventsWaitsForAgentWhenOffline(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
-	cookie := login(t, server)
 	device, _, err := server.devices.create("", "macbook")
 	if err != nil {
 		t.Fatalf("create device: %v", err)
 	}
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	cookie := login(t, server)
 
-	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/api/devices/"+device.ID+"/opencode/events?projectPath=/tmp/project", nil)
-	request.AddCookie(cookie)
-	server.Handler().ServeHTTP(recorder, request)
+	response, reader := openEventStream(t, testServer.URL, device.ID, cookie, "?projectPath=/tmp/project")
+	defer response.Body.Close()
 
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected status %d, got %d", http.StatusServiceUnavailable, recorder.Code)
+	waitForSSE(t, reader, "event: connected")
+	waitForSSE(t, reader, `"event":"agent_offline"`)
+}
+
+func TestDeviceOpencodeEventsSubscribesAfterOfflineAgentReconnects(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
+	device, token, err := server.devices.create("", "macbook")
+	if err != nil {
+		t.Fatalf("create device: %v", err)
 	}
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	cookie := login(t, server)
+
+	response, reader := openEventStream(t, testServer.URL, device.ID, cookie, "")
+	defer response.Body.Close()
+	waitForSSE(t, reader, "event: connected")
+	waitForSSE(t, reader, `"event":"agent_offline"`)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var eventRequests int32
+	sendEvent := make(chan struct{})
+	go runEventAgent(t, ctx, testServer.URL, device.ID, token, &eventRequests, sendEvent)
+	waitForTunnel(t, server, device.ID)
+	waitForCondition(t, func() bool { return atomic.LoadInt32(&eventRequests) == 1 })
+	close(sendEvent)
+	waitForSSE(t, reader, "event: opencode")
 }
 
 func TestDeviceOpencodeEventsSharesAgentSubscriptionPerDevice(t *testing.T) {
@@ -131,7 +156,7 @@ func openEventStream(t *testing.T, serverURL string, deviceID string, cookie *ht
 
 func waitForSSE(t *testing.T, reader *bufio.Reader, text string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		line, err := reader.ReadString('\n')
 		if err != nil {
@@ -146,7 +171,7 @@ func waitForSSE(t *testing.T, reader *bufio.Reader, text string) {
 
 func waitForCondition(t *testing.T, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if condition() {
 			return

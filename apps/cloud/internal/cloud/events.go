@@ -227,29 +227,19 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	tunnel := s.tunnels.get(deviceID)
-	if tunnel == nil {
-		zap.L().Warn("opencode events agent offline", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
-		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
-		return
-	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		zap.L().Error("opencode events streaming unavailable", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusInternalServerError, "streaming_unavailable", "streaming is not supported")
 		return
 	}
-
-	events, release, err := s.eventBridges.subscribe(r.Context(), deviceID, tunnel, s.events)
-	if err != nil {
-		zap.L().Warn("opencode events subscribe failed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Error(err))...)
-		writeError(w, http.StatusGatewayTimeout, "event_subscribe_failed", fmt.Sprintf("event subscribe failed: %v", err))
-		return
-	}
-	defer release()
 	startedAt := time.Now()
 	eventsSent := 0
+	var release func()
 	defer func() {
+		if release != nil {
+			release()
+		}
 		zap.L().Info("opencode events stream closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
@@ -263,6 +253,39 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
+	retrySubscribe := time.NewTicker(2 * time.Second)
+	defer retrySubscribe.Stop()
+
+	var events chan protocol.Envelope
+	lastAgentOffline := false
+	trySubscribe := func() {
+		if events != nil {
+			return
+		}
+		tunnel := s.tunnels.get(deviceID)
+		if tunnel == nil {
+			if !lastAgentOffline {
+				zap.L().Warn("opencode events agent offline", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
+				eventsSent++
+				writeOpencodeSSE(w, "agent_offline", "", map[string]string{"message": "device agent is offline"})
+				flusher.Flush()
+				lastAgentOffline = true
+			}
+			return
+		}
+		nextEvents, nextRelease, err := s.eventBridges.subscribe(r.Context(), deviceID, tunnel, s.events)
+		if err != nil {
+			zap.L().Warn("opencode events subscribe failed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Error(err))...)
+			eventsSent++
+			writeOpencodeSSE(w, "event_subscribe_failed", "", map[string]string{"message": fmt.Sprintf("event subscribe failed: %v", err)})
+			flusher.Flush()
+			return
+		}
+		events = nextEvents
+		release = nextRelease
+		lastAgentOffline = false
+	}
+	trySubscribe()
 	for {
 		select {
 		case <-r.Context().Done():
@@ -270,21 +293,34 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		case <-keepalive.C:
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
+		case <-retrySubscribe.C:
+			trySubscribe()
 		case event, ok := <-events:
 			if !ok {
-				return
+				events = nil
+				if release != nil {
+					release()
+					release = nil
+				}
+				lastAgentOffline = false
+				trySubscribe()
+				continue
 			}
 			eventsSent++
 			name := event.Event
 			if name == "" {
 				name = "message"
 			}
-			payload := mustJSON(map[string]any{"event": name, "projectPath": event.ProjectPath, "body": json.RawMessage(event.Body)})
-			_, _ = fmt.Fprint(w, "event: opencode\n")
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+			writeOpencodeSSE(w, name, event.ProjectPath, json.RawMessage(event.Body))
 			flusher.Flush()
 		}
 	}
+}
+
+func writeOpencodeSSE(w http.ResponseWriter, name string, projectPath string, body any) {
+	payload := mustJSON(map[string]any{"event": name, "projectPath": projectPath, "body": body})
+	_, _ = fmt.Fprint(w, "event: opencode\n")
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 }
 
 func mustJSON(value any) string {
