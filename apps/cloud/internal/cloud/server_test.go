@@ -305,6 +305,65 @@ func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
 	}
 }
 
+func TestSharedProjectAndSessionAccess(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+	projectID := projectMetadataID(device.ID, projectDir)
+	sessionID := "ses_project_1"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_project_1","title":"Work","directory":"/workspace/app"}]`)})
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
+	projectListRecorder := httptest.NewRecorder()
+	projectListRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session","query":"directory=%2Fworkspace%2Fapp","projectPath":"/workspace/app"}`))
+	projectListRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectListRecorder, projectListRequest)
+	if projectListRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected project viewer session list to pass access and fail offline, got %d", projectListRecorder.Code)
+	}
+
+	projectPostRecorder := httptest.NewRecorder()
+	projectPostRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_project_1/prompt_async"}`))
+	projectPostRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectPostRecorder, projectPostRequest)
+	if projectPostRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected project viewer POST to require operator, got %d", projectPostRecorder.Code)
+	}
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleOperator)
+	projectOperatorRecorder := httptest.NewRecorder()
+	projectOperatorRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_project_1/prompt_async"}`))
+	projectOperatorRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectOperatorRecorder, projectOperatorRequest)
+	if projectOperatorRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected project operator POST to pass access and fail offline, got %d", projectOperatorRecorder.Code)
+	}
+
+	other := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"member"}`)
+	otherCookie := loginWithCredentials(t, server, "bob", "password123", http.StatusOK)
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sessionID, other.ID, resourceRoleViewer)
+	sessionGetRecorder := httptest.NewRecorder()
+	sessionGetRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session/ses_project_1/message"}`))
+	sessionGetRequest.AddCookie(otherCookie)
+	server.Handler().ServeHTTP(sessionGetRecorder, sessionGetRequest)
+	if sessionGetRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected session viewer message GET to pass access and fail offline, got %d", sessionGetRecorder.Code)
+	}
+	sessionListRecorder := httptest.NewRecorder()
+	sessionListRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session","query":"directory=%2Fworkspace%2Fapp","projectPath":"/workspace/app"}`))
+	sessionListRequest.AddCookie(otherCookie)
+	server.Handler().ServeHTTP(sessionListRecorder, sessionListRequest)
+	if sessionListRecorder.Code != http.StatusNotFound {
+		t.Fatalf("expected session-only viewer not to list project sessions, got %d", sessionListRecorder.Code)
+	}
+}
+
 func TestOpencodeMetadataRecordsOwner(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	cookie := login(t, server)
@@ -766,7 +825,12 @@ func listDevicesForTest(t *testing.T, server *Server, cookie *http.Cookie) []Dev
 
 func shareDeviceForTest(t *testing.T, server *Server, cookie *http.Cookie, deviceID string, userID string, role string) ResourceGrant {
 	t.Helper()
-	body := `{"resourceType":"device","resourceId":"` + deviceID + `","userId":"` + userID + `","role":"` + role + `"}`
+	return shareResourceForTest(t, server, cookie, resourceTypeDevice, deviceID, userID, role)
+}
+
+func shareResourceForTest(t *testing.T, server *Server, cookie *http.Cookie, resourceType string, resourceID string, userID string, role string) ResourceGrant {
+	t.Helper()
+	body := `{"resourceType":"` + resourceType + `","resourceId":"` + resourceID + `","userId":"` + userID + `","role":"` + role + `"}`
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/shares", bytes.NewBufferString(body))
 	request.AddCookie(cookie)

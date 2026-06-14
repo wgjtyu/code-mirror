@@ -43,6 +43,21 @@ type resourceStore struct {
 	db *sql.DB
 }
 
+type projectResource struct {
+	ID          string
+	DeviceID    string
+	OwnerUserID string
+	Directory   string
+}
+
+type sessionResource struct {
+	ID          string
+	DeviceID    string
+	ProjectID   string
+	OwnerUserID string
+	Directory   string
+}
+
 func newResourceStore(db *sql.DB) *resourceStore {
 	return &resourceStore{db: db}
 }
@@ -186,6 +201,31 @@ func (s *resourceStore) hasGrant(resourceType string, resourceID string, userID 
 		return false
 	}
 	return roleAllows(role, minRole)
+}
+
+func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
+	if s == nil || s.db == nil || projectID == "" {
+		return projectResource{}, sql.ErrNoRows
+	}
+	var project projectResource
+	err := s.db.QueryRow("SELECT id, device_id, owner_user_id, directory FROM opencode_projects WHERE id = ?", projectID).Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory)
+	return project, err
+}
+
+func (s *resourceStore) projectByDirectory(deviceID string, directory string) (projectResource, error) {
+	if s == nil || s.db == nil || deviceID == "" || directory == "" {
+		return projectResource{}, sql.ErrNoRows
+	}
+	return s.projectByID(projectMetadataID(deviceID, cleanDirectory(directory)))
+}
+
+func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
+	if s == nil || s.db == nil || sessionID == "" {
+		return sessionResource{}, sql.ErrNoRows
+	}
+	var session sessionResource
+	err := s.db.QueryRow("SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(directory, '') FROM opencode_sessions WHERE id = ?", sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory)
+	return session, err
 }
 
 func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body json.RawMessage) {

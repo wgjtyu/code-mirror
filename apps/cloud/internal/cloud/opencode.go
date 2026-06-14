@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -33,13 +34,10 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "opencode_request_denied", "opencode request is not allowed")
 		return
 	}
-	requiredRole := resourceRoleOperator
-	if request.Method == http.MethodGet {
-		requiredRole = resourceRoleViewer
-	}
-	if !s.canAccessDevice(user, deviceID, requiredRole) {
-		if requiredRole == resourceRoleOperator && s.canAccessDevice(user, deviceID, resourceRoleViewer) {
-			writeError(w, http.StatusForbidden, "insufficient_role", "operator access required")
+	requiredRole := opencodeRequiredRole(request)
+	if ok, insufficient := s.canAccessOpencodeResource(user, deviceID, request, requiredRole); !ok {
+		if insufficient {
+			writeError(w, http.StatusForbidden, "insufficient_role", requiredRole+" access required")
 			return
 		}
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
@@ -104,6 +102,62 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		s.cacheOpencodeMetadata(user.ID, deviceID, request, response)
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func opencodeRequiredRole(request protocol.Envelope) string {
+	if request.Method == http.MethodGet {
+		return resourceRoleViewer
+	}
+	return resourceRoleOperator
+}
+
+func (s *Server) canAccessOpencodeResource(user User, deviceID string, request protocol.Envelope, requiredRole string) (bool, bool) {
+	if sessionID := sessionIDFromPath(request.Path); sessionID != "" {
+		if session, err := s.resources.sessionByID(sessionID); err == nil {
+			if session.DeviceID != deviceID {
+				return false, false
+			}
+			if s.canAccessSession(user, sessionID, requiredRole) {
+				return true, false
+			}
+			if requiredRole == resourceRoleOperator && s.canAccessSession(user, sessionID, resourceRoleViewer) {
+				return false, true
+			}
+			return false, false
+		}
+	}
+
+	if request.Path == "/session" {
+		directory := request.ProjectPath
+		if query, err := url.ParseQuery(request.Query); err == nil && query.Get("directory") != "" {
+			directory = query.Get("directory")
+		}
+		if project, err := s.resources.projectByDirectory(deviceID, directory); err == nil {
+			if s.canAccessProject(user, project.ID, requiredRole) {
+				return true, false
+			}
+			if requiredRole == resourceRoleOperator && s.canAccessProject(user, project.ID, resourceRoleViewer) {
+				return false, true
+			}
+			return false, false
+		}
+	}
+
+	if s.canAccessDevice(user, deviceID, requiredRole) {
+		return true, false
+	}
+	if requiredRole == resourceRoleOperator && s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+		return false, true
+	}
+	return false, false
+}
+
+func sessionIDFromPath(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) >= 2 && parts[0] == "session" && strings.HasPrefix(parts[1], "ses") {
+		return parts[1]
+	}
+	return ""
 }
 
 func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, request protocol.Envelope, response protocol.Envelope) {

@@ -341,12 +341,51 @@ func (s *Server) canAccessDevice(user User, deviceID string, minRole string) boo
 	return s.devices.canAccess(user, deviceID, s.resources.hasGrant(resourceTypeDevice, deviceID, user.ID, minRole))
 }
 
+func (s *Server) canAccessProject(user User, projectID string, minRole string) bool {
+	project, err := s.resources.projectByID(projectID)
+	if err != nil {
+		return false
+	}
+	if user.Role == "admin" || project.OwnerUserID == user.ID {
+		return true
+	}
+	if s.canAccessDevice(user, project.DeviceID, minRole) {
+		return true
+	}
+	return s.resources.hasGrant(resourceTypeProject, project.ID, user.ID, minRole)
+}
+
+func (s *Server) canAccessSession(user User, sessionID string, minRole string) bool {
+	session, err := s.resources.sessionByID(sessionID)
+	if err != nil {
+		return false
+	}
+	if user.Role == "admin" || session.OwnerUserID == user.ID {
+		return true
+	}
+	if s.canAccessDevice(user, session.DeviceID, minRole) {
+		return true
+	}
+	if session.ProjectID != "" && s.canAccessProject(user, session.ProjectID, minRole) {
+		return true
+	}
+	return s.resources.hasGrant(resourceTypeSession, session.ID, user.ID, minRole)
+}
+
 func (s *Server) canManageResource(user User, resourceType string, resourceID string) bool {
 	if user.Role == "admin" {
 		return true
 	}
 	if resourceType == resourceTypeDevice {
 		return s.devices.owns(user, resourceID)
+	}
+	if resourceType == resourceTypeProject {
+		project, err := s.resources.projectByID(resourceID)
+		return err == nil && project.OwnerUserID == user.ID
+	}
+	if resourceType == resourceTypeSession {
+		session, err := s.resources.sessionByID(resourceID)
+		return err == nil && session.OwnerUserID == user.ID
 	}
 	return false
 }
