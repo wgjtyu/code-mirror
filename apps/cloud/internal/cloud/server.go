@@ -105,6 +105,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/invites/{id}/enable", s.requireAdmin(s.handleAdminEnableInvite))
 	s.mux.HandleFunc("DELETE /api/admin/invites/{id}", s.requireAdmin(s.handleAdminDeleteInvite))
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
+	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))
+	s.mux.HandleFunc("POST /api/shares", s.requireAuth(s.handleCreateShare))
+	s.mux.HandleFunc("DELETE /api/shares/{id}", s.requireAuth(s.handleDeleteShare))
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/revoke", s.requireAuth(s.handleRevokeDevice))
@@ -328,7 +331,101 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user)})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user, s.resources.sharedDeviceIDs(user.ID, resourceRoleViewer))})
+}
+
+func (s *Server) canAccessDevice(user User, deviceID string, minRole string) bool {
+	if s.devices.owns(user, deviceID) {
+		return true
+	}
+	return s.devices.canAccess(user, deviceID, s.resources.hasGrant(resourceTypeDevice, deviceID, user.ID, minRole))
+}
+
+func (s *Server) canManageResource(user User, resourceType string, resourceID string) bool {
+	if user.Role == "admin" {
+		return true
+	}
+	if resourceType == resourceTypeDevice {
+		return s.devices.owns(user, resourceID)
+	}
+	return false
+}
+
+func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	resourceType := r.URL.Query().Get("resourceType")
+	resourceID := r.URL.Query().Get("resourceId")
+	if !s.canManageResource(user, resourceType, resourceID) {
+		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
+		return
+	}
+	grants, err := s.resources.listGrants(resourceType, resourceID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "shares_list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"shares": grants})
+}
+
+func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	var request createShareRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid share request")
+		return
+	}
+	if request.UserID == "" && request.User != "" {
+		sharedUser, err := s.auth.findUser(request.User)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "share_user_not_found", "user not found")
+			return
+		}
+		request.UserID = sharedUser.ID
+	}
+	if request.UserID == user.ID {
+		writeError(w, http.StatusBadRequest, "share_self", "cannot share a resource with yourself")
+		return
+	}
+	if !s.canManageResource(user, request.ResourceType, request.ResourceID) {
+		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
+		return
+	}
+	grant, err := s.resources.createGrant(request, user.ID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "share_create_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, grant)
+}
+
+func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	grant, err := s.resources.getGrant(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
+		return
+	}
+	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
+		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
+		return
+	}
+	if _, err := s.resources.deleteGrant(grant.ID); err != nil {
+		writeError(w, http.StatusBadRequest, "share_delete_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {

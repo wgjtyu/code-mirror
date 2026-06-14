@@ -352,6 +352,18 @@ func (a *authStore) listUsers() ([]User, error) {
 	return users, rows.Err()
 }
 
+func (a *authStore) findUser(identifier string) (User, error) {
+	if a.db == nil {
+		return User{}, errors.New("database auth is not configured")
+	}
+	identifier = strings.TrimSpace(identifier)
+	if identifier == "" {
+		return User{}, errors.New("user is required")
+	}
+	row := a.db.QueryRow("SELECT id, username, COALESCE(email, ''), role, disabled, email_verified, created_at, updated_at FROM users WHERE id = ? OR username = ? OR lower(email) = lower(?)", identifier, identifier, identifier)
+	return scanUser(row)
+}
+
 func (a *authStore) registrationSettings() (registrationSettings, error) {
 	if a.db == nil {
 		return registrationSettings{}, errors.New("registration settings require database auth")

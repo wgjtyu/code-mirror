@@ -33,7 +33,11 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "opencode_request_denied", "opencode request is not allowed")
 		return
 	}
-	if !s.devices.canAccess(user, deviceID) {
+	requiredRole := resourceRoleOperator
+	if request.Method == http.MethodGet {
+		requiredRole = resourceRoleViewer
+	}
+	if !s.canAccessDevice(user, deviceID, requiredRole) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}

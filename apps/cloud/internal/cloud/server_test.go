@@ -256,6 +256,48 @@ func TestDevicesAreScopedToOwner(t *testing.T) {
 	}
 }
 
+func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+
+	if devices := listDevicesForTest(t, server, memberCookie); len(devices) != 0 {
+		t.Fatalf("expected member to see no devices before share, got %#v", devices)
+	}
+	shareDeviceForTest(t, server, adminCookie, device.ID, member.ID, resourceRoleViewer)
+	viewerDevices := listDevicesForTest(t, server, memberCookie)
+	if len(viewerDevices) != 1 || viewerDevices[0].ID != device.ID {
+		t.Fatalf("expected viewer to see shared device, got %#v", viewerDevices)
+	}
+
+	getRecorder := httptest.NewRecorder()
+	getRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/project"}`))
+	getRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(getRecorder, getRequest)
+	if getRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected viewer GET to pass access and fail only because agent is offline, got %d", getRecorder.Code)
+	}
+
+	postRecorder := httptest.NewRecorder()
+	postRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_1/prompt_async"}`))
+	postRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(postRecorder, postRequest)
+	if postRecorder.Code != http.StatusNotFound {
+		t.Fatalf("expected viewer POST to be denied before tunnel, got %d", postRecorder.Code)
+	}
+
+	shareDeviceForTest(t, server, adminCookie, device.ID, member.ID, resourceRoleOperator)
+	operatorRecorder := httptest.NewRecorder()
+	operatorRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_1/prompt_async"}`))
+	operatorRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(operatorRecorder, operatorRequest)
+	if operatorRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected operator POST to pass access and fail only because agent is offline, got %d", operatorRecorder.Code)
+	}
+}
+
 func TestOpencodeMetadataRecordsOwner(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	cookie := login(t, server)
@@ -713,6 +755,23 @@ func listDevicesForTest(t *testing.T, server *Server, cookie *http.Cookie) []Dev
 		t.Fatalf("decode devices: %v", err)
 	}
 	return response.Devices
+}
+
+func shareDeviceForTest(t *testing.T, server *Server, cookie *http.Cookie, deviceID string, userID string, role string) ResourceGrant {
+	t.Helper()
+	body := `{"resourceType":"device","resourceId":"` + deviceID + `","userId":"` + userID + `","role":"` + role + `"}`
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/shares", bytes.NewBufferString(body))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("share device status: expected %d, got %d: %s", http.StatusCreated, recorder.Code, recorder.Body.String())
+	}
+	var grant ResourceGrant
+	if err := json.NewDecoder(recorder.Body).Decode(&grant); err != nil {
+		t.Fatalf("decode grant: %v", err)
+	}
+	return grant
 }
 
 func currentUser(t *testing.T, server *Server, cookie *http.Cookie) User {

@@ -40,13 +40,13 @@ func newDeviceStore(db *sql.DB) (*deviceStore, error) {
 	return store, nil
 }
 
-func (s *deviceStore) list(user User) []Device {
+func (s *deviceStore) list(user User, sharedDeviceIDs map[string]bool) []Device {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	devices := make([]Device, 0, len(s.devices))
 	for _, device := range s.devices {
-		if !canAccessDevice(user, device) {
+		if !canAccessDevice(user, device, sharedDeviceIDs[device.ID]) {
 			continue
 		}
 		devices = append(devices, publicDevice(device))
@@ -91,7 +91,7 @@ func (s *deviceStore) revoke(user User, id string) bool {
 	defer s.mu.Unlock()
 
 	device, ok := s.devices[id]
-	if !ok || !canAccessDevice(user, device) {
+	if !ok || !canAccessDevice(user, device, false) {
 		return false
 	}
 	if err := s.persistRevoked(id); err != nil {
@@ -103,11 +103,18 @@ func (s *deviceStore) revoke(user User, id string) bool {
 	return true
 }
 
-func (s *deviceStore) canAccess(user User, id string) bool {
+func (s *deviceStore) canAccess(user User, id string, shared bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	device, ok := s.devices[id]
-	return ok && canAccessDevice(user, device)
+	return ok && canAccessDevice(user, device, shared)
+}
+
+func (s *deviceStore) owns(user User, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, ok := s.devices[id]
+	return ok && (user.Role == "admin" || device.OwnerUserID == "" || (user.ID != "" && device.OwnerUserID == user.ID))
 }
 
 func (s *deviceStore) authenticate(id string, token string) bool {
@@ -184,11 +191,14 @@ func (s *deviceStore) insert(device *Device) error {
 	return err
 }
 
-func canAccessDevice(user User, device *Device) bool {
+func canAccessDevice(user User, device *Device, shared bool) bool {
 	if device == nil {
 		return false
 	}
 	if user.Role == "admin" {
+		return true
+	}
+	if shared {
 		return true
 	}
 	if device.OwnerUserID == "" {

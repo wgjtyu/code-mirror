@@ -85,6 +85,16 @@ export type RegistrationInvite = {
   updatedAt: string;
 };
 
+export type ResourceGrant = {
+  id: string;
+  resourceType: "device" | "project" | "session";
+  resourceId: string;
+  userId: string;
+  role: "viewer" | "operator";
+  createdBy?: string;
+  createdAt: string;
+};
+
 export type MessageBundle = {
   info: { id: string; role?: string; time?: number };
   parts: Array<Record<string, unknown>>;
@@ -201,6 +211,22 @@ export async function enableAdminInvite(inviteId: string) {
 
 export async function deleteAdminInvite(inviteId: string) {
   return request<{ ok: boolean }>(`/api/admin/invites/${inviteId}`, { method: "DELETE" });
+}
+
+export async function listShares(resourceType: ResourceGrant["resourceType"], resourceId: string) {
+  const query = new URLSearchParams({ resourceType, resourceId }).toString();
+  return request<{ shares: ResourceGrant[] }>(`/api/shares?${query}`);
+}
+
+export async function createShare(payload: { resourceType: ResourceGrant["resourceType"]; resourceId: string; userId?: string; user?: string; role: ResourceGrant["role"] }) {
+  return request<ResourceGrant>("/api/shares", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteShare(shareId: string) {
+  return request<{ ok: boolean }>(`/api/shares/${shareId}`, { method: "DELETE" });
 }
 
 export async function listDevices() {

@@ -114,7 +114,7 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	if !s.devices.canAccess(user, deviceID) {
+	if !s.canAccessDevice(user, deviceID, resourceRoleOperator) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}

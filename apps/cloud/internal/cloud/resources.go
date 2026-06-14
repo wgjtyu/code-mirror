@@ -5,10 +5,37 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+const (
+	resourceTypeDevice   = "device"
+	resourceTypeProject  = "project"
+	resourceTypeSession  = "session"
+	resourceRoleViewer   = "viewer"
+	resourceRoleOperator = "operator"
+)
+
+type ResourceGrant struct {
+	ID           string    `json:"id"`
+	ResourceType string    `json:"resourceType"`
+	ResourceID   string    `json:"resourceId"`
+	UserID       string    `json:"userId"`
+	Role         string    `json:"role"`
+	CreatedBy    string    `json:"createdBy,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+type createShareRequest struct {
+	ResourceType string `json:"resourceType"`
+	ResourceID   string `json:"resourceId"`
+	UserID       string `json:"userId"`
+	User         string `json:"user"`
+	Role         string `json:"role"`
+}
 
 type resourceStore struct {
 	db *sql.DB
@@ -16,6 +43,115 @@ type resourceStore struct {
 
 func newResourceStore(db *sql.DB) *resourceStore {
 	return &resourceStore{db: db}
+}
+
+func (s *resourceStore) listGrants(resourceType string, resourceID string) ([]ResourceGrant, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query("SELECT id, resource_type, resource_id, user_id, role, COALESCE(created_by, ''), created_at FROM resource_grants WHERE resource_type = ? AND resource_id = ? ORDER BY created_at", resourceType, resourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var grants []ResourceGrant
+	for rows.Next() {
+		grant, err := scanResourceGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		grants = append(grants, grant)
+	}
+	return grants, rows.Err()
+}
+
+func (s *resourceStore) createGrant(request createShareRequest, createdBy string) (ResourceGrant, error) {
+	if s == nil || s.db == nil {
+		return ResourceGrant{}, errors.New("sharing requires database")
+	}
+	resourceType := strings.TrimSpace(request.ResourceType)
+	resourceID := strings.TrimSpace(request.ResourceID)
+	userID := strings.TrimSpace(request.UserID)
+	role := strings.TrimSpace(request.Role)
+	if err := validateResourceType(resourceType); err != nil {
+		return ResourceGrant{}, err
+	}
+	if resourceID == "" || userID == "" {
+		return ResourceGrant{}, errors.New("resourceId and userId are required")
+	}
+	if err := validateResourceRole(role); err != nil {
+		return ResourceGrant{}, err
+	}
+	token, err := randomToken()
+	if err != nil {
+		return ResourceGrant{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	grantID := "grant_" + token[:16]
+	_, err = s.db.Exec(`
+INSERT INTO resource_grants (id, resource_type, resource_id, user_id, role, created_by, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(resource_type, resource_id, user_id) DO UPDATE SET role = excluded.role, created_by = excluded.created_by, created_at = excluded.created_at`,
+		grantID, resourceType, resourceID, userID, role, nullString(createdBy), now)
+	if err != nil {
+		return ResourceGrant{}, err
+	}
+	return s.grantForResourceUser(resourceType, resourceID, userID)
+}
+
+func (s *resourceStore) deleteGrant(grantID string) (ResourceGrant, error) {
+	if s == nil || s.db == nil {
+		return ResourceGrant{}, errors.New("sharing requires database")
+	}
+	grant, err := s.getGrant(grantID)
+	if err != nil {
+		return ResourceGrant{}, err
+	}
+	_, err = s.db.Exec("DELETE FROM resource_grants WHERE id = ?", grantID)
+	return grant, err
+}
+
+func (s *resourceStore) getGrant(grantID string) (ResourceGrant, error) {
+	if s == nil || s.db == nil {
+		return ResourceGrant{}, errors.New("sharing requires database")
+	}
+	row := s.db.QueryRow("SELECT id, resource_type, resource_id, user_id, role, COALESCE(created_by, ''), created_at FROM resource_grants WHERE id = ?", grantID)
+	return scanResourceGrant(row)
+}
+
+func (s *resourceStore) grantForResourceUser(resourceType string, resourceID string, userID string) (ResourceGrant, error) {
+	row := s.db.QueryRow("SELECT id, resource_type, resource_id, user_id, role, COALESCE(created_by, ''), created_at FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND user_id = ?", resourceType, resourceID, userID)
+	return scanResourceGrant(row)
+}
+
+func (s *resourceStore) sharedDeviceIDs(userID string, minRole string) map[string]bool {
+	ids := map[string]bool{}
+	if s == nil || s.db == nil || userID == "" {
+		return ids
+	}
+	rows, err := s.db.Query("SELECT resource_id, role FROM resource_grants WHERE resource_type = ? AND user_id = ?", resourceTypeDevice, userID)
+	if err != nil {
+		return ids
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, role string
+		if err := rows.Scan(&id, &role); err == nil && roleAllows(role, minRole) {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+func (s *resourceStore) hasGrant(resourceType string, resourceID string, userID string, minRole string) bool {
+	if s == nil || s.db == nil || userID == "" || resourceID == "" {
+		return false
+	}
+	var role string
+	if err := s.db.QueryRow("SELECT role FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND user_id = ?", resourceType, resourceID, userID).Scan(&role); err != nil {
+		return false
+	}
+	return roleAllows(role, minRole)
 }
 
 func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body json.RawMessage) {
@@ -105,4 +241,51 @@ func projectMetadataID(deviceID string, directory string) string {
 
 func cleanDirectory(value string) string {
 	return strings.TrimSpace(value)
+}
+
+type grantScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanResourceGrant(row grantScanner) (ResourceGrant, error) {
+	var grant ResourceGrant
+	var createdAtText string
+	if err := row.Scan(&grant.ID, &grant.ResourceType, &grant.ResourceID, &grant.UserID, &grant.Role, &grant.CreatedBy, &createdAtText); err != nil {
+		return ResourceGrant{}, err
+	}
+	grant.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+	return grant, nil
+}
+
+func validateResourceType(value string) error {
+	switch value {
+	case resourceTypeDevice, resourceTypeProject, resourceTypeSession:
+		return nil
+	default:
+		return errors.New("invalid resource type")
+	}
+}
+
+func validateResourceRole(value string) error {
+	switch value {
+	case resourceRoleViewer, resourceRoleOperator:
+		return nil
+	default:
+		return errors.New("invalid resource role")
+	}
+}
+
+func roleAllows(actual string, required string) bool {
+	return roleRank(actual) >= roleRank(required)
+}
+
+func roleRank(role string) int {
+	switch role {
+	case resourceRoleOperator:
+		return 2
+	case resourceRoleViewer:
+		return 1
+	default:
+		return 0
+	}
 }
