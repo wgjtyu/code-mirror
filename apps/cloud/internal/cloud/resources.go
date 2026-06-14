@@ -24,6 +24,8 @@ type ResourceGrant struct {
 	ResourceType string    `json:"resourceType"`
 	ResourceID   string    `json:"resourceId"`
 	UserID       string    `json:"userId"`
+	Username     string    `json:"username,omitempty"`
+	UserEmail    string    `json:"userEmail,omitempty"`
 	Role         string    `json:"role"`
 	CreatedBy    string    `json:"createdBy,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -49,7 +51,12 @@ func (s *resourceStore) listGrants(resourceType string, resourceID string) ([]Re
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query("SELECT id, resource_type, resource_id, user_id, role, COALESCE(created_by, ''), created_at FROM resource_grants WHERE resource_type = ? AND resource_id = ? ORDER BY created_at", resourceType, resourceID)
+	rows, err := s.db.Query(`
+SELECT g.id, g.resource_type, g.resource_id, g.user_id, COALESCE(u.username, ''), COALESCE(u.email, ''), g.role, COALESCE(g.created_by, ''), g.created_at
+FROM resource_grants g
+LEFT JOIN users u ON u.id = g.user_id
+WHERE g.resource_type = ? AND g.resource_id = ?
+ORDER BY g.created_at`, resourceType, resourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,12 +122,20 @@ func (s *resourceStore) getGrant(grantID string) (ResourceGrant, error) {
 	if s == nil || s.db == nil {
 		return ResourceGrant{}, errors.New("sharing requires database")
 	}
-	row := s.db.QueryRow("SELECT id, resource_type, resource_id, user_id, role, COALESCE(created_by, ''), created_at FROM resource_grants WHERE id = ?", grantID)
+	row := s.db.QueryRow(`
+SELECT g.id, g.resource_type, g.resource_id, g.user_id, COALESCE(u.username, ''), COALESCE(u.email, ''), g.role, COALESCE(g.created_by, ''), g.created_at
+FROM resource_grants g
+LEFT JOIN users u ON u.id = g.user_id
+WHERE g.id = ?`, grantID)
 	return scanResourceGrant(row)
 }
 
 func (s *resourceStore) grantForResourceUser(resourceType string, resourceID string, userID string) (ResourceGrant, error) {
-	row := s.db.QueryRow("SELECT id, resource_type, resource_id, user_id, role, COALESCE(created_by, ''), created_at FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND user_id = ?", resourceType, resourceID, userID)
+	row := s.db.QueryRow(`
+SELECT g.id, g.resource_type, g.resource_id, g.user_id, COALESCE(u.username, ''), COALESCE(u.email, ''), g.role, COALESCE(g.created_by, ''), g.created_at
+FROM resource_grants g
+LEFT JOIN users u ON u.id = g.user_id
+WHERE g.resource_type = ? AND g.resource_id = ? AND g.user_id = ?`, resourceType, resourceID, userID)
 	return scanResourceGrant(row)
 }
 
@@ -250,7 +265,7 @@ type grantScanner interface {
 func scanResourceGrant(row grantScanner) (ResourceGrant, error) {
 	var grant ResourceGrant
 	var createdAtText string
-	if err := row.Scan(&grant.ID, &grant.ResourceType, &grant.ResourceID, &grant.UserID, &grant.Role, &grant.CreatedBy, &createdAtText); err != nil {
+	if err := row.Scan(&grant.ID, &grant.ResourceType, &grant.ResourceID, &grant.UserID, &grant.Username, &grant.UserEmail, &grant.Role, &grant.CreatedBy, &createdAtText); err != nil {
 		return ResourceGrant{}, err
 	}
 	grant.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)

@@ -63,7 +63,10 @@ export function DeviceShareModal({
               <Table.Tbody>
                 {shares.map((share) => (
                   <Table.Tr key={share.id}>
-                    <Table.Td><Text size="sm">{share.userId}</Text></Table.Td>
+                    <Table.Td>
+                      <Text size="sm" fw={600}>{share.username || share.userEmail || share.userId}</Text>
+                      {(share.username || share.userEmail) && <Text size="xs" c="dimmed">{share.userEmail || share.userId}</Text>}
+                    </Table.Td>
                     <Table.Td><Badge variant="light">{share.role}</Badge></Table.Td>
                     <Table.Td>
                       <Group justify="flex-end">

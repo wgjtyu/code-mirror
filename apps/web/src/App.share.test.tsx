@@ -17,8 +17,8 @@ describe("App sharing", () => {
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/shares", body: { shares: [] } },
-      { path: "/api/shares", body: { id: "grant_1", resourceType: "device", resourceId: "dev_1", userId: "usr_alice", role: "viewer", createdAt: "" } },
-      { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "device", resourceId: "dev_1", userId: "usr_alice", role: "viewer", createdAt: "" }] } },
+      { path: "/api/shares", body: { id: "grant_1", resourceType: "device", resourceId: "dev_1", userId: "usr_alice", username: "alice", userEmail: "alice@example.com", role: "viewer", createdAt: "" } },
+      { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "device", resourceId: "dev_1", userId: "usr_alice", username: "alice", userEmail: "alice@example.com", role: "viewer", createdAt: "" }] } },
     ]);
 
     renderApp();
@@ -29,7 +29,8 @@ describe("App sharing", () => {
     await userEvent.type(await screen.findByLabelText("User"), "alice");
     await userEvent.click(screen.getByRole("button", { name: "Share device" }));
 
-    expect(await screen.findByText("usr_alice")).toBeInTheDocument();
+    expect(await screen.findByText("alice")).toBeInTheDocument();
+    expect(screen.getByText("alice@example.com")).toBeInTheDocument();
     const createShareCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"resourceType":"device"'));
     expect(createShareCall).toBeDefined();
     expect(JSON.parse(String(createShareCall?.[1]?.body))).toMatchObject({

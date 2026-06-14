@@ -90,6 +90,8 @@ export type ResourceGrant = {
   resourceType: "device" | "project" | "session";
   resourceId: string;
   userId: string;
+  username?: string;
+  userEmail?: string;
   role: "viewer" | "operator";
   createdBy?: string;
   createdAt: string;
