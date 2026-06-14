@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -167,7 +167,6 @@ export function App() {
   const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
-  const projectResourceRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
   const {
     notificationPermission,
@@ -239,6 +238,7 @@ export function App() {
     setMessagesLoading,
     setSessionStatus,
   });
+  const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const { applyOpencodeEvent } = useOpencodeEvents({
     activeProjectPathRef: activeDirectoryRef,
     notifiedPermissionIdsRef,
@@ -308,16 +308,15 @@ export function App() {
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
-    void refreshProjects(selectedDeviceId);
+    let cancelled = false;
+    void (async () => {
+      await refreshProjects(selectedDeviceId);
+      if (!cancelled) await refreshProjectResources();
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [auth, selectedDeviceId]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || recentProjects.length === 0) return;
-    const refreshKey = `${selectedDeviceId}:${recentProjects.map((project) => project.worktree).join("|")}`;
-    if (projectResourceRefreshKeyRef.current === refreshKey) return;
-    projectResourceRefreshKeyRef.current = refreshKey;
-    void refreshProjectResources();
-  }, [auth, selectedDeviceId, recentProjects]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || sessions.length === 0) return;
@@ -527,7 +526,6 @@ export function App() {
   }
 
   function clearDeviceWorkspaceState() {
-    projectResourceRefreshKeyRef.current = "";
     setProjectResources([]);
     setSessionResources([]);
     setProjectPath("");
@@ -624,7 +622,6 @@ export function App() {
       clearLocalAuth();
     } finally {
       resetWorkspaceState();
-      projectResourceRefreshKeyRef.current = "";
       resetAuthForms();
       setDevices([]);
       setProjectResources([]);
@@ -953,7 +950,7 @@ export function App() {
           onSelectProject={openProject}
           onShareProject={openProjectShare}
           pendingCounts={projectPendingCounts}
-          projects={recentProjects}
+          projects={visibleProjects}
           projectResourcesByDirectory={projectResourcesByDirectory}
           selectedDeviceId={selectedDeviceId}
         />
@@ -1213,6 +1210,25 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
       </details>
     </Card>
   );
+}
+
+function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
+  const merged = new Map<string, OpencodeProject>();
+  for (const project of projects) {
+    if (project.worktree) merged.set(project.worktree, project);
+  }
+  for (const resource of resources) {
+    if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
+    merged.set(resource.directory, {
+      id: resource.opencodeProjectId || resource.id,
+      worktree: resource.directory,
+      vcs: resource.vcs,
+      time: {
+        initialized: Date.parse(resource.updatedAt) || Date.parse(resource.createdAt) || undefined,
+      },
+    });
+  }
+  return [...merged.values()];
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

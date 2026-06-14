@@ -34,6 +34,7 @@ describe("App pending interactions", () => {
         { id: "proj_current", worktree: "/Users/alice/work/current" },
         { id: "proj_other", worktree: "/Users/alice/work/other" },
       ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
     ]);
 
@@ -50,10 +51,11 @@ describe("App pending interactions", () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "q_1", sessionID: "ses_other", questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }] }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: { id: "ses_other", title: "Other", directory: "/Users/alice/work/other" } } },
-    ]);
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [{ id: "q_1", sessionID: "ses_other", questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }] }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_other", body: { ok: true, status: 200, body: { id: "ses_other", title: "Other", directory: "/Users/alice/work/other" } } },
+    ], { matchByPath: true });
 
     renderApp();
 
@@ -79,6 +81,7 @@ describe("App pending interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: true } },
     ]);
@@ -90,7 +93,9 @@ describe("App pending interactions", () => {
     await userEvent.click(screen.getByText("Submit answer"));
 
     await waitFor(() => {
-      const body = JSON.parse(String(fetchMock.mock.calls[4][1]?.body));
+      const replyCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/question/q_1/reply"));
+      expect(replyCall).toBeDefined();
+      const body = JSON.parse(String(replyCall?.[1]?.body));
       expect(body).toMatchObject({
         path: "/question/q_1/reply",
         query: "directory=%2FUsers%2Falice%2Fwork%2Fother",

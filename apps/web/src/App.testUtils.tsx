@@ -25,11 +25,12 @@ export async function openUserMenu(username: string) {
   await userEvent.click(screen.getByRole("button", { name: username }));
 }
 
-export function mockFetch(responses: Array<{ path: string; status?: number; delay?: Promise<void>; body: unknown }>, options: { matchByPath?: boolean } = {}) {
+export function mockFetch(responses: Array<{ path: string; requestBodyPath?: string; status?: number; delay?: Promise<void>; body: unknown }>, options: { matchByPath?: boolean } = {}) {
   const queue = [...responses];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input);
-    const nextIndex = options.matchByPath ? queue.findIndex((response) => response.path === path) : 0;
+    const bodyPath = requestBodyPath(init);
+    const nextIndex = options.matchByPath ? queue.findIndex((response) => response.path === path && (!response.requestBodyPath || response.requestBodyPath === bodyPath)) : 0;
     const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
     expect(path).toBe(next.path);
@@ -41,6 +42,16 @@ export function mockFetch(responses: Array<{ path: string; status?: number; dela
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+function requestBodyPath(init?: RequestInit) {
+  if (!init?.body || typeof init.body !== "string") return "";
+  try {
+    const body = JSON.parse(init.body);
+    return typeof body.path === "string" ? body.path : "";
+  } catch {
+    return "";
+  }
 }
 
 export function requestPath(input: RequestInfo | URL) {

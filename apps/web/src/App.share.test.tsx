@@ -15,12 +15,13 @@ describe("App sharing", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/shares", body: { shares: [] } },
       { path: "/api/shares", body: { id: "grant_1", resourceType: "device", resourceId: "dev_1", userId: "usr_alice", username: "alice", userEmail: "alice@example.com", role: "viewer", createdAt: "" } },
       { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "device", resourceId: "dev_1", userId: "usr_alice", username: "alice", userEmail: "alice@example.com", role: "viewer", createdAt: "" }] } },
-    ]);
+    ], { matchByPath: true });
 
     renderApp();
 
@@ -47,23 +48,42 @@ describe("App sharing", () => {
     mockFetch([
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
-      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
-    ]);
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
 
     renderApp();
 
     expect(await screen.findByText("shared with me")).toBeInTheDocument();
   });
 
+  it("shows shared project resources even when opencode projects are empty", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "shared-app", vcs: "git", accessRole: "viewer", createdAt: "2026-06-14T00:00:00Z", updatedAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByText("shared-app")).toBeInTheDocument();
+    expect(screen.getByText("/workspace/shared-app")).toBeInTheDocument();
+    expect(screen.getByText("viewer")).toBeInTheDocument();
+  });
+
   it("prevents viewer devices from sending prompts", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
-    ]);
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
     useWebStore.setState({ selectedSessionId: "ses_1", sessions: [{ id: "ses_1", title: "Read only" }], messages: [] });
 
     renderApp();
@@ -100,13 +120,14 @@ describe("App sharing", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/shares", body: { shares: [] } },
       { path: "/api/shares", body: { id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" } },
       { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" }] } },
-    ]);
+    ], { matchByPath: true });
     useWebStore.setState({ selectedSessionId: "ses_1", sessions: [{ id: "ses_1", title: "Owned session" }] });
 
     renderApp();
@@ -125,15 +146,15 @@ describe("App sharing", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_raw", worktree: "/workspace/app", vcs: "git" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_raw", worktree: "/workspace/app", vcs: "git" }] } },
       { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/shares", body: { shares: [] } },
       { path: "/api/shares", body: { id: "grant_1", resourceType: "project", resourceId: "projmeta_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" } },
       { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "project", resourceId: "projmeta_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" }] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
-    ]);
+    ], { matchByPath: true });
 
     renderApp();
 
