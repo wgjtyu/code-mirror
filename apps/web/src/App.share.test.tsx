@@ -76,6 +76,26 @@ describe("App sharing", () => {
     expect(screen.getByText("viewer")).toBeInTheDocument();
   });
 
+  it("shows shared session resources even when raw sessions are empty", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session/ses_shared/message", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /Shared session/ }));
+    expect(screen.getByText("viewer")).toBeInTheDocument();
+    expect(screen.getByText("You have view-only access to this session.")).toBeInTheDocument();
+    const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
+    expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
+  });
+
   it("prevents viewer devices from sending prompts", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },
@@ -124,9 +144,12 @@ describe("App sharing", () => {
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
       { path: "/api/shares", body: { shares: [] } },
       { path: "/api/shares", body: { id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" } },
       { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
     ], { matchByPath: true });
     useWebStore.setState({ selectedSessionId: "ses_1", sessions: [{ id: "ses_1", title: "Owned session" }] });
 

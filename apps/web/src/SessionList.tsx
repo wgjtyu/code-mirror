@@ -17,7 +17,7 @@ export function SessionList({
   activeDirectory: string;
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
-  onLoadMessages: (sessionId: string) => void;
+  onLoadMessages: (session: Session) => void;
   onShareSession: (session: Session) => void;
   selectedDevice?: Device;
   selectedSessionId: string;
@@ -45,7 +45,7 @@ export function SessionList({
             const sessionNeedsInput = sessionPendingCount > 0;
             const accessRole = sessionAccessRoles[session.id];
             return (
-              <Card key={session.id} role="button" tabIndex={0} className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => onLoadMessages(session.id)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session.id); }} withBorder>
+              <Card key={session.id} role="button" tabIndex={0} className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
                 <Group justify="space-between" gap="xs" wrap="nowrap">
                   <Text fw={700}>{session.title || "Untitled session"}</Text>
                   <Group gap="xs" justify="flex-end">

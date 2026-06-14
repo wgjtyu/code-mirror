@@ -185,7 +185,8 @@ export function App() {
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
   const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
-  const selectedSession = sessions.find((session) => session.id === selectedSessionId);
+  const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId);
+  const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
     if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
     return resources;
@@ -312,6 +313,7 @@ export function App() {
     void (async () => {
       await refreshProjects(selectedDeviceId);
       if (!cancelled) await refreshProjectResources();
+      if (!cancelled) await refreshSessionResources();
     })();
     return () => {
       cancelled = true;
@@ -685,6 +687,10 @@ export function App() {
     });
   }
 
+  function loadSessionMessages(session: Session) {
+    void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
+  }
+
   async function openResourceShare(target: ShareTarget) {
     setShareTarget(target);
     setShareModalOpen(true);
@@ -960,12 +966,12 @@ export function App() {
           activeDirectory={activeDirectory}
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
-          onLoadMessages={loadMessages}
+          onLoadMessages={loadSessionMessages}
           onShareSession={openSessionShare}
           selectedDevice={selectedDevice}
           selectedSessionId={selectedSessionId}
           sessionAccessRoles={sessionAccessRoles}
-          sessions={sessions}
+          sessions={visibleSessions}
         />
 
         <ChatPanel
@@ -1226,6 +1232,24 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
       time: {
         initialized: Date.parse(resource.updatedAt) || Date.parse(resource.createdAt) || undefined,
       },
+    });
+  }
+  return [...merged.values()];
+}
+
+function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string) {
+  const merged = new Map<string, Session>();
+  for (const session of sessions) {
+    if (session.id) merged.set(session.id, session);
+  }
+  for (const resource of resources) {
+    if (resource.deviceId !== selectedDeviceId || !resource.id || merged.has(resource.id)) continue;
+    merged.set(resource.id, {
+      id: resource.id,
+      title: resource.title,
+      directory: resource.directory,
+      projectID: resource.projectId,
+      updatedAt: resource.updatedAt || resource.seenAt,
     });
   }
   return [...merged.values()];
