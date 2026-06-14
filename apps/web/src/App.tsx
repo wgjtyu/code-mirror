@@ -190,6 +190,8 @@ export function App() {
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const sharedProjectsForNavbar = projectResources.filter((project) => project.deviceId === selectedDeviceId && isSharedAccessRole(project.accessRole));
   const sharedSessionsForNavbar = sessionResources.filter((session) => session.deviceId === selectedDeviceId && isSharedAccessRole(session.accessRole));
+  const ownedProjectsForNavbar = projectResources.filter((project) => project.deviceId === selectedDeviceId && project.accessRole === "owner");
+  const ownedSessionsForNavbar = sessionResources.filter((session) => session.deviceId === selectedDeviceId && session.accessRole === "owner");
   const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
     if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
     return resources;
@@ -923,6 +925,8 @@ export function App() {
         desktopPermission={notificationPermission}
         onChangePassword={() => setPasswordModalOpen(true)}
         onLogout={submitLogout}
+        onManageSharedProject={openProjectShare}
+        onManageSharedSession={openSessionShare}
         onOpenSharedProject={openProject}
         onOpenSharedSession={loadSessionMessages}
         onRejectQuestion={rejectQuestion}
@@ -933,6 +937,8 @@ export function App() {
         pendingInteractionCount={pendingInteractionCount}
         permissions={devicePendingPermissions}
         questions={devicePendingQuestions}
+        ownedProjects={ownedProjectsForNavbar}
+        ownedSessions={ownedSessionsForNavbar}
         sharedProjects={sharedProjectsForNavbar}
         sharedSessions={sharedSessionsForNavbar}
       />

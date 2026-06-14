@@ -90,8 +90,8 @@ describe("App sharing", () => {
 
     renderApp();
 
-    expect(await screen.findByRole("button", { name: "Shared(1)" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Shared(1)" }));
+    expect(await screen.findByRole("button", { name: "Shares(1)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Shares(1)" }));
     await userEvent.click(await screen.findByRole("button", { name: /shared-app/ }));
 
     await waitFor(() => {
@@ -133,8 +133,8 @@ describe("App sharing", () => {
 
     renderApp();
 
-    expect(await screen.findByRole("button", { name: "Shared(1)" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Shared(1)" }));
+    expect(await screen.findByRole("button", { name: "Shares(1)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Shares(1)" }));
     await userEvent.click(await screen.findByRole("button", { name: /Shared session/ }));
 
     const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
@@ -153,9 +153,31 @@ describe("App sharing", () => {
 
     renderApp();
 
-    expect(await screen.findByRole("button", { name: "Shared(0)" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Shared(0)" }));
+    expect(await screen.findByRole("button", { name: "Shares(0)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Shares(0)" }));
     expect(await screen.findByText("No shared resources")).toBeInTheDocument();
+  });
+
+  it("shows owner resources in the by me tab and opens manage sharing", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/shares", body: { shares: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByRole("button", { name: "Shares(0)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Shares(0)" }));
+    await userEvent.click(await screen.findByText("By me (2)"));
+    expect(await screen.findAllByText("app")).not.toHaveLength(0);
+    expect(screen.getAllByText("Owned session")).not.toHaveLength(0);
+    await userEvent.click((await screen.findAllByText("Manage"))[0]);
+    expect(await screen.findByLabelText("User")).toBeInTheDocument();
   });
 
   it("prevents viewer devices from sending prompts", async () => {
@@ -266,7 +288,7 @@ describe("App sharing", () => {
     renderApp();
 
     const inbox = await screen.findByRole("button", { name: "Inbox(0)" });
-    const shared = screen.getByRole("button", { name: "Shared(0)" });
+    const shared = screen.getByRole("button", { name: "Shares(0)" });
     const adminLink = screen.getByRole("link", { name: "后台管理" });
     const userMenu = screen.getByRole("button", { name: /admin/ });
     expect(inbox.compareDocumentPosition(shared) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

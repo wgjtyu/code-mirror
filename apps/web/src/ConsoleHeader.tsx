@@ -17,12 +17,16 @@ export function ConsoleHeader({
   onRequestNotifications,
   onOpenSharedProject,
   onOpenSharedSession,
+  onManageSharedProject,
+  onManageSharedSession,
   onRespondPermission,
   onRespondQuestion,
   onSettings,
   pendingInteractionCount,
   permissions,
   questions,
+  ownedProjects,
+  ownedSessions,
   sharedProjects,
   sharedSessions,
 }: {
@@ -32,6 +36,8 @@ export function ConsoleHeader({
   desktopPermission: BrowserNotificationPermission;
   onChangePassword: () => void;
   onLogout: () => void;
+  onManageSharedProject: (project: ProjectResource) => void;
+  onManageSharedSession: (session: Session) => void;
   onOpenSharedProject: (directory: string) => void;
   onOpenSharedSession: (session: Session) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
@@ -42,6 +48,8 @@ export function ConsoleHeader({
   pendingInteractionCount: number;
   permissions: PendingPermission[];
   questions: PendingQuestion[];
+  ownedProjects: ProjectResource[];
+  ownedSessions: SessionResource[];
   sharedProjects: ProjectResource[];
   sharedSessions: SessionResource[];
 }) {
@@ -63,7 +71,16 @@ export function ConsoleHeader({
             onRejectQuestion={onRejectQuestion}
             onRespondPermission={onRespondPermission}
           />
-          <NavbarSharedPopover projects={sharedProjects} sessions={sharedSessions} onOpenProject={onOpenSharedProject} onOpenSession={onOpenSharedSession} />
+          <NavbarSharedPopover
+            ownedProjects={ownedProjects}
+            ownedSessions={ownedSessions}
+            projects={sharedProjects}
+            sessions={sharedSessions}
+            onManageProject={onManageSharedProject}
+            onManageSession={onManageSharedSession}
+            onOpenProject={onOpenSharedProject}
+            onOpenSession={onOpenSharedSession}
+          />
           {desktopPermission === "default" && (
             <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>
           )}
