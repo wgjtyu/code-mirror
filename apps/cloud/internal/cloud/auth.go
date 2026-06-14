@@ -30,6 +30,16 @@ type authStore struct {
 	sessions        map[string]time.Time
 }
 
+type sessionDiagnostic struct {
+	Reason       string
+	Exists       bool
+	Expired      bool
+	UserDisabled bool
+	UserID       string
+	Username     string
+	ExpiresAt    string
+}
+
 type User struct {
 	ID            string    `json:"id"`
 	Username      string    `json:"username"`
@@ -221,6 +231,47 @@ WHERE auth_sessions.token = ? AND auth_sessions.expires_at > ? AND users.disable
 	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
 	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	return user, true
+}
+
+func (a *authStore) diagnoseSession(token string) sessionDiagnostic {
+	if token == "" {
+		return sessionDiagnostic{Reason: "missing_cookie"}
+	}
+	if a.db == nil {
+		valid := a.valid(token)
+		if valid {
+			return sessionDiagnostic{Reason: "valid", Exists: true, Username: a.username}
+		}
+		return sessionDiagnostic{Reason: "invalid_session"}
+	}
+	var diagnostic sessionDiagnostic
+	var disabled int
+	var joinedUserID string
+	err := a.db.QueryRow(`
+SELECT auth_sessions.user_id, auth_sessions.expires_at, COALESCE(users.id, ''), COALESCE(users.username, ''), COALESCE(users.disabled, 0)
+FROM auth_sessions
+LEFT JOIN users ON users.id = auth_sessions.user_id
+WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.ExpiresAt, &joinedUserID, &diagnostic.Username, &disabled)
+	if err != nil {
+		return sessionDiagnostic{Reason: "missing_session_row"}
+	}
+	diagnostic.Exists = true
+	diagnostic.UserDisabled = disabled != 0
+	if expiresAt, err := time.Parse(time.RFC3339Nano, diagnostic.ExpiresAt); err == nil && time.Now().UTC().After(expiresAt) {
+		diagnostic.Expired = true
+		diagnostic.Reason = "session_expired"
+		return diagnostic
+	}
+	if diagnostic.UserDisabled {
+		diagnostic.Reason = "user_disabled"
+		return diagnostic
+	}
+	if joinedUserID == "" {
+		diagnostic.Reason = "missing_user"
+		return diagnostic
+	}
+	diagnostic.Reason = "valid"
+	return diagnostic
 }
 
 func (a *authStore) changePassword(userID string, currentPassword string, newPassword string) error {

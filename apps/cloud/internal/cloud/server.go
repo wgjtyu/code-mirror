@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"go.uber.org/zap"
 )
 
 var Version = "dev"
@@ -278,6 +280,22 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessionCookieName)
 		if err != nil || !s.auth.valid(cookie.Value) {
+			token := ""
+			if cookie != nil {
+				token = cookie.Value
+			}
+			diagnostic := s.auth.diagnoseSession(token)
+			zap.L().Warn("auth required request rejected", append(requestLogFields(r),
+				zap.Bool("hasSessionCookie", token != ""),
+				zap.String("sessionTokenPrefix", tokenPrefix(token)),
+				zap.String("reason", diagnostic.Reason),
+				zap.Bool("sessionExists", diagnostic.Exists),
+				zap.Bool("sessionExpired", diagnostic.Expired),
+				zap.Bool("userDisabled", diagnostic.UserDisabled),
+				zap.String("userID", diagnostic.UserID),
+				zap.String("username", diagnostic.Username),
+				zap.String("expiresAt", diagnostic.ExpiresAt),
+			)...)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
@@ -326,6 +344,31 @@ func remoteIP(r *http.Request) string {
 		return ""
 	}
 	return host
+}
+
+func requestLogFields(r *http.Request) []zap.Field {
+	cookieNames := make([]string, 0, len(r.Cookies()))
+	for _, cookie := range r.Cookies() {
+		cookieNames = append(cookieNames, cookie.Name)
+	}
+	return []zap.Field{
+		zap.String("method", r.Method),
+		zap.String("path", r.URL.Path),
+		zap.String("query", r.URL.RawQuery),
+		zap.String("remoteIP", remoteIP(r)),
+		zap.String("userAgent", r.UserAgent()),
+		zap.String("referer", r.Referer()),
+		zap.String("origin", r.Header.Get("Origin")),
+		zap.String("accept", r.Header.Get("Accept")),
+		zap.Strings("cookieNames", cookieNames),
+	}
+}
+
+func tokenPrefix(token string) string {
+	if len(token) <= 8 {
+		return token
+	}
+	return token[:8]
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {

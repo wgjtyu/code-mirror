@@ -218,30 +218,40 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	deviceID := r.PathValue("id")
 	user, ok := s.currentUser(r)
 	if !ok {
+		zap.L().Warn("opencode events auth failed", append(requestLogFields(r), zap.String("deviceID", deviceID))...)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
 	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+		zap.L().Warn("opencode events device access denied", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
+		zap.L().Warn("opencode events agent offline", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
+		zap.L().Error("opencode events streaming unavailable", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusInternalServerError, "streaming_unavailable", "streaming is not supported")
 		return
 	}
 
 	events, release, err := s.eventBridges.subscribe(r.Context(), deviceID, tunnel, s.events)
 	if err != nil {
+		zap.L().Warn("opencode events subscribe failed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Error(err))...)
 		writeError(w, http.StatusGatewayTimeout, "event_subscribe_failed", fmt.Sprintf("event subscribe failed: %v", err))
 		return
 	}
 	defer release()
+	startedAt := time.Now()
+	eventsSent := 0
+	defer func() {
+		zap.L().Info("opencode events stream closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
+	}()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -249,6 +259,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("X-Accel-Buffering", "no")
 	_, _ = fmt.Fprintf(w, "event: connected\ndata: %s\n\n", mustJSON(map[string]string{"deviceId": deviceID}))
 	flusher.Flush()
+	zap.L().Info("opencode events stream connected", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
@@ -263,6 +274,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			if !ok {
 				return
 			}
+			eventsSent++
 			name := event.Event
 			if name == "" {
 				name = "message"
