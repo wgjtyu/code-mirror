@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
-import { ProjectResource, Session, SessionResource } from "./api";
+import { ProjectResource, SessionResource } from "./api";
 
 export function NavbarSharedPopover({
+  deviceNames,
   onOpenProject,
   onOpenSession,
   onManageProject,
@@ -12,10 +13,11 @@ export function NavbarSharedPopover({
   projects,
   sessions,
 }: {
-  onOpenProject: (directory: string) => void;
-  onOpenSession: (session: Session) => void;
+  deviceNames: Record<string, string>;
+  onOpenProject: (project: ProjectResource) => void;
+  onOpenSession: (session: SessionResource) => void;
   onManageProject: (project: ProjectResource) => void;
-  onManageSession: (session: Session) => void;
+  onManageSession: (session: SessionResource) => void;
   ownedProjects: ProjectResource[];
   ownedSessions: SessionResource[];
   projects: ProjectResource[];
@@ -48,8 +50,7 @@ export function NavbarSharedPopover({
             ) : (
               <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
                 <Stack gap="md">
-                  <SharedProjectList projects={projects} onOpenProject={(directory) => { onOpenProject(directory); close(); }} />
-                  <SharedSessionList sessions={sessions} onOpenSession={(session) => { onOpenSession(session); close(); }} />
+                  <ResourceGroups deviceNames={deviceNames} projects={projects} sessions={sessions} onOpenProject={(project) => { onOpenProject(project); close(); }} onOpenSession={(session) => { onOpenSession(session); close(); }} />
                 </Stack>
               </ScrollArea.Autosize>
             )}
@@ -64,8 +65,7 @@ export function NavbarSharedPopover({
             ) : (
               <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
                 <Stack gap="md">
-                  <OwnedProjectList projects={ownedProjects} onManageProject={(project) => { onManageProject(project); close(); }} />
-                  <OwnedSessionList sessions={ownedSessions} onManageSession={(session) => { onManageSession(session); close(); }} />
+                  <OwnedResourceGroups deviceNames={deviceNames} projects={ownedProjects} sessions={ownedSessions} onManageProject={(project) => { onManageProject(project); close(); }} onManageSession={(session) => { onManageSession(session); close(); }} />
                 </Stack>
               </ScrollArea.Autosize>
             )}
@@ -76,13 +76,43 @@ export function NavbarSharedPopover({
   );
 }
 
-function SharedProjectList({ projects, onOpenProject }: { projects: ProjectResource[]; onOpenProject: (directory: string) => void }) {
+function ResourceGroups({ deviceNames, projects, sessions, onOpenProject, onOpenSession }: { deviceNames: Record<string, string>; projects: ProjectResource[]; sessions: SessionResource[]; onOpenProject: (project: ProjectResource) => void; onOpenSession: (session: SessionResource) => void }) {
+  const groups = groupResourcesByDevice(projects, sessions, deviceNames);
+  return (
+    <Stack gap="md">
+      {groups.map((group) => (
+        <Stack key={group.deviceId} gap="xs">
+          <Text fw={900} size="xs" tt="uppercase" c="dimmed">{group.label}</Text>
+          <SharedProjectList projects={group.projects} onOpenProject={onOpenProject} />
+          <SharedSessionList sessions={group.sessions} onOpenSession={onOpenSession} />
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
+function OwnedResourceGroups({ deviceNames, projects, sessions, onManageProject, onManageSession }: { deviceNames: Record<string, string>; projects: ProjectResource[]; sessions: SessionResource[]; onManageProject: (project: ProjectResource) => void; onManageSession: (session: SessionResource) => void }) {
+  const groups = groupResourcesByDevice(projects, sessions, deviceNames);
+  return (
+    <Stack gap="md">
+      {groups.map((group) => (
+        <Stack key={group.deviceId} gap="xs">
+          <Text fw={900} size="xs" tt="uppercase" c="dimmed">{group.label}</Text>
+          <OwnedProjectList projects={group.projects} onManageProject={onManageProject} />
+          <OwnedSessionList sessions={group.sessions} onManageSession={onManageSession} />
+        </Stack>
+      ))}
+    </Stack>
+  );
+}
+
+function SharedProjectList({ projects, onOpenProject }: { projects: ProjectResource[]; onOpenProject: (project: ProjectResource) => void }) {
   if (projects.length === 0) return null;
   return (
     <Stack gap="xs">
       <Text fw={800} size="sm">Projects</Text>
       {projects.map((project) => (
-        <Card key={project.id} role="button" tabIndex={0} className="shared-resource-card" withBorder onClick={() => onOpenProject(project.directory)} onKeyDown={(event) => { if (event.key === "Enter") onOpenProject(project.directory); }}>
+        <Card key={project.id} role="button" tabIndex={0} className="shared-resource-card" withBorder onClick={() => onOpenProject(project)} onKeyDown={(event) => { if (event.key === "Enter") onOpenProject(project); }}>
           <Group justify="space-between" gap="xs" wrap="nowrap">
             <Box>
               <Text fw={700} size="sm">{project.title || resourceName(project.directory)}</Text>
@@ -116,7 +146,7 @@ function OwnedProjectList({ projects, onManageProject }: { projects: ProjectReso
   );
 }
 
-function OwnedSessionList({ sessions, onManageSession }: { sessions: SessionResource[]; onManageSession: (session: Session) => void }) {
+function OwnedSessionList({ sessions, onManageSession }: { sessions: SessionResource[]; onManageSession: (session: SessionResource) => void }) {
   if (sessions.length === 0) return null;
   return (
     <Stack gap="xs">
@@ -128,7 +158,7 @@ function OwnedSessionList({ sessions, onManageSession }: { sessions: SessionReso
               <Text fw={700} size="sm">{session.title || "Untitled session"}</Text>
               <Code className="wrap-code">{session.directory || session.id}</Code>
             </Box>
-            <Button size="compact-xs" variant="subtle" onClick={() => onManageSession(toSession(session))}>Manage shares</Button>
+            <Button size="compact-xs" variant="subtle" onClick={() => onManageSession(session)}>Manage shares</Button>
           </Group>
         </Card>
       ))}
@@ -136,13 +166,13 @@ function OwnedSessionList({ sessions, onManageSession }: { sessions: SessionReso
   );
 }
 
-function SharedSessionList({ sessions, onOpenSession }: { sessions: SessionResource[]; onOpenSession: (session: Session) => void }) {
+function SharedSessionList({ sessions, onOpenSession }: { sessions: SessionResource[]; onOpenSession: (session: SessionResource) => void }) {
   if (sessions.length === 0) return null;
   return (
     <Stack gap="xs">
       <Text fw={800} size="sm">Sessions</Text>
       {sessions.map((session) => (
-        <Card key={session.id} role="button" tabIndex={0} className="shared-resource-card" withBorder onClick={() => onOpenSession(toSession(session))} onKeyDown={(event) => { if (event.key === "Enter") onOpenSession(toSession(session)); }}>
+        <Card key={session.id} role="button" tabIndex={0} className="shared-resource-card" withBorder onClick={() => onOpenSession(session)} onKeyDown={(event) => { if (event.key === "Enter") onOpenSession(session); }}>
           <Group justify="space-between" gap="xs" wrap="nowrap">
             <Box>
               <Text fw={700} size="sm">{session.title || "Untitled session"}</Text>
@@ -156,16 +186,20 @@ function SharedSessionList({ sessions, onOpenSession }: { sessions: SessionResou
   );
 }
 
-function toSession(resource: SessionResource): Session {
-  return {
-    id: resource.id,
-    title: resource.title,
-    directory: resource.directory,
-    projectID: resource.projectId,
-    updatedAt: resource.updatedAt || resource.seenAt,
-  };
-}
-
 function resourceName(path: string) {
   return path.split("/").filter(Boolean).pop() || path || "project";
+}
+
+function groupResourcesByDevice(projects: ProjectResource[], sessions: SessionResource[], deviceNames: Record<string, string>) {
+  const deviceIds = Array.from(new Set([...projects.map((project) => project.deviceId), ...sessions.map((session) => session.deviceId)]));
+  return deviceIds.sort((a, b) => deviceLabel(a, deviceNames).localeCompare(deviceLabel(b, deviceNames))).map((deviceId) => ({
+    deviceId,
+    label: deviceLabel(deviceId, deviceNames),
+    projects: projects.filter((project) => project.deviceId === deviceId),
+    sessions: sessions.filter((session) => session.deviceId === deviceId),
+  }));
+}
+
+function deviceLabel(deviceId: string, deviceNames: Record<string, string>) {
+  return deviceNames[deviceId] || `Device ${deviceId.slice(0, 8)}`;
 }

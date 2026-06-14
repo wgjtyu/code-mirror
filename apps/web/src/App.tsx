@@ -190,10 +190,14 @@ export function App() {
   const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
   const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
-  const sharedProjectsForNavbar = projectResources.filter((project) => project.deviceId === selectedDeviceId && isSharedAccessRole(project.accessRole));
-  const sharedSessionsForNavbar = sessionResources.filter((session) => session.deviceId === selectedDeviceId && isSharedAccessRole(session.accessRole));
-  const ownedProjectsForNavbar = mySharedProjects.filter((project) => project.deviceId === selectedDeviceId);
-  const ownedSessionsForNavbar = mySharedSessions.filter((session) => session.deviceId === selectedDeviceId);
+  const deviceNames = devices.reduce<Record<string, string>>((names, device) => {
+    names[device.id] = device.name;
+    return names;
+  }, {});
+  const sharedProjectsForNavbar = projectResources.filter((project) => isSharedAccessRole(project.accessRole));
+  const sharedSessionsForNavbar = sessionResources.filter((session) => isSharedAccessRole(session.accessRole));
+  const ownedProjectsForNavbar = mySharedProjects;
+  const ownedSessionsForNavbar = mySharedSessions;
   const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
     if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
     return resources;
@@ -548,10 +552,6 @@ export function App() {
   }
 
   function clearDeviceWorkspaceState() {
-    setProjectResources([]);
-    setSessionResources([]);
-    setMySharedProjects([]);
-    setMySharedSessions([]);
     setProjectPath("");
     setActiveProjectPath("");
     setSessions([]);
@@ -701,6 +701,16 @@ export function App() {
     });
   }
 
+  async function openSessionResourceShare(session: SessionResource) {
+    if (!canShare(session.accessRole)) return;
+    await openResourceShare({
+      resourceType: "session",
+      resourceId: session.id,
+      name: session.title || "Untitled session",
+      description: session.directory || `Session ID: ${session.id}`,
+    });
+  }
+
   async function openProjectShare(project: ProjectResource) {
     if (!canShare(project.accessRole)) return;
     await openResourceShare({
@@ -713,6 +723,26 @@ export function App() {
 
   function loadSessionMessages(session: Session) {
     void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
+  }
+
+  function openSharedProject(project: ProjectResource) {
+    if (project.deviceId !== selectedDeviceId) {
+      clearDeviceWorkspaceState();
+      setSelectedDeviceId(project.deviceId);
+    }
+    openProject(project.directory, { deviceId: project.deviceId });
+  }
+
+  function openSharedSession(session: SessionResource) {
+    if (session.deviceId !== selectedDeviceId) {
+      clearDeviceWorkspaceState();
+      setSelectedDeviceId(session.deviceId);
+    }
+    if (session.directory) {
+      setProjectPath(session.directory);
+      setActiveProjectPath(session.directory);
+    }
+    void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
   }
 
   async function openResourceShare(target: ShareTarget) {
@@ -947,9 +977,10 @@ export function App() {
         onChangePassword={() => setPasswordModalOpen(true)}
         onLogout={submitLogout}
         onManageSharedProject={openProjectShare}
-        onManageSharedSession={openSessionShare}
-        onOpenSharedProject={openProject}
-        onOpenSharedSession={loadSessionMessages}
+        deviceNames={deviceNames}
+        onManageSharedSession={openSessionResourceShare}
+        onOpenSharedProject={openSharedProject}
+        onOpenSharedSession={openSharedSession}
         onRejectQuestion={rejectQuestion}
         onRequestNotifications={requestNotifications}
         onRespondPermission={respondToPermission}

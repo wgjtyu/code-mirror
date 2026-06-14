@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { AppShell, Badge, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
-import { CurrentUser, ProjectResource, Session, SessionResource } from "./api";
+import { CurrentUser, ProjectResource, SessionResource } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
 import { NavbarSharedPopover } from "./NavbarShared";
@@ -11,6 +11,7 @@ export function ConsoleHeader({
   approvingPermissionId,
   currentUser,
   desktopPermission,
+  deviceNames,
   onChangePassword,
   onLogout,
   onRejectQuestion,
@@ -34,12 +35,13 @@ export function ConsoleHeader({
   approvingPermissionId: string;
   currentUser: CurrentUser | null;
   desktopPermission: BrowserNotificationPermission;
+  deviceNames: Record<string, string>;
   onChangePassword: () => void;
   onLogout: () => void;
   onManageSharedProject: (project: ProjectResource) => void;
-  onManageSharedSession: (session: Session) => void;
-  onOpenSharedProject: (directory: string) => void;
-  onOpenSharedSession: (session: Session) => void;
+  onManageSharedSession: (session: SessionResource) => void;
+  onOpenSharedProject: (project: ProjectResource) => void;
+  onOpenSharedSession: (session: SessionResource) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRequestNotifications: () => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
@@ -74,6 +76,7 @@ export function ConsoleHeader({
           <NavbarSharedPopover
             ownedProjects={ownedProjects}
             ownedSessions={ownedSessions}
+            deviceNames={deviceNames}
             projects={sharedProjects}
             sessions={sharedSessions}
             onManageProject={onManageSharedProject}
