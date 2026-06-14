@@ -57,6 +57,30 @@ func TestCloudMigrationsRejectChecksumDrift(t *testing.T) {
 	}
 }
 
+func TestOpenCloudDBConfiguresSQLitePragmas(t *testing.T) {
+	db, err := openCloudDB(filepath.Join(t.TempDir(), "code-mirror.db"))
+	if err != nil {
+		t.Fatalf("open cloud db: %v", err)
+	}
+	defer db.Close()
+
+	var busyTimeout int
+	if err := db.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout); err != nil {
+		t.Fatalf("query busy_timeout: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Fatalf("expected busy_timeout 5000, got %d", busyTimeout)
+	}
+
+	var journalMode string
+	if err := db.QueryRow("PRAGMA journal_mode").Scan(&journalMode); err != nil {
+		t.Fatalf("query journal_mode: %v", err)
+	}
+	if journalMode != "wal" {
+		t.Fatalf("expected journal_mode wal, got %q", journalMode)
+	}
+}
+
 func openTestCloudDB(t *testing.T) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "code-mirror.db"))

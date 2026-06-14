@@ -35,11 +35,25 @@ func openCloudDB(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := configureCloudDB(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := runCloudMigrations(context.Background(), db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+func configureCloudDB(db *sql.DB) error {
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		return err
+	}
+	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
+		return err
+	}
+	return nil
 }
 
 func runCloudMigrations(ctx context.Context, db *sql.DB) error {
