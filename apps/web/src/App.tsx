@@ -178,6 +178,7 @@ export function App() {
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
+  const sharedDeviceIds = new Set(devices.filter((device) => currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id).map((device) => device.id));
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
@@ -614,6 +615,7 @@ export function App() {
 
   async function removeDeviceShare(shareId: string) {
     if (!selectedDevice) return;
+    if (!window.confirm("Remove this user's access to the device?")) return;
     setShareBusy(true);
     setShareError("");
     try {
@@ -814,6 +816,7 @@ export function App() {
           onShareDevice={openDeviceShare}
           onSelectDevice={setSelectedDeviceId}
           shareDisabled={!canShareSelectedDevice}
+          sharedDeviceIds={sharedDeviceIds}
           selectedDeviceId={selectedDeviceId}
         />
 

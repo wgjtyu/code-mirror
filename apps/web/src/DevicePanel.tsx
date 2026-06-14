@@ -9,6 +9,7 @@ export function DevicePanel({
   onShareDevice,
   onSelectDevice,
   shareDisabled,
+  sharedDeviceIds,
   selectedDeviceId,
 }: {
   busy: boolean;
@@ -18,6 +19,7 @@ export function DevicePanel({
   onShareDevice: () => void;
   onSelectDevice: (deviceId: string) => void;
   shareDisabled: boolean;
+  sharedDeviceIds: Set<string>;
   selectedDeviceId: string;
 }) {
   return (
@@ -47,9 +49,12 @@ export function DevicePanel({
                 <Group gap="xs"><span className={device.online ? "device-dot online" : "device-dot"} /><Text fw={700}>{device.name}</Text></Group>
                 <Code className="wrap-code">{device.id}</Code>
               </Box>
-              <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light">
-                {device.online ? "online" : device.revoked ? "revoked" : "offline"}
-              </Badge>
+              <Group gap="xs" justify="flex-end">
+                {sharedDeviceIds.has(device.id) && <Badge color="blue" variant="light">shared with me</Badge>}
+                <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light">
+                  {device.online ? "online" : device.revoked ? "revoked" : "offline"}
+                </Badge>
+              </Group>
             </Group>
           </Card>
         ))}

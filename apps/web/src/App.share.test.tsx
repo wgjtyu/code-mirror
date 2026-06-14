@@ -41,4 +41,17 @@ describe("App sharing", () => {
     });
     expect(fetchMock.mock.calls.some(([input]) => requestPath(input) === "/api/shares")).toBe(true);
   });
+
+  it("marks devices shared from another owner", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("shared with me")).toBeInTheDocument();
+  });
 });

@@ -39,6 +39,7 @@ export function DeviceShareModal({
             <TextInput label="User" description="Username, email, or user ID" value={user} onChange={(event) => onUserChange(event.currentTarget.value)} placeholder="alice@example.com" />
             <Select
               label="Role"
+              description="Viewer can read sessions and receive realtime events. Operator can also send prompts and perform actions."
               value={role}
               onChange={(value) => onRoleChange((value || "viewer") as ResourceGrant["role"])}
               data={[{ value: "viewer", label: "Viewer" }, { value: "operator", label: "Operator" }]}
