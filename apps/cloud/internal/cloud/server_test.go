@@ -68,6 +68,51 @@ func TestLoginAndMe(t *testing.T) {
 	}
 }
 
+func TestAuthDBFailureReturnsServiceUnavailable(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "code-mirror.db")
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})
+	if server.startupErr != nil {
+		t.Fatalf("startup error: %v", server.startupErr)
+	}
+	loginBody := bytes.NewBufferString(`{"username":"admin","password":"secret"}`)
+	loginRecorder := httptest.NewRecorder()
+	loginRequest := httptest.NewRequest(http.MethodPost, "/api/auth/login", loginBody)
+
+	server.Handler().ServeHTTP(loginRecorder, loginRequest)
+
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("expected login status %d, got %d", http.StatusOK, loginRecorder.Code)
+	}
+	cookies := loginRecorder.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != sessionCookieName {
+		t.Fatalf("expected session cookie, got %#v", cookies)
+	}
+	if err := server.auth.db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	meRecorder := httptest.NewRecorder()
+	meRequest := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	meRequest.AddCookie(cookies[0])
+
+	server.Handler().ServeHTTP(meRecorder, meRequest)
+
+	if meRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected me status %d, got %d", http.StatusServiceUnavailable, meRecorder.Code)
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.NewDecoder(meRecorder.Body).Decode(&body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Error.Code != "auth_unavailable" {
+		t.Fatalf("expected auth_unavailable, got %#v", body)
+	}
+}
+
 func TestInitialAdminUserSeededAndPasswordHashed(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "code-mirror.db")
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: dbPath})

@@ -36,12 +36,19 @@ type authStore struct {
 type sessionDiagnostic struct {
 	Reason       string
 	DBError      string
+	Temporary    bool
 	Exists       bool
 	Expired      bool
 	UserDisabled bool
 	UserID       string
 	Username     string
 	ExpiresAt    string
+}
+
+type sessionValidation struct {
+	User       User
+	OK         bool
+	Diagnostic sessionDiagnostic
 }
 
 type User struct {
@@ -213,72 +220,66 @@ func (a *authStore) logout(token string) {
 }
 
 func (a *authStore) userForToken(token string) (User, bool) {
-	if token == "" || a.db == nil {
-		return User{Username: a.username, Role: "admin"}, token != "" && a.valid(token)
-	}
-	var user User
-	var createdAtText, updatedAtText string
-	var disabled, emailVerified int
-	err := a.db.QueryRow(`
-SELECT users.id, users.username, COALESCE(users.email, ''), users.role, users.disabled, users.email_verified, users.created_at, users.updated_at
-FROM auth_sessions
-JOIN users ON users.id = auth_sessions.user_id
-WHERE auth_sessions.token = ? AND auth_sessions.expires_at > ? AND users.disabled = 0`,
-		token,
-		time.Now().UTC().Format(time.RFC3339Nano),
-	).Scan(&user.ID, &user.Username, &user.Email, &user.Role, &disabled, &emailVerified, &createdAtText, &updatedAtText)
-	if err != nil {
-		return User{}, false
-	}
-	user.Disabled = disabled != 0
-	user.EmailVerified = emailVerified != 0
-	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
-	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
-	return user, true
+	validation := a.validateSession(token)
+	return validation.User, validation.OK
 }
 
 func (a *authStore) diagnoseSession(token string) sessionDiagnostic {
+	return a.validateSession(token).Diagnostic
+}
+
+func (a *authStore) validateSession(token string) sessionValidation {
 	if token == "" {
-		return sessionDiagnostic{Reason: "missing_cookie"}
+		return sessionValidation{Diagnostic: sessionDiagnostic{Reason: "missing_cookie"}}
 	}
 	if a.db == nil {
 		valid := a.valid(token)
 		if valid {
-			return sessionDiagnostic{Reason: "valid", Exists: true, Username: a.username}
+			user := User{Username: a.username, Role: "admin"}
+			return sessionValidation{User: user, OK: true, Diagnostic: sessionDiagnostic{Reason: "valid", Exists: true, Username: a.username}}
 		}
-		return sessionDiagnostic{Reason: "invalid_session"}
+		return sessionValidation{Diagnostic: sessionDiagnostic{Reason: "invalid_session"}}
 	}
 	var diagnostic sessionDiagnostic
+	var user User
 	var disabled int
+	var emailVerified int
+	var createdAtText, updatedAtText string
 	var joinedUserID string
 	err := a.db.QueryRow(`
-SELECT auth_sessions.user_id, auth_sessions.expires_at, COALESCE(users.id, ''), COALESCE(users.username, ''), COALESCE(users.disabled, 0)
+SELECT auth_sessions.user_id, auth_sessions.expires_at, COALESCE(users.id, ''), COALESCE(users.username, ''), COALESCE(users.email, ''), COALESCE(users.role, ''), COALESCE(users.disabled, 0), COALESCE(users.email_verified, 0), COALESCE(users.created_at, ''), COALESCE(users.updated_at, '')
 FROM auth_sessions
 LEFT JOIN users ON users.id = auth_sessions.user_id
-WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.ExpiresAt, &joinedUserID, &diagnostic.Username, &disabled)
+WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.ExpiresAt, &joinedUserID, &user.Username, &user.Email, &user.Role, &disabled, &emailVerified, &createdAtText, &updatedAtText)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return sessionDiagnostic{Reason: "missing_session_row"}
+			return sessionValidation{Diagnostic: sessionDiagnostic{Reason: "missing_session_row"}}
 		}
-		return sessionDiagnostic{Reason: "session_lookup_failed", DBError: err.Error()}
+		return sessionValidation{Diagnostic: sessionDiagnostic{Reason: "session_lookup_failed", DBError: err.Error(), Temporary: true}}
 	}
 	diagnostic.Exists = true
 	diagnostic.UserDisabled = disabled != 0
+	diagnostic.Username = user.Username
 	if expiresAt, err := time.Parse(time.RFC3339Nano, diagnostic.ExpiresAt); err == nil && time.Now().UTC().After(expiresAt) {
 		diagnostic.Expired = true
 		diagnostic.Reason = "session_expired"
-		return diagnostic
+		return sessionValidation{Diagnostic: diagnostic}
 	}
 	if diagnostic.UserDisabled {
 		diagnostic.Reason = "user_disabled"
-		return diagnostic
+		return sessionValidation{Diagnostic: diagnostic}
 	}
 	if joinedUserID == "" {
 		diagnostic.Reason = "missing_user"
-		return diagnostic
+		return sessionValidation{Diagnostic: diagnostic}
 	}
+	user.ID = joinedUserID
+	user.Disabled = disabled != 0
+	user.EmailVerified = emailVerified != 0
+	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	diagnostic.Reason = "valid"
-	return diagnostic
+	return sessionValidation{User: user, OK: true, Diagnostic: diagnostic}
 }
 
 func sessionTokenFingerprint(token string) string {

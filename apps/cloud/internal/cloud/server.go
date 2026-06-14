@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 )
 
 var Version = "dev"
+
+type currentUserContextKey struct{}
 
 type Server struct {
 	config       Config
@@ -279,18 +282,20 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessionCookieName)
-		if err != nil || !s.auth.valid(cookie.Value) {
-			token := ""
-			if cookie != nil {
-				token = cookie.Value
-			}
-			diagnostic := s.auth.diagnoseSession(token)
+		token := ""
+		if cookie != nil {
+			token = cookie.Value
+		}
+		validation := s.auth.validateSession(token)
+		if err != nil || !validation.OK {
+			diagnostic := validation.Diagnostic
 			zap.L().Warn("auth required request rejected", append(requestLogFields(r),
 				zap.Bool("hasSessionCookie", token != ""),
 				zap.String("sessionTokenPrefix", tokenPrefix(token)),
 				zap.String("sessionTokenFingerprint", sessionTokenFingerprint(token)),
 				zap.String("reason", diagnostic.Reason),
 				zap.String("dbError", diagnostic.DBError),
+				zap.Bool("temporary", diagnostic.Temporary),
 				zap.Bool("sessionExists", diagnostic.Exists),
 				zap.Bool("sessionExpired", diagnostic.Expired),
 				zap.Bool("userDisabled", diagnostic.UserDisabled),
@@ -298,10 +303,15 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 				zap.String("username", diagnostic.Username),
 				zap.String("expiresAt", diagnostic.ExpiresAt),
 			)...)
+			if diagnostic.Temporary {
+				writeError(w, http.StatusServiceUnavailable, "auth_unavailable", "authentication is temporarily unavailable")
+				return
+			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 			return
 		}
-		next(w, r)
+		ctx := context.WithValue(r.Context(), currentUserContextKey{}, validation.User)
+		next(w, r.WithContext(ctx))
 	}
 }
 
@@ -321,6 +331,9 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) currentUser(r *http.Request) (User, bool) {
+	if user, ok := r.Context().Value(currentUserContextKey{}).(User); ok {
+		return user, true
+	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		return User{}, false
