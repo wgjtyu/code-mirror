@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 11 {
-		t.Fatalf("expected 11 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 12 {
+		t.Fatalf("expected 12 applied migrations, got %d", count)
 	}
 }
 
@@ -39,9 +39,65 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 11 {
-		t.Fatalf("expected 11 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 12 {
+		t.Fatalf("expected 12 applied migrations after rerun, got %d", count)
 	}
+}
+
+func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatalf("load embedded migrations: %v", err)
+	}
+	if len(migrations) != 12 {
+		t.Fatalf("expected 12 embedded migrations, got %d", len(migrations))
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
+		t.Fatalf("run base migrations: %v", err)
+	}
+
+	_, err = db.Exec(`
+INSERT INTO users (id, username, password_hash, role, email, disabled, created_at, updated_at) VALUES
+  ('usr_owner', 'owner', 'hash', 'admin', 'owner@example.com', 0, '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('usr_shared', 'shared', 'hash', 'member', 'shared@example.com', 0, '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');
+INSERT INTO devices (id, name, token, owner_user_id, revoked, created_at) VALUES
+  ('dev_owned', 'Owned Mac', 'token', 'usr_owner', 0, '2026-06-14T00:00:00Z'),
+  ('dev_legacy', 'Legacy Mac', 'token', '', 0, '2026-06-14T00:00:00Z');
+INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at) VALUES
+  ('proj_dirty', 'dev_owned', 'usr_shared', '/workspace/app', 'proj_raw', 'app', 'git', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('proj_clean', 'dev_owned', 'usr_owner', '/workspace/clean', 'proj_clean_raw', 'clean', 'git', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('proj_legacy', 'dev_legacy', 'usr_shared', '/workspace/legacy', 'proj_legacy_raw', 'legacy', 'git', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');
+INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, seen_at) VALUES
+  ('ses_dirty', 'dev_owned', 'proj_dirty', 'usr_shared', '/workspace/app', 'dirty', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('ses_clean', 'dev_owned', 'proj_clean', 'usr_owner', '/workspace/clean', 'clean', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('ses_legacy', 'dev_legacy', 'proj_legacy', 'usr_shared', '/workspace/legacy', 'legacy', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');`)
+	if err != nil {
+		t.Fatalf("seed dirty metadata: %v", err)
+	}
+
+	if err := runCloudMigrationList(context.Background(), db, migrations[11:]); err != nil {
+		t.Fatalf("run owner fix migration: %v", err)
+	}
+
+	assertOwner := func(table string, id string, want string) {
+		t.Helper()
+		var got string
+		if err := db.QueryRow("SELECT owner_user_id FROM "+table+" WHERE id = ?", id).Scan(&got); err != nil {
+			t.Fatalf("query %s owner for %s: %v", table, id, err)
+		}
+		if got != want {
+			t.Fatalf("expected %s owner for %s to be %q, got %q", table, id, want, got)
+		}
+	}
+	assertOwner("opencode_projects", "proj_dirty", "usr_owner")
+	assertOwner("opencode_projects", "proj_clean", "usr_owner")
+	assertOwner("opencode_projects", "proj_legacy", "usr_shared")
+	assertOwner("opencode_sessions", "ses_dirty", "usr_owner")
+	assertOwner("opencode_sessions", "ses_clean", "usr_owner")
+	assertOwner("opencode_sessions", "ses_legacy", "usr_shared")
 }
 
 func TestCloudMigrationsRejectChecksumDrift(t *testing.T) {
