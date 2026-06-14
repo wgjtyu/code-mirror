@@ -1,5 +1,5 @@
-import { Badge, Card, Code, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
-import { Device, Session } from "./api";
+import { Badge, Button, Card, Code, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { Device, ResourceAccessRole, Session } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
 
@@ -8,16 +8,20 @@ export function SessionList({
   devicePendingPermissions,
   devicePendingQuestions,
   onLoadMessages,
+  onShareSession,
   selectedDevice,
   selectedSessionId,
+  sessionAccessRoles,
   sessions,
 }: {
   activeDirectory: string;
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
   onLoadMessages: (sessionId: string) => void;
+  onShareSession: (session: Session) => void;
   selectedDevice?: Device;
   selectedSessionId: string;
+  sessionAccessRoles: Record<string, ResourceAccessRole>;
   sessions: Session[];
 }) {
   return (
@@ -39,11 +43,16 @@ export function SessionList({
           {sessions.map((session) => {
             const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
             const sessionNeedsInput = sessionPendingCount > 0;
+            const accessRole = sessionAccessRoles[session.id];
             return (
-              <Card key={session.id} component="button" type="button" className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => onLoadMessages(session.id)} withBorder>
+              <Card key={session.id} role="button" tabIndex={0} className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => onLoadMessages(session.id)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session.id); }} withBorder>
                 <Group justify="space-between" gap="xs" wrap="nowrap">
                   <Text fw={700}>{session.title || "Untitled session"}</Text>
-                  {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
+                  <Group gap="xs" justify="flex-end">
+                    {accessRole && <Badge color={accessRole === "owner" ? "green" : accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{accessRole}</Badge>}
+                    {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
+                    {accessRole === "owner" && <Button size="compact-xs" variant="subtle" aria-label={`Share session ${session.title || session.id}`} onClick={(event) => { event.stopPropagation(); onShareSession(session); }}>Share</Button>}
+                  </Group>
                 </Group>
                 <Code className="wrap-code">{session.id}</Code>
               </Card>

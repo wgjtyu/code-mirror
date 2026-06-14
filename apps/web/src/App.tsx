@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ResourceGrant, Session, TokenUsage, createShare, deleteShare, listDevices, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -38,7 +38,7 @@ import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
-import { DeviceShareModal } from "./DeviceShareModal";
+import { ResourceShareModal, ShareTarget } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
@@ -61,8 +61,9 @@ export function App() {
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
-  const [deviceShareModalOpen, setDeviceShareModalOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [sessionResources, setSessionResources] = useState<SessionResource[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
   const projectPathInput = useWebStore((state) => state.projectPath);
@@ -101,7 +102,8 @@ export function App() {
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
-  const [deviceShares, setDeviceShares] = useState<ResourceGrant[]>([]);
+  const [shareTarget, setShareTarget] = useState<ShareTarget | undefined>();
+  const [resourceShares, setResourceShares] = useState<ResourceGrant[]>([]);
   const [shareUser, setShareUser] = useState("");
   const [shareRole, setShareRole] = useState<ResourceGrant["role"]>("viewer");
   const [shareBusy, setShareBusy] = useState(false);
@@ -182,8 +184,13 @@ export function App() {
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
   const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
-  const selectedDeviceViewOnly = selectedDevice?.accessRole === "viewer";
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
+  const sessionAccessRoles = sessionResources.reduce<Record<string, ResourceAccessRole>>((roles, session) => {
+    if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
+    return roles;
+  }, {});
+  const selectedSessionAccessRole = sessionAccessRoles[selectedSessionId] || selectedDevice?.accessRole;
+  const selectedSessionViewOnly = selectedSessionAccessRole === "viewer";
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
     currentSessionPermissions,
@@ -296,6 +303,11 @@ export function App() {
     if (auth !== "authenticated" || !selectedDeviceId) return;
     void refreshProjects(selectedDeviceId);
   }, [auth, selectedDeviceId]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || sessions.length === 0) return;
+    void refreshSessionResources();
+  }, [auth, selectedDeviceId, sessions.length]);
 
   useEffect(() => {
     sessionsRef.current = sessions;
@@ -474,6 +486,16 @@ export function App() {
     }
   }
 
+  async function refreshSessionResources() {
+    try {
+      const data = await listResourceSessions();
+      setSessionResources(Array.isArray(data.sessions) ? data.sessions : []);
+    } catch (err) {
+      void logFrontend("warn", "session resources refresh failed", { error: errorMessage(err) });
+      setSessionResources([]);
+    }
+  }
+
   function clearDeviceWorkspaceState() {
     setProjectPath("");
     setActiveProjectPath("");
@@ -601,37 +623,59 @@ export function App() {
 
   async function openDeviceShare() {
     if (!selectedDevice || !canShareSelectedDevice) return;
-    setDeviceShareModalOpen(true);
+    await openResourceShare({
+      resourceType: "device",
+      resourceId: selectedDevice.id,
+      name: selectedDevice.name,
+      description: `Device ID: ${selectedDevice.id}`,
+    });
+  }
+
+  async function openSessionShare(session: Session) {
+    const accessRole = sessionAccessRoles[session.id];
+    if (accessRole !== "owner") return;
+    await openResourceShare({
+      resourceType: "session",
+      resourceId: session.id,
+      name: session.title || "Untitled session",
+      description: session.directory || activeDirectory || `Session ID: ${session.id}`,
+    });
+  }
+
+  async function openResourceShare(target: ShareTarget) {
+    setShareTarget(target);
+    setShareModalOpen(true);
     setShareError("");
     setShareUser("");
     setShareRole("viewer");
-    await refreshDeviceShares(selectedDevice.id);
+    await refreshResourceShares(target);
   }
 
-  async function refreshDeviceShares(deviceId: string) {
+  async function refreshResourceShares(target = shareTarget) {
+    if (!target) return;
     setShareBusy(true);
     setShareError("");
     try {
-      const data = await listShares("device", deviceId);
-      setDeviceShares(data.shares || []);
+      const data = await listShares(target.resourceType, target.resourceId);
+      setResourceShares(data.shares || []);
     } catch (err) {
       setShareError(errorMessage(err));
-      setDeviceShares([]);
+      setResourceShares([]);
     } finally {
       setShareBusy(false);
     }
   }
 
-  async function submitDeviceShare(event: FormEvent) {
+  async function submitResourceShare(event: FormEvent) {
     event.preventDefault();
-    if (!selectedDevice) return;
+    if (!shareTarget) return;
     setShareBusy(true);
     setShareError("");
     try {
-      await createShare({ resourceType: "device", resourceId: selectedDevice.id, user: shareUser.trim(), role: shareRole });
+      await createShare({ resourceType: shareTarget.resourceType, resourceId: shareTarget.resourceId, user: shareUser.trim(), role: shareRole });
       setShareUser("");
-      await refreshDeviceShares(selectedDevice.id);
-      notifications.show({ title: "Device shared", message: `${selectedDevice.name} is now shared.`, color: "green" });
+      await refreshResourceShares(shareTarget);
+      notifications.show({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
     } catch (err) {
       setShareError(errorMessage(err));
     } finally {
@@ -639,14 +683,14 @@ export function App() {
     }
   }
 
-  async function removeDeviceShare(shareId: string) {
-    if (!selectedDevice) return;
-    if (!window.confirm("Remove this user's access to the device?")) return;
+  async function removeResourceShare(shareId: string) {
+    if (!shareTarget) return;
+    if (!window.confirm("Remove this user's access to the resource?")) return;
     setShareBusy(true);
     setShareError("");
     try {
       await deleteShare(shareId);
-      await refreshDeviceShares(selectedDevice.id);
+      await refreshResourceShares(shareTarget);
     } catch (err) {
       setShareError(errorMessage(err));
     } finally {
@@ -661,7 +705,7 @@ export function App() {
 
   async function submitPrompt() {
     if (!selectedDeviceId || !selectedSessionId || !prompt.trim()) return;
-    if (selectedDeviceViewOnly) {
+    if (selectedSessionViewOnly) {
       return;
     }
     if (busyAction === "sendPrompt") return;
@@ -688,7 +732,7 @@ export function App() {
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!isSendShortcutEvent(event, sendShortcut)) return;
     event.preventDefault();
-    if (selectedDeviceViewOnly) return;
+    if (selectedSessionViewOnly) return;
     void submitPrompt();
   }
 
@@ -802,18 +846,18 @@ export function App() {
         onSubmit={submitDevice}
         opened={deviceModalOpen}
       />
-      <DeviceShareModal
+      <ResourceShareModal
         busy={shareBusy}
-        device={selectedDevice}
         error={shareError}
-        onClose={() => setDeviceShareModalOpen(false)}
-        onDeleteShare={removeDeviceShare}
+        onClose={() => setShareModalOpen(false)}
+        onDeleteShare={removeResourceShare}
         onRoleChange={setShareRole}
-        onSubmit={submitDeviceShare}
+        onSubmit={submitResourceShare}
         onUserChange={setShareUser}
-        opened={deviceShareModalOpen}
+        opened={shareModalOpen}
         role={shareRole}
-        shares={deviceShares}
+        shares={resourceShares}
+        target={shareTarget}
         user={shareUser}
       />
       <ConsoleHeader
@@ -868,8 +912,10 @@ export function App() {
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
           onLoadMessages={loadMessages}
+          onShareSession={openSessionShare}
           selectedDevice={selectedDevice}
           selectedSessionId={selectedSessionId}
+          sessionAccessRoles={sessionAccessRoles}
           sessions={sessions}
         />
 
@@ -878,7 +924,7 @@ export function App() {
           contextUsage={selectedContextUsage}
           currentSessionPermissionCount={currentSessionPermissions.length}
           currentSessionQuestionCount={currentSessionQuestions.length}
-          disabled={!selectedSessionId || !prompt.trim() || selectedDeviceViewOnly}
+          disabled={!selectedSessionId || !prompt.trim() || selectedSessionViewOnly}
           eventState={eventState}
           handlePromptKeyDown={handlePromptKeyDown}
           messageBlocks={messageBlocks}
@@ -891,7 +937,7 @@ export function App() {
           prompt={prompt}
           promptAgent={promptAgent}
           promptInputRef={promptInputRef}
-          readOnlyNotice={selectedDeviceViewOnly ? "You have view-only access to this device." : ""}
+          readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""}
           selectedSession={selectedSession}
           selectedSessionId={selectedSessionId}
           sendShortcut={sendShortcut}

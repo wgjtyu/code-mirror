@@ -48,6 +48,7 @@ describe("App sharing", () => {
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
     ]);
 
@@ -67,10 +68,10 @@ describe("App sharing", () => {
 
     renderApp();
 
-    expect(await screen.findByText("You have view-only access to this device.")).toBeInTheDocument();
+    expect(await screen.findByText("You have view-only access to this session.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     await userEvent.type(screen.getByPlaceholderText("Ask opencode to work in the selected project..."), "try sending{Shift>}{Enter}{/Shift}");
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes("prompt_async"))).toBe(false));
     expect(screen.queryByText("Request failed")).not.toBeInTheDocument();
     expect(screen.queryByText("operator access required")).not.toBeInTheDocument();
   });
@@ -93,5 +94,30 @@ describe("App sharing", () => {
 
     await waitFor(() => expect(screen.queryByText("Old shared session")).not.toBeInTheDocument());
     expect(screen.queryByText("old message")).not.toBeInTheDocument();
+  });
+
+  it("shares an owned session", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/shares", body: { shares: [] } },
+      { path: "/api/shares", body: { id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" } },
+      { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" }] } },
+    ]);
+    useWebStore.setState({ selectedSessionId: "ses_1", sessions: [{ id: "ses_1", title: "Owned session" }] });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Share session Owned session" }));
+    await userEvent.type(await screen.findByLabelText("User"), "alice");
+    await userEvent.click(screen.getByRole("button", { name: "Share session" }));
+
+    expect(await screen.findByText("alice")).toBeInTheDocument();
+    const createShareCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"resourceType":"session"'));
+    expect(createShareCall).toBeDefined();
+    expect(JSON.parse(String(createShareCall?.[1]?.body))).toMatchObject({ resourceType: "session", resourceId: "ses_1", user: "alice", role: "viewer" });
   });
 });

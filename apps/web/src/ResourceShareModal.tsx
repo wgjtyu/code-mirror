@@ -1,10 +1,16 @@
 import { Alert, Badge, Button, Group, Modal, Select, Stack, Table, Text, TextInput } from "@mantine/core";
 import { FormEvent } from "react";
-import { Device, ResourceGrant } from "./api";
+import { ResourceGrant } from "./api";
 
-export function DeviceShareModal({
+export type ShareTarget = {
+  resourceType: ResourceGrant["resourceType"];
+  resourceId: string;
+  name: string;
+  description?: string;
+};
+
+export function ResourceShareModal({
   busy,
-  device,
   error,
   onClose,
   onDeleteShare,
@@ -14,10 +20,10 @@ export function DeviceShareModal({
   opened,
   role,
   shares,
+  target,
   user,
 }: {
   busy: boolean;
-  device?: Device;
   error: string;
   onClose: () => void;
   onDeleteShare: (shareId: string) => void;
@@ -27,12 +33,14 @@ export function DeviceShareModal({
   opened: boolean;
   role: ResourceGrant["role"];
   shares: ResourceGrant[];
+  target?: ShareTarget;
   user: string;
 }) {
   return (
-    <Modal opened={opened} onClose={onClose} title={device ? `Share ${device.name}` : "Share device"} centered size="lg">
+    <Modal opened={opened} onClose={onClose} title={target ? `Share ${target.name}` : "Share resource"} centered size="lg">
       <Stack gap="md">
-        {device && <Text size="sm" c="dimmed">Device ID: {device.id}</Text>}
+        {target?.description && <Text size="sm" c="dimmed">{target.description}</Text>}
+        {target && <Text size="xs" c="dimmed">{target.resourceType}: {target.resourceId}</Text>}
         {error && <Alert color="red" title="Sharing failed">{error}</Alert>}
         <form onSubmit={onSubmit}>
           <Stack gap="sm">
@@ -45,7 +53,7 @@ export function DeviceShareModal({
               data={[{ value: "viewer", label: "Viewer" }, { value: "operator", label: "Operator" }]}
               allowDeselect={false}
             />
-            <Button type="submit" disabled={!device || !user.trim()} loading={busy}>Share device</Button>
+            <Button type="submit" disabled={!target || !user.trim()} loading={busy}>Share {target?.resourceType || "resource"}</Button>
           </Stack>
         </form>
         <Stack gap="xs">
