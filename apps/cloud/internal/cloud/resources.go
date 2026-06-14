@@ -250,6 +250,35 @@ func (s *resourceStore) listProjects() ([]projectResource, error) {
 	return projects, rows.Err()
 }
 
+func (s *resourceStore) listOwnedSharedProjects(ownerUserID string) ([]projectResource, error) {
+	if s == nil || s.db == nil || ownerUserID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at
+FROM opencode_projects p
+WHERE p.owner_user_id = ?
+  AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = p.id)
+ORDER BY p.updated_at DESC, p.title, p.directory`, ownerUserID, resourceTypeProject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var projects []projectResource
+	for rows.Next() {
+		var project projectResource
+		var createdAtText, updatedAtText string
+		if err := rows.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText); err != nil {
+			return nil, err
+		}
+		project.AccessRole = "owner"
+		project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+		project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
+		projects = append(projects, project)
+	}
+	return projects, rows.Err()
+}
+
 func (s *resourceStore) listSessions() ([]sessionResource, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
@@ -266,6 +295,34 @@ func (s *resourceStore) listSessions() ([]sessionResource, error) {
 		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText); err != nil {
 			return nil, err
 		}
+		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
+func (s *resourceStore) listOwnedSharedSessions(ownerUserID string) ([]sessionResource, error) {
+	if s == nil || s.db == nil || ownerUserID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.seen_at
+FROM opencode_sessions s
+WHERE s.owner_user_id = ?
+  AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = s.id)
+ORDER BY s.seen_at DESC, s.title, s.id`, ownerUserID, resourceTypeSession)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []sessionResource
+	for rows.Next() {
+		var session sessionResource
+		var seenAtText string
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText); err != nil {
+			return nil, err
+		}
+		session.AccessRole = "owner"
 		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
 		sessions = append(sessions, session)
 	}

@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -66,6 +66,8 @@ export function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [projectResources, setProjectResources] = useState<ProjectResource[]>([]);
   const [sessionResources, setSessionResources] = useState<SessionResource[]>([]);
+  const [mySharedProjects, setMySharedProjects] = useState<ProjectResource[]>([]);
+  const [mySharedSessions, setMySharedSessions] = useState<SessionResource[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
   const projectPathInput = useWebStore((state) => state.projectPath);
@@ -190,8 +192,8 @@ export function App() {
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const sharedProjectsForNavbar = projectResources.filter((project) => project.deviceId === selectedDeviceId && isSharedAccessRole(project.accessRole));
   const sharedSessionsForNavbar = sessionResources.filter((session) => session.deviceId === selectedDeviceId && isSharedAccessRole(session.accessRole));
-  const ownedProjectsForNavbar = projectResources.filter((project) => project.deviceId === selectedDeviceId && project.accessRole === "owner");
-  const ownedSessionsForNavbar = sessionResources.filter((session) => session.deviceId === selectedDeviceId && session.accessRole === "owner");
+  const ownedProjectsForNavbar = mySharedProjects.filter((project) => project.deviceId === selectedDeviceId);
+  const ownedSessionsForNavbar = mySharedSessions.filter((session) => session.deviceId === selectedDeviceId);
   const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
     if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
     return resources;
@@ -319,6 +321,7 @@ export function App() {
       await refreshProjects(selectedDeviceId);
       if (!cancelled) await refreshProjectResources();
       if (!cancelled) await refreshSessionResources();
+      if (!cancelled) await refreshMyShares();
     })();
     return () => {
       cancelled = true;
@@ -527,6 +530,18 @@ export function App() {
     }
   }
 
+  async function refreshMyShares() {
+    try {
+      const data = await listMyShares();
+      setMySharedProjects(Array.isArray(data.projects) ? data.projects : []);
+      setMySharedSessions(Array.isArray(data.sessions) ? data.sessions : []);
+    } catch (err) {
+      void logFrontend("warn", "my shares refresh failed", { error: errorMessage(err) });
+      setMySharedProjects([]);
+      setMySharedSessions([]);
+    }
+  }
+
   async function refreshProjectsAndResources() {
     await refreshProjects();
     await refreshProjectResources();
@@ -535,6 +550,8 @@ export function App() {
   function clearDeviceWorkspaceState() {
     setProjectResources([]);
     setSessionResources([]);
+    setMySharedProjects([]);
+    setMySharedSessions([]);
     setProjectPath("");
     setActiveProjectPath("");
     setSessions([]);
@@ -633,6 +650,8 @@ export function App() {
       setDevices([]);
       setProjectResources([]);
       setSessionResources([]);
+      setMySharedProjects([]);
+      setMySharedSessions([]);
       setNewDeviceId("");
       setNewDeviceToken("");
       setPrompt("");
@@ -731,6 +750,7 @@ export function App() {
       await refreshResourceShares(shareTarget);
       await refreshProjectResources();
       await refreshSessionResources();
+      await refreshMyShares();
       notifications.show({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
     } catch (err) {
       setShareError(errorMessage(err));
@@ -749,6 +769,7 @@ export function App() {
       await refreshResourceShares(shareTarget);
       await refreshProjectResources();
       await refreshSessionResources();
+      await refreshMyShares();
     } catch (err) {
       setShareError(errorMessage(err));
     } finally {

@@ -107,6 +107,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
 	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
 	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
+	s.mux.HandleFunc("GET /api/shares/mine", s.requireAuth(s.handleListMyShares))
 	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))
 	s.mux.HandleFunc("POST /api/shares", s.requireAuth(s.handleCreateShare))
 	s.mux.HandleFunc("DELETE /api/shares/{id}", s.requireAuth(s.handleDeleteShare))
@@ -480,6 +481,25 @@ func (s *Server) handleListShares(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shares": grants})
+}
+
+func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	projects, err := s.resources.listOwnedSharedProjects(user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
+		return
+	}
+	sessions, err := s.resources.listOwnedSharedSessions(user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "sessions": sessions})
 }
 
 func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {

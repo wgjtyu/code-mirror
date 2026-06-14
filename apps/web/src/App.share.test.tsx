@@ -158,13 +158,14 @@ describe("App sharing", () => {
     expect(await screen.findByText("No shared resources")).toBeInTheDocument();
   });
 
-  it("shows owner resources in the by me tab and opens manage sharing", async () => {
+  it("shows shared owner resources in the by me tab and opens manage sharing", async () => {
     mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" }] } },
-      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" }, { id: "projmeta_2", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/private", title: "private", accessRole: "owner", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "Owned session", accessRole: "owner", seenAt: "" }, { id: "ses_2", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/private", title: "Private session", accessRole: "owner", seenAt: "" }] } },
+      { path: "/api/shares/mine", body: { projects: [{ id: "projmeta_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" }], sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/shares", body: { shares: [] } },
     ], { matchByPath: true });

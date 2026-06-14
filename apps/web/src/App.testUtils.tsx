@@ -32,6 +32,12 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
     const bodyPath = requestBodyPath(init);
     const nextIndex = options.matchByPath ? queue.findIndex((response) => response.path === path && (!response.requestBodyPath || response.requestBodyPath === bodyPath)) : 0;
     const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
+    if (!next && path === "/api/shares/mine") {
+      return new Response(JSON.stringify({ projects: [], sessions: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
     expect(path).toBe(next.path);
     await next.delay;

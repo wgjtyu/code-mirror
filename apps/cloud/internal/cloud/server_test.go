@@ -406,6 +406,30 @@ func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	}
 }
 
+func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+	sharedProjectID := projectMetadataID(device.ID, projectDir)
+	sharedSessionID := "ses_shared_1"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared_1","title":"Shared","directory":"/workspace/app"},{"id":"ses_private_1","title":"Private","directory":"/workspace/app"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, sharedProjectID, member.ID, resourceRoleViewer)
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sharedSessionID, member.ID, resourceRoleViewer)
+
+	projects, sessions := listMySharesForTest(t, server, adminCookie)
+	if len(projects) != 1 || projects[0].ID != sharedProjectID || projects[0].AccessRole != "owner" {
+		t.Fatalf("expected one directly shared owned project, got %#v", projects)
+	}
+	if len(sessions) != 1 || sessions[0].ID != sharedSessionID || sessions[0].AccessRole != "owner" {
+		t.Fatalf("expected one directly shared owned session, got %#v", sessions)
+	}
+}
+
 func TestOpencodeMetadataRecordsOwner(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	cookie := login(t, server)
@@ -899,6 +923,25 @@ func listResourceSessionsForTest(t *testing.T, server *Server, cookie *http.Cook
 		t.Fatalf("decode resource sessions: %v", err)
 	}
 	return response.Sessions
+}
+
+func listMySharesForTest(t *testing.T, server *Server, cookie *http.Cookie) ([]projectResource, []sessionResource) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/shares/mine", nil)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("list my shares status: expected %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Projects []projectResource `json:"projects"`
+		Sessions []sessionResource `json:"sessions"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode my shares: %v", err)
+	}
+	return response.Projects, response.Sessions
 }
 
 func shareDeviceForTest(t *testing.T, server *Server, cookie *http.Cookie, deviceID string, userID string, role string) ResourceGrant {
