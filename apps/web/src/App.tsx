@@ -662,7 +662,6 @@ export function App() {
   async function submitPrompt() {
     if (!selectedDeviceId || !selectedSessionId || !prompt.trim()) return;
     if (selectedDeviceViewOnly) {
-      setError("operator access required");
       return;
     }
     if (busyAction === "sendPrompt") return;
@@ -689,6 +688,7 @@ export function App() {
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (!isSendShortcutEvent(event, sendShortcut)) return;
     event.preventDefault();
+    if (selectedDeviceViewOnly) return;
     void submitPrompt();
   }
 

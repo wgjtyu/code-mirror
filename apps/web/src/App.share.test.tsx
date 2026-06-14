@@ -57,7 +57,7 @@ describe("App sharing", () => {
   });
 
   it("prevents viewer devices from sending prompts", async () => {
-    mockFetch([
+    const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_shared/opencode", body: { ok: true, status: 200, body: [] } },
@@ -69,6 +69,10 @@ describe("App sharing", () => {
 
     expect(await screen.findByText("You have view-only access to this device.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    await userEvent.type(screen.getByPlaceholderText("Ask opencode to work in the selected project..."), "try sending{Shift>}{Enter}{/Shift}");
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(screen.queryByText("Request failed")).not.toBeInTheDocument();
+    expect(screen.queryByText("operator access required")).not.toBeInTheDocument();
   });
 
   it("clears sessions when a previously selected shared device disappears", async () => {
