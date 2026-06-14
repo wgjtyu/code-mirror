@@ -1,5 +1,6 @@
 import { Badge, Box, Button, Stack, Text } from "@mantine/core";
 import { OpencodeProject, ProjectResource } from "./api";
+import { canShare } from "./accessRoles";
 
 export function RecentProjectsList({
   projects,
@@ -37,7 +38,7 @@ export function RecentProjectsList({
                   {resource?.accessRole && <Badge color={resource.accessRole === "owner" ? "green" : resource.accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{resource.accessRole}</Badge>}
                   {project.vcs && <Badge color="gray" variant="light" size="xs">{project.vcs}</Badge>}
                   {active && <Badge color="blue" variant="filled" size="xs">current</Badge>}
-                  {resource?.accessRole === "owner" && <Button size="compact-xs" variant="subtle" aria-label={`Share project ${projectDisplayName(project.worktree)}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>Share</Button>}
+                  {canShare(resource?.accessRole) && <Button size="compact-xs" variant="subtle" aria-label={`Share project ${projectDisplayName(project.worktree)}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>Share</Button>}
                   <small>{formatProjectTime(project)}</small>
                 </span>
               </div>

@@ -31,6 +31,7 @@ import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messa
 import { PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
+import { canShare, effectiveAccessRole, isViewOnly } from "./accessRoles";
 import { DevicePanel } from "./DevicePanel";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
@@ -196,8 +197,8 @@ export function App() {
     if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
     return roles;
   }, {});
-  const selectedSessionAccessRole = sessionAccessRoles[selectedSessionId] || selectedProjectAccessRole || selectedDevice?.accessRole;
-  const selectedSessionViewOnly = selectedSessionAccessRole === "viewer";
+  const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
+  const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
     currentSessionPermissions,
@@ -668,7 +669,7 @@ export function App() {
 
   async function openSessionShare(session: Session) {
     const accessRole = sessionAccessRoles[session.id];
-    if (accessRole !== "owner") return;
+    if (!canShare(accessRole)) return;
     await openResourceShare({
       resourceType: "session",
       resourceId: session.id,
@@ -678,7 +679,7 @@ export function App() {
   }
 
   async function openProjectShare(project: ProjectResource) {
-    if (project.accessRole !== "owner") return;
+    if (!canShare(project.accessRole)) return;
     await openResourceShare({
       resourceType: "project",
       resourceId: project.id,

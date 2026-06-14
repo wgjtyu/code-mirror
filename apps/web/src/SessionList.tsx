@@ -2,6 +2,7 @@ import { Badge, Button, Card, Code, Group, ScrollArea, Stack, Text, Title } from
 import { Device, ResourceAccessRole, Session } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
+import { canShare } from "./accessRoles";
 
 export function SessionList({
   activeDirectory,
@@ -51,7 +52,7 @@ export function SessionList({
                   <Group gap="xs" justify="flex-end">
                     {accessRole && <Badge color={accessRole === "owner" ? "green" : accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{accessRole}</Badge>}
                     {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
-                    {accessRole === "owner" && <Button size="compact-xs" variant="subtle" aria-label={`Share session ${session.title || session.id}`} onClick={(event) => { event.stopPropagation(); onShareSession(session); }}>Share</Button>}
+                    {canShare(accessRole) && <Button size="compact-xs" variant="subtle" aria-label={`Share session ${session.title || session.id}`} onClick={(event) => { event.stopPropagation(); onShareSession(session); }}>Share</Button>}
                   </Group>
                 </Group>
                 <Code className="wrap-code">{session.id}</Code>
