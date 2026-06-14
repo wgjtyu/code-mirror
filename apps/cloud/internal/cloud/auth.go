@@ -2,9 +2,11 @@ package cloud
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -32,6 +35,7 @@ type authStore struct {
 
 type sessionDiagnostic struct {
 	Reason       string
+	DBError      string
 	Exists       bool
 	Expired      bool
 	UserDisabled bool
@@ -253,7 +257,10 @@ FROM auth_sessions
 LEFT JOIN users ON users.id = auth_sessions.user_id
 WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.ExpiresAt, &joinedUserID, &diagnostic.Username, &disabled)
 	if err != nil {
-		return sessionDiagnostic{Reason: "missing_session_row"}
+		if errors.Is(err, sql.ErrNoRows) {
+			return sessionDiagnostic{Reason: "missing_session_row"}
+		}
+		return sessionDiagnostic{Reason: "session_lookup_failed", DBError: err.Error()}
 	}
 	diagnostic.Exists = true
 	diagnostic.UserDisabled = disabled != 0
@@ -272,6 +279,14 @@ WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.Expi
 	}
 	diagnostic.Reason = "valid"
 	return diagnostic
+}
+
+func sessionTokenFingerprint(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 func (a *authStore) changePassword(userID string, currentPassword string, newPassword string) error {
@@ -321,6 +336,11 @@ SELECT auth_sessions.expires_at
 FROM auth_sessions
 JOIN users ON users.id = auth_sessions.user_id
 WHERE auth_sessions.token = ? AND users.disabled = 0`, token).Scan(&expiresAtText); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			zap.L().Warn("auth session validation missed", zap.String("sessionTokenPrefix", tokenPrefix(token)), zap.String("sessionTokenFingerprint", sessionTokenFingerprint(token)), zap.String("reason", "missing_session_row_or_user_disabled"))
+		} else {
+			zap.L().Warn("auth session validation failed", zap.String("sessionTokenPrefix", tokenPrefix(token)), zap.String("sessionTokenFingerprint", sessionTokenFingerprint(token)), zap.Error(err))
+		}
 		return false
 	}
 	expiresAt, err := time.Parse(time.RFC3339Nano, expiresAtText)
