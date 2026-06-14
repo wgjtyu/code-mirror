@@ -19,6 +19,7 @@ describe("App project interactions", () => {
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
       { path: "/api/devices/dev_1/opencode", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded first session" }] }] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: {} } },
     ]);
 
@@ -32,12 +33,14 @@ describe("App project interactions", () => {
     resolveMessages?.();
     expect(await screen.findByText("Loaded first session")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("Loading messages...")).not.toBeInTheDocument());
-    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toMatchObject({
+    const sessionListCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session"'));
+    expect(JSON.parse(String(sessionListCall?.[1]?.body))).toMatchObject({
       path: "/session",
       query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror",
       projectPath: "/Users/alice/work/code-mirror",
     });
-    expect(JSON.parse(String(fetchMock.mock.calls[5][1]?.body))).toMatchObject({
+    const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'));
+    expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({
       path: "/session/ses_1/message",
       query: "cmTail=50",
       projectPath: "/Users/alice/work/code-mirror",

@@ -1,5 +1,5 @@
 import { Button, Card, Group, Stack, TextInput, Title } from "@mantine/core";
-import { OpencodeProject } from "./api";
+import { OpencodeProject, ProjectResource } from "./api";
 import { RecentProjectsList } from "./ProjectList";
 
 export function ProjectPanel({
@@ -9,8 +9,10 @@ export function ProjectPanel({
   onPathChange,
   onRefreshProjects,
   onSelectProject,
+  onShareProject,
   pendingCounts,
   projects,
+  projectResourcesByDirectory,
   selectedDeviceId,
 }: {
   busy: boolean;
@@ -19,8 +21,10 @@ export function ProjectPanel({
   onPathChange: (value: string) => void;
   onRefreshProjects: () => void;
   onSelectProject: (path: string) => void;
+  onShareProject: (project: ProjectResource) => void;
   pendingCounts: Record<string, number>;
   projects: OpencodeProject[];
+  projectResourcesByDirectory: Record<string, ProjectResource>;
   selectedDeviceId: string;
 }) {
   return (
@@ -30,7 +34,7 @@ export function ProjectPanel({
         <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
       </Group>
       <Stack className="project-content" gap="sm">
-        <RecentProjectsList projects={projects} currentPath={currentPath} pendingCounts={pendingCounts} onSelect={onSelectProject} />
+        <RecentProjectsList projects={projects} currentPath={currentPath} pendingCounts={pendingCounts} onSelect={onSelectProject} onShareProject={onShareProject} projectResourcesByDirectory={projectResourcesByDirectory} />
         <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
           <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />
           <Button onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>

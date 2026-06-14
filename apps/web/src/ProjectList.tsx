@@ -1,16 +1,20 @@
-import { Badge, Box, Stack, Text } from "@mantine/core";
-import { OpencodeProject } from "./api";
+import { Badge, Box, Button, Stack, Text } from "@mantine/core";
+import { OpencodeProject, ProjectResource } from "./api";
 
 export function RecentProjectsList({
   projects,
   currentPath,
   pendingCounts,
   onSelect,
+  onShareProject,
+  projectResourcesByDirectory,
 }: {
   projects: OpencodeProject[];
   currentPath: string;
   pendingCounts: Record<string, number>;
   onSelect: (path: string) => void;
+  onShareProject: (project: ProjectResource) => void;
+  projectResourcesByDirectory: Record<string, ProjectResource>;
 }) {
   return (
     <Box className="recent-projects-list">
@@ -21,19 +25,22 @@ export function RecentProjectsList({
           {projects.map((project) => {
             const active = project.worktree === currentPath.trim();
             const pendingCount = pendingCounts[project.worktree] || 0;
+            const resource = projectResourcesByDirectory[project.worktree];
             return (
-              <button key={project.id || project.worktree} type="button" className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)}>
+              <div key={project.id || project.worktree} role="button" tabIndex={0} className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
                 <span>
                   <strong>{projectDisplayName(project.worktree)}</strong>
                   <small>{project.worktree}</small>
                 </span>
                 <span className="recent-project-meta">
                   {pendingCount > 0 && <Badge color="orange" variant="filled" size="xs">{pendingCount}</Badge>}
+                  {resource?.accessRole && <Badge color={resource.accessRole === "owner" ? "green" : resource.accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{resource.accessRole}</Badge>}
                   {project.vcs && <Badge color="gray" variant="light" size="xs">{project.vcs}</Badge>}
                   {active && <Badge color="blue" variant="filled" size="xs">current</Badge>}
+                  {resource?.accessRole === "owner" && <Button size="compact-xs" variant="subtle" aria-label={`Share project ${projectDisplayName(project.worktree)}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>Share</Button>}
                   <small>{formatProjectTime(project)}</small>
                 </span>
-              </button>
+              </div>
             );
           })}
         </Stack>

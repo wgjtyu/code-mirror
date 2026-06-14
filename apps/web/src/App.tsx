@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -63,6 +63,7 @@ export function App() {
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [projectResources, setProjectResources] = useState<ProjectResource[]>([]);
   const [sessionResources, setSessionResources] = useState<SessionResource[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
@@ -185,11 +186,16 @@ export function App() {
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
   const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
+  const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
+    if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
+    return resources;
+  }, {});
+  const selectedProjectAccessRole = (activeDirectory && projectResourcesByDirectory[activeDirectory]?.accessRole) || undefined;
   const sessionAccessRoles = sessionResources.reduce<Record<string, ResourceAccessRole>>((roles, session) => {
     if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
     return roles;
   }, {});
-  const selectedSessionAccessRole = sessionAccessRoles[selectedSessionId] || selectedDevice?.accessRole;
+  const selectedSessionAccessRole = sessionAccessRoles[selectedSessionId] || selectedProjectAccessRole || selectedDevice?.accessRole;
   const selectedSessionViewOnly = selectedSessionAccessRole === "viewer";
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
@@ -496,7 +502,24 @@ export function App() {
     }
   }
 
+  async function refreshProjectResources() {
+    try {
+      const data = await listResourceProjects();
+      setProjectResources(Array.isArray(data.projects) ? data.projects : []);
+    } catch (err) {
+      void logFrontend("warn", "project resources refresh failed", { error: errorMessage(err) });
+      setProjectResources([]);
+    }
+  }
+
+  async function refreshProjectsAndResources() {
+    await refreshProjects();
+    await refreshProjectResources();
+  }
+
   function clearDeviceWorkspaceState() {
+    setProjectResources([]);
+    setSessionResources([]);
     setProjectPath("");
     setActiveProjectPath("");
     setSessions([]);
@@ -593,6 +616,8 @@ export function App() {
       resetWorkspaceState();
       resetAuthForms();
       setDevices([]);
+      setProjectResources([]);
+      setSessionResources([]);
       setNewDeviceId("");
       setNewDeviceToken("");
       setPrompt("");
@@ -642,6 +667,16 @@ export function App() {
     });
   }
 
+  async function openProjectShare(project: ProjectResource) {
+    if (project.accessRole !== "owner") return;
+    await openResourceShare({
+      resourceType: "project",
+      resourceId: project.id,
+      name: project.title || projectName(project.directory),
+      description: project.directory,
+    });
+  }
+
   async function openResourceShare(target: ShareTarget) {
     setShareTarget(target);
     setShareModalOpen(true);
@@ -675,6 +710,8 @@ export function App() {
       await createShare({ resourceType: shareTarget.resourceType, resourceId: shareTarget.resourceId, user: shareUser.trim(), role: shareRole });
       setShareUser("");
       await refreshResourceShares(shareTarget);
+      await refreshProjectResources();
+      await refreshSessionResources();
       notifications.show({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
     } catch (err) {
       setShareError(errorMessage(err));
@@ -691,6 +728,8 @@ export function App() {
     try {
       await deleteShare(shareId);
       await refreshResourceShares(shareTarget);
+      await refreshProjectResources();
+      await refreshSessionResources();
     } catch (err) {
       setShareError(errorMessage(err));
     } finally {
@@ -899,10 +938,12 @@ export function App() {
           currentPath={projectPathInput}
           onOpen={() => loadSessions()}
           onPathChange={setProjectPath}
-          onRefreshProjects={() => refreshProjects()}
+          onRefreshProjects={refreshProjectsAndResources}
           onSelectProject={openProject}
+          onShareProject={openProjectShare}
           pendingCounts={projectPendingCounts}
           projects={recentProjects}
+          projectResourcesByDirectory={projectResourcesByDirectory}
           selectedDeviceId={selectedDeviceId}
         />
         </Box>
@@ -1234,6 +1275,10 @@ function shortPath(path: string) {
   const markerIndex = path.indexOf(marker);
   if (markerIndex >= 0) return path.slice(markerIndex + marker.length);
   return path.split("/").filter(Boolean).slice(-3).join("/") || path;
+}
+
+function projectName(path: string) {
+  return path.split("/").filter(Boolean).pop() || path || "project";
 }
 
 function truncateText(text: string, maxLength: number) {
