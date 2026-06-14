@@ -42,11 +42,17 @@ func (r *tunnelRegistry) set(deviceID string, tunnel *agentTunnel) {
 }
 
 func (r *tunnelRegistry) remove(deviceID string, tunnel *agentTunnel) {
+	r.removeIfCurrent(deviceID, tunnel)
+}
+
+func (r *tunnelRegistry) removeIfCurrent(deviceID string, tunnel *agentTunnel) bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.tunnels[deviceID] == tunnel {
 		delete(r.tunnels, deviceID)
+		return true
 	}
-	r.mu.Unlock()
+	return false
 }
 
 func (r *tunnelRegistry) get(deviceID string) *agentTunnel {

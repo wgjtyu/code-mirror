@@ -47,3 +47,32 @@ func TestAgentTunnelAuthenticatesAndHeartbeats(t *testing.T) {
 		t.Fatalf("unexpected response %#v", response)
 	}
 }
+
+func TestStaleTunnelCleanupDoesNotRemoveCurrentTunnel(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
+	device, _, err := server.devices.create("", "macbook")
+	if err != nil {
+		t.Fatalf("create device: %v", err)
+	}
+	oldTunnel := newAgentTunnel(nil)
+	newTunnel := newAgentTunnel(nil)
+
+	server.tunnels.set(device.ID, oldTunnel)
+	server.tunnels.set(device.ID, newTunnel)
+	server.devices.setOnline(device.ID, true)
+
+	if server.tunnels.removeIfCurrent(device.ID, oldTunnel) {
+		server.eventBridges.removeDevice(device.ID)
+		server.devices.setOnline(device.ID, false)
+	}
+
+	if got := server.tunnels.get(device.ID); got != newTunnel {
+		t.Fatalf("expected current tunnel to remain, got %#v", got)
+	}
+	server.devices.mu.Lock()
+	online := server.devices.devices[device.ID].Online
+	server.devices.mu.Unlock()
+	if !online {
+		t.Fatal("expected device to stay online")
+	}
+}
