@@ -1,8 +1,9 @@
 import { Link } from "react-router";
 import { AppShell, Badge, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
-import { CurrentUser } from "./api";
+import { CurrentUser, ProjectResource, Session, SessionResource } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
 
 export function ConsoleHeader({
@@ -14,12 +15,16 @@ export function ConsoleHeader({
   onLogout,
   onRejectQuestion,
   onRequestNotifications,
+  onOpenSharedProject,
+  onOpenSharedSession,
   onRespondPermission,
   onRespondQuestion,
   onSettings,
   pendingInteractionCount,
   permissions,
   questions,
+  sharedProjects,
+  sharedSessions,
 }: {
   answeringQuestionId: string;
   approvingPermissionId: string;
@@ -27,6 +32,8 @@ export function ConsoleHeader({
   desktopPermission: BrowserNotificationPermission;
   onChangePassword: () => void;
   onLogout: () => void;
+  onOpenSharedProject: (directory: string) => void;
+  onOpenSharedSession: (session: Session) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRequestNotifications: () => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
@@ -35,6 +42,8 @@ export function ConsoleHeader({
   pendingInteractionCount: number;
   permissions: PendingPermission[];
   questions: PendingQuestion[];
+  sharedProjects: ProjectResource[];
+  sharedSessions: SessionResource[];
 }) {
   return (
     <AppShell.Header className="app-navbar">
@@ -54,10 +63,12 @@ export function ConsoleHeader({
             onRejectQuestion={onRejectQuestion}
             onRespondPermission={onRespondPermission}
           />
+          <NavbarSharedPopover projects={sharedProjects} sessions={sharedSessions} onOpenProject={onOpenSharedProject} onOpenSession={onOpenSharedSession} />
           {desktopPermission === "default" && (
             <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>
           )}
           {desktopPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
+          {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
           {currentUser && (
             <Menu position="bottom-end" shadow="md" width={200}>
               <Menu.Target>
@@ -70,7 +81,6 @@ export function ConsoleHeader({
               </Menu.Dropdown>
             </Menu>
           )}
-          {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
         </Group>
       </Box>
     </AppShell.Header>

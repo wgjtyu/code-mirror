@@ -188,6 +188,8 @@ export function App() {
   const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
   const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
+  const sharedProjectsForNavbar = projectResources.filter((project) => project.deviceId === selectedDeviceId && isSharedAccessRole(project.accessRole));
+  const sharedSessionsForNavbar = sessionResources.filter((session) => session.deviceId === selectedDeviceId && isSharedAccessRole(session.accessRole));
   const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
     if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
     return resources;
@@ -921,6 +923,8 @@ export function App() {
         desktopPermission={notificationPermission}
         onChangePassword={() => setPasswordModalOpen(true)}
         onLogout={submitLogout}
+        onOpenSharedProject={openProject}
+        onOpenSharedSession={loadSessionMessages}
         onRejectQuestion={rejectQuestion}
         onRequestNotifications={requestNotifications}
         onRespondPermission={respondToPermission}
@@ -929,6 +933,8 @@ export function App() {
         pendingInteractionCount={pendingInteractionCount}
         permissions={devicePendingPermissions}
         questions={devicePendingQuestions}
+        sharedProjects={sharedProjectsForNavbar}
+        sharedSessions={sharedSessionsForNavbar}
       />
       <AppShell.Main className="app-main">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
@@ -1254,6 +1260,10 @@ function mergeSessionResources(sessions: Session[], resources: SessionResource[]
     });
   }
   return [...merged.values()];
+}
+
+function isSharedAccessRole(role: ResourceAccessRole | undefined) {
+  return role === "viewer" || role === "operator";
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
