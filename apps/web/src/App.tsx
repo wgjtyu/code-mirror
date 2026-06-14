@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName } from "./api";
+import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -171,6 +171,7 @@ export function App() {
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
+  const sseAuthCheckInFlightRef = useRef(false);
   const {
     notificationPermission,
     notifyPermissionRequested,
@@ -463,6 +464,7 @@ export function App() {
       return;
     }
     setEventState("connecting");
+    let cancelled = false;
     const source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
     const handleOpencodeEvent = (event: MessageEvent) => {
       const opencodeEvent = parseOpencodeEvent(event.data);
@@ -475,9 +477,20 @@ export function App() {
       }
     };
     source.onopen = () => setEventState("live");
-    source.onerror = () => setEventState("reconnecting");
+    source.onerror = () => {
+      setEventState("reconnecting");
+      if (sseAuthCheckInFlightRef.current) return;
+      sseAuthCheckInFlightRef.current = true;
+      void me()
+        .catch(() => undefined)
+        .finally(() => {
+          if (!cancelled) sseAuthCheckInFlightRef.current = false;
+        });
+    };
     source.addEventListener("opencode", handleOpencodeEvent);
     return () => {
+      cancelled = true;
+      sseAuthCheckInFlightRef.current = false;
       source.close();
       setEventState("offline");
     };

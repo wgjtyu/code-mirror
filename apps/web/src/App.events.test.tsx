@@ -37,4 +37,94 @@ describe("App event subscriptions", () => {
     await screen.findByText("alice");
     await waitFor(() => expect(eventSourceURLs).toEqual(["/api/devices/dev_1/opencode/events"]));
   });
+
+  it("clears auth and workspace state when event auth probe returns 401", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1" }, parts: [{ type: "text", text: "secret" }] }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    eventSources[0].onerror?.(new Event("error"));
+
+    expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    await waitFor(() => expect(useWebStore.getState()).toMatchObject({
+      selectedDeviceId: "",
+      projectPath: "",
+      activeProjectPath: "",
+      selectedSessionId: "",
+      messages: [],
+    }));
+  });
+
+  it("keeps auth and workspace state when event auth probe returns 503", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1" }, parts: [{ type: "text", text: "secret" }] }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/me", status: 503, body: { error: { message: "authentication is temporarily unavailable" } } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    eventSources[0].onerror?.(new Event("error"));
+
+    await waitFor(() => expect(screen.queryByText("Remote opencode control plane")).not.toBeInTheDocument());
+    expect(useWebStore.getState()).toMatchObject({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+    });
+  });
 });
