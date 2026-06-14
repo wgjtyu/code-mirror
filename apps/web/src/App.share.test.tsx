@@ -155,6 +155,27 @@ describe("App sharing", () => {
     await waitFor(() => expect(screen.queryByText("With me (1)")).not.toBeInTheDocument());
   });
 
+  it("opens a session-only shared parent project with only the shared session", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_shared", worktree: "/workspace/shared-app", vcs: "git" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "shared-app", vcs: "git", accessRole: "viewer", createdAt: "2026-06-14T00:00:00Z", updatedAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", projectId: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_shared", title: "Shared session", directory: "/workspace/shared-app" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session/ses_shared/message", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /shared-app/ }));
+    expect(await screen.findByRole("button", { name: /Shared session/ })).toBeInTheDocument();
+    expect(screen.queryByText("Private session")).not.toBeInTheDocument();
+    const sessionCall = fetchMock.mock.calls.find(([input, init]) => requestPath(input) === "/api/devices/dev_shared/opencode" && String(init?.body || "").includes('"path":"/session"'));
+    expect(JSON.parse(String(sessionCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
+  });
+
   it("opens shared sessions from the navbar popover", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },

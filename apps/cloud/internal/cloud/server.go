@@ -392,7 +392,7 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user, s.resources.sharedDeviceRoles(user.ID))})
+	writeJSON(w, http.StatusOK, map[string]any{"devices": s.devices.list(user, s.resources.visibleDeviceRoles(user.ID))})
 }
 
 func (s *Server) canAccessDevice(user User, deviceID string, minRole string) bool {
@@ -439,6 +439,7 @@ func (s *Server) projectAccessRole(user User, project projectResource) string {
 	}
 	role := s.resources.grantRole(resourceTypeDevice, project.DeviceID, user.ID)
 	role = bestResourceRole(role, s.resources.grantRole(resourceTypeProject, project.ID, user.ID))
+	role = bestResourceRole(role, s.resources.sessionGrantRoleForProject(project.ID, user.ID))
 	return role
 }
 

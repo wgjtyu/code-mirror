@@ -365,6 +365,10 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_project_1","title":"Work","directory":"/workspace/app"}]`)})
 
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
+	projectDevices := listDevicesForTest(t, server, memberCookie)
+	if len(projectDevices) != 1 || projectDevices[0].ID != device.ID || projectDevices[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected project share to expose limited device, got %#v", projectDevices)
+	}
 	projectListRecorder := httptest.NewRecorder()
 	projectListRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session","query":"directory=%2Fworkspace%2Fapp","projectPath":"/workspace/app"}`))
 	projectListRequest.AddCookie(memberCookie)
@@ -393,6 +397,10 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	other := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"member"}`)
 	otherCookie := loginWithCredentials(t, server, "bob", "password123", http.StatusOK)
 	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sessionID, other.ID, resourceRoleViewer)
+	sessionDevices := listDevicesForTest(t, server, otherCookie)
+	if len(sessionDevices) != 1 || sessionDevices[0].ID != device.ID || sessionDevices[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected session share to expose limited device, got %#v", sessionDevices)
+	}
 	sessionGetRecorder := httptest.NewRecorder()
 	sessionGetRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session/ses_project_1/message"}`))
 	sessionGetRequest.AddCookie(otherCookie)
@@ -404,8 +412,41 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	sessionListRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session","query":"directory=%2Fworkspace%2Fapp","projectPath":"/workspace/app"}`))
 	sessionListRequest.AddCookie(otherCookie)
 	server.Handler().ServeHTTP(sessionListRecorder, sessionListRequest)
-	if sessionListRecorder.Code != http.StatusNotFound {
-		t.Fatalf("expected session-only viewer not to list project sessions, got %d", sessionListRecorder.Code)
+	if sessionListRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected session-only viewer to enter parent project and fail only because agent is offline, got %d", sessionListRecorder.Code)
+	}
+}
+
+func TestLimitedOpencodeResponsesAreFilteredToSharedResources(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	projectUser := createUser(t, server, adminCookie, `{"username":"projectuser","password":"password123","role":"member"}`)
+	sessionUser := createUser(t, server, adminCookie, `{"username":"sessionuser","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	sharedDir := "/workspace/app"
+	privateDir := "/workspace/private"
+	sharedProjectID := projectMetadataID(device.ID, sharedDir)
+	sharedSessionID := "ses_shared"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"},{"id":"proj_private","worktree":"/workspace/private","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: sharedDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared","title":"Shared","directory":"/workspace/app"},{"id":"ses_private","title":"Private","directory":"/workspace/app"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: privateDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_other","title":"Other","directory":"/workspace/private"}]`)})
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, sharedProjectID, projectUser.ID, resourceRoleViewer)
+	projectResponse := server.filterOpencodeResponse(projectUser, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app"},{"id":"proj_private","worktree":"/workspace/private"}]`)})
+	if string(projectResponse.Body) != `[{"id":"proj_shared","worktree":"/workspace/app"}]` {
+		t.Fatalf("expected project share to filter project list, got %s", projectResponse.Body)
+	}
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sharedSessionID, sessionUser.ID, resourceRoleViewer)
+	sessionProjects := listResourceProjectsForTest(t, server, loginWithCredentials(t, server, "sessionuser", "password123", http.StatusOK))
+	if len(sessionProjects) != 1 || sessionProjects[0].ID != sharedProjectID || sessionProjects[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected session share to expose parent project only, got %#v", sessionProjects)
+	}
+	sessionResponse := server.filterOpencodeResponse(sessionUser, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: sharedDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared","title":"Shared"},{"id":"ses_private","title":"Private"}]`)})
+	if string(sessionResponse.Body) != `[{"id":"ses_shared","title":"Shared"}]` {
+		t.Fatalf("expected session share to filter session list, got %s", sessionResponse.Body)
 	}
 }
 
@@ -442,8 +483,8 @@ func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	}
 
 	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sessionID, sessionUser.ID, resourceRoleViewer)
-	if projects := listResourceProjectsForTest(t, server, sessionCookie); len(projects) != 0 {
-		t.Fatalf("expected session-only user to see no projects, got %#v", projects)
+	if projects := listResourceProjectsForTest(t, server, sessionCookie); len(projects) != 1 || projects[0].ID != projectID || projects[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected session-only user to see parent project, got %#v", projects)
 	}
 	sessions = listResourceSessionsForTest(t, server, sessionCookie)
 	if len(sessions) != 1 || sessions[0].ID != sessionID || sessions[0].AccessRole != resourceRoleViewer {

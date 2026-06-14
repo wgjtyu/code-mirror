@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,6 +101,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	}
 	if response.OK {
 		s.cacheOpencodeMetadata(user.ID, deviceID, request, response)
+		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -112,6 +114,13 @@ func opencodeRequiredRole(request protocol.Envelope) string {
 }
 
 func (s *Server) canAccessOpencodeResource(user User, deviceID string, request protocol.Envelope, requiredRole string) (bool, bool) {
+	if request.Method == http.MethodGet && request.Path == "/project" {
+		if s.canAccessDevice(user, deviceID, requiredRole) || s.resources.visibleDeviceRoles(user.ID)[deviceID] != "" {
+			return true, false
+		}
+		return false, false
+	}
+
 	if sessionID := sessionIDFromPath(request.Path); sessionID != "" {
 		if session, err := s.resources.sessionByID(sessionID); err == nil {
 			if session.DeviceID != deviceID {
@@ -136,6 +145,9 @@ func (s *Server) canAccessOpencodeResource(user User, deviceID string, request p
 			if s.canAccessProject(user, project.ID, requiredRole) {
 				return true, false
 			}
+			if requiredRole == resourceRoleViewer && s.projectAccessRole(user, project) != "" {
+				return true, false
+			}
 			if requiredRole == resourceRoleOperator && s.canAccessProject(user, project.ID, resourceRoleViewer) {
 				return false, true
 			}
@@ -150,6 +162,89 @@ func (s *Server) canAccessOpencodeResource(user User, deviceID string, request p
 		return false, true
 	}
 	return false, false
+}
+
+func (s *Server) filterOpencodeResponse(user User, deviceID string, request protocol.Envelope, response protocol.Envelope) protocol.Envelope {
+	if s.canAccessDevice(user, deviceID, resourceRoleViewer) || len(response.Body) == 0 {
+		return response
+	}
+	if request.Method == http.MethodGet && request.Path == "/project" {
+		response.Body = s.filterProjectResponse(user, deviceID, response.Body)
+		return response
+	}
+	if request.Method == http.MethodGet && request.Path == "/session" {
+		directory := request.ProjectPath
+		if query, err := url.ParseQuery(request.Query); err == nil && query.Get("directory") != "" {
+			directory = query.Get("directory")
+		}
+		if project, err := s.resources.projectByDirectory(deviceID, directory); err == nil && !s.canAccessProject(user, project.ID, resourceRoleViewer) {
+			response.Body = s.filterSessionResponse(project.ID, user.ID, response.Body)
+		}
+	}
+	return response
+}
+
+func (s *Server) filterProjectResponse(user User, deviceID string, body json.RawMessage) json.RawMessage {
+	var projects []map[string]any
+	if err := json.Unmarshal(body, &projects); err != nil {
+		return body
+	}
+	visible := map[string]bool{}
+	resources, err := s.resources.listProjects()
+	if err != nil {
+		return body
+	}
+	for _, project := range resources {
+		if project.DeviceID == deviceID && s.projectAccessRole(user, project) != "" {
+			visible[project.Directory] = true
+		}
+	}
+	filtered := make([]map[string]any, 0, len(projects))
+	for _, project := range projects {
+		if worktree, _ := project["worktree"].(string); visible[cleanDirectory(worktree)] {
+			filtered = append(filtered, project)
+		}
+	}
+	filteredBody, err := json.Marshal(filtered)
+	if err != nil {
+		return body
+	}
+	return filteredBody
+}
+
+func (s *Server) filterSessionResponse(projectID string, userID string, body json.RawMessage) json.RawMessage {
+	allowed := s.resources.visibleSessionsForProject(projectID, userID)
+	if len(allowed) == 0 {
+		return []byte("[]")
+	}
+	var sessions []map[string]any
+	if err := json.Unmarshal(body, &sessions); err != nil {
+		var session map[string]any
+		if err := json.Unmarshal(body, &session); err != nil {
+			return body
+		}
+		id, _ := session["id"].(string)
+		if allowed[id] == "" {
+			return []byte("[]")
+		}
+		filteredBody, err := json.Marshal(session)
+		if err != nil {
+			return body
+		}
+		return filteredBody
+	}
+	filtered := make([]map[string]any, 0, len(sessions))
+	for _, session := range sessions {
+		id, _ := session["id"].(string)
+		if allowed[id] != "" {
+			filtered = append(filtered, session)
+		}
+	}
+	filteredBody, err := json.Marshal(filtered)
+	if err != nil {
+		return body
+	}
+	return filteredBody
 }
 
 func sessionIDFromPath(path string) string {

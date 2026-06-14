@@ -202,6 +202,83 @@ func (s *resourceStore) sharedDeviceRoles(userID string) map[string]string {
 	return roles
 }
 
+func (s *resourceStore) visibleDeviceRoles(userID string) map[string]string {
+	roles := s.sharedDeviceRoles(userID)
+	if s == nil || s.db == nil || userID == "" {
+		return roles
+	}
+	rows, err := s.db.Query(`
+SELECT p.device_id, g.role
+FROM resource_grants g
+JOIN opencode_projects p ON p.id = g.resource_id
+WHERE g.resource_type = ? AND g.user_id = ?
+UNION ALL
+SELECT s.device_id, g.role
+FROM resource_grants g
+JOIN opencode_sessions s ON s.id = g.resource_id
+WHERE g.resource_type = ? AND g.user_id = ?`, resourceTypeProject, userID, resourceTypeSession, userID)
+	if err != nil {
+		return roles
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var deviceID, role string
+		if err := rows.Scan(&deviceID, &role); err == nil && (role == resourceRoleViewer || role == resourceRoleOperator) {
+			roles[deviceID] = bestResourceRole(roles[deviceID], resourceRoleViewer)
+		}
+	}
+	return roles
+}
+
+func (s *resourceStore) sessionGrantRoleForProject(projectID string, userID string) string {
+	if s == nil || s.db == nil || projectID == "" || userID == "" {
+		return ""
+	}
+	rows, err := s.db.Query(`
+SELECT g.role
+FROM resource_grants g
+JOIN opencode_sessions s ON s.id = g.resource_id
+WHERE g.resource_type = ? AND g.user_id = ? AND s.project_id = ?`, resourceTypeSession, userID, projectID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	role := ""
+	for rows.Next() {
+		var next string
+		if err := rows.Scan(&next); err == nil {
+			role = bestResourceRole(role, next)
+		}
+	}
+	if role != "" {
+		return resourceRoleViewer
+	}
+	return ""
+}
+
+func (s *resourceStore) visibleSessionsForProject(projectID string, userID string) map[string]string {
+	roles := map[string]string{}
+	if s == nil || s.db == nil || projectID == "" || userID == "" {
+		return roles
+	}
+	projectRole := s.grantRole(resourceTypeProject, projectID, userID)
+	rows, err := s.db.Query("SELECT id FROM opencode_sessions WHERE project_id = ?", projectID)
+	if err != nil {
+		return roles
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sessionID string
+		if err := rows.Scan(&sessionID); err == nil {
+			role := bestResourceRole(projectRole, s.grantRole(resourceTypeSession, sessionID, userID))
+			if role != "" {
+				roles[sessionID] = role
+			}
+		}
+	}
+	return roles
+}
+
 func (s *resourceStore) hasGrant(resourceType string, resourceID string, userID string, minRole string) bool {
 	if s == nil || s.db == nil || userID == "" || resourceID == "" {
 		return false
