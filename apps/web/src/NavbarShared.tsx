@@ -22,12 +22,14 @@ export function NavbarSharedPopover({
   sessions: SessionResource[];
 }) {
   const [tab, setTab] = useState<"with-me" | "by-me">("with-me");
+  const [opened, setOpened] = useState(false);
   const count = projects.length + sessions.length;
   const ownedCount = ownedProjects.length + ownedSessions.length;
+  const close = () => setOpened(false);
   return (
-    <Popover width={420} position="bottom-end" shadow="xl" withArrow>
+    <Popover width={420} position="bottom-end" shadow="xl" withArrow opened={opened} onChange={setOpened}>
       <Popover.Target>
-        <Button className={count > 0 ? "navbar-shared-button active" : "navbar-shared-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "cyan" : "blue"}>
+        <Button className={count > 0 ? "navbar-shared-button active" : "navbar-shared-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "cyan" : "blue"} onClick={() => setOpened((value) => !value)}>
           Shares({count})
         </Button>
       </Popover.Target>
@@ -46,8 +48,8 @@ export function NavbarSharedPopover({
             ) : (
               <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
                 <Stack gap="md">
-                  <SharedProjectList projects={projects} onOpenProject={onOpenProject} />
-                  <SharedSessionList sessions={sessions} onOpenSession={onOpenSession} />
+                  <SharedProjectList projects={projects} onOpenProject={(directory) => { onOpenProject(directory); close(); }} />
+                  <SharedSessionList sessions={sessions} onOpenSession={(session) => { onOpenSession(session); close(); }} />
                 </Stack>
               </ScrollArea.Autosize>
             )}
@@ -56,14 +58,14 @@ export function NavbarSharedPopover({
           <>
             {ownedCount === 0 ? (
               <div className="empty-state compact">
-                <strong>No owned shareable resources</strong>
-                <span>Owned projects and sessions for this device will appear here.</span>
+                <strong>No shared-by-you resources</strong>
+                <span>Resources you share with others will appear here.</span>
               </div>
             ) : (
               <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
                 <Stack gap="md">
-                  <OwnedProjectList projects={ownedProjects} onManageProject={onManageProject} />
-                  <OwnedSessionList sessions={ownedSessions} onManageSession={onManageSession} />
+                  <OwnedProjectList projects={ownedProjects} onManageProject={(project) => { onManageProject(project); close(); }} />
+                  <OwnedSessionList sessions={ownedSessions} onManageSession={(session) => { onManageSession(session); close(); }} />
                 </Stack>
               </ScrollArea.Autosize>
             )}
@@ -106,7 +108,7 @@ function OwnedProjectList({ projects, onManageProject }: { projects: ProjectReso
               <Text fw={700} size="sm">{project.title || resourceName(project.directory)}</Text>
               <Code className="wrap-code">{project.directory}</Code>
             </Box>
-            <Button size="compact-xs" variant="subtle" onClick={() => onManageProject(project)}>Manage</Button>
+            <Button size="compact-xs" variant="subtle" onClick={() => onManageProject(project)}>Manage shares</Button>
           </Group>
         </Card>
       ))}
@@ -126,7 +128,7 @@ function OwnedSessionList({ sessions, onManageSession }: { sessions: SessionReso
               <Text fw={700} size="sm">{session.title || "Untitled session"}</Text>
               <Code className="wrap-code">{session.directory || session.id}</Code>
             </Box>
-            <Button size="compact-xs" variant="subtle" onClick={() => onManageSession(toSession(session))}>Manage</Button>
+            <Button size="compact-xs" variant="subtle" onClick={() => onManageSession(toSession(session))}>Manage shares</Button>
           </Group>
         </Card>
       ))}

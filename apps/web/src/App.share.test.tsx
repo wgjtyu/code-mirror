@@ -98,6 +98,7 @@ describe("App sharing", () => {
       const sessionCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session"'));
       expect(JSON.parse(String(sessionCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
     });
+    await waitFor(() => expect(screen.queryByText("With me (1)")).not.toBeInTheDocument());
   });
 
   it("shows shared session resources even when raw sessions are empty", async () => {
@@ -118,6 +119,7 @@ describe("App sharing", () => {
     expect(screen.getByText("You have view-only access to this session.")).toBeInTheDocument();
     const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
     expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
+    await waitFor(() => expect(screen.queryByText("With me (1)")).not.toBeInTheDocument());
   });
 
   it("opens shared sessions from the navbar popover", async () => {
@@ -156,6 +158,9 @@ describe("App sharing", () => {
     expect(await screen.findByRole("button", { name: "Shares(0)" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Shares(0)" }));
     expect(await screen.findByText("No shared resources")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("By me (0)"));
+    expect(await screen.findByText("No shared-by-you resources")).toBeInTheDocument();
+    expect(screen.getByText("Resources you share with others will appear here.")).toBeInTheDocument();
   });
 
   it("shows shared owner resources in the by me tab and opens manage sharing", async () => {
@@ -177,8 +182,9 @@ describe("App sharing", () => {
     await userEvent.click(await screen.findByText("By me (2)"));
     expect(await screen.findAllByText("app")).not.toHaveLength(0);
     expect(screen.getAllByText("Owned session")).not.toHaveLength(0);
-    await userEvent.click((await screen.findAllByText("Manage"))[0]);
+    await userEvent.click((await screen.findAllByText("Manage shares"))[0]);
     expect(await screen.findByLabelText("User")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("By me (2)")).not.toBeInTheDocument());
   });
 
   it("prevents viewer devices from sending prompts", async () => {
