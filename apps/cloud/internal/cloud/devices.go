@@ -121,6 +121,16 @@ func (s *deviceStore) owns(user User, id string) bool {
 	return ok && (user.Role == "admin" || device.OwnerUserID == "" || (user.ID != "" && device.OwnerUserID == user.ID))
 }
 
+func (s *deviceStore) ownerUserID(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, ok := s.devices[id]
+	if !ok {
+		return ""
+	}
+	return device.OwnerUserID
+}
+
 func (s *deviceStore) authenticate(id string, token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -450,6 +450,46 @@ func TestLimitedOpencodeResponsesAreFilteredToSharedResources(t *testing.T) {
 	}
 }
 
+func TestLimitedOpencodeMetadataCacheDoesNotChangeOwner(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"limited","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "limited", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	sharedDir := "/workspace/app"
+	privateDir := "/workspace/private"
+	sharedProjectID := projectMetadataID(device.ID, sharedDir)
+	sharedSessionID := "ses_shared"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: sharedDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared","title":"Shared","directory":"/workspace/app"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sharedSessionID, member.ID, resourceRoleViewer)
+
+	server.cacheOpencodeMetadata(server.opencodeMetadataOwnerID(device.ID, member.ID), device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"},{"id":"proj_private","worktree":"/workspace/private","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(server.opencodeMetadataOwnerID(device.ID, member.ID), device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: privateDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_private","title":"Private","directory":"/workspace/private"}]`)})
+
+	var sharedOwner, privateOwner string
+	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", sharedProjectID).Scan(&sharedOwner); err != nil {
+		t.Fatalf("query shared project owner: %v", err)
+	}
+	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", projectMetadataID(device.ID, privateDir)).Scan(&privateOwner); err != nil {
+		t.Fatalf("query private project owner: %v", err)
+	}
+	if sharedOwner != admin.ID || privateOwner != admin.ID {
+		t.Fatalf("expected metadata owner to stay admin, got shared=%q private=%q admin=%q member=%q", sharedOwner, privateOwner, admin.ID, member.ID)
+	}
+
+	projects := listResourceProjectsForTest(t, server, memberCookie)
+	if len(projects) != 1 || projects[0].ID != sharedProjectID {
+		t.Fatalf("expected limited member to see only parent project, got %#v", projects)
+	}
+	sessions := listResourceSessionsForTest(t, server, memberCookie)
+	if len(sessions) != 1 || sessions[0].ID != sharedSessionID {
+		t.Fatalf("expected limited member to see only shared session, got %#v", sessions)
+	}
+}
+
 func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)

@@ -100,10 +100,17 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	if response.OK {
-		s.cacheOpencodeMetadata(user.ID, deviceID, request, response)
+		s.cacheOpencodeMetadata(s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, request, response)
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) opencodeMetadataOwnerID(deviceID string, fallbackUserID string) string {
+	if ownerUserID := s.devices.ownerUserID(deviceID); ownerUserID != "" {
+		return ownerUserID
+	}
+	return fallbackUserID
 }
 
 func opencodeRequiredRole(request protocol.Envelope) string {
