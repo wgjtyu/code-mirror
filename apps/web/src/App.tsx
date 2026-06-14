@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, Session, TokenUsage, listDevices, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, ResourceGrant, Session, TokenUsage, createShare, deleteShare, listDevices, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -38,6 +38,7 @@ import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
+import { DeviceShareModal } from "./DeviceShareModal";
 import { AuthPage } from "./AuthPage";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
@@ -60,6 +61,7 @@ export function App() {
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
+  const [deviceShareModalOpen, setDeviceShareModalOpen] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
@@ -96,6 +98,11 @@ export function App() {
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
+  const [deviceShares, setDeviceShares] = useState<ResourceGrant[]>([]);
+  const [shareUser, setShareUser] = useState("");
+  const [shareRole, setShareRole] = useState<ResourceGrant["role"]>("viewer");
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -170,6 +177,7 @@ export function App() {
   });
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
+  const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
   const selectedSession = sessions.find((session) => session.id === selectedSessionId);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
   const {
@@ -564,6 +572,60 @@ export function App() {
     }
   }
 
+  async function openDeviceShare() {
+    if (!selectedDevice || !canShareSelectedDevice) return;
+    setDeviceShareModalOpen(true);
+    setShareError("");
+    setShareUser("");
+    setShareRole("viewer");
+    await refreshDeviceShares(selectedDevice.id);
+  }
+
+  async function refreshDeviceShares(deviceId: string) {
+    setShareBusy(true);
+    setShareError("");
+    try {
+      const data = await listShares("device", deviceId);
+      setDeviceShares(data.shares || []);
+    } catch (err) {
+      setShareError(errorMessage(err));
+      setDeviceShares([]);
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function submitDeviceShare(event: FormEvent) {
+    event.preventDefault();
+    if (!selectedDevice) return;
+    setShareBusy(true);
+    setShareError("");
+    try {
+      await createShare({ resourceType: "device", resourceId: selectedDevice.id, user: shareUser.trim(), role: shareRole });
+      setShareUser("");
+      await refreshDeviceShares(selectedDevice.id);
+      notifications.show({ title: "Device shared", message: `${selectedDevice.name} is now shared.`, color: "green" });
+    } catch (err) {
+      setShareError(errorMessage(err));
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function removeDeviceShare(shareId: string) {
+    if (!selectedDevice) return;
+    setShareBusy(true);
+    setShareError("");
+    try {
+      await deleteShare(shareId);
+      await refreshDeviceShares(selectedDevice.id);
+    } catch (err) {
+      setShareError(errorMessage(err));
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
     await submitPrompt();
@@ -708,6 +770,20 @@ export function App() {
         onSubmit={submitDevice}
         opened={deviceModalOpen}
       />
+      <DeviceShareModal
+        busy={shareBusy}
+        device={selectedDevice}
+        error={shareError}
+        onClose={() => setDeviceShareModalOpen(false)}
+        onDeleteShare={removeDeviceShare}
+        onRoleChange={setShareRole}
+        onSubmit={submitDeviceShare}
+        onUserChange={setShareUser}
+        opened={deviceShareModalOpen}
+        role={shareRole}
+        shares={deviceShares}
+        user={shareUser}
+      />
       <ConsoleHeader
         answeringQuestionId={answeringQuestionId}
         approvingPermissionId={approvingPermissionId}
@@ -735,7 +811,9 @@ export function App() {
           devices={devices}
           onAddDevice={() => setDeviceModalOpen(true)}
           onRefresh={() => refreshDevices()}
+          onShareDevice={openDeviceShare}
           onSelectDevice={setSelectedDeviceId}
+          shareDisabled={!canShareSelectedDevice}
           selectedDeviceId={selectedDeviceId}
         />
 

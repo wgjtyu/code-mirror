@@ -6,14 +6,18 @@ export function DevicePanel({
   devices,
   onAddDevice,
   onRefresh,
+  onShareDevice,
   onSelectDevice,
+  shareDisabled,
   selectedDeviceId,
 }: {
   busy: boolean;
   devices: Device[];
   onAddDevice: () => void;
   onRefresh: () => void;
+  onShareDevice: () => void;
   onSelectDevice: (deviceId: string) => void;
+  shareDisabled: boolean;
   selectedDeviceId: string;
 }) {
   return (
@@ -24,6 +28,7 @@ export function DevicePanel({
           <Badge variant="light">{devices.length}</Badge>
         </Group>
         <Group gap="xs">
+          <Button size="xs" variant="light" onClick={onShareDevice} disabled={shareDisabled}>Share</Button>
           <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
           <Button size="xs" onClick={onAddDevice}>Add device</Button>
         </Group>
