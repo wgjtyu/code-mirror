@@ -127,4 +127,57 @@ describe("App event subscriptions", () => {
       selectedSessionId: "ses_1",
     });
   });
+
+  it("shows reconnecting without clearing state when agent_offline SSE is received", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1" }, parts: [{ type: "text", text: "secret" }] }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    eventSources[0].onopen?.(new Event("open"));
+    expect(await screen.findByText("live")).toBeInTheDocument();
+
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+      data: JSON.stringify({
+        event: "agent_offline",
+        projectPath: "",
+        body: { message: "device agent is offline" },
+      }),
+    }));
+
+    expect(await screen.findByText("reconnecting")).toBeInTheDocument();
+    expect(screen.queryByText("Remote opencode control plane")).not.toBeInTheDocument();
+    expect(useWebStore.getState()).toMatchObject({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+    });
+  });
 });

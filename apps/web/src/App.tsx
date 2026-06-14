@@ -469,6 +469,12 @@ export function App() {
     const handleOpencodeEvent = (event: MessageEvent) => {
       const opencodeEvent = parseOpencodeEvent(event.data);
       if (!opencodeEvent) return;
+      if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
+        setEventState("reconnecting");
+        void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceIdRef.current, event: opencodeEvent.type });
+        return;
+      }
+      setEventState("live");
       applyOpencodeEvent(opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         void logFrontend("info", "task completed from sse", { sessionID: opencodeEvent.sessionID, type: opencodeEvent.type });
