@@ -254,4 +254,60 @@ describe("App auth interactions", () => {
       });
     });
   });
+
+  it("clears auth and workspace state when an authenticated request returns 401", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1" }, parts: [{ type: "text", text: "secret" }] }],
+      promptAgent: "plan",
+    });
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("Remote opencode control plane")).toBeInTheDocument();
+    expect(screen.getByLabelText("Username or email")).toHaveValue("");
+    await waitFor(() => {
+      expect(useWebStore.getState()).toMatchObject({
+        selectedDeviceId: "",
+        projectPath: "",
+        activeProjectPath: "",
+        selectedSessionId: "",
+        messages: [],
+        promptAgent: "plan",
+      });
+    });
+  });
+
+  it("keeps the authenticated session when an authenticated request returns 503", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1" }, parts: [{ type: "text", text: "secret" }] }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", status: 503, body: { error: { message: "authentication is temporarily unavailable" } } },
+    ]);
+
+    renderApp();
+
+    expect(await screen.findByText("admin")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Remote opencode control plane")).not.toBeInTheDocument());
+    expect(useWebStore.getState()).toMatchObject({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+    });
+  });
 });

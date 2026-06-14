@@ -1,7 +1,7 @@
-import { createContext, ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Box, Button, Card, Loader, Stack, Text, Title } from "@mantine/core";
-import { CurrentUser, login as apiLogin, logout as apiLogout, me } from "./api";
+import { CurrentUser, login as apiLogin, logout as apiLogout, me, unauthorizedEventName } from "./api";
 
 export type AuthState = "checking" | "anonymous" | "authenticated";
 
@@ -20,17 +20,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [auth, setAuth] = useState<AuthState>("checking");
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
 
+  const clearLocalAuth = useCallback(() => {
+    setCurrentUser(null);
+    setAuth("anonymous");
+  }, []);
+
   useEffect(() => {
-    me()
+    me({ suppressUnauthorizedEvent: true })
       .then((user) => {
         setCurrentUser(user);
         setAuth("authenticated");
       })
-      .catch(() => {
-        setCurrentUser(null);
-        setAuth("anonymous");
-      });
-  }, []);
+      .catch(clearLocalAuth);
+  }, [clearLocalAuth]);
+
+  useEffect(() => {
+    window.addEventListener(unauthorizedEventName, clearLocalAuth);
+    return () => window.removeEventListener(unauthorizedEventName, clearLocalAuth);
+  }, [clearLocalAuth]);
 
   const value = useMemo<AuthContextValue>(() => ({
     auth,
@@ -46,16 +53,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setCurrentUser(null);
       setAuth("anonymous");
     },
-    clearLocalAuth: () => {
-      setCurrentUser(null);
-      setAuth("anonymous");
-    },
+    clearLocalAuth,
     refreshCurrentUser: async () => {
       const user = await me();
       setCurrentUser(user);
       setAuth("authenticated");
     },
-  }), [auth, currentUser]);
+  }), [auth, clearLocalAuth, currentUser]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

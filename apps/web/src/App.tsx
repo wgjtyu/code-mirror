@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice } from "./api";
+import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -314,8 +314,40 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    const handleUnauthorized = () => {
+      resetWorkspaceState();
+      resetAuthForms();
+      setDevices([]);
+      setProjectResources([]);
+      setSessionResources([]);
+      setMySharedProjects([]);
+      setMySharedSessions([]);
+      setResourceShares([]);
+      setPasswordModalOpen(false);
+      setSettingsModalOpen(false);
+      setDeviceModalOpen(false);
+      setShareModalOpen(false);
+      setShareTarget(undefined);
+      setShareUser("");
+      setShareRole("viewer");
+      setShareError("");
+      setNewDeviceId("");
+      setNewDeviceToken("");
+      setPrompt("");
+      setError("");
+      setBusyAction(null);
+      setMessagesLoading(false);
+      setSessionStatus("unknown");
+      setEventState("offline");
+      resetPasswordForm();
+    };
+    window.addEventListener(unauthorizedEventName, handleUnauthorized);
+    return () => window.removeEventListener(unauthorizedEventName, handleUnauthorized);
+  }, [resetAuthForms, resetPasswordForm, resetWorkspaceState]);
+
+  useEffect(() => {
     if (auth !== "authenticated") return;
-    refreshDevices();
+    void refreshDevices().catch((err) => setError(errorMessage(err)));
   }, [auth]);
 
   useEffect(() => {

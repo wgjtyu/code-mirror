@@ -130,6 +130,12 @@ export type MessageBundle = {
   parts: Array<Record<string, unknown>>;
 };
 
+export const unauthorizedEventName = "code-mirror:unauthorized";
+
+type RequestOptions = RequestInit & {
+  suppressUnauthorizedEvent?: boolean;
+};
+
 export async function login(username: string, password: string) {
   return request("/api/auth/login", {
     method: "POST",
@@ -155,8 +161,8 @@ export async function verifyRegistration(email: string, code: string) {
   });
 }
 
-export async function me() {
-  return request<CurrentUser>("/api/me");
+export async function me(options: { suppressUnauthorizedEvent?: boolean } = {}) {
+  return request<CurrentUser>("/api/me", { suppressUnauthorizedEvent: options.suppressUnauthorizedEvent });
 }
 
 export async function changePassword(currentPassword: string, newPassword: string) {
@@ -317,18 +323,22 @@ export async function logFrontend(level: "debug" | "info" | "warn" | "error", me
   }).catch(() => undefined);
 }
 
-async function request<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T = unknown>(path: string, init: RequestOptions = {}): Promise<T> {
+  const { suppressUnauthorizedEvent, ...fetchInit } = init;
   const response = await fetch(path, {
-    ...init,
+    ...fetchInit,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...init.headers,
+      ...fetchInit.headers,
     },
   });
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    if (response.status === 401 && !suppressUnauthorizedEvent) {
+      window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+    }
     const message = data?.error?.message || `request failed: ${response.status}`;
     throw new Error(message);
   }
