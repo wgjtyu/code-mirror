@@ -364,6 +364,48 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	}
 }
 
+func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	projectUser := createUser(t, server, adminCookie, `{"username":"projectuser","password":"password123","role":"member"}`)
+	projectCookie := loginWithCredentials(t, server, "projectuser", "password123", http.StatusOK)
+	sessionUser := createUser(t, server, adminCookie, `{"username":"sessionuser","password":"password123","role":"member"}`)
+	sessionCookie := loginWithCredentials(t, server, "sessionuser", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+	projectID := projectMetadataID(device.ID, projectDir)
+	sessionID := "ses_resource_1"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_resource_1","title":"Resource Work","directory":"/workspace/app"}]`)})
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, projectUser.ID, resourceRoleViewer)
+	projects := listResourceProjectsForTest(t, server, projectCookie)
+	if len(projects) != 1 || projects[0].ID != projectID || projects[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected project viewer role, got %#v", projects)
+	}
+	sessions := listResourceSessionsForTest(t, server, projectCookie)
+	if len(sessions) != 1 || sessions[0].ID != sessionID || sessions[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected inherited session viewer role, got %#v", sessions)
+	}
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, projectUser.ID, resourceRoleOperator)
+	sessions = listResourceSessionsForTest(t, server, projectCookie)
+	if len(sessions) != 1 || sessions[0].AccessRole != resourceRoleOperator {
+		t.Fatalf("expected inherited session operator role, got %#v", sessions)
+	}
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sessionID, sessionUser.ID, resourceRoleViewer)
+	if projects := listResourceProjectsForTest(t, server, sessionCookie); len(projects) != 0 {
+		t.Fatalf("expected session-only user to see no projects, got %#v", projects)
+	}
+	sessions = listResourceSessionsForTest(t, server, sessionCookie)
+	if len(sessions) != 1 || sessions[0].ID != sessionID || sessions[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("expected direct session viewer role, got %#v", sessions)
+	}
+}
+
 func TestOpencodeMetadataRecordsOwner(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	cookie := login(t, server)
@@ -821,6 +863,42 @@ func listDevicesForTest(t *testing.T, server *Server, cookie *http.Cookie) []Dev
 		t.Fatalf("decode devices: %v", err)
 	}
 	return response.Devices
+}
+
+func listResourceProjectsForTest(t *testing.T, server *Server, cookie *http.Cookie) []projectResource {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/projects", nil)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("list resource projects status: expected %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Projects []projectResource `json:"projects"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode resource projects: %v", err)
+	}
+	return response.Projects
+}
+
+func listResourceSessionsForTest(t *testing.T, server *Server, cookie *http.Cookie) []sessionResource {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/sessions", nil)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("list resource sessions status: expected %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Sessions []sessionResource `json:"sessions"`
+	}
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
+		t.Fatalf("decode resource sessions: %v", err)
+	}
+	return response.Sessions
 }
 
 func shareDeviceForTest(t *testing.T, server *Server, cookie *http.Cookie, deviceID string, userID string, role string) ResourceGrant {

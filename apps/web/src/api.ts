@@ -98,6 +98,33 @@ export type ResourceGrant = {
   createdAt: string;
 };
 
+export type ResourceAccessRole = "owner" | "operator" | "viewer";
+
+export type ProjectResource = {
+  id: string;
+  deviceId: string;
+  ownerUserId: string;
+  directory: string;
+  opencodeProjectId?: string;
+  title?: string;
+  vcs?: string;
+  accessRole?: ResourceAccessRole;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SessionResource = {
+  id: string;
+  deviceId: string;
+  projectId?: string;
+  ownerUserId: string;
+  directory?: string;
+  title?: string;
+  accessRole?: ResourceAccessRole;
+  updatedAt?: string;
+  seenAt: string;
+};
+
 export type MessageBundle = {
   info: { id: string; role?: string; time?: number };
   parts: Array<Record<string, unknown>>;
@@ -230,6 +257,14 @@ export async function createShare(payload: { resourceType: ResourceGrant["resour
 
 export async function deleteShare(shareId: string) {
   return request<{ ok: boolean }>(`/api/shares/${shareId}`, { method: "DELETE" });
+}
+
+export async function listResourceProjects() {
+  return request<{ projects: ProjectResource[] }>("/api/resources/projects");
+}
+
+export async function listResourceSessions() {
+  return request<{ sessions: SessionResource[] }>("/api/resources/sessions");
 }
 
 export async function listDevices() {

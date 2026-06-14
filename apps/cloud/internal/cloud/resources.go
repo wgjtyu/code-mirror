@@ -44,18 +44,28 @@ type resourceStore struct {
 }
 
 type projectResource struct {
-	ID          string
-	DeviceID    string
-	OwnerUserID string
-	Directory   string
+	ID                string    `json:"id"`
+	DeviceID          string    `json:"deviceId"`
+	OwnerUserID       string    `json:"ownerUserId"`
+	Directory         string    `json:"directory"`
+	OpencodeProjectID string    `json:"opencodeProjectId,omitempty"`
+	Title             string    `json:"title,omitempty"`
+	VCS               string    `json:"vcs,omitempty"`
+	AccessRole        string    `json:"accessRole,omitempty"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
 }
 
 type sessionResource struct {
-	ID          string
-	DeviceID    string
-	ProjectID   string
-	OwnerUserID string
-	Directory   string
+	ID          string    `json:"id"`
+	DeviceID    string    `json:"deviceId"`
+	ProjectID   string    `json:"projectId,omitempty"`
+	OwnerUserID string    `json:"ownerUserId"`
+	Directory   string    `json:"directory,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	AccessRole  string    `json:"accessRole,omitempty"`
+	UpdatedAt   string    `json:"updatedAt,omitempty"`
+	SeenAt      time.Time `json:"seenAt"`
 }
 
 func newResourceStore(db *sql.DB) *resourceStore {
@@ -203,12 +213,74 @@ func (s *resourceStore) hasGrant(resourceType string, resourceID string, userID 
 	return roleAllows(role, minRole)
 }
 
+func (s *resourceStore) grantRole(resourceType string, resourceID string, userID string) string {
+	if s == nil || s.db == nil || userID == "" || resourceID == "" {
+		return ""
+	}
+	var role string
+	if err := s.db.QueryRow("SELECT role FROM resource_grants WHERE resource_type = ? AND resource_id = ? AND user_id = ?", resourceType, resourceID, userID).Scan(&role); err != nil {
+		return ""
+	}
+	if role == resourceRoleViewer || role == resourceRoleOperator {
+		return role
+	}
+	return ""
+}
+
+func (s *resourceStore) listProjects() ([]projectResource, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query("SELECT id, device_id, owner_user_id, directory, COALESCE(opencode_project_id, ''), COALESCE(title, ''), COALESCE(vcs, ''), created_at, updated_at FROM opencode_projects ORDER BY updated_at DESC, title, directory")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var projects []projectResource
+	for rows.Next() {
+		var project projectResource
+		var createdAtText, updatedAtText string
+		if err := rows.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText); err != nil {
+			return nil, err
+		}
+		project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+		project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
+		projects = append(projects, project)
+	}
+	return projects, rows.Err()
+}
+
+func (s *resourceStore) listSessions() ([]sessionResource, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query("SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(directory, ''), COALESCE(title, ''), COALESCE(updated_at, ''), seen_at FROM opencode_sessions ORDER BY seen_at DESC, title, id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []sessionResource
+	for rows.Next() {
+		var session sessionResource
+		var seenAtText string
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText); err != nil {
+			return nil, err
+		}
+		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
 func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
 	if s == nil || s.db == nil || projectID == "" {
 		return projectResource{}, sql.ErrNoRows
 	}
 	var project projectResource
-	err := s.db.QueryRow("SELECT id, device_id, owner_user_id, directory FROM opencode_projects WHERE id = ?", projectID).Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory)
+	var createdAtText, updatedAtText string
+	err := s.db.QueryRow("SELECT id, device_id, owner_user_id, directory, COALESCE(opencode_project_id, ''), COALESCE(title, ''), COALESCE(vcs, ''), created_at, updated_at FROM opencode_projects WHERE id = ?", projectID).Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText)
+	project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+	project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	return project, err
 }
 
@@ -224,7 +296,9 @@ func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
 		return sessionResource{}, sql.ErrNoRows
 	}
 	var session sessionResource
-	err := s.db.QueryRow("SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(directory, '') FROM opencode_sessions WHERE id = ?", sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory)
+	var seenAtText string
+	err := s.db.QueryRow("SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(directory, ''), COALESCE(title, ''), COALESCE(updated_at, ''), seen_at FROM opencode_sessions WHERE id = ?", sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText)
+	session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
 	return session, err
 }
 

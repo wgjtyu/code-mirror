@@ -105,6 +105,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/invites/{id}/enable", s.requireAdmin(s.handleAdminEnableInvite))
 	s.mux.HandleFunc("DELETE /api/admin/invites/{id}", s.requireAdmin(s.handleAdminDeleteInvite))
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
+	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
+	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
 	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))
 	s.mux.HandleFunc("POST /api/shares", s.requireAuth(s.handleCreateShare))
 	s.mux.HandleFunc("DELETE /api/shares/{id}", s.requireAuth(s.handleDeleteShare))
@@ -370,6 +372,76 @@ func (s *Server) canAccessSession(user User, sessionID string, minRole string) b
 		return true
 	}
 	return s.resources.hasGrant(resourceTypeSession, session.ID, user.ID, minRole)
+}
+
+func (s *Server) projectAccessRole(user User, project projectResource) string {
+	if user.Role == "admin" || project.OwnerUserID == user.ID || s.devices.owns(user, project.DeviceID) {
+		return "owner"
+	}
+	role := s.resources.grantRole(resourceTypeDevice, project.DeviceID, user.ID)
+	role = bestResourceRole(role, s.resources.grantRole(resourceTypeProject, project.ID, user.ID))
+	return role
+}
+
+func (s *Server) sessionAccessRole(user User, session sessionResource) string {
+	if user.Role == "admin" || session.OwnerUserID == user.ID || s.devices.owns(user, session.DeviceID) {
+		return "owner"
+	}
+	role := s.resources.grantRole(resourceTypeDevice, session.DeviceID, user.ID)
+	if session.ProjectID != "" {
+		role = bestResourceRole(role, s.resources.grantRole(resourceTypeProject, session.ProjectID, user.ID))
+	}
+	role = bestResourceRole(role, s.resources.grantRole(resourceTypeSession, session.ID, user.ID))
+	return role
+}
+
+func bestResourceRole(current string, next string) string {
+	if roleRank(next) > roleRank(current) {
+		return next
+	}
+	return current
+}
+
+func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	projects, err := s.resources.listProjects()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "projects_list_failed", err.Error())
+		return
+	}
+	visible := make([]projectResource, 0, len(projects))
+	for _, project := range projects {
+		project.AccessRole = s.projectAccessRole(user, project)
+		if project.AccessRole != "" {
+			visible = append(visible, project)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": visible})
+}
+
+func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	sessions, err := s.resources.listSessions()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "sessions_list_failed", err.Error())
+		return
+	}
+	visible := make([]sessionResource, 0, len(sessions))
+	for _, session := range sessions {
+		session.AccessRole = s.sessionAccessRole(user, session)
+		if session.AccessRole != "" {
+			visible = append(visible, session)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": visible})
 }
 
 func (s *Server) canManageResource(user User, resourceType string, resourceID string) bool {
