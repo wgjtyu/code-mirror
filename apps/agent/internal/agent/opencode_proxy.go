@@ -28,6 +28,9 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	if request.Path == "/cm/attachments" {
 		return p.handleAttachmentUpload(ctx, request)
 	}
+	if request.Path == "/cm/attachments/read" {
+		return p.handleAttachmentRead(ctx, request)
+	}
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}

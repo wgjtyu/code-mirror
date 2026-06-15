@@ -451,6 +451,35 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	}
 }
 
+func TestAttachmentPreviewRequiresSessionAccessAndAgent(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	projectDir := "/workspace/app"
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_shared","title":"Shared","directory":"/workspace/app"}]`)})
+
+	deniedRecorder := httptest.NewRecorder()
+	deniedRequest := httptest.NewRequest(http.MethodGet, "/api/devices/"+device.ID+"/attachments/preview?sessionId=ses_shared&url=file:///tmp/shot.png", nil)
+	deniedRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(deniedRecorder, deniedRequest)
+	if deniedRecorder.Code != http.StatusNotFound {
+		t.Fatalf("expected unshared user to be denied, got %d", deniedRecorder.Code)
+	}
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, "ses_shared", member.ID, resourceRoleViewer)
+	allowedRecorder := httptest.NewRecorder()
+	allowedRequest := httptest.NewRequest(http.MethodGet, "/api/devices/"+device.ID+"/attachments/preview?sessionId=ses_shared&url=file:///tmp/shot.png", nil)
+	allowedRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(allowedRecorder, allowedRequest)
+	if allowedRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected shared user to pass access and fail only because agent is offline, got %d", allowedRecorder.Code)
+	}
+}
+
 func TestLimitedOpencodeResponsesAreFilteredToSharedResources(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)

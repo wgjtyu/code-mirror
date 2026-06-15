@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"code-mirror/packages/protocol"
 )
@@ -68,6 +70,78 @@ func TestOpencodeProxySavesAttachmentAndReturnsFilePart(t *testing.T) {
 	path := strings.TrimPrefix(upload.Attachments[0].URL, "file://")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("expected saved attachment: %v", err)
+	}
+}
+
+func TestOpencodeProxyReadsSavedAttachment(t *testing.T) {
+	root := t.TempDir()
+	sessionDir := filepath.Join(root, "ses_123")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatalf("mkdir session dir: %v", err)
+	}
+	path := filepath.Join(sessionDir, "image.png")
+	if err := os.WriteFile(path, []byte("png-data"), 0o600); err != nil {
+		t.Fatalf("write image: %v", err)
+	}
+	body, err := json.Marshal(protocol.AttachmentReadRequest{SessionID: "ses_123", URL: "file://" + path})
+	if err != nil {
+		t.Fatalf("marshal read: %v", err)
+	}
+	proxy := OpencodeProxy{AttachmentDir: root}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/read", Body: body})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	var readResponse protocol.AttachmentReadResponse
+	if err := json.Unmarshal(response.Body, &readResponse); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if readResponse.MIME != "image/png" || readResponse.DataBase64 != base64.StdEncoding.EncodeToString([]byte("png-data")) {
+		t.Fatalf("unexpected read response %#v", readResponse)
+	}
+}
+
+func TestOpencodeProxyRejectsAttachmentReadOutsideSession(t *testing.T) {
+	root := t.TempDir()
+	body, err := json.Marshal(protocol.AttachmentReadRequest{SessionID: "ses_123", URL: "file:///etc/passwd"})
+	if err != nil {
+		t.Fatalf("marshal read: %v", err)
+	}
+	proxy := OpencodeProxy{AttachmentDir: root}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/read", Body: body})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.OK || response.Status != http.StatusForbidden {
+		t.Fatalf("expected forbidden response, got %#v", response)
+	}
+}
+
+func TestCleanupAttachmentsRemovesExpiredFilesAndEmptyDirs(t *testing.T) {
+	root := t.TempDir()
+	sessionDir := filepath.Join(root, "ses_old")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatalf("mkdir session dir: %v", err)
+	}
+	path := filepath.Join(sessionDir, "old.png")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatalf("write old image: %v", err)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+		t.Fatalf("chtime old image: %v", err)
+	}
+
+	cleanupAttachments(root, 24*time.Hour, 0)
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected old file removed, got %v", err)
+	}
+	if _, err := os.Stat(sessionDir); !os.IsNotExist(err) {
+		t.Fatalf("expected empty session dir removed, got %v", err)
 	}
 }
 

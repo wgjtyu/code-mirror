@@ -343,6 +343,11 @@ export async function uploadAttachments(deviceId: string, payload: { sessionId: 
   return data.body as { attachments: FilePartInput[] };
 }
 
+export function attachmentPreviewURL(deviceId: string, sessionId: string, url: string) {
+  const query = new URLSearchParams({ sessionId, url });
+  return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
+}
+
 export function opencodeEventsURL(deviceId: string, projectPath = "") {
   const query = new URLSearchParams();
   if (projectPath) query.set("projectPath", projectPath);

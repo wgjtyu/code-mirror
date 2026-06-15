@@ -200,6 +200,69 @@ func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, response)
 }
 
+func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	fileURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if sessionID == "" || fileURL == "" {
+		writeError(w, http.StatusBadRequest, "invalid_attachment_preview", "sessionId and url are required")
+		return
+	}
+	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
+	if ok, _ := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleViewer); !ok {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	tunnel := s.tunnels.get(deviceID)
+	if tunnel == nil {
+		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+		return
+	}
+	body, err := json.Marshal(protocol.AttachmentReadRequest{SessionID: sessionID, URL: fileURL})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "attachment_preview_failed", "could not prepare attachment preview")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/read", Body: body})
+	if err != nil {
+		writeError(w, http.StatusGatewayTimeout, "attachment_rpc_failed", err.Error())
+		return
+	}
+	if !response.OK {
+		status := response.Status
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		writeError(w, status, "attachment_preview_failed", response.Error)
+		return
+	}
+	var readResponse protocol.AttachmentReadResponse
+	if err := json.Unmarshal(response.Body, &readResponse); err != nil {
+		writeError(w, http.StatusBadGateway, "attachment_preview_failed", "invalid attachment preview response")
+		return
+	}
+	if !isAllowedAttachmentMIME(readResponse.MIME) {
+		writeError(w, http.StatusBadGateway, "attachment_preview_failed", "unsupported attachment type")
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(readResponse.DataBase64)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "attachment_preview_failed", "invalid attachment data")
+		return
+	}
+	w.Header().Set("Content-Type", readResponse.MIME)
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
 func isAllowedAttachmentMIME(mime string) bool {
 	switch strings.ToLower(strings.TrimSpace(mime)) {
 	case "image/png", "image/jpeg", "image/webp", "image/gif":

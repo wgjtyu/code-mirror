@@ -362,6 +362,15 @@ body {
   padding: 0 0 0 4px;
 }
 
+.image-file-card img {
+  display: block;
+  max-width: min(100%, 520px);
+  max-height: 420px;
+  border-radius: 14px;
+  border: 1px solid #dbeafe;
+  object-fit: contain;
+}
+
 .composer-side .mantine-SegmentedControl-root {
   height: 40px;
   padding: 3px;

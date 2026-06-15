@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, FilePartInput, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { Device, FilePartInput, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -1160,7 +1160,7 @@ export function App() {
           disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly}
           eventState={eventState}
           handlePromptKeyDown={handlePromptKeyDown}
-          messageBlocks={messageBlocks}
+          messageBlocks={(message) => messageBlocks(message, selectedDeviceId)}
           messageViewport={messageViewport}
           messagesLoading={messagesLoading}
           messages={messages}
@@ -1225,19 +1225,19 @@ function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
 }
 
-function messageBlocks(message: MessageBundle) {
-  const blocks = safeParts(message).map(renderPartBlock).filter(Boolean);
+function messageBlocks(message: MessageBundle, deviceId: string) {
+  const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId)).filter(Boolean);
   return blocks;
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
   if (type === "tool") return <ToolBlock key={partKey(part, index)} part={part} />;
-  if (type === "file") return <FileBlock key={partKey(part, index)} part={part} />;
+  if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
   if (type === "agent") return <AgentBlock key={partKey(part, index)} part={part} />;
   if (type === "retry") return <RetryBlock key={partKey(part, index)} part={part} />;
@@ -1327,10 +1327,26 @@ function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function FileBlock({ part }: { part: MessageBundle["parts"][number] }) {
+function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["parts"][number] }) {
+  const [previewFailed, setPreviewFailed] = useState(false);
   const filename = stringPartValue(part.filename) || shortPath(stringPartValue(part.url)) || "file";
   const mime = stringPartValue(part.mime);
-  return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
+  const url = stringPartValue(part.url);
+  const sessionID = stringPartValue(part.sessionID);
+  const previewURL = deviceId && sessionID && url && mime.startsWith("image/") && !previewFailed ? attachmentPreviewURL(deviceId, sessionID, url) : "";
+  if (!previewURL) return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
+  return (
+    <Card className="image-file-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap" mb="xs">
+        <Box>
+          <Text fw={700} size="sm">{filename}</Text>
+          <Text size="xs" c="dimmed">{mime || "Image attached"}</Text>
+        </Box>
+        <Badge color="cyan" variant="light">image</Badge>
+      </Group>
+      <img src={previewURL} alt={filename} onError={() => setPreviewFailed(true)} />
+    </Card>
+  );
 }
 
 function SubtaskBlock({ part }: { part: MessageBundle["parts"][number] }) {

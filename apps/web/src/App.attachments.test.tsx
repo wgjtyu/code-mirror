@@ -11,6 +11,28 @@ afterEach(() => {
 });
 
 describe("App attachments", () => {
+  it("renders image file parts through the attachment preview endpoint", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Work", directory: "/workspace/app" }],
+      messages: [{ info: { id: "msg_1", role: "user" }, parts: [{ id: "prt_1", type: "file", sessionID: "ses_1", messageID: "msg_1", mime: "image/png", filename: "shot.png", url: "file:///tmp/shot.png" }] }],
+    });
+
+    renderApp();
+
+    const image = await screen.findByRole("img", { name: "shot.png" });
+    expect(image).toHaveAttribute("src", expect.stringContaining("/api/devices/dev_1/attachments/preview"));
+    expect(image).toHaveAttribute("src", expect.stringContaining("sessionId=ses_1"));
+  });
+
   it("uploads image attachments before sending prompt", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
