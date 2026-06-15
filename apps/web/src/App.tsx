@@ -1334,7 +1334,9 @@ function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["
   const mime = stringPartValue(part.mime);
   const url = stringPartValue(part.url);
   const sessionID = stringPartValue(part.sessionID);
-  const previewURL = deviceId && sessionID && url && mime.startsWith("image/") && !previewFailed ? attachmentPreviewURL(deviceId, sessionID, url) : "";
+  const isImage = mime.startsWith("image/");
+  const dataImageURL = isImage && url.startsWith("data:image/") ? url : "";
+  const previewURL = dataImageURL || (deviceId && sessionID && url.startsWith("file://") && isImage && !previewFailed ? attachmentPreviewURL(deviceId, sessionID, url) : "");
   if (!previewURL) return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
   return (
     <Card className="image-file-card" withBorder>
