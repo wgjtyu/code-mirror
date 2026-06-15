@@ -79,4 +79,14 @@ describe("web store", () => {
     useWebStore.getState().setSoundAlertVolume(-1);
     expect(useWebStore.getState().soundAlertVolume).toBe(0);
   });
+
+  it("normalizes null array writes to empty arrays", () => {
+    useWebStore.getState().setSessions(null as never);
+    useWebStore.getState().setMessages(null as never);
+    useWebStore.getState().setDeviceProjects("dev_1", null as never);
+
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(useWebStore.getState().projectsByDeviceId.dev_1).toEqual([]);
+  });
 });

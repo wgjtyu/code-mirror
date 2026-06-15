@@ -61,6 +61,7 @@ export function ChatPanel({
   sendShortcutLabel: (shortcut: SendShortcut) => string;
   sessionStatus: string;
 }) {
+  const safeMessages = Array.isArray(messages) ? messages : [];
   return (
     <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="md" className="session-header">
@@ -74,10 +75,10 @@ export function ChatPanel({
           <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
           {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled">{currentSessionQuestionCount} question</Badge>}
           {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled">{currentSessionPermissionCount} approval</Badge>}
-          <Badge color="blue" variant="light">{messages.length} latest messages</Badge>
+          <Badge color="blue" variant="light">{safeMessages.length} latest messages</Badge>
         </Group>
       </Group>
-      <MessageList loading={messagesLoading} messages={messages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
+      <MessageList loading={messagesLoading} messages={safeMessages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
         busy={busy}

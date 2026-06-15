@@ -143,6 +143,13 @@ export function useProjectSessions({
         query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
         projectPath: options.requestDirectory || activeDirectory || projectPathInput.trim(),
       });
+      if (!Array.isArray(data)) {
+        void logFrontend("warn", "message response was not an array", {
+          deviceID: requestDeviceId,
+          sessionID: sessionId,
+          responseType: data === null ? "null" : typeof data,
+        });
+      }
       setMessages(normalizeMessageBundles(data));
       setSelectedSessionId(sessionId);
       setSessionStatus("unknown");
@@ -196,9 +203,7 @@ function sessionIDsFromValue(value: unknown) {
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {
-  if (!Array.isArray(value)) {
-    throw new Error(`unexpected message response shape: ${typeof value}`);
-  }
+  if (!Array.isArray(value)) return [];
   return value.filter(isObject).map((message, index) => {
     const info = isObject(message.info) ? message.info : {};
     return {

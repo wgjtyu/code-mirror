@@ -1245,6 +1245,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   if (type === "snapshot") return null;
 
   const text = partText(part);
+  if (type === "text" && !text.trim()) return null;
   if (text.trim()) return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
   return <UnknownPartBlock key={partKey(part, index)} part={part} />;
 }

@@ -122,7 +122,7 @@ export const useWebStore = create<WebState>()(
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
-      setSessions: (value) => set((state) => ({ sessions: applyUpdater(value, state.sessions) })),
+      setSessions: (value) => set((state) => ({ sessions: safeArray(applyUpdater(value, state.sessions)) })),
       rememberSessionProjects: (sessions, fallbackProjectPath = "") => set((state) => {
         const sessionProjectIndex = { ...state.sessionProjectIndex };
         for (const session of sessions) {
@@ -137,10 +137,10 @@ export const useWebStore = create<WebState>()(
         return { sessionProjectIndex };
       }),
       setDeviceProjects: (deviceId, projects) => set((state) => ({
-        projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: projects },
+        projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: safeArray(projects) },
       })),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
-      setMessages: (value) => set((state) => ({ messages: applyUpdater(value, state.messages).slice(-MESSAGE_CACHE_LIMIT) })),
+      setMessages: (value) => set((state) => ({ messages: safeArray(applyUpdater(value, state.messages)).slice(-MESSAGE_CACHE_LIMIT) })),
       setModelLimits: (modelLimits) => set({ modelLimits }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       setSendShortcut: (sendShortcut) => set({ sendShortcut }),
@@ -191,11 +191,11 @@ export const useWebStore = create<WebState>()(
         selectedDeviceId: state.selectedDeviceId,
         projectPath: state.projectPath,
         activeProjectPath: state.activeProjectPath,
-        sessions: state.sessions,
+        sessions: safeArray(state.sessions),
         sessionProjectIndex: state.sessionProjectIndex,
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
-        messages: state.messages.slice(-MESSAGE_CACHE_LIMIT),
+        messages: safeArray(state.messages).slice(-MESSAGE_CACHE_LIMIT),
         modelLimits: state.modelLimits,
         promptAgent: state.promptAgent,
         sendShortcut: state.sendShortcut,
@@ -203,9 +203,9 @@ export const useWebStore = create<WebState>()(
         desktopNotificationsEnabled: state.desktopNotificationsEnabled,
         soundAlertsEnabled: state.soundAlertsEnabled,
         soundAlertVolume: state.soundAlertVolume,
-        pendingTaskSessionIds: state.pendingTaskSessionIds,
-        pendingPermissions: state.pendingPermissions,
-        pendingQuestions: state.pendingQuestions,
+        pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
+        pendingPermissions: normalizePendingItems(state.pendingPermissions),
+        pendingQuestions: normalizePendingItems(state.pendingQuestions),
       }),
     },
   ),
@@ -213,6 +213,10 @@ export const useWebStore = create<WebState>()(
 
 function applyUpdater<T>(value: Updater<T>, current: T) {
   return typeof value === "function" ? (value as (current: T) => T)(current) : value;
+}
+
+function safeArray<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : [];
 }
 
 function upsertById<T extends { id: string }>(items: T[], item: T) {
@@ -228,11 +232,11 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     ...state,
     sessionProjectIndex: state.sessionProjectIndex || {},
     projectsByDeviceId: state.projectsByDeviceId || {},
-    sessions: state.sessions || [],
-    messages: state.messages || [],
+    sessions: safeArray(state.sessions),
+    messages: safeArray(state.messages),
     modelLimits: state.modelLimits || {},
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
-    pendingTaskSessionIds: state.pendingTaskSessionIds || [],
+    pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
