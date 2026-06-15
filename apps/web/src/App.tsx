@@ -165,6 +165,7 @@ export function App() {
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
+  const suppressNextMessageLengthAutoScrollRef = useRef(false);
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
@@ -392,6 +393,10 @@ export function App() {
 
   useEffect(() => {
     if (messages.length === 0) return;
+    if (suppressNextMessageLengthAutoScrollRef.current) {
+      suppressNextMessageLengthAutoScrollRef.current = false;
+      return;
+    }
     scrollMessagesToEnd();
   }, [messages.length, selectedSessionId]);
 
@@ -699,6 +704,7 @@ export function App() {
   function preserveMessagesScrollPosition() {
     const viewport = messageViewport.current;
     if (!viewport) return;
+    suppressNextMessageLengthAutoScrollRef.current = true;
     if (scrollFrameRef.current !== null) {
       window.cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
