@@ -70,7 +70,7 @@ describe("App project interactions", () => {
 
     await userEvent.click(await screen.findByText("code-mirror"));
     expect(await screen.findByText("Message 0")).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("button", { name: "Load older messages" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Load older" }));
 
     expect(await screen.findByText("Older message")).toBeInTheDocument();
     const olderCall = fetchMock.mock.calls

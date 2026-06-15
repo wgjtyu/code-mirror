@@ -1,5 +1,5 @@
 import { RefObject } from "react";
-import { Badge, Box, Card, Code, Group, Text, Title } from "@mantine/core";
+import { Badge, Box, Button, Card, Code, Group, Text, Title } from "@mantine/core";
 import { MessageBundle, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -82,14 +82,16 @@ export function ChatPanel({
           {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled">{currentSessionQuestionCount} question</Badge>}
           {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled">{currentSessionPermissionCount} approval</Badge>}
           <Badge color="blue" variant="light">{safeMessages.length} latest messages</Badge>
+          {hasOlderMessages && (
+            <Button size="xs" variant="light" color="blue" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
+              Load older
+            </Button>
+          )}
         </Group>
       </Group>
       <MessageList
         loading={messagesLoading}
         messages={safeMessages}
-        hasOlderMessages={hasOlderMessages}
-        olderMessagesLoading={olderMessagesLoading}
-        onLoadOlderMessages={onLoadOlderMessages}
         viewportRef={messageViewport}
         renderBlocks={messageBlocks}
       />
