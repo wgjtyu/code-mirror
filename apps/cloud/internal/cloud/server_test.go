@@ -31,6 +31,9 @@ func TestHealth(t *testing.T) {
 	if body["healthy"] != true {
 		t.Fatalf("expected healthy response, got %#v", body)
 	}
+	if body["buildTime"] == "" {
+		t.Fatalf("expected buildTime in health response, got %#v", body)
+	}
 }
 
 func TestLoginAndMe(t *testing.T) {

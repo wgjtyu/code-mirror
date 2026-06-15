@@ -12,6 +12,7 @@ import (
 )
 
 var Version = "dev"
+var BuildTime = "unknown"
 
 type currentUserContextKey struct{}
 
@@ -205,9 +206,10 @@ func (s *Server) handleRegisterVerify(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"healthy": true,
-		"service": "cloud",
-		"version": Version,
+		"healthy":   true,
+		"service":   "cloud",
+		"version":   Version,
+		"buildTime": BuildTime,
 	})
 }
 

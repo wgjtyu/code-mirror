@@ -1,6 +1,7 @@
-import { Badge, Button, Group, Modal, Select, Slider, Stack, Switch, Text, Title } from "@mantine/core";
+import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Text, Title } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { SendShortcut } from "./store";
+import { buildInfo, formatBuildTime } from "./buildInfo";
 
 export function SettingsModal({
   desktopNotificationsEnabled,
@@ -95,6 +96,17 @@ export function SettingsModal({
           <Group gap="xs">
             <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewInputSound}>Preview input</Button>
             <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewDoneSound}>Preview done</Button>
+          </Group>
+        </Stack>
+        <Stack gap="xs">
+          <Title order={3} size="h5">Build</Title>
+          <Group gap="xs">
+            <Text size="sm" c="dimmed">Commit</Text>
+            <Code>{buildInfo.commit}</Code>
+          </Group>
+          <Group gap="xs">
+            <Text size="sm" c="dimmed">Built</Text>
+            <Code>{formatBuildTime(buildInfo.buildTime)}</Code>
           </Group>
         </Stack>
       </Stack>
