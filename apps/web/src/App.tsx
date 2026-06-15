@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName } from "./api";
+import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -878,6 +878,23 @@ export function App() {
     }
   }
 
+  async function updateResourceShareRole(shareId: string, role: ResourceGrant["role"]) {
+    if (!shareTarget) return;
+    setShareBusy(true);
+    setShareError("");
+    try {
+      await updateShareRole(shareId, role);
+      await refreshResourceShares(shareTarget);
+      await refreshProjectResources();
+      await refreshSessionResources();
+      await refreshMyShares();
+    } catch (err) {
+      setShareError(errorMessage(err));
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
     await submitPrompt();
@@ -1033,6 +1050,7 @@ export function App() {
         onDeleteShare={removeResourceShare}
         onRoleChange={setShareRole}
         onSubmit={submitResourceShare}
+        onUpdateShareRole={updateResourceShareRole}
         onUserChange={setShareUser}
         opened={shareModalOpen}
         role={shareRole}

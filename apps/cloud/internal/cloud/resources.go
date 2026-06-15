@@ -143,6 +143,23 @@ func (s *resourceStore) deleteGrant(grantID string) (ResourceGrant, error) {
 	return grant, err
 }
 
+func (s *resourceStore) updateGrantRole(grantID string, role string) (ResourceGrant, error) {
+	if s == nil || s.db == nil {
+		return ResourceGrant{}, errors.New("sharing requires database")
+	}
+	role = strings.TrimSpace(role)
+	if err := validateResourceRole(role); err != nil {
+		return ResourceGrant{}, err
+	}
+	if _, err := s.getGrant(grantID); err != nil {
+		return ResourceGrant{}, err
+	}
+	if _, err := s.db.Exec("UPDATE resource_grants SET role = ? WHERE id = ?", role, grantID); err != nil {
+		return ResourceGrant{}, err
+	}
+	return s.getGrant(grantID)
+}
+
 func (s *resourceStore) getGrant(grantID string) (ResourceGrant, error) {
 	if s == nil || s.db == nil {
 		return ResourceGrant{}, errors.New("sharing requires database")

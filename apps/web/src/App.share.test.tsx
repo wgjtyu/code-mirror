@@ -364,6 +364,35 @@ describe("App sharing", () => {
     expect(JSON.parse(String(createShareCall?.[1]?.body))).toMatchObject({ resourceType: "session", resourceId: "ses_1", user: "alice", role: "viewer" });
   });
 
+  it("updates an existing share role", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
+      { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "viewer", createdAt: "" }] } },
+      { path: "/api/shares/grant_1", body: { id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "operator", createdAt: "" } },
+      { path: "/api/shares", body: { shares: [{ id: "grant_1", resourceType: "session", resourceId: "ses_1", userId: "usr_alice", username: "alice", role: "operator", createdAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_admin", title: "Owned session", accessRole: "owner", seenAt: "" }] } },
+    ], { matchByPath: true });
+    useWebStore.setState({ selectedSessionId: "ses_1", sessions: [{ id: "ses_1", title: "Owned session" }] });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: "Share session Owned session" }));
+    await userEvent.selectOptions(await screen.findByLabelText("Role for alice"), "operator");
+
+    const updateCall = fetchMock.mock.calls.find(([input]) => requestPath(input) === "/api/shares/grant_1");
+    expect(updateCall).toBeDefined();
+    expect(updateCall?.[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(updateCall?.[1]?.body))).toMatchObject({ role: "operator" });
+    expect(await screen.findByDisplayValue("Operator")).toBeInTheDocument();
+  });
+
   it("shares an owned project from the project list", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },

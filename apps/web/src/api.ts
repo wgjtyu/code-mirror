@@ -265,6 +265,13 @@ export async function deleteShare(shareId: string) {
   return request<{ ok: boolean }>(`/api/shares/${shareId}`, { method: "DELETE" });
 }
 
+export async function updateShareRole(shareId: string, role: ResourceGrant["role"]) {
+  return request<ResourceGrant>(`/api/shares/${shareId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ role }),
+  });
+}
+
 export async function listResourceProjects() {
   return request<{ projects: ProjectResource[] }>("/api/resources/projects");
 }

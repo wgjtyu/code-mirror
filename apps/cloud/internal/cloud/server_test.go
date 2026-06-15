@@ -559,6 +559,47 @@ func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	}
 }
 
+func TestUpdateShareRole(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	share := shareResourceForTest(t, server, adminCookie, resourceTypeDevice, device.ID, member.ID, resourceRoleViewer)
+
+	updated := updateShareRoleForTest(t, server, adminCookie, share.ID, resourceRoleOperator, http.StatusOK)
+	if updated.Role != resourceRoleOperator || updated.ID != share.ID {
+		t.Fatalf("expected updated operator grant, got %#v", updated)
+	}
+	devices := listDevicesForTest(t, server, memberCookie)
+	if len(devices) != 1 || devices[0].AccessRole != resourceRoleOperator {
+		t.Fatalf("expected member device role to update, got %#v", devices)
+	}
+
+	updateShareRoleForTest(t, server, adminCookie, share.ID, "owner", http.StatusBadRequest)
+	updateShareRoleForTest(t, server, memberCookie, share.ID, resourceRoleViewer, http.StatusForbidden)
+
+}
+
+func updateShareRoleForTest(t *testing.T, server *Server, cookie *http.Cookie, shareID string, role string, expectedStatus int) ResourceGrant {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPatch, "/api/shares/"+shareID, bytes.NewBufferString(`{"role":"`+role+`"}`))
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != expectedStatus {
+		t.Fatalf("update share status: expected %d, got %d: %s", expectedStatus, recorder.Code, recorder.Body.String())
+	}
+	if expectedStatus != http.StatusOK {
+		return ResourceGrant{}
+	}
+	var grant ResourceGrant
+	if err := json.NewDecoder(recorder.Body).Decode(&grant); err != nil {
+		t.Fatalf("decode updated grant: %v", err)
+	}
+	return grant
+}
+
 func TestOpencodeMetadataRecordsOwner(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	cookie := login(t, server)

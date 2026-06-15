@@ -116,6 +116,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/shares/mine", s.requireAuth(s.handleListMyShares))
 	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))
 	s.mux.HandleFunc("POST /api/shares", s.requireAuth(s.handleCreateShare))
+	s.mux.HandleFunc("PATCH /api/shares/{id}", s.requireAuth(s.handleUpdateShare))
 	s.mux.HandleFunc("DELETE /api/shares/{id}", s.requireAuth(s.handleDeleteShare))
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
@@ -633,6 +634,36 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	grant, err := s.resources.getGrant(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
+		return
+	}
+	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
+		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
+		return
+	}
+	var request struct {
+		Role string `json:"role"`
+	}
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid share update request")
+		return
+	}
+	updated, err := s.resources.updateGrantRole(grant.ID, request.Role)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "share_update_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {

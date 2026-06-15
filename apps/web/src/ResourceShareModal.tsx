@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Group, Modal, Select, Stack, Table, Text, TextInput } from "@mantine/core";
+import { Alert, Button, Group, Modal, NativeSelect, Select, Stack, Table, Text, TextInput } from "@mantine/core";
 import { FormEvent } from "react";
 import { ResourceGrant } from "./api";
 
@@ -16,6 +16,7 @@ export function ResourceShareModal({
   onDeleteShare,
   onRoleChange,
   onSubmit,
+  onUpdateShareRole,
   onUserChange,
   opened,
   role,
@@ -29,6 +30,7 @@ export function ResourceShareModal({
   onDeleteShare: (shareId: string) => void;
   onRoleChange: (role: ResourceGrant["role"]) => void;
   onSubmit: (event: FormEvent) => void;
+  onUpdateShareRole: (shareId: string, role: ResourceGrant["role"]) => void;
   onUserChange: (value: string) => void;
   opened: boolean;
   role: ResourceGrant["role"];
@@ -76,7 +78,19 @@ export function ResourceShareModal({
                       <Text size="sm" fw={600}>{share.username || share.userEmail || share.userId}</Text>
                       {(share.username || share.userEmail) && <Text size="xs" c="dimmed">{share.userEmail || share.userId}</Text>}
                     </Table.Td>
-                    <Table.Td><Badge variant="light">{share.role}</Badge></Table.Td>
+                    <Table.Td>
+                      <NativeSelect
+                        aria-label={`Role for ${share.username || share.userEmail || share.userId}`}
+                        data={shareRoleOptions}
+                        disabled={busy}
+                        value={share.role}
+                        onChange={(event) => {
+                          const nextRole = event.currentTarget.value as ResourceGrant["role"];
+                          if (nextRole !== share.role) onUpdateShareRole(share.id, nextRole);
+                        }}
+                        size="xs"
+                      />
+                    </Table.Td>
                     <Table.Td>
                       <Group justify="flex-end">
                         <Button size="xs" color="red" variant="subtle" onClick={() => onDeleteShare(share.id)} loading={busy}>Remove</Button>
@@ -92,3 +106,5 @@ export function ResourceShareModal({
     </Modal>
   );
 }
+
+const shareRoleOptions = [{ value: "viewer", label: "Viewer" }, { value: "operator", label: "Operator" }];
