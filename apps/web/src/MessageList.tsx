@@ -1,19 +1,36 @@
-import { ReactNode, RefObject } from "react";
+import { ReactNode, RefObject, useEffect } from "react";
 import { Badge, Card, Loader, ScrollArea, Stack, Text } from "@mantine/core";
 import { MessageBundle } from "./api";
 
 export function MessageList({
   loading,
   messages,
+  hasOlderMessages = false,
+  olderMessagesLoading = false,
+  onLoadOlderMessages,
   viewportRef,
   renderBlocks,
 }: {
   loading: boolean;
   messages: MessageBundle[];
+  hasOlderMessages?: boolean;
+  olderMessagesLoading?: boolean;
+  onLoadOlderMessages?: () => void;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !onLoadOlderMessages) return;
+    const handleScroll = () => {
+      if (loading || olderMessagesLoading || !hasOlderMessages || safeMessages.length === 0) return;
+      if (viewport.scrollTop <= 80) onLoadOlderMessages();
+    };
+    viewport.addEventListener("scroll", handleScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", handleScroll);
+  }, [hasOlderMessages, loading, olderMessagesLoading, onLoadOlderMessages, safeMessages.length, viewportRef]);
+
   return (
     <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={viewportRef}>
       <Stack gap="sm" pr="xs">

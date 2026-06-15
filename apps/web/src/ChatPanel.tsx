@@ -92,6 +92,9 @@ export function ChatPanel({
       <MessageList
         loading={messagesLoading}
         messages={safeMessages}
+        hasOlderMessages={hasOlderMessages}
+        olderMessagesLoading={olderMessagesLoading}
+        onLoadOlderMessages={onLoadOlderMessages}
         viewportRef={messageViewport}
         renderBlocks={messageBlocks}
       />

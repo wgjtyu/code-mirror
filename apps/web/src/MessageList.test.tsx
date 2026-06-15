@@ -1,7 +1,7 @@
 import { createRef } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MessageList } from "./MessageList";
 
 describe("MessageList", () => {
@@ -13,5 +13,52 @@ describe("MessageList", () => {
     );
 
     expect(screen.getByText("No messages in this view")).toBeInTheDocument();
+  });
+
+  it("loads older messages when scrolled near the top", () => {
+    const viewportRef = createRef<HTMLDivElement>();
+    const onLoadOlderMessages = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          hasOlderMessages
+          olderMessagesLoading={false}
+          onLoadOlderMessages={onLoadOlderMessages}
+          viewportRef={viewportRef}
+          renderBlocks={() => [<span key="text">Hello</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(viewportRef.current).toBeTruthy();
+    Object.defineProperty(viewportRef.current, "scrollTop", { configurable: true, value: 40 });
+    fireEvent.scroll(viewportRef.current!);
+
+    expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not auto-load older messages while already loading", () => {
+    const viewportRef = createRef<HTMLDivElement>();
+    const onLoadOlderMessages = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          hasOlderMessages
+          olderMessagesLoading
+          onLoadOlderMessages={onLoadOlderMessages}
+          viewportRef={viewportRef}
+          renderBlocks={() => [<span key="text">Hello</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    Object.defineProperty(viewportRef.current, "scrollTop", { configurable: true, value: 40 });
+    fireEvent.scroll(viewportRef.current!);
+
+    expect(onLoadOlderMessages).not.toHaveBeenCalled();
   });
 });
