@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -339,6 +340,16 @@ func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
 		t.Fatalf("expected viewer POST to be denied before tunnel, got %d", postRecorder.Code)
 	}
 
+	attachmentRecorder := httptest.NewRecorder()
+	attachmentBody, attachmentType := attachmentUploadBody(t, "ses_1")
+	attachmentRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/attachments", attachmentBody)
+	attachmentRequest.Header.Set("Content-Type", attachmentType)
+	attachmentRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(attachmentRecorder, attachmentRequest)
+	if attachmentRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected viewer attachment upload to be denied before tunnel, got %d", attachmentRecorder.Code)
+	}
+
 	shareDeviceForTest(t, server, adminCookie, device.ID, member.ID, resourceRoleOperator)
 	operatorRecorder := httptest.NewRecorder()
 	operatorRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_1/prompt_async"}`))
@@ -351,6 +362,26 @@ func TestSharedDeviceViewerAndOperatorAccess(t *testing.T) {
 	if len(operatorDevices) != 1 || operatorDevices[0].AccessRole != resourceRoleOperator {
 		t.Fatalf("expected operator access role, got %#v", operatorDevices)
 	}
+}
+
+func attachmentUploadBody(t *testing.T, sessionID string) (*bytes.Buffer, string) {
+	t.Helper()
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	if err := writer.WriteField("sessionId", sessionID); err != nil {
+		t.Fatalf("write session field: %v", err)
+	}
+	part, err := writer.CreateFormFile("files", "screenshot.png")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write([]byte("png-data")); err != nil {
+		t.Fatalf("write form file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+	return body, writer.FormDataContentType()
 }
 
 func TestSharedProjectAndSessionAccess(t *testing.T) {

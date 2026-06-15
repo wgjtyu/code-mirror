@@ -1,38 +1,77 @@
-import { FormEvent, KeyboardEvent, RefObject } from "react";
-import { Box, Button, SegmentedControl, Text, Textarea, Tooltip } from "@mantine/core";
+import { ClipboardEvent, FormEvent, KeyboardEvent, RefObject, useRef } from "react";
+import { Badge, Box, Button, Group, SegmentedControl, Text, Textarea, Tooltip } from "@mantine/core";
 import { PromptAgent, SendShortcut } from "./store";
 
 export function Composer({
+  attachmentsDisabled,
   busy,
   disabled,
   onAgentChange,
+  onAttachmentsChange,
   onKeyDown,
   onPromptChange,
   onSubmit,
   prompt,
+  promptAttachments,
   promptAgent,
   promptInputRef,
   sendShortcut,
   sendShortcutLabel,
 }: {
+  attachmentsDisabled: boolean;
   busy: boolean;
   disabled: boolean;
   onAgentChange: (value: PromptAgent) => void;
+  onAttachmentsChange: (files: File[]) => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   onPromptChange: (value: string) => void;
   onSubmit: (event: FormEvent) => void;
   prompt: string;
+  promptAttachments: File[];
   promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   sendShortcut: SendShortcut;
   sendShortcutLabel: (shortcut: SendShortcut) => string;
 }) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  function addAttachments(files: FileList | File[]) {
+    const images = Array.from(files).filter((file) => file.type.startsWith("image/"));
+    if (images.length === 0) return;
+    const existing = new Set(promptAttachments.map(fileKey));
+    const next = [...promptAttachments];
+    for (const image of images) {
+      if (existing.has(fileKey(image))) continue;
+      next.push(image);
+    }
+    onAttachmentsChange(next.slice(0, 4));
+  }
+
+  function removeAttachment(index: number) {
+    onAttachmentsChange(promptAttachments.filter((_, current) => current !== index));
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (event.clipboardData.files.length > 0) addAttachments(event.clipboardData.files);
+  }
+
   return (
     <form onSubmit={onSubmit} className="composer">
       <Box className="composer-main">
-        <Textarea ref={promptInputRef} minRows={4} value={prompt} onChange={(event) => onPromptChange(event.currentTarget.value)} onKeyDown={onKeyDown} placeholder="Ask opencode to work in the selected project..." />
+        <Textarea ref={promptInputRef} minRows={4} value={prompt} onChange={(event) => onPromptChange(event.currentTarget.value)} onKeyDown={onKeyDown} onPaste={handlePaste} placeholder="Ask opencode to work in the selected project..." />
+        {promptAttachments.length > 0 && (
+          <Group gap="xs" mt="xs">
+            {promptAttachments.map((file, index) => (
+              <Badge key={fileKey(file)} color="blue" variant="light" rightSection={<button className="attachment-remove" type="button" aria-label={`Remove ${file.name}`} onClick={() => removeAttachment(index)}>x</button>}>
+                {file.name}
+              </Badge>
+            ))}
+          </Group>
+        )}
       </Box>
       <Box className="composer-side">
+        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
+        <Button type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()}>Image</Button>
         <Button className="composer-send" type="submit" disabled={disabled} loading={busy}>Send</Button>
         <Text size="xs" c="dimmed" ta="center">Send: {sendShortcutLabel(sendShortcut)}</Text>
         <Box className="composer-mode" data-mode={promptAgent}>
@@ -49,4 +88,8 @@ export function Composer({
       </Box>
     </form>
   );
+}
+
+function fileKey(file: File) {
+  return `${file.name}:${file.size}:${file.lastModified}`;
 }

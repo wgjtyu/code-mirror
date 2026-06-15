@@ -2,7 +2,10 @@ package cloud
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -12,6 +15,9 @@ import (
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
+
+const maxAttachmentUploadBytes = 24 << 20
+const maxSingleAttachmentBytes = 8 << 20
 
 func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
@@ -105,6 +111,102 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentUploadBytes)
+	if err := r.ParseMultipartForm(maxAttachmentUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_upload", "invalid attachment upload")
+		return
+	}
+	sessionID := strings.TrimSpace(r.FormValue("sessionId"))
+	projectPath := strings.TrimSpace(r.FormValue("projectPath"))
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "missing_session", "sessionId is required")
+		return
+	}
+	accessRequest := protocol.Envelope{Method: http.MethodPost, Path: "/session/" + sessionID + "/prompt_async", ProjectPath: projectPath}
+	if ok, insufficient := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleOperator); !ok {
+		if insufficient {
+			writeError(w, http.StatusForbidden, "insufficient_role", "operator access required")
+			return
+		}
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		writeError(w, http.StatusBadRequest, "missing_files", "at least one file is required")
+		return
+	}
+	uploads := make([]protocol.AttachmentUpload, 0, len(files))
+	for _, header := range files {
+		file, err := header.Open()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_file", "could not read attachment")
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(file, maxSingleAttachmentBytes+1))
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_file", "could not read attachment")
+			return
+		}
+		if len(data) == 0 || len(data) > maxSingleAttachmentBytes {
+			writeError(w, http.StatusBadRequest, "file_too_large", fmt.Sprintf("attachment exceeds %d byte limit", maxSingleAttachmentBytes))
+			return
+		}
+		mime := header.Header.Get("Content-Type")
+		if mime == "" {
+			mime = http.DetectContentType(data)
+		}
+		if !isAllowedAttachmentMIME(mime) {
+			writeError(w, http.StatusBadRequest, "unsupported_file_type", "unsupported attachment type")
+			return
+		}
+		uploads = append(uploads, protocol.AttachmentUpload{Name: header.Filename, MIME: mime, DataBase64: base64.StdEncoding.EncodeToString(data)})
+	}
+	tunnel := s.tunnels.get(deviceID)
+	if tunnel == nil {
+		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+		return
+	}
+	body, err := json.Marshal(protocol.AttachmentUploadRequest{ProjectPath: projectPath, SessionID: sessionID, Files: uploads})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "attachment_upload_failed", "could not prepare attachment upload")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments", ProjectPath: projectPath, Body: body})
+	if err != nil {
+		writeError(w, http.StatusGatewayTimeout, "attachment_rpc_failed", err.Error())
+		return
+	}
+	if !response.OK {
+		status := response.Status
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		writeError(w, status, "attachment_upload_failed", response.Error)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func isAllowedAttachmentMIME(mime string) bool {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) opencodeMetadataOwnerID(deviceID string, fallbackUserID string) string {

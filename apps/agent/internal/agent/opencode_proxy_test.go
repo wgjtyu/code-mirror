@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -29,6 +31,43 @@ func TestOpencodeProxyAllowsAndForwardsRequest(t *testing.T) {
 	}
 	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
 		t.Fatalf("unexpected response %#v", response)
+	}
+}
+
+func TestOpencodeProxySavesAttachmentAndReturnsFilePart(t *testing.T) {
+	body, err := json.Marshal(protocol.AttachmentUploadRequest{
+		ProjectPath: t.TempDir(),
+		SessionID:   "ses_123",
+		Files: []protocol.AttachmentUpload{{
+			Name:       "screen shot.png",
+			MIME:       "image/png",
+			DataBase64: base64.StdEncoding.EncodeToString([]byte("png-data")),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal upload: %v", err)
+	}
+	proxy := OpencodeProxy{AttachmentDir: t.TempDir()}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments", Body: body})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	var upload protocol.AttachmentUploadResponse
+	if err := json.Unmarshal(response.Body, &upload); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(upload.Attachments) != 1 || upload.Attachments[0].Type != "file" || upload.Attachments[0].MIME != "image/png" {
+		t.Fatalf("unexpected attachments %#v", upload.Attachments)
+	}
+	if !strings.HasPrefix(upload.Attachments[0].URL, "file://") {
+		t.Fatalf("expected file url, got %q", upload.Attachments[0].URL)
+	}
+	path := strings.TrimPrefix(upload.Attachments[0].URL, "file://")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected saved attachment: %v", err)
 	}
 }
 

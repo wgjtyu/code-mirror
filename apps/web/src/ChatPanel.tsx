@@ -8,6 +8,7 @@ import { PromptAgent, SendShortcut } from "./store";
 
 export function ChatPanel({
   busy,
+  attachmentsDisabled,
   contextUsage,
   currentSessionPermissionCount,
   currentSessionQuestionCount,
@@ -19,9 +20,11 @@ export function ChatPanel({
   messagesLoading,
   messages,
   onAgentChange,
+  onAttachmentsChange,
   onPromptChange,
   onSubmit,
   prompt,
+  promptAttachments,
   promptAgent,
   promptInputRef,
   readOnlyNotice,
@@ -32,6 +35,7 @@ export function ChatPanel({
   sessionStatus,
 }: {
   busy: boolean;
+  attachmentsDisabled: boolean;
   contextUsage: ContextUsage | null;
   currentSessionPermissionCount: number;
   currentSessionQuestionCount: number;
@@ -43,9 +47,11 @@ export function ChatPanel({
   messagesLoading: boolean;
   messages: MessageBundle[];
   onAgentChange: (agent: PromptAgent) => void;
+  onAttachmentsChange: (files: File[]) => void;
   onPromptChange: (prompt: string) => void;
   onSubmit: (event: React.FormEvent) => void;
   prompt: string;
+  promptAttachments: File[];
   promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   readOnlyNotice: string;
@@ -75,12 +81,15 @@ export function ChatPanel({
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
         busy={busy}
+        attachmentsDisabled={attachmentsDisabled}
         disabled={disabled}
         onAgentChange={onAgentChange}
+        onAttachmentsChange={onAttachmentsChange}
         onKeyDown={handlePromptKeyDown}
         onPromptChange={onPromptChange}
         onSubmit={onSubmit}
         prompt={prompt}
+        promptAttachments={promptAttachments}
         promptAgent={promptAgent}
         promptInputRef={promptInputRef}
         sendShortcut={sendShortcut}

@@ -347,9 +347,19 @@ body {
 
 .composer-side {
   display: grid;
-  grid-template-rows: 44px 40px;
+  grid-template-rows: 38px 44px auto 40px;
   align-content: start;
   gap: 8px;
+}
+
+.attachment-remove {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1;
+  padding: 0 0 0 4px;
 }
 
 .composer-side .mantine-SegmentedControl-root {

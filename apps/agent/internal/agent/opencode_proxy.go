@@ -20,10 +20,14 @@ type OpencodeProxy struct {
 	Manager        *OpencodeManager
 	HTTPClient     *http.Client
 	ResolveBaseURL func(requestDirectory string) (string, error)
+	AttachmentDir  string
 	eventFanout    *eventFanout
 }
 
 func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if request.Path == "/cm/attachments" {
+		return p.handleAttachmentUpload(ctx, request)
+	}
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}

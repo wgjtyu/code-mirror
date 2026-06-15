@@ -35,6 +35,13 @@ export type ModelLimit = {
 
 export type ModelLimits = Record<string, ModelLimit>;
 
+export type FilePartInput = {
+  type: "file";
+  mime: string;
+  filename?: string;
+  url: string;
+};
+
 export type OpencodeProject = {
   id: string;
   worktree: string;
@@ -314,6 +321,26 @@ export async function opencode<T>(deviceId: string, payload: {
     throw new Error(response.error || `opencode returned ${response.status}`);
   }
   return response.body;
+}
+
+export async function uploadAttachments(deviceId: string, payload: { sessionId: string; projectPath?: string; files: File[] }) {
+  const form = new FormData();
+  form.set("sessionId", payload.sessionId);
+  if (payload.projectPath) form.set("projectPath", payload.projectPath);
+  for (const file of payload.files) form.append("files", file, file.name);
+
+  const response = await fetch(`/api/devices/${deviceId}/attachments`, {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+    throw new Error(data?.error?.message || `request failed: ${response.status}`);
+  }
+  if (!data?.ok) throw new Error(data?.error || `attachment upload returned ${data?.status || "error"}`);
+  return data.body as { attachments: FilePartInput[] };
 }
 
 export function opencodeEventsURL(deviceId: string, projectPath = "") {

@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole } from "./api";
+import { Device, FilePartInput, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -84,6 +84,7 @@ export function App() {
   const modelLimits = useWebStore((state) => state.modelLimits);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
   const [prompt, setPrompt] = useState("");
+  const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
   const sendShortcut = useWebStore((state) => state.sendShortcut);
@@ -909,7 +910,7 @@ export function App() {
   }
 
   async function submitPrompt() {
-    if (!selectedDeviceId || !selectedSessionId || !prompt.trim()) return;
+    if (!selectedDeviceId || !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0)) return;
     if (selectedSessionViewOnly) {
       return;
     }
@@ -917,16 +918,30 @@ export function App() {
     setBusyAction("sendPrompt");
     setError("");
     try {
+      let fileParts: FilePartInput[] = [];
+      if (promptAttachments.length > 0) {
+        const upload = await uploadAttachments(selectedDeviceId, {
+          sessionId: selectedSessionId,
+          projectPath: activeDirectory || projectPathInput.trim(),
+          files: promptAttachments,
+        });
+        fileParts = upload.attachments || [];
+      }
+      const parts: Array<{ type: "text"; text: string } | FilePartInput> = [
+        { type: "text", text: prompt.trim() || "Please inspect the attached image." },
+        ...fileParts,
+      ];
       await opencode(selectedDeviceId, {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
         projectPath: activeDirectory || projectPathInput.trim(),
-        body: { agent: promptAgent, parts: [{ type: "text", text: prompt }] },
+        body: { agent: promptAgent, parts },
       });
       addPendingTaskSession(selectedSessionId);
       void logFrontend("info", "task session marked pending", { sessionID: selectedSessionId });
       setSessionStatus("busy");
       setPrompt("");
+      setPromptAttachments([]);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -1138,10 +1153,11 @@ export function App() {
 
         <ChatPanel
           busy={busyAction === "sendPrompt"}
+          attachmentsDisabled={!selectedSessionId || selectedSessionViewOnly}
           contextUsage={selectedContextUsage}
           currentSessionPermissionCount={currentSessionPermissions.length}
           currentSessionQuestionCount={currentSessionQuestions.length}
-          disabled={!selectedSessionId || !prompt.trim() || selectedSessionViewOnly}
+          disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly}
           eventState={eventState}
           handlePromptKeyDown={handlePromptKeyDown}
           messageBlocks={messageBlocks}
@@ -1149,9 +1165,11 @@ export function App() {
           messagesLoading={messagesLoading}
           messages={messages}
           onAgentChange={setPromptAgent}
+          onAttachmentsChange={setPromptAttachments}
           onPromptChange={setPrompt}
           onSubmit={sendPrompt}
           prompt={prompt}
+          promptAttachments={promptAttachments}
           promptAgent={promptAgent}
           promptInputRef={promptInputRef}
           readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""}
