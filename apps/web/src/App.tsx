@@ -253,6 +253,7 @@ export function App() {
   const { hasOlderMessages, loadMessages, loadOlderMessages, loadSessions, olderMessagesLoading, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
+    preserveMessagesScrollPosition,
     scrollMessagesToEnd,
     selectedDeviceId,
     selectedSessionId,
@@ -693,6 +694,28 @@ export function App() {
     };
 
     scrollFrameRef.current = window.requestAnimationFrame(tick);
+  }
+
+  function preserveMessagesScrollPosition() {
+    const viewport = messageViewport.current;
+    if (!viewport) return;
+    if (scrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(scrollFrameRef.current);
+      scrollFrameRef.current = null;
+    }
+
+    const previousScrollHeight = viewport.scrollHeight;
+    const previousScrollTop = viewport.scrollTop;
+
+    scrollFrameRef.current = window.requestAnimationFrame(() => {
+      const nextViewport = messageViewport.current;
+      if (!nextViewport) {
+        scrollFrameRef.current = null;
+        return;
+      }
+      nextViewport.scrollTop = nextViewport.scrollHeight - previousScrollHeight + previousScrollTop;
+      scrollFrameRef.current = null;
+    });
   }
 
   function logPermissionRequested(permission: PendingPermission) {

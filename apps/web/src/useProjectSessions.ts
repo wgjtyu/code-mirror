@@ -12,6 +12,7 @@ type BusyAction = "loadSessions" | "loadMessages" | null;
 export function useProjectSessions({
   activeProjectPath: activeDirectory,
   projectPath: projectPathInput,
+  preserveMessagesScrollPosition,
   scrollMessagesToEnd,
   selectedDeviceId,
   selectedSessionId,
@@ -22,6 +23,7 @@ export function useProjectSessions({
 }: {
   activeProjectPath: string;
   projectPath: string;
+  preserveMessagesScrollPosition: () => void;
   scrollMessagesToEnd: () => void;
   selectedDeviceId: string;
   selectedSessionId: string;
@@ -197,6 +199,7 @@ export function useProjectSessions({
         });
       }
       const olderMessages = normalizeMessageBundles(data);
+      preserveMessagesScrollPosition();
       setMessages((current) => prependUniqueMessages(olderMessages, current));
       setOlderMessagesAvailable(sessionId, olderMessages.length >= MESSAGE_PAGE_LIMIT);
     } catch (err) {
