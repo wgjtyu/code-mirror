@@ -180,4 +180,50 @@ describe("App event subscriptions", () => {
       selectedSessionId: "ses_1",
     });
   });
+
+  it("refreshes shared resources when grant change SSE is received", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/app" });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_owner", title: "Shared", accessRole: "viewer", seenAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_1", deviceId: "dev_1", ownerUserId: "usr_owner", title: "Shared", accessRole: "operator", seenAt: "" }] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+      data: JSON.stringify({
+        event: "resource_grants_changed",
+        projectPath: "",
+        body: { targetUserId: "usr_alice", deviceId: "dev_1", resourceType: "session", resourceId: "ses_1", role: "operator", action: "upsert" },
+      }),
+    }));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/resources/sessions"))).toHaveLength(2);
+    });
+  });
 });

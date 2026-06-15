@@ -25,6 +25,7 @@ type Server struct {
 	resources    *resourceStore
 	tunnels      *tunnelRegistry
 	events       *eventHub
+	grantEvents  *grantEventHub
 	eventBridges *deviceEventBridges
 	mux          *http.ServeMux
 	startupErr   error
@@ -59,6 +60,7 @@ func NewServer(config Config) *Server {
 		resources:    newResourceStore(db),
 		tunnels:      newTunnelRegistry(),
 		events:       newEventHub(),
+		grantEvents:  newGrantEventHub(),
 		eventBridges: newDeviceEventBridges(),
 		mux:          http.NewServeMux(),
 		startupErr:   startupErr,
@@ -611,6 +613,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share_create_failed", err.Error())
 		return
 	}
+	s.notifyGrantChanged(grant, "upsert")
 	writeJSON(w, http.StatusCreated, grant)
 }
 
@@ -633,6 +636,7 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share_delete_failed", err.Error())
 		return
 	}
+	s.notifyGrantChanged(grant, "delete")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -663,7 +667,40 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share_update_failed", err.Error())
 		return
 	}
+	s.notifyGrantChanged(updated, "upsert")
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) notifyGrantChanged(grant ResourceGrant, action string) {
+	if s.grantEvents == nil {
+		return
+	}
+	s.grantEvents.send(grantEvent{
+		TargetUserID: grant.UserID,
+		DeviceID:     s.grantDeviceID(grant),
+		ResourceType: grant.ResourceType,
+		ResourceID:   grant.ResourceID,
+		Role:         grant.Role,
+		Action:       action,
+	})
+}
+
+func (s *Server) grantDeviceID(grant ResourceGrant) string {
+	switch grant.ResourceType {
+	case resourceTypeDevice:
+		return grant.ResourceID
+	case resourceTypeProject:
+		project, err := s.resources.projectByID(grant.ResourceID)
+		if err == nil {
+			return project.DeviceID
+		}
+	case resourceTypeSession:
+		session, err := s.resources.sessionByID(grant.ResourceID)
+		if err == nil {
+			return session.DeviceID
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {

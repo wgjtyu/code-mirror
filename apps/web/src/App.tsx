@@ -489,6 +489,14 @@ export function App() {
         return;
       }
       setEventState("live");
+      if (opencodeEvent.type === "resource_grants_changed") {
+        void logFrontend("info", "resource grants changed from sse", { deviceId: selectedDeviceIdRef.current });
+        void refreshDevices({ silent: true });
+        void refreshProjectResources();
+        void refreshSessionResources();
+        void refreshMyShares();
+        return;
+      }
       applyOpencodeEvent(opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         void logFrontend("info", "task completed from sse", { sessionID: opencodeEvent.sessionID, type: opencodeEvent.type });

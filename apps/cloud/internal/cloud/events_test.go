@@ -112,6 +112,30 @@ func TestOpencodeEventScopeFiltersSessionShare(t *testing.T) {
 	}
 }
 
+func TestGrantEventHubPublishesOnlyToTargetUser(t *testing.T) {
+	hub := newGrantEventHub()
+	targetCh, releaseTarget := hub.subscribe("usr_target")
+	defer releaseTarget()
+	otherCh, releaseOther := hub.subscribe("usr_other")
+	defer releaseOther()
+
+	hub.send(grantEvent{TargetUserID: "usr_target", ResourceType: resourceTypeSession, ResourceID: "ses_1", Role: resourceRoleOperator, Action: "upsert"})
+
+	select {
+	case event := <-targetCh:
+		if event.ResourceID != "ses_1" || event.Role != resourceRoleOperator {
+			t.Fatalf("unexpected grant event: %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected target user to receive grant event")
+	}
+	select {
+	case event := <-otherCh:
+		t.Fatalf("expected other user not to receive grant event, got %#v", event)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
 func TestDeviceOpencodeEventsSubscribesAfterOfflineAgentReconnects(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
 	device, token, err := server.devices.create("", "macbook")

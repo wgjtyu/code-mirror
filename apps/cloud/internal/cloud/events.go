@@ -19,9 +19,30 @@ type eventHub struct {
 	publish    chan protocol.Envelope
 }
 
+type grantEventHub struct {
+	register   chan grantEventSubscriber
+	unregister chan string
+	publish    chan grantEvent
+}
+
+type grantEvent struct {
+	TargetUserID string `json:"targetUserId"`
+	DeviceID     string `json:"deviceId,omitempty"`
+	ResourceType string `json:"resourceType"`
+	ResourceID   string `json:"resourceId"`
+	Role         string `json:"role,omitempty"`
+	Action       string `json:"action"`
+}
+
 type eventSubscriber struct {
 	id string
 	ch chan protocol.Envelope
+}
+
+type grantEventSubscriber struct {
+	id     string
+	userID string
+	ch     chan grantEvent
 }
 
 type deviceEventBridges struct {
@@ -47,6 +68,16 @@ func newEventHub() *eventHub {
 		register:   make(chan eventSubscriber),
 		unregister: make(chan string),
 		publish:    make(chan protocol.Envelope, 128),
+	}
+	go hub.run()
+	return hub
+}
+
+func newGrantEventHub() *grantEventHub {
+	hub := &grantEventHub{
+		register:   make(chan grantEventSubscriber),
+		unregister: make(chan string),
+		publish:    make(chan grantEvent, 128),
 	}
 	go hub.run()
 	return hub
@@ -214,6 +245,55 @@ func (h *eventHub) send(event protocol.Envelope) {
 	}
 }
 
+func (h *grantEventHub) run() {
+	subscribers := map[string]grantEventSubscriber{}
+	for {
+		select {
+		case subscriber := <-h.register:
+			subscribers[subscriber.id] = subscriber
+		case id := <-h.unregister:
+			if subscriber, ok := subscribers[id]; ok {
+				delete(subscribers, id)
+				close(subscriber.ch)
+			}
+		case event := <-h.publish:
+			for _, subscriber := range subscribers {
+				if subscriber.userID != event.TargetUserID {
+					continue
+				}
+				select {
+				case subscriber.ch <- event:
+				default:
+					zap.L().Warn("grant event hub dropped event", zap.String("targetUserID", event.TargetUserID), zap.String("resourceType", event.ResourceType), zap.String("resourceID", event.ResourceID))
+				}
+			}
+		}
+	}
+}
+
+func (h *grantEventHub) subscribe(userID string) (chan grantEvent, func()) {
+	id, err := randomToken()
+	if err != nil {
+		id = fmt.Sprintf("grantsub_%d", time.Now().UnixNano())
+	} else {
+		id = "grantsub_" + id[:16]
+	}
+	ch := make(chan grantEvent, 16)
+	h.register <- grantEventSubscriber{id: id, userID: userID, ch: ch}
+	return ch, func() { h.unregister <- id }
+}
+
+func (h *grantEventHub) send(event grantEvent) {
+	if event.TargetUserID == "" {
+		return
+	}
+	select {
+	case h.publish <- event:
+	default:
+		zap.L().Warn("grant event hub publish queue full", zap.String("targetUserID", event.TargetUserID), zap.String("resourceType", event.ResourceType), zap.String("resourceID", event.ResourceID))
+	}
+}
+
 func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	user, ok := s.currentUser(r)
@@ -237,10 +317,12 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	startedAt := time.Now()
 	eventsSent := 0
 	var release func()
+	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
 	defer func() {
 		if release != nil {
 			release()
 		}
+		releaseGrantEvents()
 		zap.L().Info("opencode events stream closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
@@ -300,6 +382,18 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			trySubscribe()
 		case <-refreshScope.C:
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
+		case grantEvent, ok := <-grantEvents:
+			if !ok {
+				grantEvents = nil
+				continue
+			}
+			if grantEvent.DeviceID != "" && grantEvent.DeviceID != deviceID {
+				continue
+			}
+			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
+			eventsSent++
+			writeOpencodeSSE(w, "resource_grants_changed", "", grantEvent)
+			flusher.Flush()
 		case event, ok := <-events:
 			if !ok {
 				events = nil
