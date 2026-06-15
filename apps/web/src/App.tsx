@@ -250,7 +250,7 @@ export function App() {
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
-  const { loadMessages, loadSessions, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
+  const { hasOlderMessages, loadMessages, loadOlderMessages, loadSessions, olderMessagesLoading, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
     scrollMessagesToEnd,
@@ -1162,10 +1162,13 @@ export function App() {
           handlePromptKeyDown={handlePromptKeyDown}
           messageBlocks={(message) => messageBlocks(message, selectedDeviceId)}
           messageViewport={messageViewport}
+          hasOlderMessages={hasOlderMessages}
           messagesLoading={messagesLoading}
           messages={messages}
+          olderMessagesLoading={olderMessagesLoading}
           onAgentChange={setPromptAgent}
           onAttachmentsChange={setPromptAttachments}
+          onLoadOlderMessages={() => void loadOlderMessages()}
           onPromptChange={setPrompt}
           onSubmit={sendPrompt}
           prompt={prompt}

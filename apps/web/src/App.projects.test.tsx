@@ -47,4 +47,39 @@ describe("App project interactions", () => {
       projectPath: "/Users/alice/work/code-mirror",
     });
   });
+
+  it("loads older messages before the current oldest message", async () => {
+    const initialMessages = Array.from({ length: 50 }, (_, index) => ({
+      info: { id: `msg_${index}`, role: index % 2 === 0 ? "user" : "assistant" },
+      parts: [{ id: `part_${index}`, type: "text", text: `Message ${index}` }],
+    }));
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: initialMessages } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_old", role: "assistant" }, parts: [{ id: "part_old", type: "text", text: "Older message" }] }] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("code-mirror"));
+    expect(await screen.findByText("Message 0")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Load older messages" }));
+
+    expect(await screen.findByText("Older message")).toBeInTheDocument();
+    const olderCall = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")))
+      .find((body) => body.path === "/session/ses_1/message" && String(body.query || "").includes("cmBefore=msg_0"));
+    expect(olderCall).toMatchObject({
+      path: "/session/ses_1/message",
+      projectPath: "/Users/alice/work/code-mirror",
+    });
+    expect(olderCall.query).toContain("cmLimit=50");
+  });
 });

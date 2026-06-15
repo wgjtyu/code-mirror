@@ -96,7 +96,7 @@ type WebState = {
   resetWorkspaceState: () => void;
 };
 
-const MESSAGE_CACHE_LIMIT = 50;
+const MESSAGE_CACHE_LIMIT = 1000;
 
 export const useWebStore = create<WebState>()(
   persist(

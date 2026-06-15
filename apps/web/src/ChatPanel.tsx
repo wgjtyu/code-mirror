@@ -17,10 +17,13 @@ export function ChatPanel({
   handlePromptKeyDown,
   messageBlocks,
   messageViewport,
+  hasOlderMessages,
   messagesLoading,
   messages,
+  olderMessagesLoading,
   onAgentChange,
   onAttachmentsChange,
+  onLoadOlderMessages,
   onPromptChange,
   onSubmit,
   prompt,
@@ -44,10 +47,13 @@ export function ChatPanel({
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
   messageBlocks: (message: MessageBundle) => React.ReactNode[];
   messageViewport: RefObject<HTMLDivElement | null>;
+  hasOlderMessages: boolean;
   messagesLoading: boolean;
   messages: MessageBundle[];
+  olderMessagesLoading: boolean;
   onAgentChange: (agent: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
+  onLoadOlderMessages: () => void;
   onPromptChange: (prompt: string) => void;
   onSubmit: (event: React.FormEvent) => void;
   prompt: string;
@@ -78,7 +84,15 @@ export function ChatPanel({
           <Badge color="blue" variant="light">{safeMessages.length} latest messages</Badge>
         </Group>
       </Group>
-      <MessageList loading={messagesLoading} messages={safeMessages} viewportRef={messageViewport} renderBlocks={messageBlocks} />
+      <MessageList
+        loading={messagesLoading}
+        messages={safeMessages}
+        hasOlderMessages={hasOlderMessages}
+        olderMessagesLoading={olderMessagesLoading}
+        onLoadOlderMessages={onLoadOlderMessages}
+        viewportRef={messageViewport}
+        renderBlocks={messageBlocks}
+      />
       {readOnlyNotice && <Text size="sm" c="dimmed" mt="sm">{readOnlyNotice}</Text>}
       <Composer
         busy={busy}

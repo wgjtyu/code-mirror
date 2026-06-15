@@ -76,6 +76,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.String("query", request.Query),
 		zap.String("proxyQuery", proxyQuery),
 		zap.Int("cmTail", paging.tail),
+		zap.Int("cmLimit", paging.limit),
+		zap.String("cmBefore", paging.before),
 		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
 		zap.Int("requestBytes", len(request.Body)),
@@ -89,6 +91,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.String("path", request.Path),
 			zap.String("query", request.Query),
 			zap.Int("cmTail", paging.tail),
+			zap.Int("cmLimit", paging.limit),
+			zap.String("cmBefore", paging.before),
 			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("targetURL", targetURL),
 			zap.Duration("duration", upstreamDuration),
@@ -107,8 +111,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	readStarted := time.Now()
 	var envelope protocol.Envelope
 	var stats opencodeResponseStats
-	if paging.tail > 0 {
-		envelope, stats, err = readTailMessageResponse(response, paging.tail)
+	if paging.enabled() {
+		envelope, stats, err = readPagedMessageResponse(response, paging)
 	} else {
 		envelope, stats, err = readLimitedResponse(response)
 	}
@@ -122,6 +126,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.String("query", request.Query),
 		zap.String("proxyQuery", proxyQuery),
 		zap.Int("cmTail", paging.tail),
+		zap.Int("cmLimit", paging.limit),
+		zap.String("cmBefore", paging.before),
 		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
 		zap.Int("upstreamStatus", response.StatusCode),
@@ -248,7 +254,13 @@ func sanitizeModelLimits(body []byte) (map[string]modelLimit, error) {
 }
 
 type messagePaging struct {
-	tail int
+	tail   int
+	limit  int
+	before string
+}
+
+func (p messagePaging) enabled() bool {
+	return p.tail > 0 || (p.limit > 0 && p.before != "")
 }
 
 type opencodeResponseStats struct {
@@ -267,22 +279,36 @@ func extractMessagePaging(method string, path string, rawQuery string) (string, 
 		return rawQuery, messagePaging{}
 	}
 	tail, _ := strconv.Atoi(query.Get("cmTail"))
+	limit, _ := strconv.Atoi(query.Get("cmLimit"))
+	before := query.Get("cmBefore")
 	query.Del("cmTail")
+	query.Del("cmLimit")
+	query.Del("cmBefore")
 	if tail < 0 {
 		tail = 0
 	}
 	if tail > 500 {
 		tail = 500
 	}
-	return query.Encode(), messagePaging{tail: tail}
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	if tail > 0 {
+		limit = 0
+		before = ""
+	}
+	return query.Encode(), messagePaging{tail: tail, limit: limit, before: before}
 }
 
-func readTailMessageResponse(response *http.Response, tail int) (protocol.Envelope, opencodeResponseStats, error) {
+func readPagedMessageResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return readLimitedResponse(response)
 	}
 
-	stats := opencodeResponseStats{returnedTail: tail}
+	stats := opencodeResponseStats{returnedTail: paging.tail}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
 	token, err := decoder.Token()
 	if err != nil {
@@ -293,14 +319,28 @@ func readTailMessageResponse(response *http.Response, tail int) (protocol.Envelo
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode message response is not an array"}, stats, nil
 	}
 
-	ring := make([]json.RawMessage, tail)
+	windowSize := paging.tail
+	if paging.tail == 0 && paging.limit > 0 {
+		windowSize = paging.limit
+	}
+	if windowSize <= 0 {
+		return protocol.Envelope{OK: true, Status: response.StatusCode, Body: []byte("[]")}, stats, nil
+	}
+
+	ring := make([]json.RawMessage, windowSize)
+	var beforeMessages []json.RawMessage
+	foundBefore := false
 	count := 0
 	for decoder.More() {
 		var message json.RawMessage
 		if err := decoder.Decode(&message); err != nil {
 			return protocol.Envelope{}, stats, err
 		}
-		ring[count%tail] = message
+		if paging.before != "" && messageID(message) == paging.before {
+			beforeMessages = orderedRingMessages(ring, count, windowSize)
+			foundBefore = true
+		}
+		ring[count%windowSize] = message
 		count++
 	}
 	if _, err := decoder.Token(); err != nil {
@@ -308,15 +348,12 @@ func readTailMessageResponse(response *http.Response, tail int) (protocol.Envelo
 	}
 	stats.messageCount = count
 
-	start := 0
-	length := count
-	if length > tail {
-		start = count % tail
-		length = tail
+	messages := beforeMessages
+	if paging.before != "" && !foundBefore {
+		messages = []json.RawMessage{}
 	}
-	messages := make([]json.RawMessage, 0, length)
-	for i := 0; i < length; i++ {
-		messages = append(messages, ring[(start+i)%tail])
+	if paging.before == "" {
+		messages = orderedRingMessages(ring, count, windowSize)
 	}
 	body, err := json.Marshal(messages)
 	if err != nil {
@@ -329,6 +366,37 @@ func readTailMessageResponse(response *http.Response, tail int) (protocol.Envelo
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, stats, nil
 	}
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body}, stats, nil
+}
+
+func orderedRingMessages(ring []json.RawMessage, count int, limit int) []json.RawMessage {
+	length := count
+	if length > limit {
+		length = limit
+	}
+	if length <= 0 {
+		return []json.RawMessage{}
+	}
+	start := 0
+	if count > limit {
+		start = count % limit
+	}
+	messages := make([]json.RawMessage, 0, length)
+	for i := 0; i < length; i++ {
+		messages = append(messages, ring[(start+i)%limit])
+	}
+	return messages
+}
+
+func messageID(message json.RawMessage) string {
+	var value struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(message, &value); err != nil {
+		return ""
+	}
+	return value.Info.ID
 }
 
 func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeResponseStats, error) {

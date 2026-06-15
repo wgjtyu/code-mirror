@@ -1,15 +1,21 @@
 import { ReactNode, RefObject } from "react";
-import { Badge, Card, Loader, ScrollArea, Stack, Text } from "@mantine/core";
+import { Badge, Button, Card, Loader, ScrollArea, Stack, Text } from "@mantine/core";
 import { MessageBundle } from "./api";
 
 export function MessageList({
   loading,
   messages,
+  hasOlderMessages = false,
+  olderMessagesLoading = false,
+  onLoadOlderMessages,
   viewportRef,
   renderBlocks,
 }: {
   loading: boolean;
   messages: MessageBundle[];
+  hasOlderMessages?: boolean;
+  olderMessagesLoading?: boolean;
+  onLoadOlderMessages?: () => void;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
@@ -27,6 +33,11 @@ export function MessageList({
             <strong>No messages in this view</strong>
             <span>Select a session to load its latest messages.</span>
           </div>
+        )}
+        {!loading && safeMessages.length > 0 && hasOlderMessages && onLoadOlderMessages && (
+          <Button variant="light" color="blue" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
+            Load older messages
+          </Button>
         )}
         {!loading && safeMessages.map((message) => {
           const blocks = renderBlocks(message);

@@ -217,6 +217,54 @@ func TestOpencodeProxyTailsLargeMessageResponse(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyReturnsMessagesBeforeAnchor(t *testing.T) {
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("["))
+		for i := 0; i < 10; i++ {
+			if i > 0 {
+				_, _ = w.Write([]byte(","))
+			}
+			message, _ := json.Marshal(map[string]any{
+				"info":  map[string]any{"id": "msg_" + strconv.Itoa(i)},
+				"parts": []map[string]any{{"type": "text", "text": "message"}},
+			})
+			_, _ = w.Write(message)
+		}
+		_, _ = w.Write([]byte("]"))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session/ses_123/message", Query: "cmLimit=3&cmBefore=msg_7&foo=bar"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	if upstreamQuery != "foo=bar" {
+		t.Fatalf("expected private query to be stripped, got %q", upstreamQuery)
+	}
+
+	var messages []struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(messages) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(messages))
+	}
+	if messages[0].Info.ID != "msg_4" || messages[2].Info.ID != "msg_6" {
+		t.Fatalf("unexpected window messages %#v", messages)
+	}
+}
+
 func TestOpencodeProxyDeniesRequest(t *testing.T) {
 	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return "http://127.0.0.1:4096", nil }}
 	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "POST", Path: "/session/ses_123/shell"})
