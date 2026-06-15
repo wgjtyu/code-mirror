@@ -78,6 +78,7 @@ export function resetStore() {
     projectsByDeviceId: {},
     selectedSessionId: "",
     messages: [],
+    olderMessagesAvailableBySessionId: {},
     modelLimits: {},
     promptAgent: "build",
     sendShortcut: "shift-enter",

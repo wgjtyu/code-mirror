@@ -12,6 +12,7 @@ afterEach(() => {
     projectsByDeviceId: {},
     selectedSessionId: "",
     messages: [],
+    olderMessagesAvailableBySessionId: {},
     modelLimits: {},
     promptAgent: "build",
     sendShortcut: "shift-enter",
@@ -36,6 +37,7 @@ describe("web store", () => {
       projectsByDeviceId: { dev_1: [{ id: "proj_1", worktree: "/workspace/project" }] },
       selectedSessionId: "ses_1",
       messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }],
+      olderMessagesAvailableBySessionId: { ses_1: true },
       modelLimits: { "provider/model": { context: 1000 } },
       promptAgent: "plan",
       sendShortcut: "ctrl-enter",
@@ -59,6 +61,7 @@ describe("web store", () => {
       projectsByDeviceId: {},
       selectedSessionId: "",
       messages: [],
+      olderMessagesAvailableBySessionId: {},
       modelLimits: {},
       promptAgent: "plan",
       sendShortcut: "ctrl-enter",
@@ -88,5 +91,12 @@ describe("web store", () => {
     expect(useWebStore.getState().sessions).toEqual([]);
     expect(useWebStore.getState().messages).toEqual([]);
     expect(useWebStore.getState().projectsByDeviceId.dev_1).toEqual([]);
+  });
+
+  it("stores older message availability by session", () => {
+    useWebStore.getState().setOlderMessagesAvailable("ses_1", true);
+    useWebStore.getState().setOlderMessagesAvailable("ses_2", false);
+
+    expect(useWebStore.getState().olderMessagesAvailableBySessionId).toEqual({ ses_1: true, ses_2: false });
   });
 });

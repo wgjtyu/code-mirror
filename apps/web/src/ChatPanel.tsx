@@ -81,7 +81,7 @@ export function ChatPanel({
           <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
           {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled">{currentSessionQuestionCount} question</Badge>}
           {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled">{currentSessionPermissionCount} approval</Badge>}
-          <Badge color="blue" variant="light">{safeMessages.length} latest messages</Badge>
+          <Badge color="blue" variant="light">{safeMessages.length} loaded messages</Badge>
           {hasOlderMessages && (
             <Button size="xs" variant="light" color="blue" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
               Load older

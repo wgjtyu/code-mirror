@@ -38,9 +38,13 @@ export function useProjectSessions({
   const setProjectPath = useWebStore((state) => state.setProjectPath);
   const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
   const setSessions = useWebStore((state) => state.setSessions);
+  const setOlderMessagesAvailable = useWebStore((state) => state.setOlderMessagesAvailable);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
-  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const olderMessagesAvailableBySessionId = useWebStore((state) => state.olderMessagesAvailableBySessionId);
+  const currentMessages = useWebStore((state) => state.messages);
+  const hasOlderMessages = olderMessagesAvailableBySessionId[selectedSessionId]
+    ?? (currentMessages.length >= MESSAGE_TAIL_LIMIT && currentMessages[0]?.info?.id !== undefined);
 
   const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
 
@@ -81,9 +85,9 @@ export function useProjectSessions({
       setActiveProjectPath(requestDirectory);
       setSessions(nextSessions);
       setMessages([]);
-      setHasOlderMessages(false);
       setSessionStatus("unknown");
       const firstSessionId = nextSessions[0]?.id || "";
+      setOlderMessagesAvailable(firstSessionId, false);
       setSelectedSessionId(firstSessionId);
       if (firstSessionId) {
         await loadMessages(firstSessionId, { deviceId: requestDeviceId, requestDirectory, silent: true, scrollToEnd: true });
@@ -157,7 +161,7 @@ export function useProjectSessions({
       }
       const nextMessages = normalizeMessageBundles(data);
       setMessages(nextMessages);
-      setHasOlderMessages(nextMessages.length >= MESSAGE_TAIL_LIMIT);
+      setOlderMessagesAvailable(sessionId, nextMessages.length >= MESSAGE_TAIL_LIMIT);
       setSelectedSessionId(sessionId);
       setSessionStatus("unknown");
       if (options.scrollToEnd !== false) scrollMessagesToEnd();
@@ -194,7 +198,7 @@ export function useProjectSessions({
       }
       const olderMessages = normalizeMessageBundles(data);
       setMessages((current) => prependUniqueMessages(olderMessages, current));
-      setHasOlderMessages(olderMessages.length >= MESSAGE_PAGE_LIMIT);
+      setOlderMessagesAvailable(sessionId, olderMessages.length >= MESSAGE_PAGE_LIMIT);
     } catch (err) {
       setError(errorMessage(err));
     } finally {

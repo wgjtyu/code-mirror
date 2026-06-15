@@ -62,6 +62,7 @@ type WebState = {
   projectsByDeviceId: Record<string, OpencodeProject[]>;
   selectedSessionId: string;
   messages: MessageBundle[];
+  olderMessagesAvailableBySessionId: Record<string, boolean>;
   modelLimits: ModelLimits;
   promptAgent: PromptAgent;
   sendShortcut: SendShortcut;
@@ -80,6 +81,7 @@ type WebState = {
   setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
+  setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
   setModelLimits: (value: ModelLimits) => void;
   setPromptAgent: (value: PromptAgent) => void;
   setSendShortcut: (value: SendShortcut) => void;
@@ -109,6 +111,7 @@ export const useWebStore = create<WebState>()(
       projectsByDeviceId: {},
       selectedSessionId: "",
       messages: [],
+      olderMessagesAvailableBySessionId: {},
       modelLimits: {},
       promptAgent: "build",
       sendShortcut: "shift-enter",
@@ -141,6 +144,9 @@ export const useWebStore = create<WebState>()(
       })),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       setMessages: (value) => set((state) => ({ messages: safeArray(applyUpdater(value, state.messages)).slice(-MESSAGE_CACHE_LIMIT) })),
+      setOlderMessagesAvailable: (sessionId, value) => set((state) => (
+        sessionId ? { olderMessagesAvailableBySessionId: { ...state.olderMessagesAvailableBySessionId, [sessionId]: value } } : {}
+      )),
       setModelLimits: (modelLimits) => set({ modelLimits }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       setSendShortcut: (sendShortcut) => set({ sendShortcut }),
@@ -177,6 +183,7 @@ export const useWebStore = create<WebState>()(
         projectsByDeviceId: {},
         selectedSessionId: "",
         messages: [],
+        olderMessagesAvailableBySessionId: {},
         modelLimits: {},
         pendingTaskSessionIds: [],
         pendingPermissions: [],
@@ -196,6 +203,7 @@ export const useWebStore = create<WebState>()(
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
         messages: safeArray(state.messages).slice(-MESSAGE_CACHE_LIMIT),
+        olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
         promptAgent: state.promptAgent,
         sendShortcut: state.sendShortcut,
@@ -234,12 +242,18 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     projectsByDeviceId: state.projectsByDeviceId || {},
     sessions: safeArray(state.sessions),
     messages: safeArray(state.messages),
+    olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
+}
+
+function normalizeBooleanRecord(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
 }
 
 function clampVolume(value: unknown) {
