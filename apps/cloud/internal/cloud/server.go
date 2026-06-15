@@ -495,12 +495,27 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	visible := make([]sessionResource, 0, len(sessions))
+	visibleSessionIDs := make([]string, 0, len(sessions))
+	visibleProjectIDs := make([]string, 0, len(sessions))
+	visibleRoles := make([]string, 0, len(sessions))
 	for _, session := range sessions {
 		session.AccessRole = s.sessionAccessRole(user, session)
 		if session.AccessRole != "" {
 			visible = append(visible, session)
+			visibleSessionIDs = append(visibleSessionIDs, session.ID)
+			visibleProjectIDs = append(visibleProjectIDs, session.ProjectID)
+			visibleRoles = append(visibleRoles, session.AccessRole)
 		}
 	}
+	zap.L().Info("resource sessions listed",
+		zap.String("username", user.Username),
+		zap.String("userID", user.ID),
+		zap.Int("totalSessions", len(sessions)),
+		zap.Int("visibleSessions", len(visible)),
+		zap.Strings("visibleSessionIDs", visibleSessionIDs),
+		zap.Strings("visibleProjectIDs", visibleProjectIDs),
+		zap.Strings("visibleRoles", visibleRoles),
+	)
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": visible})
 }
 

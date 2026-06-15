@@ -66,6 +66,13 @@ export function useProjectSessions({
         projectPath: requestDirectory,
       });
       const nextSessions = normalizeSessions(data);
+      void logFrontend("info", "frontend project sessions loaded", {
+        deviceID: requestDeviceId,
+        requestDirectory,
+        rawSessionIDs: sessionIDsFromValue(data),
+        normalizedSessionIDs: nextSessions.map((session) => session.id),
+        count: nextSessions.length,
+      });
       rememberSessionProjects(nextSessions, requestDirectory);
       setActiveProjectPath(requestDirectory);
       setSessions(nextSessions);
@@ -181,6 +188,11 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
       },
     };
   }).filter((project) => project.worktree).sort((a, b) => projectSortTime(b) - projectSortTime(a));
+}
+
+function sessionIDsFromValue(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((session) => stringValue(session.id, "")).filter(Boolean);
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {

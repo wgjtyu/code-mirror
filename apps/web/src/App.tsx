@@ -211,6 +211,15 @@ export function App() {
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
   const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
+  const sessionMergeDebug = {
+    selectedDeviceID: selectedDeviceId,
+    activeDirectory,
+    rawSessionIDs: sessions.map((session) => session.id).filter(Boolean),
+    resourceSessionIDs: sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id).filter(Boolean),
+    visibleSessionIDs: visibleSessions.map((session) => session.id).filter(Boolean),
+    sessionAccessRoleIDs: Object.keys(sessionAccessRoles),
+  };
+  const sessionMergeDebugKey = JSON.stringify(sessionMergeDebug);
   const {
     currentSessionPermissions,
     currentSessionQuestions,
@@ -373,6 +382,11 @@ export function App() {
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId) return;
+    void logFrontend("info", "frontend visible sessions merged", sessionMergeDebug);
+  }, [auth, selectedDeviceId, sessionMergeDebugKey]);
 
   useEffect(() => {
     if (messages.length === 0) return;
@@ -773,6 +787,12 @@ export function App() {
   }
 
   function loadSessionMessages(session: Session) {
+    void logFrontend("info", "frontend session message load requested", {
+      deviceID: selectedDeviceId,
+      sessionID: session.id,
+      requestDirectory: session.directory || activeDirectory || projectPathInput.trim(),
+      knownAccessRole: sessionAccessRoles[session.id],
+    });
     void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
   }
 

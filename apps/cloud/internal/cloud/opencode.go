@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -172,7 +173,8 @@ func (s *Server) canAccessOpencodeResource(user User, deviceID string, request p
 }
 
 func (s *Server) filterOpencodeResponse(user User, deviceID string, request protocol.Envelope, response protocol.Envelope) protocol.Envelope {
-	if s.canAccessDevice(user, deviceID, resourceRoleViewer) || len(response.Body) == 0 {
+	hasDeviceAccess := s.canAccessDevice(user, deviceID, resourceRoleViewer)
+	if hasDeviceAccess || len(response.Body) == 0 {
 		return response
 	}
 	if request.Method == http.MethodGet && request.Path == "/project" {
@@ -184,8 +186,32 @@ func (s *Server) filterOpencodeResponse(user User, deviceID string, request prot
 		if query, err := url.ParseQuery(request.Query); err == nil && query.Get("directory") != "" {
 			directory = query.Get("directory")
 		}
-		if project, err := s.resources.projectByDirectory(deviceID, directory); err == nil && !s.canAccessProject(user, project.ID, resourceRoleViewer) {
+		if project, err := s.resources.projectByDirectory(deviceID, directory); err == nil {
+			canAccessProject := s.canAccessProject(user, project.ID, resourceRoleViewer)
+			willFilter := !canAccessProject
+			zap.L().Info("opencode session response filter decision",
+				zap.String("username", user.Username),
+				zap.String("userID", user.ID),
+				zap.String("deviceID", deviceID),
+				zap.String("directory", directory),
+				zap.String("projectID", project.ID),
+				zap.Bool("hasDeviceAccess", hasDeviceAccess),
+				zap.Bool("canAccessProject", canAccessProject),
+				zap.Bool("willFilter", willFilter),
+				zap.Int("bodyBytes", len(response.Body)),
+			)
+			if !willFilter {
+				return response
+			}
 			response.Body = s.filterSessionResponse(project.ID, user.ID, response.Body)
+		} else {
+			zap.L().Warn("opencode session response filter skipped without project metadata",
+				zap.String("username", user.Username),
+				zap.String("userID", user.ID),
+				zap.String("deviceID", deviceID),
+				zap.String("directory", directory),
+				zap.Error(err),
+			)
 		}
 	}
 	return response
@@ -222,8 +248,18 @@ func (s *Server) filterProjectResponse(user User, deviceID string, body json.Raw
 func (s *Server) filterSessionResponse(projectID string, userID string, body json.RawMessage) json.RawMessage {
 	allowed := s.resources.visibleSessionsForProject(projectID, userID)
 	if len(allowed) == 0 {
+		zap.L().Info("opencode session response filtered",
+			zap.String("projectID", projectID),
+			zap.String("userID", userID),
+			zap.Strings("allowedSessionIDs", nil),
+			zap.Strings("rawSessionIDs", sessionIDsFromRawJSON(body)),
+			zap.Strings("filteredSessionIDs", nil),
+			zap.Int("rawCount", len(sessionIDsFromRawJSON(body))),
+			zap.Int("filteredCount", 0),
+		)
 		return []byte("[]")
 	}
+	rawSessionIDs := sessionIDsFromRawJSON(body)
 	var sessions []map[string]any
 	if err := json.Unmarshal(body, &sessions); err != nil {
 		var session map[string]any
@@ -232,26 +268,84 @@ func (s *Server) filterSessionResponse(projectID string, userID string, body jso
 		}
 		id, _ := session["id"].(string)
 		if allowed[id] == "" {
+			zap.L().Info("opencode session response filtered",
+				zap.String("projectID", projectID),
+				zap.String("userID", userID),
+				zap.Strings("allowedSessionIDs", sortedStringKeys(allowed)),
+				zap.Strings("rawSessionIDs", rawSessionIDs),
+				zap.Strings("filteredSessionIDs", nil),
+				zap.Int("rawCount", len(rawSessionIDs)),
+				zap.Int("filteredCount", 0),
+			)
 			return []byte("[]")
 		}
 		filteredBody, err := json.Marshal(session)
 		if err != nil {
 			return body
 		}
+		zap.L().Info("opencode session response filtered",
+			zap.String("projectID", projectID),
+			zap.String("userID", userID),
+			zap.Strings("allowedSessionIDs", sortedStringKeys(allowed)),
+			zap.Strings("rawSessionIDs", rawSessionIDs),
+			zap.Strings("filteredSessionIDs", []string{id}),
+			zap.Int("rawCount", len(rawSessionIDs)),
+			zap.Int("filteredCount", 1),
+		)
 		return filteredBody
 	}
 	filtered := make([]map[string]any, 0, len(sessions))
+	filteredSessionIDs := make([]string, 0, len(sessions))
 	for _, session := range sessions {
 		id, _ := session["id"].(string)
 		if allowed[id] != "" {
 			filtered = append(filtered, session)
+			filteredSessionIDs = append(filteredSessionIDs, id)
 		}
 	}
 	filteredBody, err := json.Marshal(filtered)
 	if err != nil {
 		return body
 	}
+	zap.L().Info("opencode session response filtered",
+		zap.String("projectID", projectID),
+		zap.String("userID", userID),
+		zap.Strings("allowedSessionIDs", sortedStringKeys(allowed)),
+		zap.Strings("rawSessionIDs", rawSessionIDs),
+		zap.Strings("filteredSessionIDs", filteredSessionIDs),
+		zap.Int("rawCount", len(rawSessionIDs)),
+		zap.Int("filteredCount", len(filteredSessionIDs)),
+	)
 	return filteredBody
+}
+
+func sessionIDsFromRawJSON(body json.RawMessage) []string {
+	var sessions []map[string]any
+	if err := json.Unmarshal(body, &sessions); err == nil {
+		ids := make([]string, 0, len(sessions))
+		for _, session := range sessions {
+			if id, _ := session["id"].(string); id != "" {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	var session map[string]any
+	if err := json.Unmarshal(body, &session); err == nil {
+		if id, _ := session["id"].(string); id != "" {
+			return []string{id}
+		}
+	}
+	return nil
+}
+
+func sortedStringKeys(values map[string]string) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func sessionIDFromPath(path string) string {
