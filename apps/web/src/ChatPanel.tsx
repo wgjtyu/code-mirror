@@ -1,5 +1,5 @@
 import { RefObject } from "react";
-import { Badge, Box, Button, Card, Code, Group, Text, Title } from "@mantine/core";
+import { Badge, Box, Button, Card, Code, Group, Select, Text, Title } from "@mantine/core";
 import { MessageBundle, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -20,10 +20,13 @@ export function ChatPanel({
   hasOlderMessages,
   messagesLoading,
   messages,
+  modelOptions,
+  modelSelectDisabled,
   olderMessagesLoading,
   onAgentChange,
   onAttachmentsChange,
   onLoadOlderMessages,
+  onModelChange,
   onPromptChange,
   onSubmit,
   prompt,
@@ -33,6 +36,7 @@ export function ChatPanel({
   readOnlyNotice,
   selectedSession,
   selectedSessionId,
+  selectedModelKey,
   sendShortcut,
   sendShortcutLabel,
   sessionStatus,
@@ -50,10 +54,13 @@ export function ChatPanel({
   hasOlderMessages: boolean;
   messagesLoading: boolean;
   messages: MessageBundle[];
+  modelOptions: Array<{ value: string; label: string }>;
+  modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
   onAgentChange: (agent: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
   onLoadOlderMessages: () => void;
+  onModelChange: (modelKey: string | null) => void;
   onPromptChange: (prompt: string) => void;
   onSubmit: (event: React.FormEvent) => void;
   prompt: string;
@@ -63,6 +70,7 @@ export function ChatPanel({
   readOnlyNotice: string;
   selectedSession?: Session;
   selectedSessionId: string;
+  selectedModelKey: string;
   sendShortcut: SendShortcut;
   sendShortcutLabel: (shortcut: SendShortcut) => string;
   sessionStatus: string;
@@ -76,6 +84,17 @@ export function ChatPanel({
           {selectedSessionId && <Text size="xs" c="dimmed"><Code>{selectedSessionId}</Code></Text>}
         </Box>
         <Group gap="xs">
+          <Select
+            aria-label="Model"
+            className="model-select"
+            data={modelOptions}
+            disabled={modelSelectDisabled || modelOptions.length === 0}
+            placeholder="Model"
+            searchable
+            size="xs"
+            value={selectedModelKey || null}
+            onChange={onModelChange}
+          />
           {contextUsage && <ContextUsageBadge usage={contextUsage} />}
           <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
           <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>

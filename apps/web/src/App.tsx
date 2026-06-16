@@ -20,9 +20,9 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, FilePartInput, MessageBundle, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { Device, FilePartInput, MessageBundle, ModelLimits, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
@@ -83,6 +83,8 @@ export function App() {
   const setMessages = useWebStore((state) => state.setMessages);
   const modelLimits = useWebStore((state) => state.modelLimits);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
+  const selectedModelBySessionId = useWebStore((state) => state.selectedModelBySessionId);
+  const setSelectedSessionModel = useWebStore((state) => state.setSelectedSessionModel);
   const [prompt, setPrompt] = useState("");
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
   const promptAgent = useWebStore((state) => state.promptAgent);
@@ -212,7 +214,13 @@ export function App() {
   }, {});
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
-  const selectedContextUsage = contextUsage(selectedSession, messages, modelLimits);
+  const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
+  const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
+  const selectedSessionForContext = selectedSession && selectedPromptModel
+    ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
+    : selectedSession;
+  const modelOptions = modelSelectOptions(modelLimits);
+  const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
   const sessionMergeDebug = {
     selectedDeviceID: selectedDeviceId,
     activeDirectory,
@@ -964,7 +972,7 @@ export function App() {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
         projectPath: activeDirectory || projectPathInput.trim(),
-        body: { agent: promptAgent, parts },
+        body: { agent: promptAgent, model: selectedPromptModel, parts },
       });
       addPendingTaskSession(selectedSessionId);
       void logFrontend("info", "task session marked pending", { sessionID: selectedSessionId });
@@ -976,6 +984,17 @@ export function App() {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  function changeSessionModel(nextModelKey: string | null) {
+    if (!selectedSessionId || !nextModelKey) return;
+    const nextModel = parseModelKey(nextModelKey);
+    if (!nextModel) return;
+    setSelectedSessionModel(selectedSessionId, nextModel);
+    setSessions((current) => current.map((session) => session.id === selectedSessionId
+      ? { ...session, model: { ...session.model, providerID: nextModel.providerID, id: nextModel.modelID, variant: session.model?.variant || "default" } }
+      : session));
+    void logFrontend("info", "session model selected", { sessionID: selectedSessionId, modelKey: nextModelKey });
   }
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -1194,10 +1213,13 @@ export function App() {
           hasOlderMessages={hasOlderMessages}
           messagesLoading={messagesLoading}
           messages={messages}
+          modelOptions={modelOptions}
+          modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"}
           olderMessagesLoading={olderMessagesLoading}
           onAgentChange={setPromptAgent}
           onAttachmentsChange={setPromptAttachments}
           onLoadOlderMessages={() => void loadOlderMessages()}
+          onModelChange={changeSessionModel}
           onPromptChange={setPrompt}
           onSubmit={sendPrompt}
           prompt={prompt}
@@ -1207,6 +1229,7 @@ export function App() {
           readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""}
           selectedSession={selectedSession}
           selectedSessionId={selectedSessionId}
+          selectedModelKey={selectedModelKey}
           sendShortcut={sendShortcut}
           sendShortcutLabel={sendShortcutLabel}
           sessionStatus={sessionStatus}
@@ -1255,6 +1278,27 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
+}
+
+function sessionPromptModel(session?: Session): SelectedModel | undefined {
+  if (!session?.model?.providerID || !session.model.id) return undefined;
+  return { providerID: session.model.providerID, modelID: session.model.id };
+}
+
+function modelKey(model: SelectedModel) {
+  return `${model.providerID}/${model.modelID}`;
+}
+
+function parseModelKey(value: string): SelectedModel | undefined {
+  const separator = value.indexOf("/");
+  if (separator <= 0 || separator === value.length - 1) return undefined;
+  return { providerID: value.slice(0, separator), modelID: value.slice(separator + 1) };
+}
+
+function modelSelectOptions(modelLimits: ModelLimits) {
+  return Object.entries(modelLimits)
+    .map(([key, limit]) => ({ value: key, label: limit.name ? `${limit.name} (${key})` : key }))
+    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 function messageBlocks(message: MessageBundle, deviceId: string) {

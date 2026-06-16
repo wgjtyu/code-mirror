@@ -80,6 +80,7 @@ export function resetStore() {
     messages: [],
     olderMessagesAvailableBySessionId: {},
     modelLimits: {},
+    selectedModelBySessionId: {},
     promptAgent: "build",
     sendShortcut: "shift-enter",
     toastNotificationsEnabled: true,

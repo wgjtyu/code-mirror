@@ -4,6 +4,7 @@ import { MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
 export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
+export type SelectedModel = { providerID: string; modelID: string };
 
 export type PendingPermission = {
   id: string;
@@ -64,6 +65,7 @@ type WebState = {
   messages: MessageBundle[];
   olderMessagesAvailableBySessionId: Record<string, boolean>;
   modelLimits: ModelLimits;
+  selectedModelBySessionId: Record<string, SelectedModel>;
   promptAgent: PromptAgent;
   sendShortcut: SendShortcut;
   toastNotificationsEnabled: boolean;
@@ -83,6 +85,7 @@ type WebState = {
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
   setModelLimits: (value: ModelLimits) => void;
+  setSelectedSessionModel: (sessionId: string, model: SelectedModel | undefined) => void;
   setPromptAgent: (value: PromptAgent) => void;
   setSendShortcut: (value: SendShortcut) => void;
   setToastNotificationsEnabled: (value: boolean) => void;
@@ -134,6 +137,7 @@ export const useWebStore = create<WebState>()(
       messages: [],
       olderMessagesAvailableBySessionId: {},
       modelLimits: {},
+      selectedModelBySessionId: {},
       promptAgent: "build",
       sendShortcut: "shift-enter",
       toastNotificationsEnabled: true,
@@ -169,6 +173,13 @@ export const useWebStore = create<WebState>()(
         sessionId ? { olderMessagesAvailableBySessionId: { ...state.olderMessagesAvailableBySessionId, [sessionId]: value } } : {}
       )),
       setModelLimits: (modelLimits) => set({ modelLimits }),
+      setSelectedSessionModel: (sessionId, model) => set((state) => {
+        if (!sessionId) return {};
+        const selectedModelBySessionId = { ...state.selectedModelBySessionId };
+        if (model) selectedModelBySessionId[sessionId] = model;
+        else delete selectedModelBySessionId[sessionId];
+        return { selectedModelBySessionId };
+      }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       setSendShortcut: (sendShortcut) => set({ sendShortcut }),
       setToastNotificationsEnabled: (toastNotificationsEnabled) => set({ toastNotificationsEnabled }),
@@ -206,6 +217,7 @@ export const useWebStore = create<WebState>()(
         messages: [],
         olderMessagesAvailableBySessionId: {},
         modelLimits: {},
+        selectedModelBySessionId: {},
         pendingTaskSessionIds: [],
         pendingPermissions: [],
         pendingQuestions: [],
@@ -227,6 +239,7 @@ export const useWebStore = create<WebState>()(
         messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
         olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
+        selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
         promptAgent: state.promptAgent,
         sendShortcut: state.sendShortcut,
         toastNotificationsEnabled: state.toastNotificationsEnabled,
@@ -280,6 +293,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
     olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
+    selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
@@ -290,6 +304,17 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
 function normalizeBooleanRecord(value: unknown): Record<string, boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+}
+
+function normalizeSelectedModelRecord(value: unknown): Record<string, SelectedModel> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([sessionId, model]) => {
+    if (!model || typeof model !== "object" || Array.isArray(model)) return [];
+    const candidate = model as Partial<SelectedModel>;
+    return typeof candidate.providerID === "string" && typeof candidate.modelID === "string"
+      ? [[sessionId, { providerID: candidate.providerID, modelID: candidate.modelID }]]
+      : [];
+  }));
 }
 
 function clampVolume(value: unknown) {

@@ -94,4 +94,43 @@ describe("App attachments", () => {
       },
     });
   });
+
+  it("sends the selected model with prompts", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/prompt_async", body: { ok: true, status: 204, body: null } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Work", directory: "/workspace/app", model: { providerID: "provider_a", id: "model_a" } }],
+      selectedModelBySessionId: { ses_1: { providerID: "provider_b", modelID: "model_b" } },
+      modelLimits: {
+        "provider_a/model_a": { name: "Model A", context: 1000 },
+        "provider_b/model_b": { name: "Model B", context: 1000 },
+      },
+      messages: [],
+    });
+
+    renderApp();
+
+    await userEvent.type(await screen.findByPlaceholderText("Ask opencode to work in the selected project..."), "Use selected model{Shift>}{Enter}{/Shift}");
+
+    const promptCall = await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_1/prompt_async"));
+      expect(call).toBeDefined();
+      return call;
+    });
+    expect(JSON.parse(String(promptCall?.[1]?.body))).toMatchObject({
+      body: {
+        model: { providerID: "provider_b", modelID: "model_b" },
+        parts: [{ type: "text", text: "Use selected model" }],
+      },
+    });
+  });
 });
