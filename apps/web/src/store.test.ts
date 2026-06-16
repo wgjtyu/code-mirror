@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useWebStore } from "./store";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   localStorage.clear();
   useWebStore.setState({
     selectedDeviceId: "",
@@ -98,5 +99,53 @@ describe("web store", () => {
     useWebStore.getState().setOlderMessagesAvailable("ses_2", false);
 
     expect(useWebStore.getState().olderMessagesAvailableBySessionId).toEqual({ ses_1: true, ses_2: false });
+  });
+
+  it("keeps up to 1000 messages in memory", () => {
+    const messages = Array.from({ length: 1005 }, (_, index) => ({
+      info: { id: `msg_${index}` },
+      parts: [{ type: "text", text: `Message ${index}` }],
+    }));
+
+    useWebStore.getState().setMessages(messages);
+
+    expect(useWebStore.getState().messages).toHaveLength(1000);
+    expect(useWebStore.getState().messages[0]?.info.id).toBe("msg_5");
+    expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_1004");
+  });
+
+  it("persists only the latest 30 messages", () => {
+    const messages = Array.from({ length: 35 }, (_, index) => ({
+      info: { id: `msg_${index}` },
+      parts: [{ type: "text", text: `Message ${index}` }],
+    }));
+
+    useWebStore.getState().setMessages(messages);
+
+    const persisted = JSON.parse(localStorage.getItem("code-mirror-web-state-v1") || "{}");
+    expect(persisted.state.messages).toHaveLength(30);
+    expect(persisted.state.messages[0].info.id).toBe("msg_5");
+    expect(persisted.state.messages.at(-1).info.id).toBe("msg_34");
+  });
+
+  it("falls back to persisting no messages when localStorage quota is exceeded", () => {
+    const realSetItem = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    setItem.mockImplementationOnce(() => {
+      throw new DOMException("quota exceeded", "QuotaExceededError");
+    });
+    setItem.mockImplementation(function (this: Storage, key: string, value: string) {
+      return realSetItem.call(this, key, value);
+    });
+
+    const messages = Array.from({ length: 35 }, (_, index) => ({
+      info: { id: `msg_${index}` },
+      parts: [{ type: "text", text: `Message ${index}` }],
+    }));
+
+    expect(() => useWebStore.getState().setMessages(messages)).not.toThrow();
+
+    const persisted = JSON.parse(localStorage.getItem("code-mirror-web-state-v1") || "{}");
+    expect(persisted.state.messages).toEqual([]);
   });
 });

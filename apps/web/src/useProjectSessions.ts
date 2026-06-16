@@ -4,8 +4,8 @@ import { useWebStore } from "./store";
 import { normalizeSession } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 
-const MESSAGE_TAIL_LIMIT = 50;
-const MESSAGE_PAGE_LIMIT = 50;
+const MESSAGE_TAIL_LIMIT = 30;
+const MESSAGE_PAGE_LIMIT = 30;
 
 type BusyAction = "loadSessions" | "loadMessages" | null;
 

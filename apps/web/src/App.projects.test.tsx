@@ -43,13 +43,13 @@ describe("App project interactions", () => {
     const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'));
     expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({
       path: "/session/ses_1/message",
-      query: "cmTail=50",
+      query: "cmTail=30",
       projectPath: "/Users/alice/work/code-mirror",
     });
   });
 
   it("loads older messages before the current oldest message", async () => {
-    const initialMessages = Array.from({ length: 50 }, (_, index) => ({
+    const initialMessages = Array.from({ length: 30 }, (_, index) => ({
       info: { id: `msg_${index}`, role: index % 2 === 0 ? "user" : "assistant" },
       parts: [{ id: `part_${index}`, type: "text", text: `Message ${index}` }],
     }));
@@ -80,6 +80,6 @@ describe("App project interactions", () => {
       path: "/session/ses_1/message",
       projectPath: "/Users/alice/work/code-mirror",
     });
-    expect(olderCall.query).toContain("cmLimit=50");
+    expect(olderCall.query).toContain("cmLimit=30");
   });
 });

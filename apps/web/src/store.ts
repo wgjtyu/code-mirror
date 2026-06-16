@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, StateStorage } from "zustand/middleware";
 import { MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
@@ -99,6 +99,27 @@ type WebState = {
 };
 
 const MESSAGE_CACHE_LIMIT = 1000;
+const PERSISTED_MESSAGE_LIMIT = 30;
+
+const quotaSafeStorage: StateStorage = {
+  getItem: (name) => localStorage.getItem(name),
+  removeItem: (name) => localStorage.removeItem(name),
+  setItem: (name, value) => {
+    try {
+      localStorage.setItem(name, value);
+      return;
+    } catch (err) {
+      if (!isQuotaExceededError(err)) throw err;
+    }
+
+    const fallbackValue = withoutPersistedMessages(value);
+    if (fallbackValue) {
+      localStorage.setItem(name, fallbackValue);
+      return;
+    }
+    localStorage.removeItem(name);
+  },
+};
 
 export const useWebStore = create<WebState>()(
   persist(
@@ -192,6 +213,7 @@ export const useWebStore = create<WebState>()(
     }),
     {
       name: "code-mirror-web-state-v1",
+      storage: createJSONStorage(() => quotaSafeStorage),
       version: 2,
       migrate: (persistedState) => migratePersistedState(persistedState) as WebState,
       partialize: (state) => ({
@@ -202,7 +224,7 @@ export const useWebStore = create<WebState>()(
         sessionProjectIndex: state.sessionProjectIndex,
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
-        messages: safeArray(state.messages).slice(-MESSAGE_CACHE_LIMIT),
+        messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
         olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
         promptAgent: state.promptAgent,
@@ -223,6 +245,20 @@ function applyUpdater<T>(value: Updater<T>, current: T) {
   return typeof value === "function" ? (value as (current: T) => T)(current) : value;
 }
 
+function withoutPersistedMessages(value: string) {
+  try {
+    const parsed = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || !parsed.state || typeof parsed.state !== "object") return "";
+    return JSON.stringify({ ...parsed, state: { ...parsed.state, messages: [] } });
+  } catch {
+    return "";
+  }
+}
+
+function isQuotaExceededError(err: unknown) {
+  return err instanceof DOMException && (err.name === "QuotaExceededError" || err.name === "NS_ERROR_DOM_QUOTA_REACHED");
+}
+
 function safeArray<T>(value: T[] | null | undefined): T[] {
   return Array.isArray(value) ? value : [];
 }
@@ -241,7 +277,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     sessionProjectIndex: state.sessionProjectIndex || {},
     projectsByDeviceId: state.projectsByDeviceId || {},
     sessions: safeArray(state.sessions),
-    messages: safeArray(state.messages),
+    messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
     olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
