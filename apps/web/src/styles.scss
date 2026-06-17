@@ -577,53 +577,57 @@ body {
 }
 
 .recent-project {
+  position: relative;
   display: flex;
   width: 100%;
-  gap: 6px;
+  gap: 7px;
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
-  padding: 9px 10px 8px;
-  border: 1px solid transparent;
+  padding: 9px 10px 10px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 12px;
   color: #0f172a;
   text-align: left;
   background: #ffffff;
   cursor: pointer;
-  transition: border-color 160ms ease, background 160ms ease;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
 }
 
 .recent-project:hover,
 .recent-project.active {
-  border-color: rgba(147, 197, 253, 0.40);
-  background: rgba(239, 246, 255, 0.46);
+  border-color: rgba(59, 130, 246, 0.28);
 }
 
 .recent-project.active {
-  box-shadow: inset 3px 0 0 rgba(37, 99, 235, 0.58);
+  background: rgba(239, 246, 255, 0.50);
+  box-shadow: inset 3px 0 0 rgba(37, 99, 235, 0.58), 0 8px 18px rgba(37, 99, 235, 0.06);
 }
 
 .recent-project.role-owner {
-  background: linear-gradient(135deg, rgba(240, 253, 244, 0.90), rgba(255, 255, 255, 0.96));
+  background: linear-gradient(135deg, rgba(240, 253, 244, 0.62), rgba(255, 255, 255, 0.96));
 }
 
 .recent-project.role-operator {
-  background: linear-gradient(135deg, rgba(239, 246, 255, 0.94), rgba(255, 255, 255, 0.96));
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.72), rgba(255, 255, 255, 0.96));
 }
 
 .recent-project.role-viewer {
-  background: linear-gradient(135deg, rgba(248, 250, 252, 0.98), rgba(255, 255, 255, 0.96));
+  background: linear-gradient(135deg, rgba(248, 250, 252, 0.82), rgba(255, 255, 255, 0.96));
 }
 
 .recent-project.role-owner.active,
 .recent-project.role-operator.active,
 .recent-project.role-viewer.active {
-  background: linear-gradient(135deg, rgba(239, 246, 255, 0.80), rgba(255, 255, 255, 0.95));
+  border-color: rgba(37, 99, 235, 0.22);
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.78), rgba(255, 255, 255, 0.95));
 }
 
 .recent-project-topline,
-.recent-project-path-row,
-.recent-project-meta {
+.recent-project-path-row {
+  position: relative;
+  z-index: 1;
   min-width: 0;
 }
 
@@ -632,6 +636,34 @@ body {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
+}
+
+.recent-project-title-group,
+.recent-project-actions {
+  display: flex;
+  min-width: 0;
+  gap: 6px;
+  align-items: center;
+}
+
+.recent-project-title-group {
+  flex: 1 1 auto;
+}
+
+.recent-project-actions {
+  flex: 0 0 auto;
+}
+
+.project-git-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  color: #2563eb;
+  background: rgba(219, 234, 254, 0.70);
 }
 
 .recent-project-name {
@@ -658,23 +690,6 @@ body {
   line-height: 1.35;
 }
 
-.recent-project-meta {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.recent-project-meta-left {
-  display: flex;
-  min-width: 0;
-  gap: 6px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.project-role-chip,
-.project-icon-chip,
 .project-pending-chip {
   display: inline-flex;
   height: 20px;
@@ -686,33 +701,36 @@ body {
   line-height: 1;
 }
 
-.project-role-chip {
-  padding: 0 8px;
-  color: #166534;
-  background: rgba(187, 247, 208, 0.62);
-}
-
-.recent-project.role-operator .project-role-chip {
-  color: #1d4ed8;
-  background: rgba(191, 219, 254, 0.70);
-}
-
-.recent-project.role-viewer .project-role-chip {
-  color: #475569;
-  background: rgba(226, 232, 240, 0.82);
-}
-
-.project-icon-chip {
-  width: 24px;
-  color: #475569;
-  background: rgba(226, 232, 240, 0.76);
-}
-
 .project-pending-chip {
+  flex: 0 0 auto;
   min-width: 20px;
   padding: 0 6px;
   color: #92400e;
   background: rgba(254, 215, 170, 0.82);
+}
+
+.project-role-watermark {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  z-index: 0;
+  color: rgba(22, 101, 52, 0.10);
+  font-size: clamp(2.1rem, 7.2vw, 3.05rem);
+  font-weight: 950;
+  letter-spacing: -0.08em;
+  line-height: 1;
+  pointer-events: none;
+  transform: translateY(-50%);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.recent-project.role-operator .project-role-watermark {
+  color: rgba(37, 99, 235, 0.10);
+}
+
+.recent-project.role-viewer .project-role-watermark {
+  color: rgba(71, 85, 105, 0.10);
 }
 
 .project-share-button {
