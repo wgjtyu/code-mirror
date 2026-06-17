@@ -1,4 +1,5 @@
-import { Badge, Button, Card, Group, Modal, ScrollArea, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { useEffect, useState } from "react";
+import { Badge, Button, Divider, Group, Modal, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
 import { ModelInfo } from "./api";
 
 export function ModelPickerModal({
@@ -16,53 +17,163 @@ export function ModelPickerModal({
   opened: boolean;
   selectedModelKey: string;
 }) {
+  const [query, setQuery] = useState("");
+  const [activeProviderID, setActiveProviderID] = useState("");
+  const [draftModelKey, setDraftModelKey] = useState(selectedModelKey);
   const providers = groupedProviders(models);
+  const visibleModels = filterModels(models, query, activeProviderID);
+  const selectedModel = models.find((model) => model.key === selectedModelKey);
+  const draftModel = models.find((model) => model.key === draftModelKey) || selectedModel;
+  const initialProviderID = selectedModel?.providerID || providers[0]?.id || "";
+
+  useEffect(() => {
+    if (!opened) return;
+    setQuery("");
+    setDraftModelKey(selectedModelKey);
+    setActiveProviderID(initialProviderID);
+  }, [initialProviderID, opened, selectedModelKey]);
+
+  function confirmSelection() {
+    if (!draftModelKey || draftModelKey === selectedModelKey) {
+      onClose();
+      return;
+    }
+    onChange(draftModelKey);
+  }
+
   return (
-    <Modal opened={opened} onClose={onClose} title="Choose model" size="xl" radius="lg" centered>
+    <Modal
+      classNames={{ content: "model-picker-modal", header: "model-picker-header", body: "model-picker-body" }}
+      opened={opened}
+      onClose={onClose}
+      title={<ModelPickerTitle selectedModel={selectedModel} totalModels={models.length} />}
+      size="min(1040px, calc(100vw - 24px))"
+      radius="xl"
+      centered
+    >
       <Stack gap="md">
-        {providers.length === 0 && <Text c="dimmed">No model metadata is available for this device yet.</Text>}
-        {providers.map((provider) => (
-          <Stack key={provider.id} gap="xs">
-            <Group justify="space-between" align="baseline">
-              <Title order={3} size="h5">{provider.name || provider.id}</Title>
-              <Text size="xs" c="dimmed">{provider.models.length} models</Text>
-            </Group>
-            <ScrollArea.Autosize mah={360} type="auto">
-              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-                {provider.models.map((model) => {
-                  const active = model.key === selectedModelKey;
-                  return (
-                    <Card key={model.key} className={active ? "model-card active" : "model-card"} withBorder radius="lg" padding="md">
-                      <Stack gap="xs">
-                        <Group justify="space-between" align="flex-start" gap="xs">
-                          <div>
-                            <Text fw={800}>{model.name || model.modelID}</Text>
-                            <Text size="xs" c="dimmed">{model.key}</Text>
-                          </div>
-                          {active && <Badge color="blue">Selected</Badge>}
-                        </Group>
-                        <Group gap={6} wrap="wrap">
-                          {model.status && <Badge variant="light" color="green">{model.status}</Badge>}
-                          {model.attachment && <Badge variant="light">attachments</Badge>}
-                          {model.reasoning && <Badge variant="light">reasoning</Badge>}
-                          {model.toolCall && <Badge variant="light">tools</Badge>}
-                          {model.temperature && <Badge variant="light">temperature</Badge>}
-                        </Group>
-                        <Text size="sm" c="dimmed">Context {formatCount(model.context)} · Output {formatCount(model.output)}</Text>
-                        <Text size="xs" c="dimmed">Input: {formatList(model.inputModalities)} · Output: {formatList(model.outputModalities)}</Text>
-                        <Button disabled={disabled || active} size="xs" variant={active ? "light" : "filled"} onClick={() => onChange(model.key)}>
-                          {active ? "Current model" : "Use this model"}
-                        </Button>
-                      </Stack>
-                    </Card>
-                  );
-                })}
-              </SimpleGrid>
+        <TextInput
+          aria-label="Search models"
+          className="model-search"
+          placeholder="Search by model, provider, or key"
+          value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+
+        {providers.length === 0 ? (
+          <div className="model-empty-state">
+            <Text fw={800}>No models found</Text>
+            <Text size="sm" c="dimmed">The Agent has not returned safe model metadata for this project yet.</Text>
+          </div>
+        ) : (
+          <div className="model-picker-grid">
+            <ScrollArea.Autosize mah={440} type="auto" className="model-provider-rail">
+              <div className="model-provider-list" role="list" aria-label="Model providers">
+                <ProviderButton
+                  active={!activeProviderID}
+                  count={models.length}
+                  label="All models"
+                  onClick={() => setActiveProviderID("")}
+                />
+                {providers.map((provider) => (
+                  <ProviderButton
+                    key={provider.id}
+                    active={provider.id === activeProviderID}
+                    count={provider.models.length}
+                    label={provider.name || provider.id}
+                    meta={provider.id}
+                    onClick={() => setActiveProviderID(provider.id)}
+                  />
+                ))}
+              </div>
             </ScrollArea.Autosize>
-          </Stack>
-        ))}
+
+            <ScrollArea.Autosize mah={440} type="auto" className="model-results-panel">
+              <Stack gap="xs">
+                {visibleModels.length === 0 && (
+                  <div className="model-empty-state compact">
+                    <Text fw={800}>No matching models</Text>
+                    <Text size="sm" c="dimmed">Try a different provider or search term.</Text>
+                  </div>
+                )}
+                {visibleModels.map((model) => (
+                  <ModelRow
+                    key={model.key}
+                    active={model.key === draftModelKey}
+                    current={model.key === selectedModelKey}
+                    model={model}
+                    onClick={() => setDraftModelKey(model.key)}
+                  />
+                ))}
+              </Stack>
+            </ScrollArea.Autosize>
+          </div>
+        )}
+
+        <Divider />
+        <div className="model-picker-footer">
+          <div className="model-selected-summary">
+            <Text size="xs" c="dimmed" tt="uppercase" fw={800}>Selected model</Text>
+            <Text fw={900}>{draftModel ? modelLabel(draftModel) : "None"}</Text>
+            {draftModel && <Text size="xs" c="dimmed" className="model-key-text">{draftModel.key}</Text>}
+          </div>
+          <Group gap="xs" wrap="nowrap">
+            <Button variant="subtle" color="gray" onClick={onClose}>Cancel</Button>
+            <Button disabled={disabled || !draftModelKey} onClick={confirmSelection}>Use selected model</Button>
+          </Group>
+        </div>
       </Stack>
     </Modal>
+  );
+}
+
+function ModelPickerTitle({ selectedModel, totalModels }: { selectedModel?: ModelInfo; totalModels: number }) {
+  return (
+    <div className="model-picker-title">
+      <Text className="eyebrow" mb={4}>Model routing</Text>
+      <Title order={2} size="h3">Choose model</Title>
+      <Text size="sm" c="dimmed">
+        {selectedModel ? `Current: ${modelLabel(selectedModel)}` : "Select the model used for the next prompt."} · {totalModels} available
+      </Text>
+    </div>
+  );
+}
+
+function ProviderButton({ active, count, label, meta, onClick }: { active: boolean; count: number; label: string; meta?: string; onClick: () => void }) {
+  return (
+    <button type="button" className={active ? "model-provider-button active" : "model-provider-button"} onClick={onClick}>
+      <span>
+        <span className="model-provider-name">{label}</span>
+        {meta && <span className="model-provider-meta">{meta}</span>}
+      </span>
+      <span className="model-provider-count">{count}</span>
+    </button>
+  );
+}
+
+function ModelRow({ active, current, model, onClick }: { active: boolean; current: boolean; model: ModelInfo; onClick: () => void }) {
+  return (
+    <button type="button" className={active ? "model-row active" : "model-row"} onClick={onClick}>
+      <span className="model-row-main">
+        <span className="model-row-title-line">
+          <span className="model-row-title">{modelLabel(model)}</span>
+          {current && <Badge color="blue" variant="filled">Current</Badge>}
+          {model.status && <Badge color="green" variant="light">{model.status}</Badge>}
+        </span>
+        <span className="model-row-key">{model.key}</span>
+        <span className="model-capabilities">
+          {model.attachment && <span>attachments</span>}
+          {model.reasoning && <span>reasoning</span>}
+          {model.toolCall && <span>tools</span>}
+          {model.temperature && <span>temperature</span>}
+          {formatList(model.inputModalities) !== "unknown" && <span>input {formatList(model.inputModalities)}</span>}
+        </span>
+      </span>
+      <span className="model-metrics" aria-label="Model limits">
+        <span><strong>{formatCount(model.context)}</strong><small>context</small></span>
+        <span><strong>{formatCount(model.output)}</strong><small>output</small></span>
+      </span>
+    </button>
   );
 }
 
@@ -76,6 +187,17 @@ function groupedProviders(models: ModelInfo[]) {
   return Array.from(providers.values())
     .map((provider) => ({ ...provider, models: provider.models.sort((left, right) => modelLabel(left).localeCompare(modelLabel(right))) }))
     .sort((left, right) => (left.name || left.id).localeCompare(right.name || right.id));
+}
+
+function filterModels(models: ModelInfo[], query: string, providerID: string) {
+  const normalizedQuery = query.trim().toLowerCase();
+  return models
+    .filter((model) => !providerID || model.providerID === providerID)
+    .filter((model) => {
+      if (!normalizedQuery) return true;
+      return [model.key, model.name, model.modelID, model.providerID, model.providerName].some((value) => (value || "").toLowerCase().includes(normalizedQuery));
+    })
+    .sort((left, right) => modelLabel(left).localeCompare(modelLabel(right)));
 }
 
 function modelLabel(model: ModelInfo) {

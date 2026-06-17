@@ -80,6 +80,7 @@ export function ChatPanel({
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const selectedModel = models.find((model) => model.key === selectedModelKey);
   const modelButtonLabel = selectedModel?.name || selectedModelKey || "Model";
+  const modelButtonMeta = selectedModel?.providerName || selectedModel?.providerID || "Prompt model";
 
   function selectModel(modelKey: string) {
     onModelChange(modelKey);
@@ -110,7 +111,10 @@ export function ChatPanel({
             variant="light"
             onClick={() => setModelModalOpen(true)}
           >
-            {modelButtonLabel}
+            <span className="model-trigger-content">
+              <span className="model-trigger-label">{modelButtonLabel}</span>
+              <span className="model-trigger-meta">{modelButtonMeta}</span>
+            </span>
           </Button>
           {contextUsage && <ContextUsageBadge usage={contextUsage} />}
           <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
