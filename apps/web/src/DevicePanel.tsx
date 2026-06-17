@@ -25,22 +25,31 @@ export function DevicePanel({
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) || devices[0];
   return (
     <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-      <Group justify="space-between" mb="md">
+      <Group justify="space-between" wrap="nowrap">
         <Group gap="xs">
           <Title order={2} size="h4">Device</Title>
           <Badge variant="light">{devices.length}</Badge>
         </Group>
-        <Group gap="xs">
-          <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
-        </Group>
-      </Group>
       {selectedDevice ? (
         <Popover width={400} position="bottom-start" shadow="xl" withArrow>
           <Popover.Target>
-            <button type="button" className="device-summary-button" aria-label={`Select device ${selectedDevice.name}`}>
+            <div role="button" tabIndex={0} className="device-summary-button" aria-label={`Select device ${selectedDevice.name}`}>
               <DeviceSummary device={selectedDevice} shared={sharedDeviceIds.has(selectedDevice.id)} />
+              <Button
+                aria-label="Refresh devices"
+                className="device-refresh-icon"
+                loading={busy}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onRefresh();
+                }}
+                size="compact-xs"
+                variant="subtle"
+              >
+                ↻
+              </Button>
               <span className="device-chevron" aria-hidden="true">▸</span>
-            </button>
+            </div>
           </Popover.Target>
           <Popover.Dropdown className="device-popover-dropdown">
             <Stack gap="md">
@@ -74,10 +83,13 @@ export function DevicePanel({
           </Popover.Dropdown>
         </Popover>
       ) : (
+          <Button size="xs" onClick={onAddDevice}>Add device</Button>
+        )}
+      </Group>
+      {!selectedDevice && (
         <div className="empty-state device-empty-state">
           <strong>No devices yet</strong>
           <span>Register an agent device to start a tunnel.</span>
-          <Button mt="xs" onClick={onAddDevice}>Add device</Button>
         </div>
       )}
     </Card>
