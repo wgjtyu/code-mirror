@@ -290,22 +290,23 @@ body {
 }
 
 .model-select {
-  min-width: 160px;
-  min-height: 44px;
+  min-width: 104px;
+  max-width: 132px;
+  min-height: 36px;
   border: 1px solid rgba(37, 99, 235, 0.18) !important;
   background: linear-gradient(180deg, rgba(239, 246, 255, 0.96), rgba(219, 234, 254, 0.78)) !important;
-  box-shadow: 0 10px 22px rgba(37, 99, 235, 0.10);
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.08);
 }
 
 .model-trigger-content {
-  display: grid;
+  display: block;
   min-width: 0;
-  text-align: left;
+  text-align: center;
 }
 
-.model-trigger-label,
-.model-trigger-meta {
-  max-width: 180px;
+.model-trigger-label {
+  display: block;
+  max-width: 104px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -314,14 +315,7 @@ body {
 .model-trigger-label {
   color: #1d4ed8;
   font-weight: 900;
-  line-height: 1.05;
-}
-
-.model-trigger-meta {
-  color: #64748b;
-  font-size: 0.67rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  line-height: 1.1;
 }
 
 .model-picker-modal {

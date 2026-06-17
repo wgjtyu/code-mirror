@@ -103,19 +103,20 @@ export function ChatPanel({
           {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionPermissionCount} approval</Badge>}
         </Group>
         <Group className="chat-header-actions" gap="xs" wrap="nowrap">
-          <Button
-            aria-label="Choose model"
-            className="model-select"
-            disabled={modelSelectDisabled || models.length === 0}
-            size="xs"
-            variant="light"
-            onClick={() => setModelModalOpen(true)}
-          >
-            <span className="model-trigger-content">
-              <span className="model-trigger-label">{modelButtonLabel}</span>
-              <span className="model-trigger-meta">{modelButtonMeta}</span>
-            </span>
-          </Button>
+          <Tooltip label={`${modelButtonLabel} · ${modelButtonMeta}`} openDelay={300} withArrow>
+            <Button
+              aria-label="Choose model"
+              className="model-select"
+              disabled={modelSelectDisabled || models.length === 0}
+              size="xs"
+              variant="light"
+              onClick={() => setModelModalOpen(true)}
+            >
+              <span className="model-trigger-content">
+                <span className="model-trigger-label">{modelButtonLabel}</span>
+              </span>
+            </Button>
+          </Tooltip>
           <Badge color="blue" variant="light">{safeMessages.length} loaded</Badge>
           {hasOlderMessages && (
             <Button size="xs" variant="light" color="blue" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
