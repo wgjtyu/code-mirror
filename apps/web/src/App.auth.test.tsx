@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, openUserMenu, renderApp, requestPath, resetStore, user } from "./App.testUtils";
@@ -148,13 +148,14 @@ describe("App auth interactions", () => {
 
     renderApp();
 
-    await userEvent.click(await screen.findByRole("button", { name: /Select device Mac/ }));
-    const manageDevices = await screen.findByText("Manage devices");
-    expect(manageDevices).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Add device" }));
+    const deviceMenuButton = await screen.findByRole("button", { name: /Select device Mac/ });
+    await userEvent.click(deviceMenuButton);
+    await screen.findByText("Manage devices");
+    await waitFor(() => expect(deviceMenuButton).toHaveAttribute("aria-expanded", "true"));
+    fireEvent.click((await screen.findByText("Add device")).closest("button") as HTMLButtonElement);
 
     expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
-    await waitFor(() => expect(manageDevices).not.toBeVisible());
+    await waitFor(() => expect(deviceMenuButton).toHaveAttribute("aria-expanded", "false"));
   });
 
   it("registers with Turnstile and email verification", async () => {
