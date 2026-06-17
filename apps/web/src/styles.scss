@@ -236,6 +236,17 @@ body {
   z-index: 1;
 }
 
+.session-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-card .mantine-Group-root:first-of-type {
+  min-width: 0;
+}
+
 .session-card.role-owner {
   background: linear-gradient(135deg, rgba(240, 253, 244, 0.54), rgba(255, 255, 255, 0.96)) !important;
 }

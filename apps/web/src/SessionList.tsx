@@ -57,7 +57,7 @@ export function SessionList({
               <Card key={session.id} role="button" tabIndex={0} className={className} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
                 {accessRole && <span className="session-role-watermark" aria-hidden="true">{accessRole}</span>}
                 <Group justify="space-between" gap="xs" wrap="nowrap">
-                  <Text fw={700}>{session.title || "Untitled session"}</Text>
+                  <Text className="session-card-title" fw={700}>{session.title || "Untitled session"}</Text>
                   <Group gap="xs" justify="flex-end">
                     {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
                     {canShare(accessRole) && (
