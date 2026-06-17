@@ -6,6 +6,7 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 	switch method {
 	case "GET":
 		return path == "/global/health" ||
+			path == "/cm/models" ||
 			path == "/cm/model-limits" ||
 			path == "/project" ||
 			path == "/project/current" ||

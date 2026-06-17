@@ -215,6 +215,27 @@ body {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10), 0 14px 34px rgba(37, 99, 235, 0.12);
 }
 
+.model-select {
+  max-width: 220px;
+}
+
+.model-card {
+  border-color: #dbeafe !important;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%) !important;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.model-card:hover {
+  border-color: #93c5fd !important;
+  box-shadow: 0 12px 30px rgba(37, 99, 235, 0.10);
+  transform: translateY(-1px);
+}
+
+.model-card.active {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10), 0 16px 36px rgba(37, 99, 235, 0.12);
+}
+
 .project-open-row {
   width: 100%;
   flex-shrink: 0;

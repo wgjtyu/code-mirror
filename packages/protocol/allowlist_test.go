@@ -5,6 +5,7 @@ import "testing"
 func TestIsAllowedOpencodeRequest(t *testing.T) {
 	allowed := []struct{ method, path string }{
 		{"GET", "/global/health"},
+		{"GET", "/cm/models"},
 		{"GET", "/cm/model-limits"},
 		{"GET", "/project"},
 		{"GET", "/session"},

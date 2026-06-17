@@ -1,8 +1,9 @@
-import { RefObject } from "react";
-import { Badge, Box, Button, Card, Code, Group, Select, Text, Title } from "@mantine/core";
-import { MessageBundle, Session } from "./api";
+import { RefObject, useState } from "react";
+import { Badge, Box, Button, Card, Code, Group, Text, Title } from "@mantine/core";
+import { MessageBundle, ModelInfo, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
+import { ModelPickerModal } from "./ModelPickerModal";
 import { ContextUsage, ContextUsageBadge } from "./contextUsage";
 import { PromptAgent, SendShortcut } from "./store";
 
@@ -20,7 +21,7 @@ export function ChatPanel({
   hasOlderMessages,
   messagesLoading,
   messages,
-  modelOptions,
+  models,
   modelSelectDisabled,
   olderMessagesLoading,
   onAgentChange,
@@ -54,7 +55,7 @@ export function ChatPanel({
   hasOlderMessages: boolean;
   messagesLoading: boolean;
   messages: MessageBundle[];
-  modelOptions: Array<{ value: string; label: string }>;
+  models: ModelInfo[];
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
   onAgentChange: (agent: PromptAgent) => void;
@@ -76,25 +77,41 @@ export function ChatPanel({
   sessionStatus: string;
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const selectedModel = models.find((model) => model.key === selectedModelKey);
+  const modelButtonLabel = selectedModel?.name || selectedModelKey || "Model";
+
+  function selectModel(modelKey: string) {
+    onModelChange(modelKey);
+    setModelModalOpen(false);
+  }
+
   return (
     <Card className="console-panel chat-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+      <ModelPickerModal
+        disabled={modelSelectDisabled}
+        models={models}
+        opened={modelModalOpen}
+        onChange={selectModel}
+        onClose={() => setModelModalOpen(false)}
+        selectedModelKey={selectedModelKey}
+      />
       <Group justify="space-between" mb="md" className="session-header">
         <Box>
           <Title order={2} size="h4">{selectedSession?.title || "Session"}</Title>
           {selectedSessionId && <Text size="xs" c="dimmed"><Code>{selectedSessionId}</Code></Text>}
         </Box>
         <Group gap="xs">
-          <Select
-            aria-label="Model"
+          <Button
+            aria-label="Choose model"
             className="model-select"
-            data={modelOptions}
-            disabled={modelSelectDisabled || modelOptions.length === 0}
-            placeholder="Model"
-            searchable
+            disabled={modelSelectDisabled || models.length === 0}
             size="xs"
-            value={selectedModelKey || null}
-            onChange={onModelChange}
-          />
+            variant="light"
+            onClick={() => setModelModalOpen(true)}
+          >
+            {modelButtonLabel}
+          </Button>
           {contextUsage && <ContextUsageBadge usage={contextUsage} />}
           <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
           <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>

@@ -47,7 +47,14 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("baseURL", baseURL),
 		)
-		return p.handleModelLimits(ctx, baseURL)
+		return p.handleSanitizedConfig(ctx, baseURL, "model limits", sanitizeModelLimits)
+	}
+	if request.Method == http.MethodGet && request.Path == "/cm/models" {
+		zap.L().Info("opencode models requested",
+			zap.String("requestDirectory", request.ProjectPath),
+			zap.String("baseURL", baseURL),
+		)
+		return p.handleSanitizedConfig(ctx, baseURL, "models", sanitizeModels)
 	}
 	if p.Manager != nil {
 		p.Manager.MarkRequest(request.ProjectPath, request.Method, request.Path)
@@ -159,13 +166,31 @@ type modelLimit struct {
 	Output  int64  `json:"output,omitempty"`
 }
 
-func (p *OpencodeProxy) handleModelLimits(ctx context.Context, baseURL string) (protocol.Envelope, error) {
+type modelInfo struct {
+	Key              string   `json:"key"`
+	ProviderID       string   `json:"providerID"`
+	ProviderName     string   `json:"providerName,omitempty"`
+	ModelID          string   `json:"modelID"`
+	Name             string   `json:"name,omitempty"`
+	Context          int64    `json:"context,omitempty"`
+	Output           int64    `json:"output,omitempty"`
+	Attachment       bool     `json:"attachment,omitempty"`
+	Reasoning        bool     `json:"reasoning,omitempty"`
+	Temperature      bool     `json:"temperature,omitempty"`
+	ToolCall         bool     `json:"toolCall,omitempty"`
+	Status           string   `json:"status,omitempty"`
+	InputModalities  []string `json:"inputModalities,omitempty"`
+	OutputModalities []string `json:"outputModalities,omitempty"`
+}
+
+func (p *OpencodeProxy) handleSanitizedConfig(ctx context.Context, baseURL string, label string, sanitize func([]byte) (any, error)) (protocol.Envelope, error) {
 	targetURL, err := joinURL(baseURL, "/config", "")
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
-	zap.L().Info("opencode model limits fetching config",
+	zap.L().Info("opencode sanitized config fetching config",
 		zap.String("targetURL", targetURL),
+		zap.String("label", label),
 	)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -177,16 +202,18 @@ func (p *OpencodeProxy) handleModelLimits(ctx context.Context, baseURL string) (
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
-		zap.L().Warn("opencode model limits config request failed",
+		zap.L().Warn("opencode sanitized config request failed",
 			zap.String("targetURL", targetURL),
+			zap.String("label", label),
 			zap.Error(err),
 		)
 		return protocol.Envelope{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		zap.L().Warn("opencode model limits config returned error",
+		zap.L().Warn("opencode sanitized config returned error",
 			zap.String("targetURL", targetURL),
+			zap.String("label", label),
 			zap.Int("status", response.StatusCode),
 		)
 		envelope, _, err := readLimitedResponse(response)
@@ -197,45 +224,71 @@ func (p *OpencodeProxy) handleModelLimits(ctx context.Context, baseURL string) (
 		return protocol.Envelope{}, err
 	}
 	if len(body) > protocol.TunnelReadLimit {
-		zap.L().Warn("opencode model limits config response too large",
+		zap.L().Warn("opencode sanitized config response too large",
 			zap.String("targetURL", targetURL),
+			zap.String("label", label),
 			zap.Int("bytes", len(body)),
 		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("opencode config response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, nil
 	}
-	limits, err := sanitizeModelLimits(body)
+	safeValue, err := sanitize(body)
 	if err != nil {
-		zap.L().Warn("opencode model limits sanitize failed",
+		zap.L().Warn("opencode sanitized config sanitize failed",
 			zap.String("targetURL", targetURL),
+			zap.String("label", label),
 			zap.Error(err),
 		)
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
 	}
-	zap.L().Info("opencode model limits loaded",
+	zap.L().Info("opencode sanitized config loaded",
 		zap.String("targetURL", targetURL),
-		zap.Int("modelCount", len(limits)),
+		zap.String("label", label),
 	)
-	safeBody, err := json.Marshal(limits)
+	safeBody, err := json.Marshal(safeValue)
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: safeBody}, nil
 }
 
-func sanitizeModelLimits(body []byte) (map[string]modelLimit, error) {
-	var config struct {
-		Provider map[string]struct {
-			Models map[string]struct {
-				Name  string `json:"name"`
-				Limit struct {
-					Context int64 `json:"context"`
-					Output  int64 `json:"output"`
-				} `json:"limit"`
-			} `json:"models"`
-		} `json:"provider"`
-	}
+type configModel struct {
+	Name        string `json:"name"`
+	Attachment  bool   `json:"attachment"`
+	Reasoning   bool   `json:"reasoning"`
+	Temperature bool   `json:"temperature"`
+	ToolCall    bool   `json:"tool_call"`
+	Status      string `json:"status"`
+	Limit       struct {
+		Context int64 `json:"context"`
+		Output  int64 `json:"output"`
+	} `json:"limit"`
+	Modalities struct {
+		Input  []string `json:"input"`
+		Output []string `json:"output"`
+	} `json:"modalities"`
+}
+
+type configProvider struct {
+	Name   string                 `json:"name"`
+	Models map[string]configModel `json:"models"`
+}
+
+type opencodeConfig struct {
+	Provider map[string]configProvider `json:"provider"`
+}
+
+func decodeConfig(body []byte) (opencodeConfig, error) {
+	var config opencodeConfig
 	if err := json.Unmarshal(body, &config); err != nil {
-		return nil, fmt.Errorf("decode opencode config: %w", err)
+		return opencodeConfig{}, fmt.Errorf("decode opencode config: %w", err)
+	}
+	return config, nil
+}
+
+func sanitizeModelLimits(body []byte) (any, error) {
+	config, err := decodeConfig(body)
+	if err != nil {
+		return nil, err
 	}
 	limits := make(map[string]modelLimit)
 	for providerID, provider := range config.Provider {
@@ -251,6 +304,35 @@ func sanitizeModelLimits(body []byte) (map[string]modelLimit, error) {
 		}
 	}
 	return limits, nil
+}
+
+func sanitizeModels(body []byte) (any, error) {
+	config, err := decodeConfig(body)
+	if err != nil {
+		return nil, err
+	}
+	models := make([]modelInfo, 0)
+	for providerID, provider := range config.Provider {
+		for modelID, model := range provider.Models {
+			models = append(models, modelInfo{
+				Key:              providerID + "/" + modelID,
+				ProviderID:       providerID,
+				ProviderName:     provider.Name,
+				ModelID:          modelID,
+				Name:             model.Name,
+				Context:          model.Limit.Context,
+				Output:           model.Limit.Output,
+				Attachment:       model.Attachment,
+				Reasoning:        model.Reasoning,
+				Temperature:      model.Temperature,
+				ToolCall:         model.ToolCall,
+				Status:           model.Status,
+				InputModalities:  model.Modalities.Input,
+				OutputModalities: model.Modalities.Output,
+			})
+		}
+	}
+	return models, nil
 }
 
 type messagePaging struct {

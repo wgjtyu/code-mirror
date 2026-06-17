@@ -35,6 +35,23 @@ export type ModelLimit = {
 
 export type ModelLimits = Record<string, ModelLimit>;
 
+export type ModelInfo = {
+  key: string;
+  providerID: string;
+  providerName?: string;
+  modelID: string;
+  name?: string;
+  context?: number;
+  output?: number;
+  attachment?: boolean;
+  reasoning?: boolean;
+  temperature?: boolean;
+  toolCall?: boolean;
+  status?: string;
+  inputModalities?: string[];
+  outputModalities?: string[];
+};
+
 export type FilePartInput = {
   type: "file";
   mime: string;

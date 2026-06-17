@@ -20,7 +20,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, FilePartInput, MessageBundle, ModelLimits, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -118,6 +118,7 @@ export function App() {
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [models, setModels] = useState<ModelInfo[]>([]);
   const {
     authMode,
     changingPassword,
@@ -219,7 +220,7 @@ export function App() {
   const selectedSessionForContext = selectedSession && selectedPromptModel
     ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
     : selectedSession;
-  const modelOptions = modelSelectOptions(modelLimits);
+  const modelOptions = mergeModels(models, modelLimits);
   const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
   const sessionMergeDebug = {
     selectedDeviceID: selectedDeviceId,
@@ -458,6 +459,32 @@ export function App() {
     modelLimitRefreshKeyRef.current = refreshKey;
     void refreshModelLimits(activeDirectory);
   }, [activeDirectory, auth, modelLimits, selectedDeviceId, selectedSession]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || !activeDirectory) {
+      setModels((current) => current.length > 0 ? [] : current);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const data = await opencode<ModelInfo[]>(selectedDeviceId, {
+          method: "GET",
+          path: "/cm/models",
+          projectPath: activeDirectory,
+        });
+        if (!cancelled) setModels(normalizeModels(data));
+      } catch (err) {
+        if (!cancelled) {
+          setModels((current) => current.length > 0 ? [] : current);
+          void logFrontend("warn", "models refresh failed", { deviceID: selectedDeviceId, projectPath: activeDirectory, error: errorMessage(err) });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDirectory, auth, selectedDeviceId]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -1213,7 +1240,7 @@ export function App() {
           hasOlderMessages={hasOlderMessages}
           messagesLoading={messagesLoading}
           messages={messages}
-          modelOptions={modelOptions}
+          models={modelOptions}
           modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"}
           olderMessagesLoading={olderMessagesLoading}
           onAgentChange={setPromptAgent}
@@ -1295,10 +1322,48 @@ function parseModelKey(value: string): SelectedModel | undefined {
   return { providerID: value.slice(0, separator), modelID: value.slice(separator + 1) };
 }
 
-function modelSelectOptions(modelLimits: ModelLimits) {
-  return Object.entries(modelLimits)
-    .map(([key, limit]) => ({ value: key, label: limit.name ? `${limit.name} (${key})` : key }))
-    .sort((left, right) => left.label.localeCompare(right.label));
+function mergeModels(models: ModelInfo[], modelLimits: ModelLimits) {
+  const merged = new Map<string, ModelInfo>();
+  for (const model of normalizeModels(models)) merged.set(model.key, model);
+  for (const [key, limit] of Object.entries(modelLimits)) {
+    if (merged.has(key)) continue;
+    const parsed = parseModelKey(key);
+    if (!parsed) continue;
+    merged.set(key, {
+      key,
+      providerID: parsed.providerID,
+      modelID: parsed.modelID,
+      name: limit.name,
+      context: limit.context,
+      output: limit.output,
+    });
+  }
+  return Array.from(merged.values()).sort((left, right) => (left.name || left.key).localeCompare(right.name || right.key));
+}
+
+function normalizeModels(value: unknown): ModelInfo[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObject).map((model) => {
+    const providerID = stringPartValue(model.providerID);
+    const modelID = stringPartValue(model.modelID);
+    const key = stringPartValue(model.key) || (providerID && modelID ? `${providerID}/${modelID}` : "");
+    return {
+      key,
+      providerID,
+      providerName: stringPartValue(model.providerName) || undefined,
+      modelID,
+      name: stringPartValue(model.name) || undefined,
+      context: numberPartValue(model.context),
+      output: numberPartValue(model.output),
+      attachment: booleanPartValue(model.attachment),
+      reasoning: booleanPartValue(model.reasoning),
+      temperature: booleanPartValue(model.temperature),
+      toolCall: booleanPartValue(model.toolCall),
+      status: stringPartValue(model.status) || undefined,
+      inputModalities: stringArrayPartValue(model.inputModalities),
+      outputModalities: stringArrayPartValue(model.outputModalities),
+    };
+  }).filter((model) => model.key && model.providerID && model.modelID);
 }
 
 function messageBlocks(message: MessageBundle, deviceId: string) {
@@ -1678,6 +1743,18 @@ function nestedPartText(value: unknown): string {
 
 function stringPartValue(value: unknown) {
   return typeof value === "string" ? value : "";
+}
+
+function numberPartValue(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function booleanPartValue(value: unknown) {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function stringArrayPartValue(value: unknown) {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : undefined;
 }
 
 function numberValue(value: unknown) {

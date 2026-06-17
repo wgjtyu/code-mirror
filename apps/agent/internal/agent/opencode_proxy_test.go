@@ -320,3 +320,60 @@ func TestOpencodeProxyReturnsSanitizedModelLimits(t *testing.T) {
 		t.Fatalf("model without context limit should be skipped")
 	}
 }
+
+func TestOpencodeProxyReturnsSanitizedModels(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"provider": {
+				"tinycat-openai": {
+					"name": "TinyCat OpenAI",
+					"options": {"apiKey": "secret", "baseURL": "https://example.invalid"},
+					"models": {
+						"gpt-5.5": {
+							"name": "GPT-5.5",
+							"attachment": true,
+							"reasoning": true,
+							"temperature": true,
+							"tool_call": true,
+							"status": "active",
+							"limit": {"context": 400000, "output": 128000},
+							"modalities": {"input": ["text", "image"], "output": ["text"]}
+						}
+					}
+				}
+			}
+		}`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/cm/models"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	body := string(response.Body)
+	if strings.Contains(body, "secret") || strings.Contains(body, "baseURL") || strings.Contains(body, "options") {
+		t.Fatalf("response leaked config details: %s", body)
+	}
+	var models []modelInfo
+	if err := json.Unmarshal(response.Body, &models); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	if len(models) != 1 {
+		t.Fatalf("expected one model, got %#v", models)
+	}
+	model := models[0]
+	if model.Key != "tinycat-openai/gpt-5.5" || model.ProviderName != "TinyCat OpenAI" || model.Name != "GPT-5.5" {
+		t.Fatalf("unexpected model identity %#v", model)
+	}
+	if !model.Attachment || !model.Reasoning || !model.Temperature || !model.ToolCall || model.Context != 400000 || model.Output != 128000 {
+		t.Fatalf("unexpected model capabilities %#v", model)
+	}
+}
