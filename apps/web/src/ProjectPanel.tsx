@@ -37,7 +37,7 @@ export function ProjectPanel({
         <RecentProjectsList projects={projects} currentPath={currentPath} pendingCounts={pendingCounts} onSelect={onSelectProject} onShareProject={onShareProject} projectResourcesByDirectory={projectResourcesByDirectory} />
         <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
           <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />
-          <Button onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>
+          <Button className="project-open-button" variant="light" onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>
         </Group>
       </Stack>
     </Card>
