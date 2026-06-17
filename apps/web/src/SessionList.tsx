@@ -1,4 +1,5 @@
-import { Badge, Button, Card, Code, Group, Loader, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { ActionIcon, Badge, Card, Code, Group, Loader, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
@@ -54,14 +55,21 @@ export function SessionList({
             const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
             const sessionNeedsInput = sessionPendingCount > 0;
             const accessRole = sessionAccessRoles[session.id];
+            const className = ["select-card", "session-card", session.id === selectedSessionId ? "active" : "", accessRole ? `role-${accessRole}` : ""].filter(Boolean).join(" ");
             return (
-              <Card key={session.id} role="button" tabIndex={0} className={session.id === selectedSessionId ? "select-card active" : "select-card"} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
+              <Card key={session.id} role="button" tabIndex={0} className={className} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
+                {accessRole && <span className="session-role-watermark" aria-hidden="true">{accessRole}</span>}
                 <Group justify="space-between" gap="xs" wrap="nowrap">
                   <Text fw={700}>{session.title || "Untitled session"}</Text>
                   <Group gap="xs" justify="flex-end">
-                    {accessRole && <Badge color={accessRole === "owner" ? "green" : accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{accessRole}</Badge>}
                     {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
-                    {canShare(accessRole) && <Button size="compact-xs" variant="subtle" aria-label={`Share session ${session.title || session.id}`} onClick={(event) => { event.stopPropagation(); onShareSession(session); }}>Share</Button>}
+                    {canShare(accessRole) && (
+                      <Tooltip label="Share session" openDelay={300} withArrow>
+                        <ActionIcon size="sm" variant="subtle" className="resource-share-button" aria-label={`Share session ${session.title || session.id}`} onClick={(event) => { event.stopPropagation(); onShareSession(session); }}>
+                          <IconShare3 size={16} stroke={2} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
                   </Group>
                 </Group>
                 <Code className="wrap-code">{session.id}</Code>

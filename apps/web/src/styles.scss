@@ -215,6 +215,58 @@ body {
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10), 0 14px 34px rgba(37, 99, 235, 0.12);
 }
 
+.session-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.session-card > *:not(.session-role-watermark) {
+  position: relative;
+  z-index: 1;
+}
+
+.session-card.role-owner {
+  background: linear-gradient(135deg, rgba(240, 253, 244, 0.54), rgba(255, 255, 255, 0.96)) !important;
+}
+
+.session-card.role-operator {
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.70), rgba(255, 255, 255, 0.96)) !important;
+}
+
+.session-card.role-viewer {
+  background: linear-gradient(135deg, rgba(248, 250, 252, 0.84), rgba(255, 255, 255, 0.96)) !important;
+}
+
+.session-card.role-owner.active,
+.session-card.role-operator.active,
+.session-card.role-viewer.active {
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.78), rgba(255, 255, 255, 0.95)) !important;
+}
+
+.session-role-watermark {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  z-index: 0;
+  color: rgba(22, 101, 52, 0.055);
+  font-size: clamp(1.95rem, 5.4vw, 2.8rem);
+  font-weight: 950;
+  letter-spacing: -0.08em;
+  line-height: 1;
+  pointer-events: none;
+  transform: translateY(-50%);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.session-card.role-operator .session-role-watermark {
+  color: rgba(37, 99, 235, 0.055);
+}
+
+.session-card.role-viewer .session-role-watermark {
+  color: rgba(71, 85, 105, 0.055);
+}
+
 .model-select {
   min-width: 160px;
   min-height: 44px;
@@ -733,13 +785,13 @@ body {
   color: rgba(71, 85, 105, 0.065);
 }
 
-.project-share-button {
+.resource-share-button {
   flex: 0 0 auto;
   color: #2563eb !important;
   border-radius: 10px !important;
 }
 
-.project-share-button:hover {
+.resource-share-button:hover {
   background: #dbeafe !important;
 }
 

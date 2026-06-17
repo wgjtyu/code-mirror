@@ -48,7 +48,7 @@ export function RecentProjectsList({
                     <small className="recent-project-date">{formatProjectTime(project)}</small>
                     {canShare(role) && (
                       <Tooltip label="Share project" openDelay={300} withArrow>
-                        <ActionIcon size="sm" variant="subtle" className="project-share-button" aria-label={`Share project ${name}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>
+                        <ActionIcon size="sm" variant="subtle" className="resource-share-button" aria-label={`Share project ${name}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>
                           <IconShare3 size={16} stroke={2} />
                         </ActionIcon>
                       </Tooltip>
