@@ -579,10 +579,11 @@ body {
 .recent-project {
   display: flex;
   width: 100%;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
+  gap: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 9px 10px 8px;
   border: 1px solid transparent;
   border-radius: 12px;
   color: #0f172a;
@@ -594,28 +595,57 @@ body {
 
 .recent-project:hover,
 .recent-project.active {
-  border-color: rgba(147, 197, 253, 0.52);
-  background: rgba(239, 246, 255, 0.62);
+  border-color: rgba(147, 197, 253, 0.40);
+  background: rgba(239, 246, 255, 0.46);
 }
 
 .recent-project.active {
-  box-shadow: inset 3px 0 0 rgba(37, 99, 235, 0.70);
+  box-shadow: inset 3px 0 0 rgba(37, 99, 235, 0.58);
 }
 
-.recent-project span:first-child {
+.recent-project.role-owner {
+  background: linear-gradient(135deg, rgba(240, 253, 244, 0.90), rgba(255, 255, 255, 0.96));
+}
+
+.recent-project.role-operator {
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.94), rgba(255, 255, 255, 0.96));
+}
+
+.recent-project.role-viewer {
+  background: linear-gradient(135deg, rgba(248, 250, 252, 0.98), rgba(255, 255, 255, 0.96));
+}
+
+.recent-project.role-owner.active,
+.recent-project.role-operator.active,
+.recent-project.role-viewer.active {
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.80), rgba(255, 255, 255, 0.95));
+}
+
+.recent-project-topline,
+.recent-project-path-row,
+.recent-project-meta {
   min-width: 0;
-  flex: 1 1 auto;
 }
 
-.recent-project strong,
-.recent-project small {
-  display: block;
+.recent-project-topline {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .recent-project-name {
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.recent-project-date {
+  flex: 0 0 auto;
+  color: #64748b;
+  font-size: 11px;
 }
 
 .recent-project-path {
@@ -624,14 +654,75 @@ body {
   display: -webkit-box !important;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .recent-project-meta {
   display: flex;
-  flex-shrink: 0;
-  gap: 4px;
+  gap: 6px;
   align-items: center;
+  justify-content: space-between;
+}
+
+.recent-project-meta-left {
+  display: flex;
+  min-width: 0;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.project-role-chip,
+.project-icon-chip,
+.project-pending-chip {
+  display: inline-flex;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.project-role-chip {
+  padding: 0 8px;
+  color: #166534;
+  background: rgba(187, 247, 208, 0.62);
+}
+
+.recent-project.role-operator .project-role-chip {
+  color: #1d4ed8;
+  background: rgba(191, 219, 254, 0.70);
+}
+
+.recent-project.role-viewer .project-role-chip {
+  color: #475569;
+  background: rgba(226, 232, 240, 0.82);
+}
+
+.project-icon-chip {
+  width: 24px;
+  color: #475569;
+  background: rgba(226, 232, 240, 0.76);
+}
+
+.project-pending-chip {
+  min-width: 20px;
+  padding: 0 6px;
+  color: #92400e;
+  background: rgba(254, 215, 170, 0.82);
+}
+
+.project-share-button {
+  flex: 0 0 auto;
+  color: #2563eb !important;
+  border-radius: 10px !important;
+}
+
+.project-share-button:hover {
+  background: #dbeafe !important;
 }
 
 .device-dot {

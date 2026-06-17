@@ -1,4 +1,5 @@
-import { Badge, Box, Button, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Stack, Text, Tooltip } from "@mantine/core";
+import { IconGitBranch, IconShare3 } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
 import { canShare } from "./accessRoles";
 
@@ -27,22 +28,38 @@ export function RecentProjectsList({
             const active = project.worktree === currentPath.trim();
             const pendingCount = pendingCounts[project.worktree] || 0;
             const resource = projectResourcesByDirectory[project.worktree];
+            const role = resource?.accessRole;
+            const name = projectDisplayName(project.worktree);
+            const className = ["recent-project", active ? "active" : "", role ? `role-${role}` : ""].filter(Boolean).join(" ");
             return (
-              <div key={project.id || project.worktree} role="button" tabIndex={0} className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
-                <span>
-                  <strong className="recent-project-name">{projectDisplayName(project.worktree)}</strong>
+              <div key={project.id || project.worktree} role="button" tabIndex={0} className={className} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
+                <div className="recent-project-topline">
+                  <strong className="recent-project-name">{name}</strong>
+                  <small className="recent-project-date">{formatProjectTime(project)}</small>
+                </div>
+                <div className="recent-project-path-row">
                   <Tooltip label={project.worktree} openDelay={400} withArrow>
                     <small className="recent-project-path">{project.worktree}</small>
                   </Tooltip>
-                </span>
-                <span className="recent-project-meta">
-                  {pendingCount > 0 && <Badge color="orange" variant="filled" size="xs">{pendingCount}</Badge>}
-                  {resource?.accessRole && <Badge color={resource.accessRole === "owner" ? "green" : resource.accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{resource.accessRole}</Badge>}
-                  {project.vcs && <Badge color="gray" variant="light" size="xs">{project.vcs}</Badge>}
-                  {active && <Badge color="blue" variant="filled" size="xs">current</Badge>}
-                  {canShare(resource?.accessRole) && <Button size="compact-xs" variant="subtle" aria-label={`Share project ${projectDisplayName(project.worktree)}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>Share</Button>}
-                  <small>{formatProjectTime(project)}</small>
-                </span>
+                </div>
+                <div className="recent-project-meta">
+                  <span className="recent-project-meta-left">
+                    {role && <span className="project-role-chip">{role}</span>}
+                    {project.vcs && (
+                      <Tooltip label={`${project.vcs} repository`} openDelay={300} withArrow>
+                        <span className="project-icon-chip" aria-label={`${project.vcs} repository`}><IconGitBranch size={15} stroke={2} /></span>
+                      </Tooltip>
+                    )}
+                    {pendingCount > 0 && <span className="project-pending-chip">{pendingCount}</span>}
+                  </span>
+                  {canShare(role) && (
+                    <Tooltip label="Share project" openDelay={300} withArrow>
+                      <ActionIcon size="sm" variant="subtle" className="project-share-button" aria-label={`Share project ${name}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>
+                        <IconShare3 size={16} stroke={2} />
+                      </ActionIcon>
+                    </Tooltip>
+                  )}
+                </div>
               </div>
             );
           })}
