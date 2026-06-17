@@ -49,8 +49,8 @@ export function MessageList({
           const blocks = renderBlocks(message);
           if (blocks.length === 0) return null;
           return (
-            <Card key={message.info.id} className="message-card" withBorder>
-              <Badge color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
+              <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
+                <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
               <Stack gap="xs">{blocks}</Stack>
             </Card>
           );

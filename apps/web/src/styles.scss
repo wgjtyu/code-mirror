@@ -1160,10 +1160,22 @@ body {
 }
 
 .message-card {
-  border-color: #dbeafe !important;
-  background: #ffffff !important;
-  border-left: 4px solid #93c5fd !important;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.04) !important;
+  border-color: rgba(191, 219, 254, 0.72) !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  border-left: 3px solid rgba(147, 197, 253, 0.78) !important;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.028) !important;
+}
+
+.message-card.role-user {
+  border-left-color: rgba(103, 232, 249, 0.72) !important;
+}
+
+.message-role-badge {
+  height: 20px !important;
+  padding-inline: 8px !important;
+  font-size: 10px !important;
+  font-weight: 900 !important;
+  letter-spacing: 0.06em;
 }
 
 .message-card:has(.mantine-Badge-label) {
@@ -1300,41 +1312,53 @@ body {
 .permission-card,
 .question-card,
 .question-item {
-  border-color: #dbeafe !important;
-  background: linear-gradient(180deg, #f8fbff 0%, #eff6ff 100%) !important;
-  padding: 12px !important;
+  border-color: rgba(203, 213, 225, 0.62) !important;
+  background: rgba(248, 251, 255, 0.62) !important;
+  padding: 10px !important;
+  box-shadow: none !important;
 }
 
 .event-card {
   border-style: dashed !important;
-  background: rgba(248, 251, 255, 0.72) !important;
+  background: rgba(248, 251, 255, 0.54) !important;
   box-shadow: none !important;
 }
 
 .step-card {
-  border-color: #cbd5e1 !important;
-  background: rgba(248, 250, 252, 0.76) !important;
+  border-color: rgba(203, 213, 225, 0.58) !important;
+  background: rgba(248, 250, 252, 0.56) !important;
 }
 
 .unknown-part-card {
-  border-color: #cbd5e1 !important;
-  background: rgba(248, 250, 252, 0.82) !important;
+  border-color: rgba(203, 213, 225, 0.58) !important;
+  background: rgba(248, 250, 252, 0.62) !important;
 }
 
 .patch-card {
-  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 100%) !important;
+  background: rgba(240, 249, 255, 0.62) !important;
 }
 
 .permission-card,
 .question-card {
-  border-color: #fdba74 !important;
-  background: linear-gradient(180deg, #fff7ed 0%, #fffbeb 100%) !important;
-  box-shadow: 0 14px 32px rgba(234, 88, 12, 0.10) !important;
+  border-color: rgba(253, 186, 116, 0.68) !important;
+  background: rgba(255, 247, 237, 0.70) !important;
+  box-shadow: 0 8px 20px rgba(234, 88, 12, 0.055) !important;
 }
 
 .question-item {
   border-color: #fed7aa !important;
   background: rgba(255, 255, 255, 0.78) !important;
+}
+
+.tool-card .mantine-Badge-root,
+.patch-card .mantine-Badge-root,
+.event-card .mantine-Badge-root,
+.step-card .mantine-Badge-root,
+.unknown-part-card .mantine-Badge-root {
+  height: 20px !important;
+  padding-inline: 8px !important;
+  font-size: 10px !important;
+  letter-spacing: 0.06em;
 }
 
 .question-option {
@@ -1401,7 +1425,7 @@ body {
 
 .tool-output summary {
   cursor: pointer;
-  color: #2563eb;
+  color: #475569;
   font-size: 0.82rem;
   font-weight: 700;
 }
@@ -1410,6 +1434,8 @@ body {
   max-height: 260px;
   margin-top: 8px !important;
   overflow: auto;
+  border-color: rgba(203, 213, 225, 0.62) !important;
+  background: rgba(248, 250, 252, 0.78) !important;
   white-space: pre-wrap !important;
 }
 
