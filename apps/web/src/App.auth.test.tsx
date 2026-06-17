@@ -136,6 +136,27 @@ describe("App auth interactions", () => {
     expect(screen.getByRole("button", { name: "Register device" })).toBeInTheDocument();
   });
 
+  it("closes the device dropdown when opening add device modal", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_alice", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /Select device Mac/ }));
+    const manageDevices = await screen.findByText("Manage devices");
+    expect(manageDevices).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Add device" }));
+
+    expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
+    await waitFor(() => expect(manageDevices).not.toBeVisible());
+  });
+
   it("registers with Turnstile and email verification", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },

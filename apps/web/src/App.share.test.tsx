@@ -26,9 +26,11 @@ describe("App sharing", () => {
     renderApp();
 
     await userEvent.click(await screen.findByRole("button", { name: /Select device Mac/ }));
+    const manageDevices = await screen.findByText("Manage devices");
     const shareButton = (await screen.findByText("Share current")).closest("button") as HTMLButtonElement;
     await waitFor(() => expect(shareButton).toBeEnabled());
     fireEvent.click(shareButton);
+    await waitFor(() => expect(manageDevices).not.toBeVisible());
     await userEvent.type(await screen.findByLabelText("User"), "alice");
     await userEvent.click(screen.getByRole("button", { name: "Share device" }));
 

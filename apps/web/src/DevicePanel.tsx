@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { Device } from "./api";
 
@@ -22,7 +23,9 @@ export function DevicePanel({
   sharedDeviceIds: Set<string>;
   selectedDeviceId: string;
 }) {
+  const [devicePopoverOpen, setDevicePopoverOpen] = useState(false);
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId) || devices[0];
+  const closeDevicePopover = () => setDevicePopoverOpen(false);
   return (
     <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" wrap="nowrap">
@@ -36,9 +39,9 @@ export function DevicePanel({
               <DeviceSummary device={selectedDevice} shared={sharedDeviceIds.has(selectedDevice.id)} />
             </div>
             <Button aria-label="Refresh devices" className="device-icon-button" loading={busy} onClick={onRefresh} size="compact-xs" variant="subtle">↻</Button>
-            <Popover width={400} position="bottom-start" shadow="xl" withArrow>
+            <Popover width={400} position="bottom-start" shadow="xl" withArrow opened={devicePopoverOpen} onChange={setDevicePopoverOpen} transitionProps={{ duration: 0 }}>
               <Popover.Target>
-                <Button aria-label={`Select device ${selectedDevice.name}`} className="device-icon-button" size="compact-xs" variant="subtle">▸</Button>
+                <Button aria-label={`Select device ${selectedDevice.name}`} className="device-icon-button" onClick={() => setDevicePopoverOpen((open) => !open)} size="compact-xs" variant="subtle">▸</Button>
               </Popover.Target>
               <Popover.Dropdown className="device-popover-dropdown">
                 <Stack gap="md">
@@ -50,9 +53,9 @@ export function DevicePanel({
                     <Badge variant="light">{devices.length} total</Badge>
                   </Group>
                   <Group gap="xs" wrap="nowrap" className="device-popover-actions">
-                    <Button size="xs" variant="light" onClick={onShareDevice} disabled={shareDisabled}>Share current</Button>
+                    <Button size="xs" variant="light" onClick={() => { closeDevicePopover(); onShareDevice(); }} disabled={shareDisabled}>Share current</Button>
                     <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
-                    <Button size="xs" onClick={onAddDevice}>Add device</Button>
+                    <Button size="xs" onClick={() => { closeDevicePopover(); onAddDevice(); }}>Add device</Button>
                   </Group>
                   <ScrollArea.Autosize mah={320} type="auto">
                     <Stack gap="xs" className="device-popover-list">
@@ -61,7 +64,7 @@ export function DevicePanel({
                           key={device.id}
                           type="button"
                           className={device.id === selectedDeviceId ? "device-popover-row active" : "device-popover-row"}
-                          onClick={() => onSelectDevice(device.id)}
+                          onClick={() => { onSelectDevice(device.id); closeDevicePopover(); }}
                         >
                           <DeviceSummary device={device} shared={sharedDeviceIds.has(device.id)} showAccessRole />
                         </button>
