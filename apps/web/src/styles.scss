@@ -711,11 +711,11 @@ body {
 
 .project-role-watermark {
   position: absolute;
-  right: 10px;
+  right: 6px;
   top: 50%;
   z-index: 0;
-  color: rgba(22, 101, 52, 0.10);
-  font-size: clamp(2.1rem, 7.2vw, 3.05rem);
+  color: rgba(22, 101, 52, 0.065);
+  font-size: clamp(1.9rem, 6.4vw, 2.7rem);
   font-weight: 950;
   letter-spacing: -0.08em;
   line-height: 1;
@@ -726,11 +726,11 @@ body {
 }
 
 .recent-project.role-operator .project-role-watermark {
-  color: rgba(37, 99, 235, 0.10);
+  color: rgba(37, 99, 235, 0.065);
 }
 
 .recent-project.role-viewer .project-role-watermark {
-  color: rgba(71, 85, 105, 0.10);
+  color: rgba(71, 85, 105, 0.065);
 }
 
 .project-share-button {
