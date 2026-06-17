@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { Device } from "./api";
 
 export function DevicePanel({
@@ -39,6 +39,7 @@ export function DevicePanel({
           <Popover.Target>
             <button type="button" className="device-summary-button" aria-label={`Select device ${selectedDevice.name}`}>
               <DeviceSummary device={selectedDevice} shared={sharedDeviceIds.has(selectedDevice.id)} />
+              <span className="device-chevron" aria-hidden="true">▸</span>
             </button>
           </Popover.Target>
           <Popover.Dropdown className="device-popover-dropdown">
@@ -85,21 +86,24 @@ export function DevicePanel({
 
 function DeviceSummary({ device, shared, showAccessRole = false }: { device: Device; shared: boolean; showAccessRole?: boolean }) {
   return (
-    <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap" className="device-summary-content">
-      <Box className="device-summary-main">
-        <Group gap="xs" wrap="nowrap">
-          <span className={device.online ? "device-dot online" : device.revoked ? "device-dot revoked" : "device-dot"} />
-          <Text fw={800} className="device-summary-name">{device.name}</Text>
-        </Group>
-        <Code className="device-summary-id">{device.id}</Code>
-      </Box>
+    <Group justify="space-between" align="center" gap="xs" wrap="nowrap" className="device-summary-content">
+      <Group gap="xs" wrap="nowrap" className="device-summary-main">
+        <DeviceStatusDot device={device} />
+        <Text fw={800} className="device-summary-name">{device.name}</Text>
+      </Group>
       <Group gap={6} justify="flex-end" className="device-summary-badges">
         {shared && <Badge color="blue" variant="light" size="xs">shared with me</Badge>}
         {showAccessRole && device.accessRole && <Badge color={device.accessRole === "owner" ? "green" : device.accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{device.accessRole}</Badge>}
-        <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light" size="xs">
-          {device.online ? "online" : device.revoked ? "revoked" : "offline"}
-        </Badge>
       </Group>
     </Group>
+  );
+}
+
+function DeviceStatusDot({ device }: { device: Device }) {
+  const status = device.online ? "Online" : device.revoked ? "Revoked" : "Offline";
+  return (
+    <Tooltip label={status} withArrow position="top">
+      <span className={device.online ? "device-dot online" : device.revoked ? "device-dot revoked" : "device-dot"} aria-label={status} />
+    </Tooltip>
   );
 }
