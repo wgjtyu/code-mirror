@@ -192,6 +192,17 @@ body {
   min-height: 0;
 }
 
+.session-list-panel {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+}
+
+.session-scroll-area {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .select-card {
   display: block;
   width: 100%;

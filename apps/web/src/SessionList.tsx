@@ -6,7 +6,6 @@ import { pendingCountForSession } from "./pending";
 import { canShare } from "./accessRoles";
 
 export function SessionList({
-  activeDirectory,
   devicePendingPermissions,
   devicePendingQuestions,
   loading,
@@ -30,13 +29,11 @@ export function SessionList({
 }) {
   return (
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-      <Group justify="space-between" mb="md">
+      <Group justify="space-between" mb="sm">
         <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
         <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
       </Group>
-      {selectedDevice && <Text size="sm" c="dimmed" mb="md">Device ID: <Code>{selectedDevice.id}</Code></Text>}
-      {activeDirectory && <Text size="sm" c="dimmed" mb="md">Project: <Code className="wrap-code">{activeDirectory}</Code></Text>}
-      <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
+      <ScrollArea className="session-scroll-area" offsetScrollbars>
         <Stack gap="sm" pr="xs">
           {loading && (
             <div className="empty-state session-loading-state" role="status" aria-live="polite">
