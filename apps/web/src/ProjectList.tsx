@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Stack, Text } from "@mantine/core";
+import { Badge, Box, Button, Stack, Text, Tooltip } from "@mantine/core";
 import { OpencodeProject, ProjectResource } from "./api";
 import { canShare } from "./accessRoles";
 
@@ -30,8 +30,10 @@ export function RecentProjectsList({
             return (
               <div key={project.id || project.worktree} role="button" tabIndex={0} className={active ? "recent-project active" : "recent-project"} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
                 <span>
-                  <strong>{projectDisplayName(project.worktree)}</strong>
-                  <small>{project.worktree}</small>
+                  <strong className="recent-project-name">{projectDisplayName(project.worktree)}</strong>
+                  <Tooltip label={project.worktree} openDelay={400} withArrow>
+                    <small className="recent-project-path">{project.worktree}</small>
+                  </Tooltip>
                 </span>
                 <span className="recent-project-meta">
                   {pendingCount > 0 && <Badge color="orange" variant="filled" size="xs">{pendingCount}</Badge>}
