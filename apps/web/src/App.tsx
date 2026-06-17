@@ -1256,7 +1256,6 @@ export function App() {
           promptInputRef={promptInputRef}
           readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""}
           selectedSession={selectedSession}
-          selectedSessionId={selectedSessionId}
           selectedModelKey={selectedModelKey}
           sendShortcut={sendShortcut}
           sendShortcutLabel={sendShortcutLabel}

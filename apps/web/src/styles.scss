@@ -943,8 +943,50 @@ body {
   background: #eff6ff !important;
 }
 
-.context-usage-badge {
-  font-weight: 900 !important;
+.session-header {
+  min-width: 0;
+}
+
+.chat-title-group {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.chat-session-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-header-actions {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.chat-status-icons {
+  flex: 0 0 auto;
+}
+
+.context-usage-ring {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgba(239, 246, 255, 0.76);
+}
+
+.context-usage-ring .mantine-RingProgress-root {
+  width: 32px !important;
+  height: 32px !important;
+}
+
+.chat-status-icon {
+  width: 32px !important;
+  height: 32px !important;
+  min-width: 32px !important;
 }
 
 .panel-form {

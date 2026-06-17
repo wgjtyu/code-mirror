@@ -1,5 +1,6 @@
 import { RefObject, useState } from "react";
-import { Badge, Box, Button, Card, Code, Group, Text, Title } from "@mantine/core";
+import { Badge, Button, Card, Group, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -36,7 +37,6 @@ export function ChatPanel({
   promptInputRef,
   readOnlyNotice,
   selectedSession,
-  selectedSessionId,
   selectedModelKey,
   sendShortcut,
   sendShortcutLabel,
@@ -70,7 +70,6 @@ export function ChatPanel({
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   readOnlyNotice: string;
   selectedSession?: Session;
-  selectedSessionId: string;
   selectedModelKey: string;
   sendShortcut: SendShortcut;
   sendShortcutLabel: (shortcut: SendShortcut) => string;
@@ -97,12 +96,13 @@ export function ChatPanel({
         onClose={() => setModelModalOpen(false)}
         selectedModelKey={selectedModelKey}
       />
-      <Group justify="space-between" mb="md" className="session-header">
-        <Box>
-          <Title order={2} size="h4">{selectedSession?.title || "Session"}</Title>
-          {selectedSessionId && <Text size="xs" c="dimmed"><Code>{selectedSessionId}</Code></Text>}
-        </Box>
-        <Group gap="xs">
+      <Group justify="space-between" mb="md" className="session-header" wrap="nowrap">
+        <Group className="chat-title-group" gap="xs" wrap="nowrap">
+          <Title className="chat-session-title" order={2} size="h4">{selectedSession?.title || "Session"}</Title>
+          {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionQuestionCount} question</Badge>}
+          {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled" size="sm">{currentSessionPermissionCount} approval</Badge>}
+        </Group>
+        <Group className="chat-header-actions" gap="xs" wrap="nowrap">
           <Button
             aria-label="Choose model"
             className="model-select"
@@ -116,17 +116,17 @@ export function ChatPanel({
               <span className="model-trigger-meta">{modelButtonMeta}</span>
             </span>
           </Button>
-          {contextUsage && <ContextUsageBadge usage={contextUsage} />}
-          <Badge color={eventState === "live" ? "green" : eventState === "reconnecting" ? "yellow" : "gray"} variant="light">{eventState}</Badge>
-          <Badge color={sessionStatus === "attention" ? "orange" : sessionStatus === "busy" ? "yellow" : sessionStatus === "idle" ? "green" : sessionStatus === "retry" ? "orange" : "gray"} variant="light">{sessionStatus === "attention" ? "needs input" : sessionStatus}</Badge>
-          {currentSessionQuestionCount > 0 && <Badge color="orange" variant="filled">{currentSessionQuestionCount} question</Badge>}
-          {currentSessionPermissionCount > 0 && <Badge color="orange" variant="filled">{currentSessionPermissionCount} approval</Badge>}
-          <Badge color="blue" variant="light">{safeMessages.length} loaded messages</Badge>
+          <Badge color="blue" variant="light">{safeMessages.length} loaded</Badge>
           {hasOlderMessages && (
             <Button size="xs" variant="light" color="blue" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
               Load older
             </Button>
           )}
+          <Group className="chat-status-icons" gap={6} wrap="nowrap">
+            <ContextUsageBadge usage={contextUsage} />
+            <StatusIcon {...eventStatusIcon(eventState)} />
+            <StatusIcon {...sessionStatusIcon(sessionStatus)} />
+          </Group>
         </Group>
       </Group>
       <MessageList
@@ -157,4 +157,29 @@ export function ChatPanel({
       />
     </Card>
   );
+}
+
+function StatusIcon({ color, icon, label }: { color: string; icon: React.ReactNode; label: string }) {
+  return (
+    <Tooltip label={label} openDelay={250} withArrow>
+      <ThemeIcon className="chat-status-icon" color={color} variant="light" radius="xl" aria-label={label}>
+        {icon}
+      </ThemeIcon>
+    </Tooltip>
+  );
+}
+
+function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconnecting") {
+  if (eventState === "live") return { color: "green", icon: <IconPlugConnected size={17} stroke={2} />, label: "Live" };
+  if (eventState === "reconnecting") return { color: "yellow", icon: <IconRefresh size={17} stroke={2} />, label: "Reconnecting" };
+  if (eventState === "connecting") return { color: "blue", icon: <IconLoader2 size={17} stroke={2} />, label: "Connecting" };
+  return { color: "gray", icon: <IconPlugConnectedX size={17} stroke={2} />, label: "Offline" };
+}
+
+function sessionStatusIcon(sessionStatus: string) {
+  if (sessionStatus === "idle") return { color: "green", icon: <IconCircleCheck size={17} stroke={2} />, label: "Idle" };
+  if (sessionStatus === "busy") return { color: "yellow", icon: <IconLoader2 size={17} stroke={2} />, label: "Busy" };
+  if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={17} stroke={2} />, label: "Needs input" };
+  if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={17} stroke={2} />, label: "Retrying" };
+  return { color: "gray", icon: <IconCircleDashed size={17} stroke={2} />, label: "Unknown" };
 }

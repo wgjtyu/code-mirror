@@ -161,7 +161,7 @@ describe("App event subscriptions", () => {
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
     eventSources[0].onopen?.(new Event("open"));
-    expect(await screen.findByText("live")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Live")).toBeInTheDocument();
 
     eventSources[0].dispatchEvent(new MessageEvent("opencode", {
       data: JSON.stringify({
@@ -171,7 +171,7 @@ describe("App event subscriptions", () => {
       }),
     }));
 
-    expect(await screen.findByText("reconnecting")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Reconnecting")).toBeInTheDocument();
     expect(screen.queryByText("Remote opencode control plane")).not.toBeInTheDocument();
     expect(useWebStore.getState()).toMatchObject({
       selectedDeviceId: "dev_1",

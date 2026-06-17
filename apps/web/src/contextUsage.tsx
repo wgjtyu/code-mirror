@@ -1,4 +1,4 @@
-import { Badge, Stack, Text, Tooltip } from "@mantine/core";
+import { RingProgress, Stack, Text, Tooltip } from "@mantine/core";
 import { MessageBundle, ModelLimits, Session, TokenUsage } from "./api";
 
 export type ContextUsage = {
@@ -11,9 +11,12 @@ export type ContextUsage = {
   cost?: number;
 };
 
-export function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
-  const color = usage.percent === undefined ? "blue" : usage.percent >= 90 ? "red" : usage.percent >= 70 ? "orange" : "blue";
-  const summary = usage.percent === undefined
+export function ContextUsageBadge({ usage }: { usage?: ContextUsage | null }) {
+  const color = usage?.percent === undefined ? "blue" : usage.percent >= 90 ? "red" : usage.percent >= 70 ? "orange" : "blue";
+  const percent = usage?.percent ?? 0;
+  const summary = !usage
+    ? "Context usage unavailable"
+    : usage.percent === undefined
     ? `${formatTokenCount(usage.used)} tokens`
     : `${formatTokenCount(usage.used)} / ${formatTokenCount(usage.limit || 0)} · ${usage.percent}% used`;
   return (
@@ -25,16 +28,16 @@ export function ContextUsageBadge({ usage }: { usage: ContextUsage }) {
         <Stack gap={4}>
           <Text size="xs" fw={800}>Context</Text>
           <Text size="xs">{summary}</Text>
-          {usage.modelKey && <Text size="xs">Model: {usage.modelName || usage.modelKey}</Text>}
-          {usage.tokens && <Text size="xs">Input {formatTokenCount(usage.tokens.input || 0)} · Output {formatTokenCount(usage.tokens.output || 0)} · Reasoning {formatTokenCount(usage.tokens.reasoning || 0)}</Text>}
-          {usage.tokens?.cache && <Text size="xs">Cache read {formatTokenCount(usage.tokens.cache.read || 0)} · write {formatTokenCount(usage.tokens.cache.write || 0)}</Text>}
-          {usage.cost !== undefined && usage.cost > 0 && <Text size="xs">Cost ${usage.cost.toFixed(4)}</Text>}
+          {usage?.modelKey && <Text size="xs">Model: {usage.modelName || usage.modelKey}</Text>}
+          {usage?.tokens && <Text size="xs">Input {formatTokenCount(usage.tokens.input || 0)} · Output {formatTokenCount(usage.tokens.output || 0)} · Reasoning {formatTokenCount(usage.tokens.reasoning || 0)}</Text>}
+          {usage?.tokens?.cache && <Text size="xs">Cache read {formatTokenCount(usage.tokens.cache.read || 0)} · write {formatTokenCount(usage.tokens.cache.write || 0)}</Text>}
+          {usage?.cost !== undefined && usage.cost > 0 && <Text size="xs">Cost ${usage.cost.toFixed(4)}</Text>}
         </Stack>
       )}
     >
-      <Badge className="context-usage-badge" color={color} variant="light">
-        Context {usage.percent === undefined ? formatTokenCount(usage.used) : `${usage.percent}%`}
-      </Badge>
+      <span className="context-usage-ring" aria-label={`Context ${usage ? summary : "unavailable"}`}>
+        <RingProgress size={32} thickness={3} roundCaps sections={[{ value: percent, color }]} />
+      </span>
     </Tooltip>
   );
 }
