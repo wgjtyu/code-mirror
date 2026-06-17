@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Card, Code, Group, Stack, Text, Title } from "@mantine/core";
+import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, Title } from "@mantine/core";
 import { Device } from "./api";
 
 export function DevicePanel({
@@ -22,43 +22,84 @@ export function DevicePanel({
   sharedDeviceIds: Set<string>;
   selectedDeviceId: string;
 }) {
+  const selectedDevice = devices.find((device) => device.id === selectedDeviceId) || devices[0];
   return (
     <Card className="console-panel device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="md">
         <Group gap="xs">
-          <Title order={2} size="h4">Devices</Title>
+          <Title order={2} size="h4">Device</Title>
           <Badge variant="light">{devices.length}</Badge>
         </Group>
         <Group gap="xs">
-          <Button size="xs" variant="light" onClick={onShareDevice} disabled={shareDisabled}>Share</Button>
           <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
-          <Button size="xs" onClick={onAddDevice}>Add device</Button>
         </Group>
       </Group>
-      <Stack gap="sm">
-        {devices.length === 0 && (
-          <div className="empty-state">
-            <strong>No devices yet</strong>
-            <span>Register an agent device to start a tunnel.</span>
-          </div>
-        )}
-        {devices.map((device) => (
-          <Card key={device.id} component="button" type="button" className={device.id === selectedDeviceId ? "select-card active" : "select-card"} onClick={() => onSelectDevice(device.id)} withBorder>
-            <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
-              <Box>
-                <Group gap="xs"><span className={device.online ? "device-dot online" : "device-dot"} /><Text fw={700}>{device.name}</Text></Group>
-                <Code className="wrap-code">{device.id}</Code>
-              </Box>
-              <Group gap="xs" justify="flex-end">
-                {sharedDeviceIds.has(device.id) && <Badge color="blue" variant="light">shared with me</Badge>}
-                <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light">
-                  {device.online ? "online" : device.revoked ? "revoked" : "offline"}
-                </Badge>
+      {selectedDevice ? (
+        <Popover width={400} position="bottom-start" shadow="xl" withArrow>
+          <Popover.Target>
+            <button type="button" className="device-summary-button" aria-label={`Select device ${selectedDevice.name}`}>
+              <DeviceSummary device={selectedDevice} shared={sharedDeviceIds.has(selectedDevice.id)} />
+            </button>
+          </Popover.Target>
+          <Popover.Dropdown className="device-popover-dropdown">
+            <Stack gap="md">
+              <Group justify="space-between" align="center">
+                <Box>
+                  <Text fw={900}>Manage devices</Text>
+                  <Text size="xs" c="dimmed">Switch active Agent tunnel</Text>
+                </Box>
+                <Badge variant="light">{devices.length} total</Badge>
               </Group>
-            </Group>
-          </Card>
-        ))}
-      </Stack>
+              <Group gap="xs" wrap="nowrap" className="device-popover-actions">
+                <Button size="xs" variant="light" onClick={onShareDevice} disabled={shareDisabled}>Share current</Button>
+                <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
+                <Button size="xs" onClick={onAddDevice}>Add device</Button>
+              </Group>
+              <ScrollArea.Autosize mah={320} type="auto">
+                <Stack gap="xs" className="device-popover-list">
+                  {devices.map((device) => (
+                    <button
+                      key={device.id}
+                      type="button"
+                      className={device.id === selectedDeviceId ? "device-popover-row active" : "device-popover-row"}
+                      onClick={() => onSelectDevice(device.id)}
+                    >
+                      <DeviceSummary device={device} shared={sharedDeviceIds.has(device.id)} showAccessRole />
+                    </button>
+                  ))}
+                </Stack>
+              </ScrollArea.Autosize>
+            </Stack>
+          </Popover.Dropdown>
+        </Popover>
+      ) : (
+        <div className="empty-state device-empty-state">
+          <strong>No devices yet</strong>
+          <span>Register an agent device to start a tunnel.</span>
+          <Button mt="xs" onClick={onAddDevice}>Add device</Button>
+        </div>
+      )}
     </Card>
+  );
+}
+
+function DeviceSummary({ device, shared, showAccessRole = false }: { device: Device; shared: boolean; showAccessRole?: boolean }) {
+  return (
+    <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap" className="device-summary-content">
+      <Box className="device-summary-main">
+        <Group gap="xs" wrap="nowrap">
+          <span className={device.online ? "device-dot online" : device.revoked ? "device-dot revoked" : "device-dot"} />
+          <Text fw={800} className="device-summary-name">{device.name}</Text>
+        </Group>
+        <Code className="device-summary-id">{device.id}</Code>
+      </Box>
+      <Group gap={6} justify="flex-end" className="device-summary-badges">
+        {shared && <Badge color="blue" variant="light" size="xs">shared with me</Badge>}
+        {showAccessRole && device.accessRole && <Badge color={device.accessRole === "owner" ? "green" : device.accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{device.accessRole}</Badge>}
+        <Badge color={device.online ? "green" : device.revoked ? "red" : "gray"} variant="light" size="xs">
+          {device.online ? "online" : device.revoked ? "revoked" : "offline"}
+        </Badge>
+      </Group>
+    </Group>
   );
 }

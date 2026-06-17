@@ -29,7 +29,7 @@ export function NavbarSharedPopover({
   const ownedCount = ownedProjects.length + ownedSessions.length;
   const close = () => setOpened(false);
   return (
-    <Popover width={420} position="bottom-end" shadow="xl" withArrow opened={opened} onChange={setOpened}>
+    <Popover width={420} position="bottom-end" shadow="xl" withArrow opened={opened} onChange={setOpened} transitionProps={{ duration: 0 }}>
       <Popover.Target>
         <Button className={count > 0 ? "navbar-shared-button active" : "navbar-shared-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "cyan" : "blue"} onClick={() => setOpened((value) => !value)}>
           Shares({count})
@@ -112,7 +112,7 @@ function SharedProjectList({ projects, onOpenProject }: { projects: ProjectResou
     <Stack gap="xs">
       <Text fw={800} size="sm">Projects</Text>
       {projects.map((project) => (
-        <Card key={project.id} role="button" tabIndex={0} className="shared-resource-card" withBorder onClick={() => onOpenProject(project)} onKeyDown={(event) => { if (event.key === "Enter") onOpenProject(project); }}>
+        <Card key={project.id} role="button" tabIndex={0} aria-label={project.title || resourceName(project.directory)} className="shared-resource-card" withBorder onClick={() => onOpenProject(project)} onKeyDown={(event) => { if (event.key === "Enter") onOpenProject(project); }}>
           <Group justify="space-between" gap="xs" wrap="nowrap">
             <Box>
               <Text fw={700} size="sm">{project.title || resourceName(project.directory)}</Text>
@@ -172,7 +172,7 @@ function SharedSessionList({ sessions, onOpenSession }: { sessions: SessionResou
     <Stack gap="xs">
       <Text fw={800} size="sm">Sessions</Text>
       {sessions.map((session) => (
-        <Card key={session.id} role="button" tabIndex={0} className="shared-resource-card" withBorder onClick={() => onOpenSession(session)} onKeyDown={(event) => { if (event.key === "Enter") onOpenSession(session); }}>
+        <Card key={session.id} role="button" tabIndex={0} aria-label={session.title || "Untitled session"} className="shared-resource-card" withBorder onClick={() => onOpenSession(session)} onKeyDown={(event) => { if (event.key === "Enter") onOpenSession(session); }}>
           <Group justify="space-between" gap="xs" wrap="nowrap">
             <Box>
               <Text fw={700} size="sm">{session.title || "Untitled session"}</Text>

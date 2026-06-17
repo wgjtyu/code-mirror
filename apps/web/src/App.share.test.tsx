@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, requestPath, resetStore, user } from "./App.testUtils";
@@ -25,9 +25,10 @@ describe("App sharing", () => {
 
     renderApp();
 
-    const shareButton = await screen.findByRole("button", { name: "Share" });
+    await userEvent.click(await screen.findByRole("button", { name: /Select device Mac/ }));
+    const shareButton = (await screen.findByText("Share current")).closest("button") as HTMLButtonElement;
     await waitFor(() => expect(shareButton).toBeEnabled());
-    await userEvent.click(shareButton);
+    fireEvent.click(shareButton);
     await userEvent.type(await screen.findByLabelText("User"), "alice");
     await userEvent.click(screen.getByRole("button", { name: "Share device" }));
 
@@ -123,7 +124,7 @@ describe("App sharing", () => {
     expect(await screen.findByRole("button", { name: "Shares(1)" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Shares(1)" }));
     expect(await screen.findByText("Other Mac")).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("button", { name: /other-app/ }));
+    fireEvent.click((await screen.findByText("other-app")).closest('[role="button"]') as HTMLElement);
 
     await waitFor(() => {
       const sessionCall = fetchMock.mock.calls.find(([input, init]) => requestPath(input) === "/api/devices/dev_other/opencode" && String(init?.body || "").includes('"path":"/session"'));
@@ -217,7 +218,7 @@ describe("App sharing", () => {
     expect(await screen.findByRole("button", { name: "Shares(1)" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Shares(1)" }));
     expect(await screen.findByText("Other Mac")).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("button", { name: /Other session/ }));
+    fireEvent.click((await screen.findByText("Other session")).closest('[role="button"]') as HTMLElement);
 
     await waitFor(() => {
       const messageCall = fetchMock.mock.calls.find(([input, init]) => requestPath(input) === "/api/devices/dev_other/opencode" && String(init?.body || "").includes("/session/ses_other/message"));
