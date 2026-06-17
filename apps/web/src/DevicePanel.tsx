@@ -30,59 +30,49 @@ export function DevicePanel({
           <Title order={2} size="h4">Device</Title>
           <Badge variant="light">{devices.length}</Badge>
         </Group>
-      {selectedDevice ? (
-        <Popover width={400} position="bottom-start" shadow="xl" withArrow>
-          <Popover.Target>
-            <div role="button" tabIndex={0} className="device-summary-button" aria-label={`Select device ${selectedDevice.name}`}>
+        {selectedDevice ? (
+          <Group gap={4} wrap="nowrap" className="device-inline-controls">
+            <div className="device-summary-button">
               <DeviceSummary device={selectedDevice} shared={sharedDeviceIds.has(selectedDevice.id)} />
-              <Button
-                aria-label="Refresh devices"
-                className="device-refresh-icon"
-                loading={busy}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onRefresh();
-                }}
-                size="compact-xs"
-                variant="subtle"
-              >
-                ↻
-              </Button>
-              <span className="device-chevron" aria-hidden="true">▸</span>
             </div>
-          </Popover.Target>
-          <Popover.Dropdown className="device-popover-dropdown">
-            <Stack gap="md">
-              <Group justify="space-between" align="center">
-                <Box>
-                  <Text fw={900}>Manage devices</Text>
-                  <Text size="xs" c="dimmed">Switch active Agent tunnel</Text>
-                </Box>
-                <Badge variant="light">{devices.length} total</Badge>
-              </Group>
-              <Group gap="xs" wrap="nowrap" className="device-popover-actions">
-                <Button size="xs" variant="light" onClick={onShareDevice} disabled={shareDisabled}>Share current</Button>
-                <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
-                <Button size="xs" onClick={onAddDevice}>Add device</Button>
-              </Group>
-              <ScrollArea.Autosize mah={320} type="auto">
-                <Stack gap="xs" className="device-popover-list">
-                  {devices.map((device) => (
-                    <button
-                      key={device.id}
-                      type="button"
-                      className={device.id === selectedDeviceId ? "device-popover-row active" : "device-popover-row"}
-                      onClick={() => onSelectDevice(device.id)}
-                    >
-                      <DeviceSummary device={device} shared={sharedDeviceIds.has(device.id)} showAccessRole />
-                    </button>
-                  ))}
+            <Button aria-label="Refresh devices" className="device-icon-button" loading={busy} onClick={onRefresh} size="compact-xs" variant="subtle">↻</Button>
+            <Popover width={400} position="bottom-start" shadow="xl" withArrow>
+              <Popover.Target>
+                <Button aria-label={`Select device ${selectedDevice.name}`} className="device-icon-button" size="compact-xs" variant="subtle">▸</Button>
+              </Popover.Target>
+              <Popover.Dropdown className="device-popover-dropdown">
+                <Stack gap="md">
+                  <Group justify="space-between" align="center">
+                    <Box>
+                      <Text fw={900}>Manage devices</Text>
+                      <Text size="xs" c="dimmed">Switch active Agent tunnel</Text>
+                    </Box>
+                    <Badge variant="light">{devices.length} total</Badge>
+                  </Group>
+                  <Group gap="xs" wrap="nowrap" className="device-popover-actions">
+                    <Button size="xs" variant="light" onClick={onShareDevice} disabled={shareDisabled}>Share current</Button>
+                    <Button size="xs" variant="light" onClick={onRefresh} loading={busy}>Refresh</Button>
+                    <Button size="xs" onClick={onAddDevice}>Add device</Button>
+                  </Group>
+                  <ScrollArea.Autosize mah={320} type="auto">
+                    <Stack gap="xs" className="device-popover-list">
+                      {devices.map((device) => (
+                        <button
+                          key={device.id}
+                          type="button"
+                          className={device.id === selectedDeviceId ? "device-popover-row active" : "device-popover-row"}
+                          onClick={() => onSelectDevice(device.id)}
+                        >
+                          <DeviceSummary device={device} shared={sharedDeviceIds.has(device.id)} showAccessRole />
+                        </button>
+                      ))}
+                    </Stack>
+                  </ScrollArea.Autosize>
                 </Stack>
-              </ScrollArea.Autosize>
-            </Stack>
-          </Popover.Dropdown>
-        </Popover>
-      ) : (
+              </Popover.Dropdown>
+            </Popover>
+          </Group>
+        ) : (
           <Button size="xs" onClick={onAddDevice}>Add device</Button>
         )}
       </Group>

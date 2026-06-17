@@ -637,34 +637,22 @@ body {
   box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.14);
 }
 
-.device-summary-button,
-.device-popover-row {
-  min-height: 42px;
-  border: 1px solid transparent;
-  color: #0f172a;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  background: transparent;
-  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+.device-panel {
+  padding-block: 12px !important;
+}
+
+.device-inline-controls {
+  min-width: 0;
 }
 
 .device-summary-button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
   width: auto;
-  max-width: 280px;
+  max-width: 220px;
   min-width: 0;
-  padding: 8px 4px;
-  border-radius: 12px;
-}
-
-.device-summary-button:hover,
-.device-popover-row:hover {
-  border-color: rgba(191, 219, 254, 0.72);
-  background: rgba(239, 246, 255, 0.78);
+  color: #0f172a;
 }
 
 .device-summary-content {
@@ -678,7 +666,7 @@ body {
 }
 
 .device-summary-name {
-  max-width: 140px;
+  max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -688,19 +676,20 @@ body {
   flex-shrink: 0;
 }
 
-.device-chevron {
+.device-icon-button {
   flex: 0 0 auto;
-  color: #64748b;
-  font-size: 14px;
-  line-height: 1;
+  min-width: 28px !important;
+  width: 28px !important;
+  height: 28px !important;
+  padding: 0 !important;
+  color: #475569 !important;
+  font-size: 17px !important;
+  border-radius: 10px !important;
 }
 
-.device-refresh-icon {
-  flex: 0 0 auto;
-  min-width: 22px !important;
-  height: 22px !important;
-  padding: 0 !important;
-  color: #2563eb !important;
+.device-icon-button:hover {
+  color: #1d4ed8 !important;
+  background: #eff6ff !important;
 }
 
 .device-popover-dropdown {
@@ -720,9 +709,21 @@ body {
 
 .device-popover-row {
   width: 100%;
+  min-height: 42px;
   padding: 10px 12px;
+  border: 1px solid rgba(226, 232, 240, 0.9);
   border-radius: 16px;
-  border-color: rgba(226, 232, 240, 0.9);
+  color: #0f172a;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.device-popover-row:hover {
+  border-color: rgba(191, 219, 254, 0.72);
+  background: rgba(239, 246, 255, 0.78);
 }
 
 .device-popover-row.active {
