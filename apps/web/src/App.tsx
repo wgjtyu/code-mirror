@@ -1218,6 +1218,7 @@ export function App() {
           activeDirectory={activeDirectory}
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
+          loading={busyAction === "loadSessions"}
           onLoadMessages={loadSessionMessages}
           onShareSession={openSessionShare}
           selectedDevice={selectedDevice}

@@ -766,6 +766,12 @@ body {
   color: #1e3a8a;
 }
 
+.session-loading-state {
+  min-height: 180px;
+  place-items: center;
+  text-align: center;
+}
+
 .message-card {
   border-color: #dbeafe !important;
   background: #ffffff !important;

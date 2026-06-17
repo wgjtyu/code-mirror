@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Code, Group, ScrollArea, Stack, Text, Title } from "@mantine/core";
+import { Badge, Button, Card, Code, Group, Loader, ScrollArea, Stack, Text, Title } from "@mantine/core";
 import { Device, ResourceAccessRole, Session } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
@@ -8,6 +8,7 @@ export function SessionList({
   activeDirectory,
   devicePendingPermissions,
   devicePendingQuestions,
+  loading,
   onLoadMessages,
   onShareSession,
   selectedDevice,
@@ -18,6 +19,7 @@ export function SessionList({
   activeDirectory: string;
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
+  loading: boolean;
   onLoadMessages: (session: Session) => void;
   onShareSession: (session: Session) => void;
   selectedDevice?: Device;
@@ -35,13 +37,20 @@ export function SessionList({
       {activeDirectory && <Text size="sm" c="dimmed" mb="md">Project: <Code className="wrap-code">{activeDirectory}</Code></Text>}
       <ScrollArea h={{ base: 280, lg: 460 }} mt="md" offsetScrollbars>
         <Stack gap="sm" pr="xs">
-          {sessions.length === 0 && (
+          {loading && (
+            <div className="empty-state session-loading-state" role="status" aria-live="polite">
+              <Loader size="sm" />
+              <strong>Loading sessions...</strong>
+              <span>Fetching the session list for the selected project.</span>
+            </div>
+          )}
+          {!loading && sessions.length === 0 && (
             <div className="empty-state">
               <strong>No sessions loaded</strong>
               <span>Choose a recent project or enter a path from the Project card.</span>
             </div>
           )}
-          {sessions.map((session) => {
+          {!loading && sessions.map((session) => {
             const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
             const sessionNeedsInput = sessionPendingCount > 0;
             const accessRole = sessionAccessRoles[session.id];
