@@ -69,23 +69,25 @@ export function Composer({
           </Group>
         )}
       </Box>
-      <Box className="composer-side">
+      <Group className="composer-actions" justify="space-between" align="center" wrap="nowrap">
         <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
-        <Button type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()}>Image</Button>
-        <Button className="composer-send" type="submit" disabled={disabled} loading={busy}>Send</Button>
-        <Text size="xs" c="dimmed" ta="center">Send: {sendShortcutLabel(sendShortcut)}</Text>
-        <Box className="composer-mode" data-mode={promptAgent}>
-          <SegmentedControl
-            size="xs"
-            value={promptAgent}
-            onChange={(value) => onAgentChange(value as PromptAgent)}
-            data={[
-              { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
-              { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
-            ]}
-          />
-        </Box>
-      </Box>
+        <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()}>Image</Button>
+        <Group className="composer-submit-group" gap="xs" align="center" wrap="nowrap">
+          <Text className="composer-shortcut" size="xs" c="dimmed">Send: {sendShortcutLabel(sendShortcut)}</Text>
+          <Box className="composer-mode" data-mode={promptAgent}>
+            <SegmentedControl
+              size="xs"
+              value={promptAgent}
+              onChange={(value) => onAgentChange(value as PromptAgent)}
+              data={[
+                { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
+                { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
+              ]}
+            />
+          </Box>
+          <Button className="composer-send" type="submit" disabled={disabled} loading={busy}>Send</Button>
+        </Group>
+      </Group>
     </form>
   );
 }
