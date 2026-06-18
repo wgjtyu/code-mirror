@@ -36,55 +36,65 @@ func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.En
 	if err != nil {
 		return err
 	}
-	p.ensureEventFanout()
-	p.eventFanout.mu.Lock()
-	p.eventFanout.subscribers[request.SubscriptionID] = eventSubscriber{emit: emit}
-	if !p.eventFanout.running {
+	key := targetURL
+	fanout := p.eventFanoutFor(key)
+	fanout.mu.Lock()
+	fanout.subscribers[request.SubscriptionID] = eventSubscriber{emit: emit}
+	if !fanout.running {
 		streamCtx, cancel := context.WithCancel(context.Background())
-		p.eventFanout.cancel = cancel
-		p.eventFanout.running = true
-		go p.streamEvents(streamCtx, targetURL, request, p.broadcastEvent)
+		fanout.cancel = cancel
+		fanout.running = true
+		go p.streamEvents(streamCtx, key, targetURL, request, func(event protocol.Envelope) error {
+			return p.broadcastEvent(key, event)
+		})
 	}
-	p.eventFanout.mu.Unlock()
+	fanout.mu.Unlock()
 
 	go func() {
 		<-ctx.Done()
-		p.unsubscribeEvent(request.SubscriptionID)
+		p.unsubscribeEvent(key, request.SubscriptionID)
 	}()
 	return nil
 }
 
-func (p *OpencodeProxy) ensureEventFanout() {
-	if p.eventFanout != nil {
-		return
+func (p *OpencodeProxy) eventFanoutFor(key string) *eventFanout {
+	p.eventFanoutMu.Lock()
+	defer p.eventFanoutMu.Unlock()
+	if p.eventFanouts == nil {
+		p.eventFanouts = map[string]*eventFanout{}
 	}
-	p.eventFanout = &eventFanout{subscribers: map[string]eventSubscriber{}}
+	if p.eventFanouts[key] == nil {
+		p.eventFanouts[key] = &eventFanout{subscribers: map[string]eventSubscriber{}}
+	}
+	return p.eventFanouts[key]
 }
 
-func (p *OpencodeProxy) unsubscribeEvent(subscriptionID string) {
-	if p.eventFanout == nil {
+func (p *OpencodeProxy) unsubscribeEvent(key string, subscriptionID string) {
+	fanout := p.eventFanoutFor(key)
+	if fanout == nil {
 		return
 	}
-	p.eventFanout.mu.Lock()
-	delete(p.eventFanout.subscribers, subscriptionID)
-	if len(p.eventFanout.subscribers) == 0 && p.eventFanout.cancel != nil {
-		p.eventFanout.cancel()
-		p.eventFanout.cancel = nil
-		p.eventFanout.running = false
+	fanout.mu.Lock()
+	delete(fanout.subscribers, subscriptionID)
+	if len(fanout.subscribers) == 0 && fanout.cancel != nil {
+		fanout.cancel()
+		fanout.cancel = nil
+		fanout.running = false
 	}
-	p.eventFanout.mu.Unlock()
+	fanout.mu.Unlock()
 }
 
-func (p *OpencodeProxy) broadcastEvent(event protocol.Envelope) error {
-	if p.eventFanout == nil {
+func (p *OpencodeProxy) broadcastEvent(key string, event protocol.Envelope) error {
+	fanout := p.eventFanoutFor(key)
+	if fanout == nil {
 		return nil
 	}
-	p.eventFanout.mu.Lock()
-	subscribers := make([]eventSubscriber, 0, len(p.eventFanout.subscribers))
-	for _, subscriber := range p.eventFanout.subscribers {
+	fanout.mu.Lock()
+	subscribers := make([]eventSubscriber, 0, len(fanout.subscribers))
+	for _, subscriber := range fanout.subscribers {
 		subscribers = append(subscribers, subscriber)
 	}
-	p.eventFanout.mu.Unlock()
+	fanout.mu.Unlock()
 
 	for _, subscriber := range subscribers {
 		if err := subscriber.emit(event); err != nil {
@@ -94,8 +104,8 @@ func (p *OpencodeProxy) broadcastEvent(event protocol.Envelope) error {
 	return nil
 }
 
-func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
-	defer p.markEventStreamStopped()
+func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
+	defer p.markEventStreamStopped(fanoutKey)
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		zap.L().Warn("opencode event request failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
@@ -182,12 +192,13 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, targetURL string, requ
 	}
 }
 
-func (p *OpencodeProxy) markEventStreamStopped() {
-	if p.eventFanout == nil {
+func (p *OpencodeProxy) markEventStreamStopped(key string) {
+	fanout := p.eventFanoutFor(key)
+	if fanout == nil {
 		return
 	}
-	p.eventFanout.mu.Lock()
-	p.eventFanout.running = false
-	p.eventFanout.cancel = nil
-	p.eventFanout.mu.Unlock()
+	fanout.mu.Lock()
+	fanout.running = false
+	fanout.cancel = nil
+	fanout.mu.Unlock()
 }

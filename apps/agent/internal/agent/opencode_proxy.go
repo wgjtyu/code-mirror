@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"code-mirror/packages/protocol"
@@ -21,7 +22,8 @@ type OpencodeProxy struct {
 	HTTPClient     *http.Client
 	ResolveBaseURL func(requestDirectory string) (string, error)
 	AttachmentDir  string
-	eventFanout    *eventFanout
+	eventFanoutMu  sync.Mutex
+	eventFanouts   map[string]*eventFanout
 }
 
 func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {

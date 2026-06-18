@@ -128,44 +128,6 @@ func (m *OpencodeManager) runtimeStateLocked(requestDirectory string) opencodeRu
 	return state
 }
 
-func (m *OpencodeManager) aggregateRuntimeStateLocked() opencodeRuntimeState {
-	aggregated := opencodeRuntimeState{Status: "unknown", BusySessions: map[string]bool{}}
-	for _, state := range m.runtime {
-		if state.StatusError != "" && aggregated.StatusError == "" {
-			aggregated.StatusError = state.StatusError
-		}
-		if state.LastRequest.After(aggregated.LastRequest) {
-			aggregated.LastRequest = state.LastRequest
-		}
-		if state.LastEvent.After(aggregated.LastEvent) {
-			aggregated.LastEvent = state.LastEvent
-		}
-		for sessionID := range state.BusySessions {
-			aggregated.BusySessions[sessionID] = true
-		}
-		switch state.Status {
-		case "busy":
-			aggregated.Status = "busy"
-		case "error":
-			if aggregated.Status != "busy" {
-				aggregated.Status = "error"
-			}
-		case "retry":
-			if aggregated.Status != "busy" && aggregated.Status != "error" {
-				aggregated.Status = "retry"
-			}
-		case "idle":
-			if aggregated.Status == "unknown" {
-				aggregated.Status = "idle"
-			}
-		}
-	}
-	if len(aggregated.BusySessions) > 0 {
-		aggregated.Status = "busy"
-	}
-	return aggregated
-}
-
 func isTaskStartRequest(method string, path string) bool {
 	if method != http.MethodPost || !strings.HasPrefix(path, "/session/") {
 		return false

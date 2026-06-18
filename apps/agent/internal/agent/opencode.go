@@ -79,36 +79,28 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	serveRoot, err := m.serveRoot()
-	if err != nil {
-		_ = store.deleteAll()
-		m.notifyStatusChange()
-		return nil
-	}
-	restoredShared := false
 	for _, serve := range serves {
 		absolutePath, err := filepath.Abs(serve.ServeRoot)
-		if err != nil || !m.isWorkspaceAllowed(absolutePath) || restoredShared {
+		if err != nil || !m.isWorkspaceAllowed(absolutePath) {
 			_ = store.delete(serve.ServeRoot)
 			continue
 		}
-		instance := &ServeInstance{ServeRoot: serveRoot, Host: serve.Host, Port: serve.Port}
+		instance := &ServeInstance{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port}
 		ready, err := m.healthy(ctx, instance.BaseURL())
 		if err != nil || !ready {
 			_ = store.delete(serve.ServeRoot)
 			continue
 		}
 		m.mu.Lock()
-		m.serves[serveRoot] = instance
-		m.restored[serveRoot] = serve.PID
+		m.serves[absolutePath] = instance
+		m.restored[absolutePath] = serve.PID
 		m.mu.Unlock()
-		if serve.ServeRoot != serveRoot {
+		if serve.ServeRoot != absolutePath {
 			_ = store.delete(serve.ServeRoot)
+			_ = store.upsert(persistedOpencodeServe{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
 		}
-		_ = store.upsert(persistedOpencodeServe{ServeRoot: serveRoot, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
-		restoredShared = true
 		m.logger.Info("opencode serve restored",
-			zap.String("serveRoot", serveRoot),
+			zap.String("serveRoot", absolutePath),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Int("pid", serve.PID),
 		)
@@ -127,7 +119,7 @@ func (m *OpencodeManager) InstanceForRequest(requestDirectory string) (*ServeIns
 			return nil, fmt.Errorf("request directory is outside allowed workspace roots")
 		}
 	}
-	serveRoot, err := m.serveRoot()
+	serveRoot, err := m.serveRootForRequest(requestDirectory)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +153,20 @@ func (m *OpencodeManager) serveRoot() (string, error) {
 		return "", fmt.Errorf("resolve workspace root: %w", err)
 	}
 	return absoluteRoot, nil
+}
+
+func (m *OpencodeManager) serveRootForRequest(requestDirectory string) (string, error) {
+	if strings.TrimSpace(requestDirectory) == "" {
+		return m.serveRoot()
+	}
+	absolutePath, err := filepath.Abs(requestDirectory)
+	if err != nil {
+		return "", fmt.Errorf("resolve request directory: %w", err)
+	}
+	if !m.isWorkspaceAllowed(absolutePath) {
+		return "", fmt.Errorf("request directory is outside allowed workspace roots")
+	}
+	return absolutePath, nil
 }
 
 func (m *OpencodeManager) allocatePortLocked() (int, error) {
@@ -299,7 +305,7 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory st
 }
 
 func (m *OpencodeManager) Forget(requestDirectory string) {
-	absolutePath, err := m.serveRoot()
+	absolutePath, err := m.serveRootForRequest(requestDirectory)
 	if err != nil {
 		absolutePath = requestDirectory
 	}
@@ -314,7 +320,7 @@ func (m *OpencodeManager) Forget(requestDirectory string) {
 }
 
 func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
-	absolutePath, err := m.serveRoot()
+	absolutePath, err := m.serveRootForRequest(requestDirectory)
 	if err != nil {
 		absolutePath = requestDirectory
 	}
@@ -433,7 +439,7 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 			RuntimeStatus:    "unknown",
 			BusySessionCount: 0,
 		}
-		runtimeState := m.aggregateRuntimeStateLocked()
+		runtimeState := m.runtimeStateLocked(serveRoot)
 		status.RuntimeStatus = runtimeState.Status
 		status.BusySessionCount = len(runtimeState.BusySessions)
 		status.StatusError = runtimeState.StatusError
