@@ -25,7 +25,7 @@ import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
-import { OpencodeEvent, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
+import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { PermissionResponse } from "./NavbarInbox";
@@ -160,7 +160,8 @@ export function App() {
   const [approvingPermissionId, setApprovingPermissionId] = useState("");
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
-  const [sessionStatus, setSessionStatus] = useState<SessionStatusType>("unknown");
+  const [sessionStatus, setSessionStatusValue] = useState<SessionStatusType>("unknown");
+  const [sessionStatusDetail, setSessionStatusDetailValue] = useState<SessionStatusDetail>({ type: "unknown" });
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeDirectoryRef = useRef(activeDirectory);
   const selectedSessionIdRef = useRef(selectedSessionId);
@@ -290,6 +291,7 @@ export function App() {
     resolvePendingSessionProject,
     setMessages,
     setSessionStatus,
+    setSessionStatusDetail,
     setSessions,
     scrollMessagesToEnd,
     stringPartValue,
@@ -300,6 +302,16 @@ export function App() {
     upsertSession,
     removeMessagePart,
   });
+
+  function setSessionStatus(status: SessionStatusType) {
+    setSessionStatusValue(status);
+    setSessionStatusDetailValue((current) => current.type === status ? current : { type: status });
+  }
+
+  function setSessionStatusDetail(status: SessionStatusDetail) {
+    setSessionStatusValue(status.type);
+    setSessionStatusDetailValue(status);
+  }
 
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
@@ -360,6 +372,7 @@ export function App() {
       setBusyAction(null);
       setMessagesLoading(false);
       setSessionStatus("unknown");
+      setSessionStatusDetailValue({ type: "unknown" });
       setEventState("offline");
       resetPasswordForm();
     };
@@ -546,7 +559,10 @@ export function App() {
         scrollMessagesToEnd();
       }
     };
-    source.onopen = () => setEventState("live");
+    source.onopen = () => {
+      setEventState("live");
+      void refreshSelectedSessionStatus("event-open");
+    };
     source.onerror = () => {
       setEventState("reconnecting");
       if (sseAuthCheckInFlightRef.current) return;
@@ -567,46 +583,22 @@ export function App() {
   }, [auth, selectedDeviceId]);
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeDirectory || pendingTaskSessionIds.length === 0 || eventState === "live") return;
+    if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId) return;
+    void refreshSelectedSessionStatus("selected-session");
+  }, [auth, selectedDeviceId, selectedSessionId]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId || pendingTaskSessionIds.length === 0) return;
     let cancelled = false;
     const checkStatus = async () => {
-      try {
-        const statuses = await opencode<Record<string, { type?: string }>>(selectedDeviceId, {
-          method: "GET",
-          path: "/session/status",
-          projectPath: activeDirectory,
-        });
-        if (cancelled) return;
-        for (const sessionID of pendingTaskSessionIds) {
-          const statusEntry = statuses?.[sessionID];
-          if (!statusEntry) {
-            void logFrontend("info", "pending session missing from status fallback; clearing pending", { sessionID, selectedSessionId });
-            notifyTaskCompleted(sessionID);
-            if (sessionID === selectedSessionId) {
-              setSessionStatus(hasPendingInteractionForSession(sessionID) ? "attention" : "idle");
-            }
-            continue;
-          }
-
-          const status = normalizeSessionStatus(statusEntry.type || "");
-          if (sessionID === selectedSessionId && status !== "unknown") {
-            setSessionStatus(hasPendingInteractionForSession(sessionID) ? "attention" : status);
-          }
-          if (status === "idle") {
-            void logFrontend("info", "task completed from status fallback", { sessionID });
-            notifyTaskCompleted(sessionID);
-          }
-        }
-      } catch (err) {
-        void logFrontend("warn", "session status fallback failed", { error: errorMessage(err) });
-      }
+      if (!cancelled) await refreshPendingSessionStatuses("interval");
     };
     const interval = window.setInterval(checkStatus, 10000);
     return () => {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [auth, selectedDeviceId, selectedSessionId, activeDirectory, pendingTaskSessionIds, eventState]);
+  }, [auth, selectedDeviceId, selectedSessionId, activeDirectory, pendingTaskSessionIds]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
@@ -675,6 +667,7 @@ export function App() {
     setModelLimits({});
     setPrompt("");
     setSessionStatus("unknown");
+    setSessionStatusDetailValue({ type: "unknown" });
   }
 
   function selectDevice(deviceId: string) {
@@ -775,6 +768,72 @@ export function App() {
     });
   }
 
+  async function refreshSelectedSessionStatus(reason: string) {
+    const sessionID = selectedSessionIdRef.current;
+    if (!sessionID) return;
+    await refreshSessionStatuses([sessionID], reason);
+  }
+
+  async function refreshPendingSessionStatuses(reason: string) {
+    const sessionIDs = Array.from(new Set([...pendingTaskSessionIds, selectedSessionIdRef.current].filter(Boolean)));
+    if (sessionIDs.length === 0) return;
+    await refreshSessionStatuses(sessionIDs, reason);
+  }
+
+  async function refreshSessionStatuses(sessionIDs: string[], reason: string) {
+    const deviceID = selectedDeviceIdRef.current;
+    if (!deviceID) return;
+    try {
+      const statuses = await opencode<Record<string, unknown>>(deviceID, {
+        method: "GET",
+        path: "/session/status",
+        projectPath: statusRequestDirectory(),
+      });
+      for (const sessionID of sessionIDs) {
+        const statusEntry = statuses?.[sessionID];
+        if (!statusEntry) {
+          void logFrontend("info", "session missing from status refresh; treating idle", { sessionID, selectedSessionId: selectedSessionIdRef.current, reason });
+          if (sessionID === selectedSessionIdRef.current) setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : "idle" });
+          notifyTaskCompleted(sessionID);
+          continue;
+        }
+
+        const detail = normalizeSessionStatusDetail(statusEntry);
+        if (sessionID === selectedSessionIdRef.current && detail.type !== "unknown") {
+          setSessionStatusDetail(hasPendingInteractionForSession(sessionID) ? { type: "attention" } : detail);
+        }
+        if (detail.type === "idle") {
+          void logFrontend("info", "task completed from status refresh", { sessionID, reason });
+          notifyTaskCompleted(sessionID);
+        }
+      }
+    } catch (err) {
+      void logFrontend("warn", "session status refresh failed", { reason, error: errorMessage(err) });
+    }
+  }
+
+  function statusRequestDirectory() {
+    return selectedSession?.directory || activeDirectoryRef.current || projectPathInput.trim();
+  }
+
+  async function abortSelectedSession() {
+    if (!selectedDeviceId || !selectedSessionId || selectedSessionViewOnly || busyAction === "abortSession") return;
+    setBusyAction("abortSession");
+    setError("");
+    try {
+      await opencode(selectedDeviceId, {
+        method: "POST",
+        path: `/session/${selectedSessionId}/abort`,
+        projectPath: statusRequestDirectory(),
+      });
+      await refreshSelectedSessionStatus("abort");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function submitLogout() {
     setError("");
     try {
@@ -794,6 +853,7 @@ export function App() {
       setNewDeviceToken("");
       setPrompt("");
       setSessionStatus("unknown");
+      setSessionStatusDetailValue({ type: "unknown" });
       setEventState("offline");
       resetPasswordForm();
       notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
@@ -1249,6 +1309,7 @@ export function App() {
           onLoadOlderMessages={() => void loadOlderMessages()}
           onModelChange={changeSessionModel}
           onPromptChange={setPrompt}
+          onStopSession={() => void abortSelectedSession()}
           onSubmit={sendPrompt}
           prompt={prompt}
           promptAttachments={promptAttachments}
@@ -1260,6 +1321,9 @@ export function App() {
           sendShortcut={sendShortcut}
           sendShortcutLabel={sendShortcutLabel}
           sessionStatus={sessionStatus}
+          sessionStatusDetail={sessionStatusDetail}
+          stopSessionBusy={busyAction === "abortSession"}
+          stopSessionDisabled={!selectedSessionId || selectedSessionViewOnly}
         />
         </Box>
       </Container>
@@ -1804,6 +1868,16 @@ function sendShortcutOptions() {
 function normalizeSessionStatus(value: string): SessionStatusType {
   if (value === "idle" || value === "busy" || value === "retry" || value === "attention") return value;
   return "unknown";
+}
+
+function normalizeSessionStatusDetail(value: unknown): SessionStatusDetail {
+  if (!isObject(value)) return { type: normalizeSessionStatus(stringPartValue(value)) };
+  return {
+    type: normalizeSessionStatus(stringPartValue(value.type)),
+    attempt: optionalNumberValue(value.attempt),
+    message: stringPartValue(value.message),
+    next: optionalNumberValue(value.next),
+  };
 }
 
 function isMacPlatform() {

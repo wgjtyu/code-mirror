@@ -4,6 +4,13 @@ import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 
 export type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
 
+export type SessionStatusDetail = {
+  type: SessionStatusType;
+  attempt?: number;
+  message?: string;
+  next?: number;
+};
+
 export type OpencodeEvent = {
   type: string;
   projectPath?: string;
@@ -13,6 +20,7 @@ export type OpencodeEvent = {
   messageID?: string;
   partID?: string;
   status?: SessionStatusType;
+  statusDetail?: SessionStatusDetail;
   completed?: boolean;
   messageInfo?: Record<string, unknown>;
   part?: Record<string, unknown>;
@@ -39,6 +47,7 @@ type UseOpencodeEventsOptions = {
   resolvePendingSessionProject: (sessionID: string) => void;
   setMessages: (value: MessageBundle[] | ((current: MessageBundle[]) => MessageBundle[])) => void;
   setSessionStatus: (status: SessionStatusType) => void;
+  setSessionStatusDetail: (status: SessionStatusDetail) => void;
   setSessions: (value: Session[] | ((current: Session[]) => Session[])) => void;
   scrollMessagesToEnd: () => void;
   stringPartValue: (value: unknown) => string;
@@ -95,11 +104,14 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       return;
     }
     if (event.type === "session.status" && event.sessionID === currentSessionId) {
-      options.setSessionStatus(options.hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown");
+      const status = options.hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown";
+      options.setSessionStatus(status);
+      options.setSessionStatusDetail({ ...(event.statusDetail || { type: status }), type: status });
       return;
     }
     if (event.type === "session.idle" && event.sessionID === currentSessionId) {
       options.setSessionStatus("idle");
+      options.setSessionStatusDetail({ type: "idle" });
       return;
     }
     if (event.type === "session.updated" && event.session) {

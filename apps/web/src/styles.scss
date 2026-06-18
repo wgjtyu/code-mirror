@@ -990,6 +990,30 @@ body {
   flex: 0 0 auto;
 }
 
+.session-status-control {
+  position: relative;
+  min-width: 32px;
+}
+
+.session-status-control.stoppable {
+  min-width: 32px;
+}
+
+.session-stop-button {
+  position: absolute !important;
+  right: -4px;
+  bottom: -4px;
+  opacity: 0;
+  transform: scale(0.86);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.session-status-control:hover .session-stop-button,
+.session-status-control:focus-within .session-stop-button {
+  opacity: 1;
+  transform: scale(1);
+}
+
 .context-usage-ring {
   display: inline-flex;
   width: 32px;

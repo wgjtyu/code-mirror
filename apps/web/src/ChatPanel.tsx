@@ -1,12 +1,13 @@
 import { RefObject, useState } from "react";
-import { Badge, Button, Card, Group, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh } from "@tabler/icons-react";
+import { ActionIcon, Badge, Button, Card, Group, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, Session } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { ContextUsage, ContextUsageBadge } from "./contextUsage";
 import { PromptAgent, SendShortcut } from "./store";
+import { SessionStatusDetail } from "./useOpencodeEvents";
 
 export function ChatPanel({
   busy,
@@ -30,6 +31,7 @@ export function ChatPanel({
   onLoadOlderMessages,
   onModelChange,
   onPromptChange,
+  onStopSession,
   onSubmit,
   prompt,
   promptAttachments,
@@ -41,6 +43,9 @@ export function ChatPanel({
   sendShortcut,
   sendShortcutLabel,
   sessionStatus,
+  sessionStatusDetail,
+  stopSessionBusy,
+  stopSessionDisabled,
 }: {
   busy: boolean;
   attachmentsDisabled: boolean;
@@ -63,6 +68,7 @@ export function ChatPanel({
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null) => void;
   onPromptChange: (prompt: string) => void;
+  onStopSession: () => void;
   onSubmit: (event: React.FormEvent) => void;
   prompt: string;
   promptAttachments: File[];
@@ -74,6 +80,9 @@ export function ChatPanel({
   sendShortcut: SendShortcut;
   sendShortcutLabel: (shortcut: SendShortcut) => string;
   sessionStatus: string;
+  sessionStatusDetail: SessionStatusDetail;
+  stopSessionBusy: boolean;
+  stopSessionDisabled: boolean;
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [modelModalOpen, setModelModalOpen] = useState(false);
@@ -126,7 +135,13 @@ export function ChatPanel({
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             <ContextUsageBadge usage={contextUsage} />
             <StatusIcon {...eventStatusIcon(eventState)} />
-            <StatusIcon {...sessionStatusIcon(sessionStatus)} />
+            <SessionStatusControl
+              detail={sessionStatusDetail}
+              disabled={stopSessionDisabled}
+              loading={stopSessionBusy}
+              onStop={onStopSession}
+              status={sessionStatus}
+            />
           </Group>
         </Group>
       </Group>
@@ -170,6 +185,32 @@ function StatusIcon({ color, icon, label }: { color: string; icon: React.ReactNo
   );
 }
 
+function SessionStatusControl({ detail, disabled, loading, onStop, status }: { detail: SessionStatusDetail; disabled: boolean; loading: boolean; onStop: () => void; status: string }) {
+  const icon = sessionStatusIcon(status, detail);
+  const canStop = (status === "busy" || status === "retry") && !disabled;
+  return (
+    <Group className={canStop ? "session-status-control stoppable" : "session-status-control"} gap={4} wrap="nowrap">
+      <StatusIcon {...icon} />
+      {canStop && (
+        <Tooltip label="Stop current run" openDelay={250} withArrow>
+          <ActionIcon
+            aria-label="Stop current run"
+            className="session-stop-button"
+            color="red"
+            loading={loading}
+            onClick={onStop}
+            radius="xl"
+            size="sm"
+            variant="light"
+          >
+            <IconPlayerStopFilled size={13} />
+          </ActionIcon>
+        </Tooltip>
+      )}
+    </Group>
+  );
+}
+
 function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconnecting") {
   if (eventState === "live") return { color: "green", icon: <IconPlugConnected size={17} stroke={2} />, label: "Live" };
   if (eventState === "reconnecting") return { color: "yellow", icon: <IconRefresh size={17} stroke={2} />, label: "Reconnecting" };
@@ -177,10 +218,22 @@ function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconn
   return { color: "gray", icon: <IconPlugConnectedX size={17} stroke={2} />, label: "Offline" };
 }
 
-function sessionStatusIcon(sessionStatus: string) {
+function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail) {
   if (sessionStatus === "idle") return { color: "green", icon: <IconCircleCheck size={17} stroke={2} />, label: "Idle" };
   if (sessionStatus === "busy") return { color: "yellow", icon: <IconLoader2 size={17} stroke={2} />, label: "Busy" };
   if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={17} stroke={2} />, label: "Needs input" };
-  if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={17} stroke={2} />, label: "Retrying" };
+  if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={17} stroke={2} />, label: retryStatusLabel(detail) };
   return { color: "gray", icon: <IconCircleDashed size={17} stroke={2} />, label: "Unknown" };
+}
+
+function retryStatusLabel(detail: SessionStatusDetail) {
+  const parts = ["Retrying"];
+  if (detail.attempt !== undefined) parts.push(`attempt ${detail.attempt}`);
+  if (detail.message) parts.push(detail.message);
+  if (detail.next) parts.push(`next ${formatRetryTime(detail.next)}`);
+  return parts.join(" · ");
+}
+
+function formatRetryTime(value: number) {
+  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }

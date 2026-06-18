@@ -1,4 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
@@ -225,5 +226,112 @@ describe("App event subscriptions", () => {
     await waitFor(() => {
       expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/resources/sessions"))).toHaveLength(2);
     });
+  });
+
+  it("checks selected session status on event reconnect and shows retry details", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Retry session", directory: "/workspace/project" }],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "retry", attempt: 15, message: "Origin Time-out", next: 1781772549941 } } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "retry", attempt: 15, message: "Origin Time-out", next: 1781772549941 } } } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    eventSources[0].onopen?.(new Event("open"));
+
+    expect(await screen.findByLabelText(/Retrying.*attempt 15.*Origin Time-out/)).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/status"'))).toBe(true));
+  });
+
+  it("checks status after selecting a session", async () => {
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      sessions: [{ id: "ses_1", title: "Selectable session", directory: "/workspace/project" }],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "idle" } } } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("Selectable session"));
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/status"'))).toBe(true));
+    expect(await screen.findByLabelText("Idle")).toBeInTheDocument();
+  });
+
+  it("aborts busy or retry sessions from the status control", async () => {
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Retry session", directory: "/workspace/project" }],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "retry", attempt: 1, message: "Origin Time-out" } } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/abort", body: { ok: true, status: 204, body: null } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByLabelText(/Retrying/)).toBeInTheDocument();
+    await userEvent.click(await screen.findByLabelText("Stop current run"));
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/abort"'))).toBe(true));
+    expect(await screen.findByLabelText("Idle")).toBeInTheDocument();
   });
 });

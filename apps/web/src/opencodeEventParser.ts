@@ -1,6 +1,6 @@
 import { MessageBundle, Session, TokenUsage } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, QuestionOption } from "./store";
-import { OpencodeEvent, SessionStatusType } from "./useOpencodeEvents";
+import { OpencodeEvent, SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 
 export function parseOpencodeEvent(data: string): OpencodeEvent | null {
   const wrapper = parseJSON(data);
@@ -19,9 +19,8 @@ export function parseOpencodeEvent(data: string): OpencodeEvent | null {
 
   if (type === "session.idle") return { ...event, completed: true, status: "idle" };
   if (type === "session.status") {
-    const status = properties.status;
-    const statusType = isObject(status) ? stringPartValue(status.type) : stringPartValue(status);
-    return { ...event, status: normalizeSessionStatus(statusType), completed: statusType === "idle" };
+    const statusDetail = normalizeSessionStatusDetail(properties.status);
+    return { ...event, status: statusDetail.type, statusDetail, completed: statusDetail.type === "idle" };
   }
   if (type === "permission.asked" || type === "permission.updated") {
     const permission = normalizePermission(properties, context, type);
@@ -106,6 +105,16 @@ function eventSessionID(properties: Record<string, unknown>) {
 function normalizeSessionStatus(value: string): SessionStatusType {
   if (value === "idle" || value === "busy" || value === "retry" || value === "attention") return value;
   return "unknown";
+}
+
+function normalizeSessionStatusDetail(value: unknown): SessionStatusDetail {
+  if (!isObject(value)) return { type: normalizeSessionStatus(stringPartValue(value)) };
+  return {
+    type: normalizeSessionStatus(stringPartValue(value.type)),
+    attempt: optionalNumberValue(value.attempt),
+    message: stringPartValue(value.message),
+    next: optionalNumberValue(value.next),
+  };
 }
 
 function normalizePermission(properties: Record<string, unknown>, context: Record<string, unknown>, eventType: string): PendingPermission | null {
