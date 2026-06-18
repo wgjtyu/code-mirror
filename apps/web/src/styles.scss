@@ -1089,14 +1089,19 @@ body {
 .composer-image-button {
   flex: 0 0 auto;
   height: 38px;
+  border: 1px solid rgba(147, 197, 253, 0.24) !important;
+  background: rgba(248, 251, 255, 0.78) !important;
+  color: #1d4ed8 !important;
+  box-shadow: none !important;
+}
+
+.composer-image-button:hover {
+  background: rgba(239, 246, 255, 0.92) !important;
+  border-color: rgba(96, 165, 250, 0.42) !important;
 }
 
 .composer-submit-group {
   flex: 0 0 auto;
-}
-
-.composer-shortcut {
-  white-space: nowrap;
 }
 
 .attachment-remove {
@@ -1122,8 +1127,8 @@ body {
   height: 40px;
   padding: 3px;
   width: 132px;
-  border: 1px solid #bfdbfe;
-  background: #eff6ff;
+  border: 1px solid rgba(191, 219, 254, 0.62);
+  background: rgba(239, 246, 255, 0.58);
 }
 
 .composer-mode .mantine-SegmentedControl-control {
@@ -1145,30 +1150,30 @@ body {
 }
 
 .composer-mode[data-mode="plan"] .mantine-SegmentedControl-indicator {
-  border: 1px solid #60a5fa;
-  background: #dbeafe;
-  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.18);
+  border: 1px solid rgba(96, 165, 250, 0.52);
+  background: rgba(219, 234, 254, 0.76);
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.08);
 }
 
 .composer-mode[data-mode="build"] .mantine-SegmentedControl-root {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
+  border-color: rgba(187, 247, 208, 0.62);
+  background: rgba(240, 253, 244, 0.56);
 }
 
 .composer-mode[data-mode="build"] .mantine-SegmentedControl-indicator {
-  border: 1px solid #22c55e;
-  background: #dcfce7;
-  box-shadow: 0 6px 16px rgba(22, 163, 74, 0.18);
+  border: 1px solid rgba(34, 197, 94, 0.46);
+  background: rgba(220, 252, 231, 0.74);
+  box-shadow: 0 4px 10px rgba(22, 163, 74, 0.08);
 }
 
 .composer-mode[data-mode="plan"] .mantine-SegmentedControl-input:checked + .mantine-SegmentedControl-label {
   color: #1d4ed8;
-  font-weight: 900;
+  font-weight: 800;
 }
 
 .composer-mode[data-mode="build"] .mantine-SegmentedControl-input:checked + .mantine-SegmentedControl-label {
   color: #15803d;
-  font-weight: 900;
+  font-weight: 800;
 }
 
 .empty-state {

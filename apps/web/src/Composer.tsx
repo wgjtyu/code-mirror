@@ -1,5 +1,5 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, RefObject, useRef } from "react";
-import { Badge, Box, Button, Group, SegmentedControl, Text, Textarea, Tooltip } from "@mantine/core";
+import { Badge, Box, Button, Group, SegmentedControl, Textarea, Tooltip } from "@mantine/core";
 import { PromptAgent, SendShortcut } from "./store";
 
 export function Composer({
@@ -73,7 +73,6 @@ export function Composer({
         <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
         <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()}>Image</Button>
         <Group className="composer-submit-group" gap="xs" align="center" wrap="nowrap">
-          <Text className="composer-shortcut" size="xs" c="dimmed">Send: {sendShortcutLabel(sendShortcut)}</Text>
           <Box className="composer-mode" data-mode={promptAgent}>
             <SegmentedControl
               size="xs"
@@ -85,7 +84,11 @@ export function Composer({
               ]}
             />
           </Box>
-          <Button className="composer-send" type="submit" disabled={disabled} loading={busy}>Send</Button>
+          <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
+            <span>
+              <Button className="composer-send" type="submit" disabled={disabled} loading={busy}>Send</Button>
+            </span>
+          </Tooltip>
         </Group>
       </Group>
     </form>
