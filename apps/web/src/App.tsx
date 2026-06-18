@@ -195,8 +195,6 @@ export function App() {
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
   const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
-  const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId);
-  const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const deviceNames = devices.reduce<Record<string, string>>((names, device) => {
     names[device.id] = device.name;
     return names;
@@ -214,24 +212,6 @@ export function App() {
     if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
     return roles;
   }, {});
-  const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
-  const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
-  const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
-  const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
-  const selectedSessionForContext = selectedSession && selectedPromptModel
-    ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
-    : selectedSession;
-  const modelOptions = mergeModels(models, modelLimits);
-  const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
-  const sessionMergeDebug = {
-    selectedDeviceID: selectedDeviceId,
-    activeDirectory,
-    rawSessionIDs: sessions.map((session) => session.id).filter(Boolean),
-    resourceSessionIDs: sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id).filter(Boolean),
-    visibleSessionIDs: visibleSessions.map((session) => session.id).filter(Boolean),
-    sessionAccessRoleIDs: Object.keys(sessionAccessRoles),
-  };
-  const sessionMergeDebugKey = JSON.stringify(sessionMergeDebug);
   const {
     currentSessionPermissions,
     currentSessionQuestions,
@@ -274,6 +254,28 @@ export function App() {
     setSessionStatus,
   });
   const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
+  const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
+  const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
+  const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
+  const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
+  const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
+  const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
+  const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
+  const selectedSessionForContext = selectedSession && selectedPromptModel
+    ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
+    : selectedSession;
+  const modelOptions = mergeModels(models, modelLimits);
+  const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
+  const sessionMergeDebug = {
+    selectedDeviceID: selectedDeviceId,
+    activeDirectory,
+    activeOpencodeProjectId,
+    rawSessionIDs: sessions.map((session) => session.id).filter(Boolean),
+    resourceSessionIDs: sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id).filter(Boolean),
+    visibleSessionIDs: visibleSessions.map((session) => session.id).filter(Boolean),
+    sessionAccessRoleIDs: Object.keys(sessionAccessRoles),
+  };
+  const sessionMergeDebugKey = JSON.stringify(sessionMergeDebug);
   const { applyOpencodeEvent } = useOpencodeEvents({
     activeProjectPathRef: activeDirectoryRef,
     notifiedPermissionIdsRef,
@@ -1641,13 +1643,19 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
   return [...merged.values()];
 }
 
-function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string) {
+function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
+  if (!activeDirectory) return "";
+  return projects.find((project) => project.worktree === activeDirectory)?.id || "";
+}
+
+function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeOpencodeProjectId: string) {
   const merged = new Map<string, Session>();
   for (const session of sessions) {
     if (session.id) merged.set(session.id, session);
   }
   for (const resource of resources) {
     if (resource.deviceId !== selectedDeviceId || !resource.id || merged.has(resource.id)) continue;
+    if (!activeOpencodeProjectId || resource.opencodeProjectId !== activeOpencodeProjectId) continue;
     merged.set(resource.id, {
       id: resource.id,
       title: resource.title,

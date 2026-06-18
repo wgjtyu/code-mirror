@@ -139,21 +139,23 @@ describe("App sharing", () => {
     await waitFor(() => expect(screen.queryByText("With me (1)")).not.toBeInTheDocument());
   });
 
-  it("shows shared session resources even when raw sessions are empty", async () => {
+  it("shows shared session resources for the active opencode project when raw sessions are empty", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_shared", worktree: "/workspace/shared-app", vcs: "git" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", opencodeProjectId: "proj_shared", title: "shared-app", accessRole: "viewer", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", projectId: "projmeta_1", opencodeProjectId: "proj_shared", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session/ses_shared/message", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
 
     renderApp();
 
+    await userEvent.click(await screen.findByRole("button", { name: /shared-app/ }));
     await userEvent.click(await screen.findByRole("button", { name: /Shared session/ }));
-    expect(screen.getByText("viewer")).toBeInTheDocument();
+    expect(screen.getAllByText("viewer").length).toBeGreaterThan(0);
     expect(screen.getByText("You have view-only access to this session.")).toBeInTheDocument();
     const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
     expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
@@ -165,8 +167,8 @@ describe("App sharing", () => {
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_shared", worktree: "/workspace/shared-app", vcs: "git" }] } },
-      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "shared-app", vcs: "git", accessRole: "viewer", createdAt: "2026-06-14T00:00:00Z", updatedAt: "2026-06-14T00:00:00Z" }] } },
-      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", projectId: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", opencodeProjectId: "proj_shared", title: "shared-app", vcs: "git", accessRole: "viewer", createdAt: "2026-06-14T00:00:00Z", updatedAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", projectId: "projmeta_1", opencodeProjectId: "proj_shared", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_shared", title: "Shared session", directory: "/workspace/shared-app" }] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session/ses_shared/message", body: { ok: true, status: 200, body: [] } },
@@ -179,6 +181,31 @@ describe("App sharing", () => {
     expect(screen.queryByText("Private session")).not.toBeInTheDocument();
     const sessionCall = fetchMock.mock.calls.find(([input, init]) => requestPath(input) === "/api/devices/dev_shared/opencode" && String(init?.body || "").includes('"path":"/session"'));
     expect(JSON.parse(String(sessionCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
+  });
+
+  it("does not merge session resources from another opencode project into the active project", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_a", worktree: "/workspace/app", vcs: "git" }, { id: "proj_b", worktree: "/workspace/private", vcs: "git" }] } },
+      { path: "/api/resources/projects", body: { projects: [
+        { id: "projmeta_a", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", opencodeProjectId: "proj_a", title: "app", accessRole: "owner", createdAt: "", updatedAt: "" },
+        { id: "projmeta_b", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/private", opencodeProjectId: "proj_b", title: "private", accessRole: "owner", createdAt: "", updatedAt: "" },
+      ] } },
+      { path: "/api/resources/sessions", body: { sessions: [
+        { id: "ses_a", projectId: "projmeta_a", opencodeProjectId: "proj_a", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", title: "App session", accessRole: "owner", seenAt: "" },
+        { id: "ses_b", projectId: "projmeta_b", opencodeProjectId: "proj_b", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/private", title: "Private session", accessRole: "owner", seenAt: "" },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /app/ }));
+    expect(await screen.findByText("App session")).toBeInTheDocument();
+    expect(screen.queryByText("Private session")).not.toBeInTheDocument();
   });
 
   it("opens shared sessions from the navbar popover", async () => {
@@ -196,7 +223,8 @@ describe("App sharing", () => {
 
     expect(await screen.findByRole("button", { name: "Shares(1)" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Shares(1)" }));
-    await userEvent.click(await screen.findByRole("button", { name: /Shared session/ }));
+    const sharedSession = await screen.findByText("Shared session");
+    fireEvent.click(sharedSession.closest('[role="button"]') as HTMLElement);
 
     const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
     expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });

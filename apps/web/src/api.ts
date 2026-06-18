@@ -141,6 +141,7 @@ export type SessionResource = {
   id: string;
   deviceId: string;
   projectId?: string;
+  opencodeProjectId?: string;
   ownerUserId: string;
   directory?: string;
   title?: string;
