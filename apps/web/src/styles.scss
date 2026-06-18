@@ -986,6 +986,24 @@ body {
   min-width: 0;
 }
 
+.chat-loaded-count {
+  border: 1px solid rgba(148, 163, 184, 0.16) !important;
+  background: rgba(248, 250, 252, 0.54) !important;
+  color: rgba(71, 85, 105, 0.72) !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.01em;
+}
+
+.chat-load-older {
+  color: rgba(71, 85, 105, 0.7) !important;
+  font-weight: 700 !important;
+}
+
+.chat-load-older:hover {
+  background: rgba(239, 246, 255, 0.72) !important;
+  color: #1d4ed8 !important;
+}
+
 .chat-status-icons {
   flex: 0 0 auto;
 }

@@ -126,9 +126,9 @@ export function ChatPanel({
               </span>
             </Button>
           </Tooltip>
-          <Badge color="blue" variant="light">{safeMessages.length} loaded</Badge>
+          <Badge className="chat-loaded-count" color="gray" variant="light">{safeMessages.length} loaded</Badge>
           {hasOlderMessages && (
-            <Button size="xs" variant="light" color="blue" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
+            <Button className="chat-load-older" size="xs" variant="subtle" color="gray" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
               Load older
             </Button>
           )}
