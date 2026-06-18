@@ -1209,8 +1209,11 @@ body {
 .message-role-badge {
   height: 20px !important;
   padding-inline: 8px !important;
+  border-color: rgba(147, 197, 253, 0.18) !important;
+  background: rgba(219, 234, 254, 0.66) !important;
+  color: #1d4ed8 !important;
   font-size: 10px !important;
-  font-weight: 900 !important;
+  font-weight: 800 !important;
   letter-spacing: 0.06em;
 }
 
@@ -1348,7 +1351,7 @@ body {
 .permission-card,
 .question-card,
 .question-item {
-  border-color: rgba(203, 213, 225, 0.62) !important;
+  border-color: rgba(203, 213, 225, 0.46) !important;
   background: rgba(248, 251, 255, 0.62) !important;
   padding: 10px !important;
   box-shadow: none !important;
@@ -1356,17 +1359,18 @@ body {
 
 .event-card {
   border-style: dashed !important;
-  background: rgba(248, 251, 255, 0.54) !important;
+  border-color: rgba(203, 213, 225, 0.46) !important;
+  background: rgba(248, 251, 255, 0.50) !important;
   box-shadow: none !important;
 }
 
 .step-card {
-  border-color: rgba(203, 213, 225, 0.58) !important;
+  border-color: rgba(203, 213, 225, 0.48) !important;
   background: rgba(248, 250, 252, 0.56) !important;
 }
 
 .unknown-part-card {
-  border-color: rgba(203, 213, 225, 0.58) !important;
+  border-color: rgba(203, 213, 225, 0.48) !important;
   background: rgba(248, 250, 252, 0.62) !important;
 }
 
@@ -1467,11 +1471,12 @@ body {
 }
 
 .tool-output pre {
-  max-height: 260px;
+  max-height: 220px;
   margin-top: 8px !important;
   overflow: auto;
-  border-color: rgba(203, 213, 225, 0.62) !important;
-  background: rgba(248, 250, 252, 0.78) !important;
+  border-color: rgba(203, 213, 225, 0.42) !important;
+  background: rgba(248, 250, 252, 0.58) !important;
+  color: #334155 !important;
   white-space: pre-wrap !important;
 }
 
