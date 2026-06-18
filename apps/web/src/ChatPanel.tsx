@@ -188,8 +188,9 @@ function StatusIcon({ color, icon, label }: { color: string; icon: React.ReactNo
 function SessionStatusControl({ detail, disabled, loading, onStop, status }: { detail: SessionStatusDetail; disabled: boolean; loading: boolean; onStop: () => void; status: string }) {
   const icon = sessionStatusIcon(status, detail);
   const canStop = (status === "busy" || status === "retry") && !disabled;
+  const className = `session-status-control status-${status}${canStop ? " stoppable" : ""}`;
   return (
-    <Group className={canStop ? "session-status-control stoppable" : "session-status-control"} gap={4} wrap="nowrap">
+    <Group className={className} gap={4} wrap="nowrap">
       <StatusIcon {...icon} />
       {canStop && (
         <Tooltip label="Stop current run" openDelay={250} withArrow>

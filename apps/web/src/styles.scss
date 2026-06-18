@@ -1017,6 +1017,27 @@ body {
   min-width: 32px;
 }
 
+@keyframes session-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.session-status-control.status-busy .chat-status-icon svg {
+  animation: session-status-spin 900ms linear infinite;
+}
+
+.session-status-control.status-retry .chat-status-icon svg {
+  animation: session-status-spin 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-status-control.status-busy .chat-status-icon svg,
+  .session-status-control.status-retry .chat-status-icon svg {
+    animation: none;
+  }
+}
+
 .session-stop-button {
   position: absolute !important;
   right: -4px;
