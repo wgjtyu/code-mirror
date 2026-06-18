@@ -81,6 +81,32 @@ describe("App sharing", () => {
     expect(screen.getByText("viewer")).toBeInTheDocument();
   });
 
+  it("sorts projects by latest session activity", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_alpha", worktree: "/workspace/alpha", vcs: "git", time: { initialized: 3000 } },
+        { id: "proj_beta", worktree: "/workspace/beta", vcs: "git", time: { initialized: 2000 } },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [
+        { id: "projmeta_alpha", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/alpha", opencodeProjectId: "proj_alpha", title: "alpha", accessRole: "owner", createdAt: "", updatedAt: "", lastSessionAt: "2026-06-17T00:00:00Z" },
+        { id: "projmeta_beta", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/beta", opencodeProjectId: "proj_beta", title: "beta", accessRole: "owner", createdAt: "", updatedAt: "", lastSessionAt: "2026-06-18T00:00:00Z" },
+        { id: "projmeta_gamma", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/gamma", opencodeProjectId: "proj_gamma", title: "gamma", accessRole: "owner", createdAt: "", updatedAt: "", lastSessionAt: "2026-06-19T00:00:00Z" },
+      ] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp();
+
+    expect(await screen.findByText("gamma")).toBeInTheDocument();
+    expect(screen.getByText("beta")).toBeInTheDocument();
+    expect(screen.getByText("alpha")).toBeInTheDocument();
+    const names = Array.from(container.querySelectorAll(".recent-project-name")).map((element) => element.textContent);
+    expect(names.slice(0, 3)).toEqual(["gamma", "beta", "alpha"]);
+  });
+
   it("opens shared projects from the navbar popover", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },

@@ -44,16 +44,17 @@ type resourceStore struct {
 }
 
 type projectResource struct {
-	ID                string    `json:"id"`
-	DeviceID          string    `json:"deviceId"`
-	OwnerUserID       string    `json:"ownerUserId"`
-	Directory         string    `json:"directory"`
-	OpencodeProjectID string    `json:"opencodeProjectId,omitempty"`
-	Title             string    `json:"title,omitempty"`
-	VCS               string    `json:"vcs,omitempty"`
-	AccessRole        string    `json:"accessRole,omitempty"`
-	CreatedAt         time.Time `json:"createdAt"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	ID                string     `json:"id"`
+	DeviceID          string     `json:"deviceId"`
+	OwnerUserID       string     `json:"ownerUserId"`
+	Directory         string     `json:"directory"`
+	OpencodeProjectID string     `json:"opencodeProjectId,omitempty"`
+	Title             string     `json:"title,omitempty"`
+	VCS               string     `json:"vcs,omitempty"`
+	AccessRole        string     `json:"accessRole,omitempty"`
+	CreatedAt         time.Time  `json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	LastSessionAt     *time.Time `json:"lastSessionAt,omitempty"`
 }
 
 type sessionResource struct {
@@ -326,7 +327,12 @@ func (s *resourceStore) listProjects() ([]projectResource, error) {
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query("SELECT id, device_id, owner_user_id, directory, COALESCE(opencode_project_id, ''), COALESCE(title, ''), COALESCE(vcs, ''), created_at, updated_at FROM opencode_projects ORDER BY updated_at DESC, title, directory")
+	rows, err := s.db.Query(`
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+FROM opencode_projects p
+LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
+ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`)
 	if err != nil {
 		return nil, err
 	}
@@ -334,12 +340,9 @@ func (s *resourceStore) listProjects() ([]projectResource, error) {
 	var projects []projectResource
 	for rows.Next() {
 		var project projectResource
-		var createdAtText, updatedAtText string
-		if err := rows.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText); err != nil {
+		if err := scanProjectResource(rows, &project); err != nil {
 			return nil, err
 		}
-		project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
-		project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 		projects = append(projects, project)
 	}
 	return projects, rows.Err()
@@ -350,11 +353,13 @@ func (s *resourceStore) listOwnedSharedProjects(ownerUserID string) ([]projectRe
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
 FROM opencode_projects p
+LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
 WHERE p.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = p.id)
-ORDER BY p.updated_at DESC, p.title, p.directory`, ownerUserID, resourceTypeProject)
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
+ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`, ownerUserID, resourceTypeProject)
 	if err != nil {
 		return nil, err
 	}
@@ -362,13 +367,10 @@ ORDER BY p.updated_at DESC, p.title, p.directory`, ownerUserID, resourceTypeProj
 	var projects []projectResource
 	for rows.Next() {
 		var project projectResource
-		var createdAtText, updatedAtText string
-		if err := rows.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText); err != nil {
+		if err := scanProjectResource(rows, &project); err != nil {
 			return nil, err
 		}
 		project.AccessRole = "owner"
-		project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
-		project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 		projects = append(projects, project)
 	}
 	return projects, rows.Err()
@@ -434,11 +436,30 @@ func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
 		return projectResource{}, sql.ErrNoRows
 	}
 	var project projectResource
-	var createdAtText, updatedAtText string
-	err := s.db.QueryRow("SELECT id, device_id, owner_user_id, directory, COALESCE(opencode_project_id, ''), COALESCE(title, ''), COALESCE(vcs, ''), created_at, updated_at FROM opencode_projects WHERE id = ?", projectID).Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText)
+	err := scanProjectResource(s.db.QueryRow(`
+SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+FROM opencode_projects p
+LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+WHERE p.id = ?
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`, projectID), &project)
+	return project, err
+}
+
+type projectScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProjectResource(scanner projectScanner, project *projectResource) error {
+	var createdAtText, updatedAtText, lastSessionAtText string
+	if err := scanner.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText); err != nil {
+		return err
+	}
 	project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
 	project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
-	return project, err
+	if lastSessionAt, err := time.Parse(time.RFC3339Nano, lastSessionAtText); err == nil {
+		project.LastSessionAt = &lastSessionAt
+	}
+	return nil
 }
 
 func (s *resourceStore) projectByDirectory(deviceID string, directory string) (projectResource, error) {

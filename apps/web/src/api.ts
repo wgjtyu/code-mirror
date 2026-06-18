@@ -135,6 +135,7 @@ export type ProjectResource = {
   accessRole?: ResourceAccessRole;
   createdAt: string;
   updatedAt: string;
+  lastSessionAt?: string;
 };
 
 export type SessionResource = {

@@ -595,6 +595,35 @@ func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	}
 }
 
+func TestResourceProjectsIncludeAndSortByLastSessionAt(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[
+		{"id":"proj_old","worktree":"/workspace/old","vcs":"git"},
+		{"id":"proj_new","worktree":"/workspace/new","vcs":"git"}
+	]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/old"}, protocol.Envelope{OK: true, Body: []byte(`[
+		{"id":"ses_old","title":"Old","directory":"/workspace/old","updatedAt":"2026-06-17T00:00:00Z"}
+	]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/new"}, protocol.Envelope{OK: true, Body: []byte(`[
+		{"id":"ses_new","title":"New","directory":"/workspace/new","updatedAt":"2026-06-18T00:00:00Z"}
+	]`)})
+
+	projects := listResourceProjectsForTest(t, server, adminCookie)
+	if len(projects) < 2 {
+		t.Fatalf("expected projects, got %#v", projects)
+	}
+	if projects[0].Directory != "/workspace/new" || projects[1].Directory != "/workspace/old" {
+		t.Fatalf("expected projects sorted by last session time, got %#v", projects[:2])
+	}
+	if projects[0].LastSessionAt == nil || projects[0].LastSessionAt.Format(time.RFC3339) != "2026-06-18T00:00:00Z" {
+		t.Fatalf("expected lastSessionAt from newest session, got %#v", projects[0].LastSessionAt)
+	}
+}
+
 func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)

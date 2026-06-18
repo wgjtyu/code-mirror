@@ -253,7 +253,7 @@ export function App() {
     setMessagesLoading,
     setSessionStatus,
   });
-  const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
+  const visibleProjects = mergeProjectResources(recentProjects, projectResources, sessionResources, selectedDeviceId);
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
   const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
@@ -1624,12 +1624,14 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
+function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], sessions: SessionResource[], selectedDeviceId: string) {
   const merged = new Map<string, OpencodeProject>();
+  const resourcesByDirectory = new Map<string, ProjectResource>();
   for (const project of projects) {
     if (project.worktree) merged.set(project.worktree, project);
   }
   for (const resource of resources) {
+    if (resource.deviceId === selectedDeviceId && resource.directory) resourcesByDirectory.set(resource.directory, resource);
     if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
     merged.set(resource.directory, {
       id: resource.opencodeProjectId || resource.id,
@@ -1640,7 +1642,51 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
       },
     });
   }
-  return [...merged.values()];
+  const sessionTimeByProject = latestSessionTimeByProject(sessions, resources, selectedDeviceId);
+  return [...merged.values()].sort((left, right) => {
+    const leftTime = projectLatestActivityTime(left, resourcesByDirectory.get(left.worktree), sessionTimeByProject);
+    const rightTime = projectLatestActivityTime(right, resourcesByDirectory.get(right.worktree), sessionTimeByProject);
+    if (leftTime !== rightTime) return rightTime - leftTime;
+    return left.worktree.localeCompare(right.worktree);
+  });
+}
+
+function latestSessionTimeByProject(sessions: SessionResource[], resources: ProjectResource[], selectedDeviceId: string) {
+  const opencodeProjectIdByDirectory = new Map<string, string>();
+  for (const resource of resources) {
+    if (resource.deviceId === selectedDeviceId && resource.directory && resource.opencodeProjectId) {
+      opencodeProjectIdByDirectory.set(resource.directory, resource.opencodeProjectId);
+    }
+  }
+  const latest = new Map<string, number>();
+  for (const session of sessions) {
+    if (session.deviceId !== selectedDeviceId) continue;
+    const time = Date.parse(session.updatedAt || session.seenAt || "") || 0;
+    if (!time) continue;
+    const keys = [session.directory, session.opencodeProjectId].filter(Boolean) as string[];
+    if (session.directory) {
+      const opencodeProjectId = opencodeProjectIdByDirectory.get(session.directory);
+      if (opencodeProjectId) keys.push(opencodeProjectId);
+    }
+    for (const key of new Set(keys)) {
+      latest.set(key, Math.max(latest.get(key) || 0, time));
+    }
+  }
+  return latest;
+}
+
+function projectLatestActivityTime(project: OpencodeProject, resource: ProjectResource | undefined, sessionTimeByProject: Map<string, number>) {
+  return Date.parse(resource?.lastSessionAt || "")
+    || sessionTimeByProject.get(project.worktree)
+    || sessionTimeByProject.get(project.id)
+    || opencodeProjectTime(project)
+    || Date.parse(resource?.updatedAt || "")
+    || Date.parse(resource?.createdAt || "")
+    || 0;
+}
+
+function opencodeProjectTime(project: OpencodeProject) {
+  return project.time?.initialized || project.time?.created || 0;
 }
 
 function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
