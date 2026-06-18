@@ -77,6 +77,12 @@ func TestOpencodeEventScopeFiltersProjectShare(t *testing.T) {
 	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: projectDir, Body: []byte(`{"type":"session.status","sessionID":"ses_app"}`)}) {
 		t.Fatal("expected project share to receive project session event")
 	}
+	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "proj_app", Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("expected project share to receive opencode project id event")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "proj_other", Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("expected project share to reject other opencode project id event")
+	}
 	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: otherDir, Body: []byte(`{"type":"session.status","sessionID":"ses_other"}`)}) {
 		t.Fatal("expected project share to reject other project session event")
 	}

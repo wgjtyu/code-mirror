@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,23 +17,26 @@ import (
 )
 
 type OpencodeManager struct {
-	config          Config
-	logger          *zap.Logger
-	healthy         func(context.Context, string) (bool, error)
-	store           *OpencodeServeStore
-	OnStatusChange  func()
-	mu              sync.Mutex
-	serves          map[string]*ServeInstance
-	processes       map[string]*exec.Cmd
-	restored        map[string]int
-	runtime         map[string]opencodeRuntimeState
-	sessionProjects map[string]string
+	config                 Config
+	logger                 *zap.Logger
+	healthy                func(context.Context, string) (bool, error)
+	store                  *OpencodeServeStore
+	OnStatusChange         func()
+	mu                     sync.Mutex
+	serves                 map[string]*ServeInstance
+	processes              map[string]*exec.Cmd
+	restored               map[string]int
+	runtime                map[string]opencodeRuntimeState
+	sessionProjects        map[string]string
+	projectIDsByPath       map[string]string
+	serveChangeSubscribers map[chan struct{}]bool
 }
 
 type ServeInstance struct {
 	ServeRoot string
 	Host      string
 	Port      int
+	ProjectID string
 }
 
 type OpencodeServeStatus struct {
@@ -57,14 +61,16 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		logger = loggers[0]
 	}
 	return &OpencodeManager{
-		config:          config,
-		logger:          logger,
-		healthy:         opencodeHealthy,
-		serves:          make(map[string]*ServeInstance),
-		processes:       make(map[string]*exec.Cmd),
-		restored:        make(map[string]int),
-		runtime:         make(map[string]opencodeRuntimeState),
-		sessionProjects: make(map[string]string),
+		config:                 config,
+		logger:                 logger,
+		healthy:                opencodeHealthy,
+		serves:                 make(map[string]*ServeInstance),
+		processes:              make(map[string]*exec.Cmd),
+		restored:               make(map[string]int),
+		runtime:                make(map[string]opencodeRuntimeState),
+		sessionProjects:        make(map[string]string),
+		projectIDsByPath:       make(map[string]string),
+		serveChangeSubscribers: make(map[chan struct{}]bool),
 	}
 }
 
@@ -85,7 +91,7 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 			_ = store.delete(serve.ServeRoot)
 			continue
 		}
-		instance := &ServeInstance{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port}
+		instance := &ServeInstance{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port, ProjectID: m.projectIDsByPath[absolutePath]}
 		ready, err := m.healthy(ctx, instance.BaseURL())
 		if err != nil || !ready {
 			_ = store.delete(serve.ServeRoot)
@@ -105,7 +111,7 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 			zap.Int("pid", serve.PID),
 		)
 	}
-	m.notifyStatusChange()
+	m.notifyServeChange()
 	return nil
 }
 
@@ -139,6 +145,7 @@ func (m *OpencodeManager) InstanceForRequest(requestDirectory string) (*ServeIns
 		ServeRoot: serveRoot,
 		Host:      m.config.OpencodeHost,
 		Port:      port,
+		ProjectID: m.projectIDsByPath[serveRoot],
 	}
 	m.serves[serveRoot] = instance
 	return instance, nil
@@ -270,7 +277,7 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory st
 	delete(m.restored, instance.ServeRoot)
 	m.mu.Unlock()
 	m.persist(instance, cmd.Process.Pid)
-	m.notifyStatusChange()
+	m.notifyServeChange()
 
 	go func() {
 		err := cmd.Wait()
@@ -285,7 +292,7 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory st
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Error(err),
 		)
-		m.notifyStatusChange()
+		m.notifyServeChange()
 	}()
 
 	if err := m.waitReady(instance, cmd); err != nil {
@@ -316,7 +323,7 @@ func (m *OpencodeManager) Forget(requestDirectory string) {
 	delete(m.runtime, absolutePath)
 	m.mu.Unlock()
 	m.deletePersisted(absolutePath)
-	m.notifyStatusChange()
+	m.notifyServeChange()
 }
 
 func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
@@ -397,6 +404,7 @@ func (m *OpencodeManager) StopAll() {
 	m.serves = make(map[string]*ServeInstance)
 	m.runtime = make(map[string]opencodeRuntimeState)
 	m.sessionProjects = make(map[string]string)
+	m.projectIDsByPath = make(map[string]string)
 	m.mu.Unlock()
 	if m.store != nil {
 		if err := m.store.deleteAll(); err != nil {
@@ -457,10 +465,90 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 	return statuses
 }
 
+func (m *OpencodeManager) ManagedEventServes() []*ServeInstance {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	instances := make([]*ServeInstance, 0, len(m.serves))
+	discoveryRoot, _ := m.serveRoot()
+	for serveRoot, instance := range m.serves {
+		if discoveryRoot != "" && serveRoot == discoveryRoot {
+			continue
+		}
+		cmd := m.processes[serveRoot]
+		if _, restored := m.restored[serveRoot]; !restored && (cmd == nil || cmd.Process == nil || cmd.ProcessState != nil) {
+			continue
+		}
+		copy := *instance
+		instances = append(instances, &copy)
+	}
+	return instances
+}
+
+func (m *OpencodeManager) SubscribeServeChanges() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	m.mu.Lock()
+	m.serveChangeSubscribers[ch] = true
+	m.mu.Unlock()
+	release := func() {
+		m.mu.Lock()
+		if m.serveChangeSubscribers[ch] {
+			delete(m.serveChangeSubscribers, ch)
+			close(ch)
+		}
+		m.mu.Unlock()
+	}
+	return ch, release
+}
+
+func (m *OpencodeManager) RememberProjects(body json.RawMessage) {
+	var projects []struct {
+		ID       string `json:"id"`
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(body, &projects); err != nil {
+		return
+	}
+	changed := false
+	m.mu.Lock()
+	for _, project := range projects {
+		if project.ID == "" || project.Worktree == "" {
+			continue
+		}
+		path, err := filepath.Abs(project.Worktree)
+		if err != nil || !m.isWorkspaceAllowed(path) {
+			continue
+		}
+		if m.projectIDsByPath[path] != project.ID {
+			m.projectIDsByPath[path] = project.ID
+			changed = true
+		}
+		if instance := m.serves[path]; instance != nil && instance.ProjectID != project.ID {
+			instance.ProjectID = project.ID
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed {
+		m.notifyServeChange()
+	}
+}
+
 func (m *OpencodeManager) notifyStatusChange() {
 	if m.OnStatusChange != nil {
 		m.OnStatusChange()
 	}
+}
+
+func (m *OpencodeManager) notifyServeChange() {
+	m.notifyStatusChange()
+	m.mu.Lock()
+	for ch := range m.serveChangeSubscribers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	m.mu.Unlock()
 }
 
 func (i *ServeInstance) BaseURL() string {

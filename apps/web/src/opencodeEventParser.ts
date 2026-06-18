@@ -8,14 +8,15 @@ export function parseOpencodeEvent(data: string): OpencodeEvent | null {
 
   const rawBody = parseEventBody(wrapper.body);
   const payload = isObject(rawBody) && isObject(rawBody.payload) ? rawBody.payload : rawBody;
-  const wrapperProjectPath = stringPartValue(wrapper.projectPath);
-  const context = isObject(rawBody) ? { ...rawBody, projectPath: stringPartValue(rawBody.projectPath) || wrapperProjectPath } : wrapper;
+	const wrapperProjectPath = stringPartValue(wrapper.projectPath);
+	const wrapperProjectID = stringPartValue(wrapper.projectId) || stringPartValue(wrapper.projectID);
+	const context = isObject(rawBody) ? { ...rawBody, projectPath: stringPartValue(rawBody.projectPath) || wrapperProjectPath } : wrapper;
   if (!isObject(payload)) return null;
 
   const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
   const properties = isObject(payload.properties) ? payload.properties : {};
   const sessionID = eventSessionID(properties);
-  const event: OpencodeEvent = { type, sessionID, projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
+	const event: OpencodeEvent = { type, sessionID, projectID: wrapperProjectID || stringPartValue(context.projectId) || stringPartValue(context.projectID), projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
 
   if (type === "session.idle") return { ...event, completed: true, status: "idle" };
   if (type === "session.status") {

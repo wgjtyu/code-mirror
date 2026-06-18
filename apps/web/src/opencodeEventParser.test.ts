@@ -40,6 +40,20 @@ describe("opencodeEventParser", () => {
     expect(event).toMatchObject({ type: "session.status", sessionID: "s1", status: "idle", completed: true });
   });
 
+  it("parses wrapper project id", () => {
+    const event = parseOpencodeEvent(JSON.stringify({
+      event: "message.updated",
+      projectId: "proj_app",
+      projectPath: "/repo",
+      body: JSON.stringify({
+        type: "message.updated",
+        properties: { info: { id: "msg1", sessionID: "s1" } },
+      }),
+    }));
+
+    expect(event).toMatchObject({ type: "message.updated", projectID: "proj_app", projectPath: "/repo", sessionID: "s1", messageID: "msg1" });
+  });
+
   it("normalizes question lists and sessions", () => {
     expect(normalizeQuestionList([{
       requestID: "q2",

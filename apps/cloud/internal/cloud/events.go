@@ -352,7 +352,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			if !lastAgentOffline {
 				zap.L().Warn("opencode events agent offline", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 				eventsSent++
-				writeOpencodeSSE(w, "agent_offline", "", map[string]string{"message": "device agent is offline"})
+				writeOpencodeSSE(w, "agent_offline", "", "", map[string]string{"message": "device agent is offline"})
 				flusher.Flush()
 				lastAgentOffline = true
 			}
@@ -362,7 +362,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			zap.L().Warn("opencode events subscribe failed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Error(err))...)
 			eventsSent++
-			writeOpencodeSSE(w, "event_subscribe_failed", "", map[string]string{"message": fmt.Sprintf("event subscribe failed: %v", err)})
+			writeOpencodeSSE(w, "event_subscribe_failed", "", "", map[string]string{"message": fmt.Sprintf("event subscribe failed: %v", err)})
 			flusher.Flush()
 			return
 		}
@@ -392,7 +392,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			}
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 			eventsSent++
-			writeOpencodeSSE(w, "resource_grants_changed", "", grantEvent)
+			writeOpencodeSSE(w, "resource_grants_changed", "", "", grantEvent)
 			flusher.Flush()
 		case event, ok := <-events:
 			if !ok {
@@ -413,25 +413,26 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 				continue
 			}
 			eventsSent++
-			writeOpencodeSSE(w, name, event.ProjectPath, json.RawMessage(event.Body))
+			writeOpencodeSSE(w, name, event.ProjectID, event.ProjectPath, json.RawMessage(event.Body))
 			flusher.Flush()
 		}
 	}
 }
 
 type opencodeEventScope struct {
-	FullDevice   bool
-	ProjectIDs   map[string]bool
-	ProjectPaths map[string]bool
-	SessionIDs   map[string]bool
+	FullDevice         bool
+	ProjectIDs         map[string]bool
+	OpencodeProjectIDs map[string]bool
+	ProjectPaths       map[string]bool
+	SessionIDs         map[string]bool
 }
 
 func (s opencodeEventScope) Allowed() bool {
-	return s.FullDevice || len(s.ProjectIDs) > 0 || len(s.ProjectPaths) > 0 || len(s.SessionIDs) > 0
+	return s.FullDevice || len(s.ProjectIDs) > 0 || len(s.OpencodeProjectIDs) > 0 || len(s.ProjectPaths) > 0 || len(s.SessionIDs) > 0
 }
 
 func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) opencodeEventScope {
-	scope := opencodeEventScope{ProjectIDs: map[string]bool{}, ProjectPaths: map[string]bool{}, SessionIDs: map[string]bool{}}
+	scope := opencodeEventScope{ProjectIDs: map[string]bool{}, OpencodeProjectIDs: map[string]bool{}, ProjectPaths: map[string]bool{}, SessionIDs: map[string]bool{}}
 	if s.canAccessDevice(user, deviceID, minRole) {
 		scope.FullDevice = true
 		return scope
@@ -442,6 +443,9 @@ func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) 
 			continue
 		}
 		scope.ProjectIDs[project.ID] = true
+		if project.OpencodeProjectID != "" {
+			scope.OpencodeProjectIDs[project.OpencodeProjectID] = true
+		}
 		if project.Directory != "" {
 			scope.ProjectPaths[project.Directory] = true
 		}
@@ -451,7 +455,7 @@ func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) 
 		if session.DeviceID != deviceID {
 			continue
 		}
-		if scope.ProjectIDs[session.ProjectID] || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
+		if scope.ProjectIDs[session.ProjectID] || (session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID]) || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
 			scope.SessionIDs[session.ID] = true
 			continue
 		}
@@ -463,6 +467,7 @@ func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) 
 }
 
 type opencodeEventResource struct {
+	ProjectID   string
 	ProjectPath string
 	SessionID   string
 }
@@ -477,14 +482,17 @@ func (s *Server) canSendOpencodeEvent(scope opencodeEventScope, event protocol.E
 			return true
 		}
 		if session, err := s.resources.sessionByID(resource.SessionID); err == nil {
-			return scope.ProjectIDs[session.ProjectID] || (session.Directory != "" && scope.ProjectPaths[session.Directory])
+			return scope.ProjectIDs[session.ProjectID] || (session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID]) || (session.Directory != "" && scope.ProjectPaths[session.Directory])
 		}
+	}
+	if resource.ProjectID != "" && scope.OpencodeProjectIDs[resource.ProjectID] {
+		return true
 	}
 	return resource.ProjectPath != "" && scope.ProjectPaths[resource.ProjectPath]
 }
 
 func extractOpencodeEventResource(event protocol.Envelope) opencodeEventResource {
-	resource := opencodeEventResource{ProjectPath: cleanDirectory(event.ProjectPath)}
+	resource := opencodeEventResource{ProjectID: event.ProjectID, ProjectPath: cleanDirectory(event.ProjectPath)}
 	var body any
 	if len(event.Body) > 0 && json.Unmarshal(event.Body, &body) == nil {
 		if value := stringFromNested(body, "sessionID", "sessionId"); value != "" {
@@ -492,6 +500,9 @@ func extractOpencodeEventResource(event protocol.Envelope) opencodeEventResource
 		}
 		if resource.ProjectPath == "" {
 			resource.ProjectPath = cleanDirectory(stringFromNested(body, "projectPath", "directory"))
+		}
+		if resource.ProjectID == "" {
+			resource.ProjectID = stringFromNested(body, "projectId", "projectID")
 		}
 	}
 	return resource
@@ -520,8 +531,8 @@ func stringFromNested(value any, keys ...string) string {
 	return ""
 }
 
-func writeOpencodeSSE(w http.ResponseWriter, name string, projectPath string, body any) {
-	payload := mustJSON(map[string]any{"event": name, "projectPath": projectPath, "body": body})
+func writeOpencodeSSE(w http.ResponseWriter, name string, projectID string, projectPath string, body any) {
+	payload := mustJSON(map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body})
 	_, _ = fmt.Fprint(w, "event: opencode\n")
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 }

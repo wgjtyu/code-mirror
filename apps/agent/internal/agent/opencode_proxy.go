@@ -128,6 +128,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if err == nil && envelope.OK && p.Manager != nil && strings.HasPrefix(request.Path, "/session") {
 		p.Manager.RememberSessions(request.ProjectPath, envelope.Body)
 	}
+	if err == nil && envelope.OK && p.Manager != nil && request.Method == http.MethodGet && request.Path == "/project" {
+		p.Manager.RememberProjects(envelope.Body)
+	}
 	readDuration := time.Since(readStarted)
 	fields := []zap.Field{
 		zap.String("method", request.Method),

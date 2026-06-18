@@ -28,6 +28,13 @@ func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.En
 	if request.SubscriptionID == "" {
 		return fmt.Errorf("event subscription id is required")
 	}
+	if strings.TrimSpace(request.ProjectPath) == "" && p.Manager != nil {
+		return p.subscribeMergedEvents(ctx, request, emit)
+	}
+	return p.subscribeServeEvents(ctx, request, request.SubscriptionID, emit)
+}
+
+func (p *OpencodeProxy) subscribeServeEvents(ctx context.Context, request protocol.Envelope, subscriptionID string, emit func(protocol.Envelope) error) error {
 	baseURL, err := p.baseURL(ctx, request.ProjectPath)
 	if err != nil {
 		return err
@@ -36,10 +43,14 @@ func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.En
 	if err != nil {
 		return err
 	}
+	return p.subscribeEventURL(ctx, request, subscriptionID, targetURL, emit)
+}
+
+func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.Envelope, subscriptionID string, targetURL string, emit func(protocol.Envelope) error) error {
 	key := targetURL
 	fanout := p.eventFanoutFor(key)
 	fanout.mu.Lock()
-	fanout.subscribers[request.SubscriptionID] = eventSubscriber{emit: emit}
+	fanout.subscribers[subscriptionID] = eventSubscriber{emit: emit}
 	if !fanout.running {
 		streamCtx, cancel := context.WithCancel(context.Background())
 		fanout.cancel = cancel
@@ -52,9 +63,85 @@ func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.En
 
 	go func() {
 		<-ctx.Done()
-		p.unsubscribeEvent(key, request.SubscriptionID)
+		p.unsubscribeEvent(key, subscriptionID)
 	}()
 	return nil
+}
+
+func (p *OpencodeProxy) subscribeMergedEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+	subscriptions := map[string]string{}
+	subscribeCurrent := func() {
+		current := map[string]bool{}
+		for _, instance := range p.Manager.ManagedEventServes() {
+			if instance == nil || instance.ServeRoot == "" {
+				continue
+			}
+			current[instance.ServeRoot] = true
+			targetURL, err := joinURL(instance.BaseURL(), "/event", "")
+			if err != nil {
+				zap.L().Warn("opencode merged event url failed", zap.String("requestDirectory", instance.ServeRoot), zap.Error(err))
+				continue
+			}
+			childID := subscriptions[instance.ServeRoot]
+			if childID != "" && p.eventFanoutRunning(targetURL) {
+				continue
+			}
+			if childID == "" {
+				childID = request.SubscriptionID + "\x00" + instance.ServeRoot
+			}
+			childRequest := request
+			childRequest.ProjectID = instance.ProjectID
+			childRequest.ProjectPath = instance.ServeRoot
+			if err := p.subscribeEventURL(ctx, childRequest, childID, targetURL, emit); err != nil {
+				zap.L().Warn("opencode merged event subscribe failed", zap.String("requestDirectory", instance.ServeRoot), zap.Error(err))
+				continue
+			}
+			subscriptions[instance.ServeRoot] = childID
+		}
+		for serveRoot, childID := range subscriptions {
+			if current[serveRoot] {
+				continue
+			}
+			delete(subscriptions, serveRoot)
+			p.unsubscribeEventBySubscriptionID(childID)
+		}
+	}
+	changes, releaseChanges := p.Manager.SubscribeServeChanges()
+	subscribeCurrent()
+	go func() {
+		defer releaseChanges()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-changes:
+				if !ok {
+					return
+				}
+				subscribeCurrent()
+			}
+		}
+	}()
+	return nil
+}
+
+func (p *OpencodeProxy) unsubscribeEventBySubscriptionID(subscriptionID string) {
+	p.eventFanoutMu.Lock()
+	keys := make([]string, 0, len(p.eventFanouts))
+	for key := range p.eventFanouts {
+		keys = append(keys, key)
+	}
+	p.eventFanoutMu.Unlock()
+	for _, key := range keys {
+		p.unsubscribeEvent(key, subscriptionID)
+	}
+}
+
+func (p *OpencodeProxy) eventFanoutRunning(key string) bool {
+	fanout := p.eventFanoutFor(key)
+	fanout.mu.Lock()
+	defer fanout.mu.Unlock()
+	return fanout.running
 }
 
 func (p *OpencodeProxy) eventFanoutFor(key string) *eventFanout {
@@ -148,7 +235,7 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 			requestDirectory = p.Manager.ServeRootForEvent(request.ProjectPath, body)
 			p.Manager.ApplyEvent(requestDirectory, body)
 		}
-		err := emit(protocol.Envelope{Event: eventName, ProjectPath: requestDirectory, Body: body})
+		err := emit(protocol.Envelope{Event: eventName, ProjectID: request.ProjectID, ProjectPath: requestDirectory, Body: body})
 		dataLines = nil
 		eventName = "message"
 		if err != nil {

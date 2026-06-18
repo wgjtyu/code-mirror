@@ -20,6 +20,7 @@ type Envelope struct {
 	Method         string          `json:"method,omitempty"`
 	Path           string          `json:"path,omitempty"`
 	Query          string          `json:"query,omitempty"`
+	ProjectID      string          `json:"projectId,omitempty"`
 	ProjectPath    string          `json:"projectPath,omitempty"`
 	SubscriptionID string          `json:"subscriptionId,omitempty"`
 	Event          string          `json:"event,omitempty"`

@@ -58,6 +58,11 @@ func (m *OpencodeManager) ServeRootForEvent(fallbackDirectory string, body json.
 		return mappedPath
 	}
 	if sessionID != "" {
+		if fallbackDirectory != "" {
+			if serveRoot, err := m.serveRoot(); err != nil || fallbackDirectory != serveRoot {
+				return fallbackDirectory
+			}
+		}
 		return ""
 	}
 	if fallbackDirectory != "" {

@@ -12,8 +12,9 @@ export type SessionStatusDetail = {
 };
 
 export type OpencodeEvent = {
-  type: string;
-  projectPath?: string;
+	type: string;
+	projectID?: string;
+	projectPath?: string;
   sessionID?: string;
   permissionID?: string;
   questionID?: string;
