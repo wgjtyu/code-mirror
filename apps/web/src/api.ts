@@ -14,6 +14,9 @@ export type Session = {
   directory?: string;
   projectID?: string;
   updatedAt?: string;
+  seenAt?: string;
+  createdAt?: string;
+  time?: number | { updated?: number; created?: number };
   cost?: number;
   tokens?: TokenUsage;
   model?: { id?: string; providerID?: string; variant?: string };

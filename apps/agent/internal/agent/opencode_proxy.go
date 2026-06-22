@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,7 +62,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if p.Manager != nil {
 		p.Manager.MarkRequest(request.ProjectPath, request.Method, request.Path)
 	}
-	proxyQuery, paging := extractMessagePaging(request.Method, request.Path, request.Query)
+	proxyQuery, paging := extractPaging(request.Method, request.Path, request.Query)
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -120,8 +121,10 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	readStarted := time.Now()
 	var envelope protocol.Envelope
 	var stats opencodeResponseStats
-	if paging.enabled() {
+	if paging.enabled() && paging.kind == "message" {
 		envelope, stats, err = readPagedMessageResponse(response, paging)
+	} else if paging.enabled() && paging.kind == "session" {
+		envelope, stats, err = readPagedSessionResponse(response, paging)
 	} else {
 		envelope, stats, err = readLimitedResponse(response)
 	}
@@ -341,12 +344,16 @@ func sanitizeModels(body []byte) (any, error) {
 }
 
 type messagePaging struct {
+	kind   string
 	tail   int
 	limit  int
 	before string
 }
 
 func (p messagePaging) enabled() bool {
+	if p.kind == "session" {
+		return p.limit > 0
+	}
 	return p.tail > 0 || (p.limit > 0 && p.before != "")
 }
 
@@ -357,8 +364,8 @@ type opencodeResponseStats struct {
 	truncated    bool
 }
 
-func extractMessagePaging(method string, path string, rawQuery string) (string, messagePaging) {
-	if method != http.MethodGet || !strings.HasPrefix(path, "/session/") || !strings.HasSuffix(path, "/message") {
+func extractPaging(method string, path string, rawQuery string) (string, messagePaging) {
+	if method != http.MethodGet || !(path == "/session" || (strings.HasPrefix(path, "/session/") && strings.HasSuffix(path, "/message"))) {
 		return rawQuery, messagePaging{}
 	}
 	query, err := url.ParseQuery(rawQuery)
@@ -383,11 +390,71 @@ func extractMessagePaging(method string, path string, rawQuery string) (string, 
 	if limit > 500 {
 		limit = 500
 	}
+	if path == "/session" {
+		tail = 0
+	}
 	if tail > 0 {
 		limit = 0
 		before = ""
 	}
-	return query.Encode(), messagePaging{tail: tail, limit: limit, before: before}
+	if path == "/session" && limit == 0 {
+		return query.Encode(), messagePaging{}
+	}
+	kind := "message"
+	if path == "/session" {
+		kind = "session"
+	}
+	return query.Encode(), messagePaging{kind: kind, tail: tail, limit: limit, before: before}
+}
+
+func readPagedSessionResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return readLimitedResponse(response)
+	}
+	stats := opencodeResponseStats{}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	var sessions []json.RawMessage
+	if err := decoder.Decode(&sessions); err != nil {
+		return protocol.Envelope{}, stats, err
+	}
+	sort.SliceStable(sessions, func(i, j int) bool {
+		leftTime := sessionActivityTime(sessions[i])
+		rightTime := sessionActivityTime(sessions[j])
+		if leftTime != rightTime {
+			return leftTime > rightTime
+		}
+		return sessionID(sessions[i]) > sessionID(sessions[j])
+	})
+	start := 0
+	if paging.before != "" {
+		start = -1
+		for index, session := range sessions {
+			if sessionID(session) == paging.before {
+				start = index + 1
+				break
+			}
+		}
+		if start < 0 {
+			sessions = []json.RawMessage{}
+		}
+	}
+	if start > 0 && start <= len(sessions) {
+		sessions = sessions[start:]
+	}
+	if paging.limit > 0 && len(sessions) > paging.limit {
+		sessions = sessions[:paging.limit]
+	}
+	body, err := json.Marshal(sessions)
+	if err != nil {
+		return protocol.Envelope{}, stats, err
+	}
+	stats.bodyBytes = len(body)
+	stats.messageCount = len(sessions)
+	stats.returnedTail = len(sessions)
+	if len(body) > protocol.TunnelReadLimit {
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, stats, nil
+	}
+	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body}, stats, nil
 }
 
 func readPagedMessageResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {
@@ -484,6 +551,34 @@ func messageID(message json.RawMessage) string {
 		return ""
 	}
 	return value.Info.ID
+}
+
+func sessionID(session json.RawMessage) string {
+	var value struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(session, &value); err != nil {
+		return ""
+	}
+	return value.ID
+}
+
+func sessionActivityTime(session json.RawMessage) int64 {
+	var value map[string]any
+	if err := json.Unmarshal(session, &value); err != nil {
+		return 0
+	}
+	for _, key := range []string{"updatedAt", "seenAt", "createdAt"} {
+		if text, ok := value[key].(string); ok && text != "" {
+			if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+				return parsed.UnixNano()
+			}
+		}
+	}
+	if rawTime, ok := value["time"].(float64); ok {
+		return int64(rawTime)
+	}
+	return 0
 }
 
 func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeResponseStats, error) {

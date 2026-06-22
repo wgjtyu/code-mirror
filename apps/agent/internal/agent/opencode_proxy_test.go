@@ -265,6 +265,50 @@ func TestOpencodeProxyReturnsMessagesBeforeAnchor(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyPagesSessionsByActivityTime(t *testing.T) {
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"id":"ses_old","title":"Old","updatedAt":"2026-06-17T00:00:00Z"},
+			{"id":"ses_new","title":"New","updatedAt":"2026-06-19T00:00:00Z"},
+			{"id":"ses_mid","title":"Mid","updatedAt":"2026-06-18T00:00:00Z"}
+		]`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session", Query: "directory=/repo&cmLimit=2"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if upstreamQuery != "directory=%2Frepo" {
+		t.Fatalf("expected private query stripped, got %q", upstreamQuery)
+	}
+	var sessions []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body, &sessions); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(sessions) != 2 || sessions[0].ID != "ses_new" || sessions[1].ID != "ses_mid" {
+		t.Fatalf("unexpected session page %#v", sessions)
+	}
+
+	response, err = proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session", Query: "directory=/repo&cmLimit=2&cmBefore=ses_mid"})
+	if err != nil {
+		t.Fatalf("proxy handle before: %v", err)
+	}
+	sessions = nil
+	if err := json.Unmarshal(response.Body, &sessions); err != nil {
+		t.Fatalf("decode before response body: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "ses_old" {
+		t.Fatalf("unexpected next session page %#v", sessions)
+	}
+}
+
 func TestOpencodeProxyDeniesRequest(t *testing.T) {
 	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return "http://127.0.0.1:4096", nil }}
 	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "POST", Path: "/session/ses_123/shell"})

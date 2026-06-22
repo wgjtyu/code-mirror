@@ -241,7 +241,7 @@ export function App() {
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
-  const { hasOlderMessages, loadMessages, loadOlderMessages, loadSessions, olderMessagesLoading, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
+  const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, olderMessagesLoading, olderSessionsLoading, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
     preserveMessagesScrollPosition,
@@ -1281,6 +1281,9 @@ export function App() {
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
           loading={busyAction === "loadSessions"}
+          hasOlderSessions={hasOlderSessions}
+          olderSessionsLoading={olderSessionsLoading}
+          onLoadMoreSessions={() => void loadMoreSessions()}
           onLoadMessages={loadSessionMessages}
           onShareSession={openSessionShare}
           selectedDevice={selectedDevice}
@@ -1710,7 +1713,14 @@ function mergeSessionResources(sessions: Session[], resources: SessionResource[]
       updatedAt: resource.updatedAt || resource.seenAt,
     });
   }
-  return [...merged.values()];
+  return [...merged.values()].sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
+}
+
+function sessionActivityTime(session: Session) {
+  const parsed = Date.parse(session.updatedAt || session.seenAt || session.createdAt || "");
+  if (Number.isFinite(parsed)) return parsed;
+  if (typeof session.time === "number") return session.time;
+  return session.time?.updated || session.time?.created || 0;
 }
 
 function isSharedAccessRole(role: ResourceAccessRole | undefined) {

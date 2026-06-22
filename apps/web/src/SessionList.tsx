@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ActionIcon, Badge, Card, Code, Group, Loader, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session } from "./api";
@@ -8,7 +9,10 @@ import { canShare } from "./accessRoles";
 export function SessionList({
   devicePendingPermissions,
   devicePendingQuestions,
+  hasOlderSessions = false,
   loading,
+  olderSessionsLoading = false,
+  onLoadMoreSessions,
   onLoadMessages,
   onShareSession,
   selectedDevice,
@@ -19,7 +23,10 @@ export function SessionList({
   activeDirectory: string;
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
+  hasOlderSessions?: boolean;
   loading: boolean;
+  olderSessionsLoading?: boolean;
+  onLoadMoreSessions?: () => void;
   onLoadMessages: (session: Session) => void;
   onShareSession: (session: Session) => void;
   selectedDevice?: Device;
@@ -27,13 +34,26 @@ export function SessionList({
   sessionAccessRoles: Record<string, ResourceAccessRole>;
   sessions: Session[];
 }) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || !onLoadMoreSessions) return;
+    const handleScroll = () => {
+      if (loading || olderSessionsLoading || !hasOlderSessions || sessions.length === 0) return;
+      const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      if (distanceFromBottom <= 96) onLoadMoreSessions();
+    };
+    viewport.addEventListener("scroll", handleScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", handleScroll);
+  }, [hasOlderSessions, loading, olderSessionsLoading, onLoadMoreSessions, sessions.length]);
+
   return (
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="sm">
         <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
         <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
       </Group>
-      <ScrollArea className="session-scroll-area" offsetScrollbars>
+      <ScrollArea className="session-scroll-area" offsetScrollbars viewportRef={viewportRef}>
         <Stack gap="sm" pr="xs">
           {loading && (
             <div className="empty-state session-loading-state" role="status" aria-live="polite">
@@ -73,6 +93,12 @@ export function SessionList({
               </Card>
             );
           })}
+          {!loading && olderSessionsLoading && (
+            <div className="empty-state session-loading-state" role="status" aria-live="polite">
+              <Loader size="xs" />
+              <span>Loading more sessions...</span>
+            </div>
+          )}
         </Stack>
       </ScrollArea>
     </Card>

@@ -37,7 +37,7 @@ describe("App project interactions", () => {
     const sessionListCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session"'));
     expect(JSON.parse(String(sessionListCall?.[1]?.body))).toMatchObject({
       path: "/session",
-      query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror",
+      query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror&cmLimit=30",
       projectPath: "/Users/alice/work/code-mirror",
     });
     const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'));

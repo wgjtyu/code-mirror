@@ -6,6 +6,7 @@ import { SessionStatusType } from "./useOpencodeEvents";
 
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
+const SESSION_PAGE_LIMIT = 30;
 
 type BusyAction = "loadSessions" | "loadMessages" | null;
 
@@ -43,6 +44,8 @@ export function useProjectSessions({
   const setOlderMessagesAvailable = useWebStore((state) => state.setOlderMessagesAvailable);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
+  const [olderSessionsLoading, setOlderSessionsLoading] = useState(false);
+  const [hasOlderSessions, setHasOlderSessions] = useState(false);
   const olderMessagesAvailableBySessionId = useWebStore((state) => state.olderMessagesAvailableBySessionId);
   const currentMessages = useWebStore((state) => state.messages);
   const hasOlderMessages = olderMessagesAvailableBySessionId[selectedSessionId]
@@ -72,7 +75,7 @@ export function useProjectSessions({
       const data = await opencode<Session[]>(requestDeviceId, {
         method: "GET",
         path: "/session",
-        query: new URLSearchParams({ directory: requestDirectory }).toString(),
+        query: new URLSearchParams({ directory: requestDirectory, cmLimit: String(SESSION_PAGE_LIMIT) }).toString(),
         projectPath: requestDirectory,
       });
       const nextSessions = normalizeSessions(data);
@@ -86,6 +89,7 @@ export function useProjectSessions({
       rememberSessionProjects(nextSessions, requestDirectory);
       setActiveProjectPath(requestDirectory);
       setSessions(nextSessions);
+      setHasOlderSessions(nextSessions.length >= SESSION_PAGE_LIMIT);
       setMessages([]);
       setSessionStatus("unknown");
       const firstSessionId = nextSessions[0]?.id || "";
@@ -106,6 +110,32 @@ export function useProjectSessions({
     const nextPath = path.trim();
     if (!nextPath) return;
     void loadSessions(nextPath, options);
+  }
+
+  async function loadMoreSessions(options: { deviceId?: string } = {}) {
+    const requestDeviceId = options.deviceId || selectedDeviceId;
+    const requestDirectory = activeDirectory || projectPathInput.trim();
+    const currentSessions = useWebStore.getState().sessions;
+    const beforeSessionId = currentSessions[currentSessions.length - 1]?.id || "";
+    if (!requestDeviceId || !requestDirectory || !beforeSessionId || olderSessionsLoading || !hasOlderSessions) return;
+    setOlderSessionsLoading(true);
+    setError("");
+    try {
+      const data = await opencode<Session[]>(requestDeviceId, {
+        method: "GET",
+        path: "/session",
+        query: new URLSearchParams({ directory: requestDirectory, cmLimit: String(SESSION_PAGE_LIMIT), cmBefore: beforeSessionId }).toString(),
+        projectPath: requestDirectory,
+      });
+      const olderSessions = normalizeSessions(data);
+      rememberSessionProjects(olderSessions, requestDirectory);
+      setSessions((current) => appendUniqueSessions(current, olderSessions));
+      setHasOlderSessions(olderSessions.length >= SESSION_PAGE_LIMIT);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setOlderSessionsLoading(false);
+    }
   }
 
   async function refreshModelLimits(requestDirectory = activeDirectory || projectPathInput.trim(), options: { deviceId?: string } = {}) {
@@ -212,14 +242,22 @@ export function useProjectSessions({
   return {
     hasOlderMessages,
     loadMessages,
+    loadMoreSessions,
     loadOlderMessages,
     loadSessions,
+    hasOlderSessions,
     olderMessagesLoading,
+    olderSessionsLoading,
     openProject,
     recentProjects,
     refreshModelLimits,
     refreshProjects,
   };
+}
+
+function appendUniqueSessions(currentSessions: Session[], nextSessions: Session[]) {
+  const seen = new Set(currentSessions.map((session) => session.id));
+  return [...currentSessions, ...nextSessions.filter((session) => session.id && !seen.has(session.id))];
 }
 
 function prependUniqueMessages(olderMessages: MessageBundle[], currentMessages: MessageBundle[]) {
