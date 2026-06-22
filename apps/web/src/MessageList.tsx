@@ -4,6 +4,7 @@ import { IconPrinter } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
 
 export function MessageList({
+  canPrintMessage,
   loading,
   messages,
   hasOlderMessages = false,
@@ -13,12 +14,13 @@ export function MessageList({
   viewportRef,
   renderBlocks,
 }: {
+  canPrintMessage?: (message: MessageBundle) => boolean;
   loading: boolean;
   messages: MessageBundle[];
   hasOlderMessages?: boolean;
   olderMessagesLoading?: boolean;
   onLoadOlderMessages?: () => void;
-  onPrintMessage?: (message: MessageBundle) => void;
+  onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
@@ -55,7 +57,7 @@ export function MessageList({
             <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
               <Group justify="space-between" align="center" mb="xs">
                 <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light">{message.info.role || "message"}</Badge>
-                {onPrintMessage && (
+                {onPrintMessage && (!canPrintMessage || canPrintMessage(message)) && (
                   <Tooltip label="Print markdown" openDelay={400} withArrow>
                     <ActionIcon
                       aria-label="Print markdown"
@@ -63,7 +65,14 @@ export function MessageList({
                       size="sm"
                       variant="subtle"
                       color="gray"
-                      onClick={() => onPrintMessage(message)}
+                      onClick={(event) => {
+                        const card = event.currentTarget.closest(".message-card");
+                        const content = Array.from(card?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
+                          .map((node) => node.innerHTML.trim())
+                          .filter(Boolean)
+                          .join("<hr />");
+                        onPrintMessage(message, content);
+                      }}
                     >
                       <IconPrinter size={15} stroke={1.8} />
                     </ActionIcon>

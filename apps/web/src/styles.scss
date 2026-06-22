@@ -1233,6 +1233,16 @@ body {
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.028) !important;
 }
 
+.message-print-button {
+  opacity: 0.62;
+  transition: opacity 140ms ease, background 140ms ease;
+}
+
+.message-card:hover .message-print-button,
+.message-print-button:focus-visible {
+  opacity: 1;
+}
+
 .message-card.role-user {
   border-left-color: rgba(103, 232, 249, 0.72) !important;
 }

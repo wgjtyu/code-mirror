@@ -11,6 +11,7 @@ import { SessionStatusDetail } from "./useOpencodeEvents";
 
 export function ChatPanel({
   busy,
+  canPrintMessage,
   attachmentsDisabled,
   contextUsage,
   currentSessionPermissionCount,
@@ -49,6 +50,7 @@ export function ChatPanel({
   stopSessionDisabled,
 }: {
   busy: boolean;
+  canPrintMessage: (message: MessageBundle) => boolean;
   attachmentsDisabled: boolean;
   contextUsage: ContextUsage | null;
   currentSessionPermissionCount: number;
@@ -68,7 +70,7 @@ export function ChatPanel({
   onAttachmentsChange: (files: File[]) => void;
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null) => void;
-  onPrintMessage: (message: MessageBundle) => void;
+  onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
   onPromptChange: (prompt: string) => void;
   onStopSession: () => void;
   onSubmit: (event: React.FormEvent) => void;
@@ -148,6 +150,7 @@ export function ChatPanel({
         </Group>
       </Group>
       <MessageList
+        canPrintMessage={canPrintMessage}
         loading={messagesLoading}
         messages={safeMessages}
         hasOlderMessages={hasOlderMessages}

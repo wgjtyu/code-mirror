@@ -845,6 +845,38 @@ export function App() {
     }
   }
 
+  function canPrintMessage(message: MessageBundle) {
+    return Boolean(printableMessageMarkdown(message));
+  }
+
+  function printMessage(message: MessageBundle, contentHTML: string) {
+    if (!printableMessageMarkdown(message) || !contentHTML.trim()) {
+      setError("No markdown text found in this message.");
+      return;
+    }
+
+    const printWindow = window.open("", "_blank", "width=900,height=720");
+    if (!printWindow) {
+      setError("Unable to open print window. Check popup blocking settings.");
+      return;
+    }
+
+    printWindow.document.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Print message</title>
+  <style>${messagePrintCSS()}</style>
+</head>
+<body><main class="markdown-content print-markdown-content">${contentHTML}</main></body>
+</html>`);
+    printWindow.document.close();
+    printWindow.focus();
+    window.setTimeout(() => {
+      printWindow.print();
+    }, 100);
+  }
+
   async function submitLogout() {
     setError("");
     try {
@@ -1312,6 +1344,7 @@ export function App() {
           handlePromptKeyDown={handlePromptKeyDown}
           messageBlocks={(message) => messageBlocks(message, selectedDeviceId)}
           messageViewport={messageViewport}
+          canPrintMessage={canPrintMessage}
           hasOlderMessages={hasOlderMessages}
           messagesLoading={messagesLoading}
           messages={messages}
@@ -1322,6 +1355,7 @@ export function App() {
           onAttachmentsChange={setPromptAttachments}
           onLoadOlderMessages={() => void loadOlderMessages()}
           onModelChange={changeSessionModel}
+          onPrintMessage={printMessage}
           onPromptChange={setPrompt}
           onStopSession={() => void abortSelectedSession()}
           onSubmit={sendPrompt}
@@ -1447,6 +1481,51 @@ function normalizeModels(value: unknown): ModelInfo[] {
 function messageBlocks(message: MessageBundle, deviceId: string) {
   const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId)).filter(Boolean);
   return blocks;
+}
+
+function printableMessageMarkdown(message: MessageBundle) {
+  return safeParts(message)
+    .filter((part) => stringPartValue(part.type) === "text")
+    .map(partText)
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function messagePrintCSS() {
+  return `
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px;
+      color: #0f172a;
+      background: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+    .print-markdown-content { max-width: 760px; margin: 0 auto; }
+    .print-markdown-content > :first-child { margin-top: 0; }
+    .print-markdown-content > :last-child { margin-bottom: 0; }
+    p, ul, ol, blockquote, pre, table { margin: 0 0 14px; }
+    h1, h2, h3, h4 { margin: 22px 0 10px; line-height: 1.2; page-break-after: avoid; }
+    h1 { font-size: 1.55rem; }
+    h2 { font-size: 1.35rem; }
+    h3 { font-size: 1.15rem; }
+    h4 { font-size: 1rem; }
+    ul, ol { padding-left: 1.35rem; }
+    li + li { margin-top: 4px; }
+    code { padding: 0.12rem 0.3rem; border-radius: 5px; background: #eff6ff; color: #1d4ed8; font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.92em; }
+    pre { overflow: visible; padding: 14px; border: 1px solid #dbeafe; border-radius: 12px; background: #f8fbff; white-space: pre-wrap; page-break-inside: avoid; }
+    pre code { padding: 0; background: transparent; color: inherit; }
+    blockquote { padding-left: 14px; border-left: 3px solid #93c5fd; color: #475569; }
+    table { width: 100%; border-collapse: collapse; page-break-inside: avoid; }
+    th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; }
+    th { background: #eff6ff; }
+    a { color: #1d4ed8; text-decoration: underline; }
+    @page { margin: 18mm; }
+    @media print { body { padding: 0; } }
+  `;
 }
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string) {
