@@ -117,9 +117,15 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     }
     if (event.type === "session.updated" && event.session) {
       const session = event.session;
-      options.rememberSessionProjects([session], event.projectPath || currentProjectPath);
-      options.setSessions((current) => options.upsertSession(current, session));
-      cacheCurrentProjectSessions(currentDeviceId, event.projectPath || currentProjectPath, currentSessionId);
+      const projectPath = event.projectPath || currentProjectPath;
+      options.rememberSessionProjects([session], projectPath);
+      options.setSessions((current) => {
+        const nextSessions = options.upsertSession(current, session);
+        if (projectPath && projectPath === currentProjectPath) {
+          queueMicrotask(() => cacheProjectSessions(currentDeviceId, projectPath, currentSessionId, nextSessions));
+        }
+        return nextSessions;
+      });
       return;
     }
     if (event.type === "message.updated" && event.messageInfo?.sessionID === currentSessionId) {
@@ -149,10 +155,12 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
   return { applyOpencodeEvent };
 }
 
-function cacheCurrentProjectSessions(deviceId: string, projectPath: string, selectedSessionId: string) {
-  if (!deviceId || !projectPath) return;
+function cacheProjectSessions(deviceId: string, projectPath: string, selectedSessionId: string, sessions: Session[]) {
+  if (!deviceId || !projectPath || sessions.length === 0) return;
   const store = useWebStore.getState();
-  store.setProjectSessionCache(`${deviceId}:${projectPath}`, store.sessions, selectedSessionId, store.sessions.length >= 30);
+  const key = `${deviceId}:${projectPath}`;
+  const hasOlder = store.hasOlderSessionsByProjectKey[key] ?? sessions.length >= 30;
+  store.setProjectSessionCache(key, sessions, selectedSessionId, hasOlder);
 }
 
 function cacheCurrentSessionMessages(deviceId: string, sessionId: string) {

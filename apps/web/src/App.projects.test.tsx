@@ -107,6 +107,7 @@ describe("App project interactions", () => {
     await userEvent.click(await screen.findByText("code-mirror"));
     expect(await screen.findAllByText("Cached session")).not.toHaveLength(0);
     expect(screen.getByText("Cached message")).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend project sessions cache checked"'))).toBe(true);
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session"'))).toBe(true));
     resolveSessions?.();
     resolveMessages?.();

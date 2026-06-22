@@ -76,6 +76,13 @@ export function useProjectSessions({
     const cachedSessions = options.force ? [] : safeSessions(store.sessionsByProjectKey[key]);
     const cachedSelectedSessionId = store.selectedSessionIdByProjectKey[key] || "";
     const cachedHasOlderSessions = store.hasOlderSessionsByProjectKey[key] ?? cachedSessions.length >= SESSION_PAGE_LIMIT;
+    void logFrontend("info", "frontend project sessions cache checked", {
+      cacheCount: cachedSessions.length,
+      cacheHit: cachedSessions.length > 0,
+      deviceID: requestDeviceId,
+      force: Boolean(options.force),
+      requestDirectory,
+    });
     if (cachedSessions.length > 0) {
       const cachedSessionId = cachedSessions.some((session) => session.id === cachedSelectedSessionId) ? cachedSelectedSessionId : cachedSessions[0]?.id || "";
       rememberSessionProjects(cachedSessions, requestDirectory);
@@ -267,9 +274,7 @@ export function useProjectSessions({
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId || !sessionId) return;
     const requestDirectory = options.requestDirectory || activeDirectory || projectPathInput.trim();
-    if (requestDirectory) {
-      setProjectSessionCache(projectKey(requestDeviceId, requestDirectory), useWebStore.getState().sessions, sessionId, hasOlderSessions);
-    }
+    rememberSelectedSessionForProject(requestDeviceId, requestDirectory, sessionId);
     const hadCache = !options.force && restoreCachedMessages(requestDeviceId, sessionId);
     setSelectedSessionId(sessionId);
     setMessagesLoading(!hadCache);
@@ -377,6 +382,16 @@ function safeSessions(value: Session[] | undefined) {
 
 function safeMessages(value: MessageBundle[] | undefined) {
   return Array.isArray(value) ? value : [];
+}
+
+function rememberSelectedSessionForProject(deviceId: string, projectPath: string, sessionId: string) {
+  if (!deviceId || !projectPath || !sessionId) return;
+  const store = useWebStore.getState();
+  const sessions = safeSessions(store.sessions);
+  if (store.activeProjectPath !== projectPath || sessions.length === 0 || !sessions.some((session) => session.id === sessionId)) return;
+  const key = projectKey(deviceId, projectPath);
+  const hasOlder = store.hasOlderSessionsByProjectKey[key] ?? sessions.length >= SESSION_PAGE_LIMIT;
+  store.setProjectSessionCache(key, sessions, sessionId, hasOlder);
 }
 
 function prependUniqueMessages(olderMessages: MessageBundle[], currentMessages: MessageBundle[]) {
