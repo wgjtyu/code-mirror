@@ -1747,9 +1747,10 @@ function mergeSessionResources(sessions: Session[], resources: SessionResource[]
         updatedAt: session.updatedAt || resource.updatedAt || resource.seenAt,
       };
     })
+  const sharedResourceOnlySessions: Session[] = [];
   for (const resource of resourcesBySessionId.values()) {
     if (merged.some((session) => session.id === resource.id) || !isSharedAccessRole(resource.accessRole)) continue;
-    merged.push({
+    sharedResourceOnlySessions.push({
       id: resource.id,
       title: resource.title,
       directory: resource.directory,
@@ -1757,7 +1758,8 @@ function mergeSessionResources(sessions: Session[], resources: SessionResource[]
       updatedAt: resource.updatedAt || resource.seenAt,
     });
   }
-  return merged.sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
+  sharedResourceOnlySessions.sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
+  return [...merged, ...sharedResourceOnlySessions];
 }
 
 function sessionActivityTime(session: Session) {

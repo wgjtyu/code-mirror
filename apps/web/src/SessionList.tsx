@@ -37,12 +37,17 @@ export function SessionList({
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRequestedRef = useRef(false);
   const previousListStateRef = useRef({ olderSessionsLoading, sessionCount: sessions.length });
   useEffect(() => {
     const viewport = viewportRef.current;
     const sentinel = loadMoreSentinelRef.current;
     if (!viewport || !onLoadMoreSessions) return;
-    const canLoadMore = () => !loading && !olderSessionsLoading && hasOlderSessions && sessions.length > 0;
+    const canLoadMore = () => !loadMoreRequestedRef.current && !loading && !olderSessionsLoading && hasOlderSessions && sessions.length > 0;
+    const requestLoadMore = () => {
+      loadMoreRequestedRef.current = true;
+      onLoadMoreSessions();
+    };
     if (sentinel && "IntersectionObserver" in window) {
       const observer = new IntersectionObserver((entries) => {
         const intersecting = entries.some((entry) => entry.isIntersecting);
@@ -55,7 +60,7 @@ export function SessionList({
             sessionCount: sessions.length,
           }));
         }
-        if (intersecting && canLoadMore()) onLoadMoreSessions();
+        if (intersecting && canLoadMore()) requestLoadMore();
       }, { root: viewport, rootMargin: "96px 0px", threshold: 0 });
       observer.observe(sentinel);
       return () => observer.disconnect();
@@ -71,7 +76,7 @@ export function SessionList({
         olderSessionsLoading,
         sessionCount: sessions.length,
       }));
-      if (distanceFromBottom <= 96) onLoadMoreSessions();
+      if (distanceFromBottom <= 96 && canLoadMore()) requestLoadMore();
     };
     viewport.addEventListener("scroll", handleScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", handleScroll);
@@ -99,6 +104,10 @@ export function SessionList({
     }
     previousListStateRef.current = { olderSessionsLoading, sessionCount: sessions.length };
   }, [activeDirectory, hasOlderSessions, olderSessionsLoading, sessions]);
+
+  useEffect(() => {
+    if (!olderSessionsLoading) loadMoreRequestedRef.current = false;
+  }, [olderSessionsLoading]);
 
   return (
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>

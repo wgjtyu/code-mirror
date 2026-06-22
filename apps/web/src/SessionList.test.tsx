@@ -56,6 +56,20 @@ describe("SessionList", () => {
     expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
   });
 
+  it("does not request more than once while a load is pending", () => {
+    const onLoadMoreSessions = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+      </MantineProvider>,
+    );
+
+    intersectionObservers[0].trigger(true);
+    intersectionObservers[0].trigger(true);
+
+    expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
+  });
+
   it("does not load more sessions while already loading", () => {
     const onLoadMoreSessions = vi.fn();
     render(
