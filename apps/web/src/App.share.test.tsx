@@ -209,7 +209,7 @@ describe("App sharing", () => {
     expect(JSON.parse(String(sessionCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
   });
 
-  it("does not merge session resources from another opencode project into the active project", async () => {
+  it("does not merge owner session resources into the active paged session list", async () => {
     mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
@@ -230,7 +230,8 @@ describe("App sharing", () => {
     renderApp();
 
     await userEvent.click(await screen.findByRole("button", { name: /app/ }));
-    expect(await screen.findByText("App session")).toBeInTheDocument();
+    expect(await screen.findByText("No sessions loaded")).toBeInTheDocument();
+    expect(screen.queryByText("App session")).not.toBeInTheDocument();
     expect(screen.queryByText("Private session")).not.toBeInTheDocument();
   });
 

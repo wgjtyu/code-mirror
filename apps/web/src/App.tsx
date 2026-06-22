@@ -273,6 +273,9 @@ export function App() {
     rawSessionIDs: sessions.map((session) => session.id).filter(Boolean),
     resourceSessionIDs: sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id).filter(Boolean),
     visibleSessionIDs: visibleSessions.map((session) => session.id).filter(Boolean),
+    rawSessionCount: sessions.length,
+    resourceSessionCount: sessionResources.filter((session) => session.deviceId === selectedDeviceId).length,
+    visibleSessionCount: visibleSessions.length,
     sessionAccessRoleIDs: Object.keys(sessionAccessRoles),
   };
   const sessionMergeDebugKey = JSON.stringify(sessionMergeDebug);
@@ -1698,14 +1701,28 @@ function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: s
 }
 
 function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeOpencodeProjectId: string) {
-  const merged = new Map<string, Session>();
-  for (const session of sessions) {
-    if (session.id) merged.set(session.id, session);
-  }
+  const resourcesBySessionId = new Map<string, SessionResource>();
   for (const resource of resources) {
-    if (resource.deviceId !== selectedDeviceId || !resource.id || merged.has(resource.id)) continue;
+    if (resource.deviceId !== selectedDeviceId || !resource.id) continue;
     if (!activeOpencodeProjectId || resource.opencodeProjectId !== activeOpencodeProjectId) continue;
-    merged.set(resource.id, {
+    resourcesBySessionId.set(resource.id, resource);
+  }
+  const merged = sessions
+    .filter((session) => session.id)
+    .map((session) => {
+      const resource = resourcesBySessionId.get(session.id);
+      if (!resource) return session;
+      return {
+        ...session,
+        title: session.title || resource.title,
+        directory: session.directory || resource.directory,
+        projectID: session.projectID || resource.projectId,
+        updatedAt: session.updatedAt || resource.updatedAt || resource.seenAt,
+      };
+    })
+  for (const resource of resourcesBySessionId.values()) {
+    if (merged.some((session) => session.id === resource.id) || !isSharedAccessRole(resource.accessRole)) continue;
+    merged.push({
       id: resource.id,
       title: resource.title,
       directory: resource.directory,
@@ -1713,7 +1730,7 @@ function mergeSessionResources(sessions: Session[], resources: SessionResource[]
       updatedAt: resource.updatedAt || resource.seenAt,
     });
   }
-  return [...merged.values()].sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
+  return merged.sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
 }
 
 function sessionActivityTime(session: Session) {

@@ -85,6 +85,7 @@ export function useProjectSessions({
         rawSessionIDs: sessionIDsFromValue(data),
         normalizedSessionIDs: nextSessions.map((session) => session.id),
         count: nextSessions.length,
+        hasOlderSessions: nextSessions.length >= SESSION_PAGE_LIMIT,
       });
       rememberSessionProjects(nextSessions, requestDirectory);
       setActiveProjectPath(requestDirectory);
@@ -118,6 +119,12 @@ export function useProjectSessions({
     const currentSessions = useWebStore.getState().sessions;
     const beforeSessionId = currentSessions[currentSessions.length - 1]?.id || "";
     if (!requestDeviceId || !requestDirectory || !beforeSessionId || olderSessionsLoading || !hasOlderSessions) return;
+    void logFrontend("info", "frontend session load more triggered", {
+      deviceID: requestDeviceId,
+      requestDirectory,
+      beforeSessionID: beforeSessionId,
+      currentSessionCount: currentSessions.length,
+    });
     setOlderSessionsLoading(true);
     setError("");
     try {
@@ -128,6 +135,15 @@ export function useProjectSessions({
         projectPath: requestDirectory,
       });
       const olderSessions = normalizeSessions(data);
+      void logFrontend("info", "frontend session load more loaded", {
+        deviceID: requestDeviceId,
+        requestDirectory,
+        beforeSessionID: beforeSessionId,
+        rawSessionIDs: sessionIDsFromValue(data),
+        normalizedSessionIDs: olderSessions.map((session) => session.id),
+        count: olderSessions.length,
+        hasOlderSessions: olderSessions.length >= SESSION_PAGE_LIMIT,
+      });
       rememberSessionProjects(olderSessions, requestDirectory);
       setSessions((current) => appendUniqueSessions(current, olderSessions));
       setHasOlderSessions(olderSessions.length >= SESSION_PAGE_LIMIT);

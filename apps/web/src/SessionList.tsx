@@ -35,9 +35,19 @@ export function SessionList({
   sessions: Session[];
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const viewport = viewportRef.current;
+    const sentinel = loadMoreSentinelRef.current;
     if (!viewport || !onLoadMoreSessions) return;
+    const canLoadMore = () => !loading && !olderSessionsLoading && hasOlderSessions && sessions.length > 0;
+    if (sentinel && "IntersectionObserver" in window) {
+      const observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => entry.isIntersecting) && canLoadMore()) onLoadMoreSessions();
+      }, { root: viewport, rootMargin: "96px 0px", threshold: 0 });
+      observer.observe(sentinel);
+      return () => observer.disconnect();
+    }
     const handleScroll = () => {
       if (loading || olderSessionsLoading || !hasOlderSessions || sessions.length === 0) return;
       const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
@@ -99,6 +109,7 @@ export function SessionList({
               <span>Loading more sessions...</span>
             </div>
           )}
+          <div ref={loadMoreSentinelRef} className="session-load-more-sentinel" aria-hidden="true" />
         </Stack>
       </ScrollArea>
     </Card>

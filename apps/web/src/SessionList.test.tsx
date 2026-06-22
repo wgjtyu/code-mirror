@@ -1,7 +1,22 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionList } from "./SessionList";
+
+const intersectionObservers: MockIntersectionObserver[] = [];
+
+class MockIntersectionObserver {
+  observe = vi.fn();
+  disconnect = vi.fn();
+
+  constructor(private readonly callback: IntersectionObserverCallback) {
+    intersectionObservers.push(this);
+  }
+
+  trigger(isIntersecting: boolean) {
+    this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+}
 
 const baseProps = {
   activeDirectory: "/repo",
@@ -17,38 +32,40 @@ const baseProps = {
 };
 
 describe("SessionList", () => {
-  it("loads more sessions when scrolled near the bottom", () => {
+  beforeEach(() => {
+    intersectionObservers.length = 0;
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("loads more sessions when the bottom sentinel is visible", () => {
     const onLoadMoreSessions = vi.fn();
-    const { container } = render(
+    render(
       <MantineProvider>
         <SessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
       </MantineProvider>,
     );
 
     expect(screen.getByText("First session")).toBeInTheDocument();
-    const viewport = container.querySelector(".mantine-ScrollArea-viewport") as HTMLElement;
-    expect(viewport).toBeTruthy();
-    Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1000 });
-    Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 400 });
-    Object.defineProperty(viewport, "scrollTop", { configurable: true, value: 520 });
-    fireEvent.scroll(viewport);
+    expect(intersectionObservers).toHaveLength(1);
+    intersectionObservers[0].trigger(true);
 
     expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
   });
 
   it("does not load more sessions while already loading", () => {
     const onLoadMoreSessions = vi.fn();
-    const { container } = render(
+    render(
       <MantineProvider>
         <SessionList {...baseProps} hasOlderSessions olderSessionsLoading onLoadMoreSessions={onLoadMoreSessions} />
       </MantineProvider>,
     );
 
-    const viewport = container.querySelector(".mantine-ScrollArea-viewport") as HTMLElement;
-    Object.defineProperty(viewport, "scrollHeight", { configurable: true, value: 1000 });
-    Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 400 });
-    Object.defineProperty(viewport, "scrollTop", { configurable: true, value: 520 });
-    fireEvent.scroll(viewport);
+    expect(intersectionObservers).toHaveLength(1);
+    intersectionObservers[0].trigger(true);
 
     expect(onLoadMoreSessions).not.toHaveBeenCalled();
   });
