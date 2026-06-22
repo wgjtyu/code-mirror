@@ -30,6 +30,7 @@ export function ChatPanel({
   onAttachmentsChange,
   onLoadOlderMessages,
   onModelChange,
+  onPrintMessage,
   onPromptChange,
   onStopSession,
   onSubmit,
@@ -67,6 +68,7 @@ export function ChatPanel({
   onAttachmentsChange: (files: File[]) => void;
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null) => void;
+  onPrintMessage: (message: MessageBundle) => void;
   onPromptChange: (prompt: string) => void;
   onStopSession: () => void;
   onSubmit: (event: React.FormEvent) => void;
@@ -151,6 +153,7 @@ export function ChatPanel({
         hasOlderMessages={hasOlderMessages}
         olderMessagesLoading={olderMessagesLoading}
         onLoadOlderMessages={onLoadOlderMessages}
+        onPrintMessage={onPrintMessage}
         viewportRef={messageViewport}
         renderBlocks={messageBlocks}
       />

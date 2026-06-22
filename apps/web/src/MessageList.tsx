@@ -1,5 +1,6 @@
 import { ReactNode, RefObject, useEffect } from "react";
-import { Badge, Card, Loader, ScrollArea, Stack, Text } from "@mantine/core";
+import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { IconPrinter } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
 
 export function MessageList({
@@ -8,6 +9,7 @@ export function MessageList({
   hasOlderMessages = false,
   olderMessagesLoading = false,
   onLoadOlderMessages,
+  onPrintMessage,
   viewportRef,
   renderBlocks,
 }: {
@@ -16,6 +18,7 @@ export function MessageList({
   hasOlderMessages?: boolean;
   olderMessagesLoading?: boolean;
   onLoadOlderMessages?: () => void;
+  onPrintMessage?: (message: MessageBundle) => void;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
@@ -49,8 +52,24 @@ export function MessageList({
           const blocks = renderBlocks(message);
           if (blocks.length === 0) return null;
           return (
-              <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
-                <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light" mb="xs">{message.info.role || "message"}</Badge>
+            <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
+              <Group justify="space-between" align="center" mb="xs">
+                <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light">{message.info.role || "message"}</Badge>
+                {onPrintMessage && (
+                  <Tooltip label="Print markdown" openDelay={400} withArrow>
+                    <ActionIcon
+                      aria-label="Print markdown"
+                      className="message-print-button"
+                      size="sm"
+                      variant="subtle"
+                      color="gray"
+                      onClick={() => onPrintMessage(message)}
+                    >
+                      <IconPrinter size={15} stroke={1.8} />
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+              </Group>
               <Stack gap="xs">{blocks}</Stack>
             </Card>
           );
