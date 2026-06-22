@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, StateStorage } from "zustand/middleware";
-import { MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
+import { Device, MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
 
 export type PromptAgent = "plan" | "build";
 export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
@@ -55,6 +55,7 @@ export type SessionProjectInfo = {
 type Updater<T> = T | ((current: T) => T);
 
 type WebState = {
+  devices: Device[];
   selectedDeviceId: string;
   projectPath: string;
   activeProjectPath: string;
@@ -79,6 +80,7 @@ type WebState = {
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
+  setDevices: (value: Updater<Device[]>) => void;
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
@@ -136,6 +138,7 @@ const quotaSafeStorage: StateStorage = {
 export const useWebStore = create<WebState>()(
   persist(
     (set) => ({
+      devices: [],
       selectedDeviceId: "",
       projectPath: "",
       activeProjectPath: "",
@@ -160,6 +163,7 @@ export const useWebStore = create<WebState>()(
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
+      setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
@@ -232,6 +236,7 @@ export const useWebStore = create<WebState>()(
         pendingQuestions: state.pendingQuestions.filter((question) => question.id !== questionID),
       })),
       resetWorkspaceState: () => set({
+        devices: [],
         selectedDeviceId: "",
         projectPath: "",
         activeProjectPath: "",
@@ -258,6 +263,7 @@ export const useWebStore = create<WebState>()(
       version: 2,
       migrate: (persistedState) => migratePersistedState(persistedState) as WebState,
       partialize: (state) => ({
+        devices: safeArray(state.devices),
         selectedDeviceId: state.selectedDeviceId,
         projectPath: state.projectPath,
         activeProjectPath: state.activeProjectPath,
@@ -320,6 +326,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
   const state = persistedState as Partial<WebState>;
   return {
     ...state,
+    devices: safeArray(state.devices),
     sessionProjectIndex: state.sessionProjectIndex || {},
     projectsByDeviceId: state.projectsByDeviceId || {},
     sessions: safeArray(state.sessions),

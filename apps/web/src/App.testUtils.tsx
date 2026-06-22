@@ -30,6 +30,12 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input);
     const bodyPath = requestBodyPath(init);
+    if (path === "/api/log/frontend") {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const nextIndex = options.matchByPath ? queue.findIndex((response) => response.path === path && (!response.requestBodyPath || response.requestBodyPath === bodyPath)) : 0;
     const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
     if (!next && path === "/api/shares/mine") {
@@ -70,6 +76,7 @@ export function user(username: string, role: string, email?: string) {
 
 export function resetStore() {
   useWebStore.setState({
+    devices: [],
     selectedDeviceId: "",
     projectPath: "",
     activeProjectPath: "",

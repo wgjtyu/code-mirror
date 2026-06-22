@@ -184,7 +184,7 @@ describe("App auth interactions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Verify and create account" }));
 
     expect(await screen.findByText("alice")).toBeInTheDocument();
-    expect(fetchMock.mock.calls.map((call) => requestPath(call[0]))).toEqual([
+    expect(fetchMock.mock.calls.map((call) => requestPath(call[0])).filter((path) => path !== "/api/log/frontend")).toEqual([
       "/api/me",
       "/api/auth/registration-config",
       "/api/auth/register/start",

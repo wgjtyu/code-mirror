@@ -5,6 +5,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
   useWebStore.setState({
+    devices: [],
     selectedDeviceId: "",
     projectPath: "",
     activeProjectPath: "",
@@ -35,6 +36,7 @@ afterEach(() => {
 describe("web store", () => {
   it("clears sensitive workspace state on reset and keeps promptAgent", () => {
     useWebStore.setState({
+      devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }],
       selectedDeviceId: "dev_1",
       projectPath: "/workspace/project",
       activeProjectPath: "/workspace/project",
@@ -64,6 +66,7 @@ describe("web store", () => {
     useWebStore.getState().resetWorkspaceState();
 
     expect(useWebStore.getState()).toMatchObject({
+      devices: [],
       selectedDeviceId: "",
       projectPath: "",
       activeProjectPath: "",
@@ -102,10 +105,12 @@ describe("web store", () => {
   it("normalizes null array writes to empty arrays", () => {
     useWebStore.getState().setSessions(null as never);
     useWebStore.getState().setMessages(null as never);
+    useWebStore.getState().setDevices(null as never);
     useWebStore.getState().setDeviceProjects("dev_1", null as never);
 
     expect(useWebStore.getState().sessions).toEqual([]);
     expect(useWebStore.getState().messages).toEqual([]);
+    expect(useWebStore.getState().devices).toEqual([]);
     expect(useWebStore.getState().projectsByDeviceId.dev_1).toEqual([]);
   });
 

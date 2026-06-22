@@ -63,11 +63,12 @@ export function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
-  const [devices, setDevices] = useState<Device[]>([]);
   const [projectResources, setProjectResources] = useState<ProjectResource[]>([]);
   const [sessionResources, setSessionResources] = useState<SessionResource[]>([]);
   const [mySharedProjects, setMySharedProjects] = useState<ProjectResource[]>([]);
   const [mySharedSessions, setMySharedSessions] = useState<SessionResource[]>([]);
+  const devices = useWebStore((state) => state.devices);
+  const setDevices = useWebStore((state) => state.setDevices);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
   const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
   const projectPathInput = useWebStore((state) => state.projectPath);
@@ -617,18 +618,36 @@ export function App() {
   }, [auth, selectedDeviceId]);
 
   async function refreshDevices(options: { silent?: boolean } = {}) {
-    if (!options.silent) setBusyAction("refreshDevices");
+    const cachedDevices = useWebStore.getState().devices;
+    void logFrontend("info", "frontend devices cache checked", {
+      cacheCount: cachedDevices.length,
+      cacheHit: cachedDevices.length > 0,
+      selectedDeviceID: selectedDeviceId,
+    });
+    if (!options.silent && cachedDevices.length === 0) setBusyAction("refreshDevices");
     try {
       const data = await listDevices();
       const nextDevices = Array.isArray(data.devices) ? data.devices : [];
       const nextSelectedDeviceId = nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "";
       setDevices(nextDevices);
       setSelectedDeviceId(nextSelectedDeviceId);
+      void logFrontend("info", "frontend devices loaded", {
+        count: nextDevices.length,
+        deviceIDs: nextDevices.map((device) => device.id),
+        selectedDeviceID: nextSelectedDeviceId,
+      });
       if (selectedDeviceId && nextSelectedDeviceId !== selectedDeviceId) {
         clearDeviceWorkspaceState();
       }
+    } catch (err) {
+      void logFrontend("warn", "frontend devices refresh failed", {
+        cacheCount: useWebStore.getState().devices.length,
+        error: errorMessage(err),
+        selectedDeviceID: selectedDeviceId,
+      });
+      throw err;
     } finally {
-      if (!options.silent) setBusyAction(null);
+      if (!options.silent && cachedDevices.length === 0) setBusyAction(null);
     }
   }
 
