@@ -1,12 +1,13 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Badge, Card, Code, Group, Loader, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconShare3 } from "@tabler/icons-react";
-import { Device, ResourceAccessRole, Session } from "./api";
+import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
 import { canShare } from "./accessRoles";
 
 export function SessionList({
+  activeDirectory,
   devicePendingPermissions,
   devicePendingQuestions,
   hasOlderSessions = false,
@@ -36,6 +37,7 @@ export function SessionList({
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const previousListStateRef = useRef({ olderSessionsLoading, sessionCount: sessions.length });
   useEffect(() => {
     const viewport = viewportRef.current;
     const sentinel = loadMoreSentinelRef.current;
@@ -43,7 +45,17 @@ export function SessionList({
     const canLoadMore = () => !loading && !olderSessionsLoading && hasOlderSessions && sessions.length > 0;
     if (sentinel && "IntersectionObserver" in window) {
       const observer = new IntersectionObserver((entries) => {
-        if (entries.some((entry) => entry.isIntersecting) && canLoadMore()) onLoadMoreSessions();
+        const intersecting = entries.some((entry) => entry.isIntersecting);
+        if (intersecting) {
+          void logFrontend("info", "session list sentinel intersected", sessionViewportDebug(viewport, {
+            activeDirectory,
+            hasOlderSessions,
+            loading,
+            olderSessionsLoading,
+            sessionCount: sessions.length,
+          }));
+        }
+        if (intersecting && canLoadMore()) onLoadMoreSessions();
       }, { root: viewport, rootMargin: "96px 0px", threshold: 0 });
       observer.observe(sentinel);
       return () => observer.disconnect();
@@ -51,11 +63,42 @@ export function SessionList({
     const handleScroll = () => {
       if (loading || olderSessionsLoading || !hasOlderSessions || sessions.length === 0) return;
       const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      void logFrontend("info", "session list fallback scroll near bottom", sessionViewportDebug(viewport, {
+        activeDirectory,
+        distanceFromBottom,
+        hasOlderSessions,
+        loading,
+        olderSessionsLoading,
+        sessionCount: sessions.length,
+      }));
       if (distanceFromBottom <= 96) onLoadMoreSessions();
     };
     viewport.addEventListener("scroll", handleScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", handleScroll);
-  }, [hasOlderSessions, loading, olderSessionsLoading, onLoadMoreSessions, sessions.length]);
+  }, [activeDirectory, hasOlderSessions, loading, olderSessionsLoading, onLoadMoreSessions, sessions.length]);
+
+  useEffect(() => {
+    const previous = previousListStateRef.current;
+    const sessionCountIncreased = sessions.length > previous.sessionCount;
+    const loadMoreFinished = previous.olderSessionsLoading && !olderSessionsLoading;
+    if (sessionCountIncreased || loadMoreFinished) {
+      requestAnimationFrame(() => {
+        void logFrontend("info", "session list post-load viewport", sessionViewportDebug(viewportRef.current, {
+          activeDirectory,
+          firstSessionIDs: compactIDs(sessions.slice(0, 3).map((session) => session.id)),
+          hasOlderSessions,
+          lastSessionIDs: compactIDs(sessions.slice(-3).map((session) => session.id)),
+          loadMoreFinished,
+          olderSessionsLoading,
+          previousOlderSessionsLoading: previous.olderSessionsLoading,
+          previousSessionCount: previous.sessionCount,
+          sessionCount: sessions.length,
+          sessionCountIncreased,
+        }));
+      });
+    }
+    previousListStateRef.current = { olderSessionsLoading, sessionCount: sessions.length };
+  }, [activeDirectory, hasOlderSessions, olderSessionsLoading, sessions]);
 
   return (
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
@@ -114,4 +157,20 @@ export function SessionList({
       </ScrollArea>
     </Card>
   );
+}
+
+function sessionViewportDebug(viewport: HTMLDivElement | null, extra: Record<string, unknown>) {
+  if (!viewport) return { ...extra, viewportMissing: true };
+  const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+  return {
+    ...extra,
+    clientHeight: viewport.clientHeight,
+    distanceFromBottom,
+    scrollHeight: viewport.scrollHeight,
+    scrollTop: viewport.scrollTop,
+  };
+}
+
+function compactIDs(ids: string[]) {
+  return ids.filter(Boolean);
 }

@@ -119,8 +119,14 @@ export function useProjectSessions({
     const currentSessions = useWebStore.getState().sessions;
     const beforeSessionId = currentSessions[currentSessions.length - 1]?.id || "";
     if (!requestDeviceId || !requestDirectory || !beforeSessionId || olderSessionsLoading || !hasOlderSessions) return;
+    const query = new URLSearchParams({ directory: requestDirectory, cmLimit: String(SESSION_PAGE_LIMIT), cmBefore: beforeSessionId }).toString();
     void logFrontend("info", "frontend session load more triggered", {
+      currentFirstSessionIDs: compactIDs(currentSessions.slice(0, 3).map((session) => session.id)),
+      currentLastSessionIDs: compactIDs(currentSessions.slice(-3).map((session) => session.id)),
       deviceID: requestDeviceId,
+      hasOlderSessions,
+      olderSessionsLoading,
+      query,
       requestDirectory,
       beforeSessionID: beforeSessionId,
       currentSessionCount: currentSessions.length,
@@ -131,7 +137,7 @@ export function useProjectSessions({
       const data = await opencode<Session[]>(requestDeviceId, {
         method: "GET",
         path: "/session",
-        query: new URLSearchParams({ directory: requestDirectory, cmLimit: String(SESSION_PAGE_LIMIT), cmBefore: beforeSessionId }).toString(),
+        query,
         projectPath: requestDirectory,
       });
       const olderSessions = normalizeSessions(data);
@@ -139,13 +145,34 @@ export function useProjectSessions({
         deviceID: requestDeviceId,
         requestDirectory,
         beforeSessionID: beforeSessionId,
+        returnedFirstSessionIDs: compactIDs(olderSessions.slice(0, 3).map((session) => session.id)),
+        returnedLastSessionIDs: compactIDs(olderSessions.slice(-3).map((session) => session.id)),
         rawSessionIDs: sessionIDsFromValue(data),
         normalizedSessionIDs: olderSessions.map((session) => session.id),
         count: olderSessions.length,
         hasOlderSessions: olderSessions.length >= SESSION_PAGE_LIMIT,
       });
       rememberSessionProjects(olderSessions, requestDirectory);
-      setSessions((current) => appendUniqueSessions(current, olderSessions));
+      setSessions((current) => {
+        const merged = appendUniqueSessions(current, olderSessions);
+        const currentIDs = new Set(current.map((session) => session.id));
+        const duplicateIDs = olderSessions.map((session) => session.id).filter((id) => id && currentIDs.has(id));
+        void logFrontend("info", "frontend session load more merged", {
+          beforeSessionID: beforeSessionId,
+          currentFirstSessionIDs: compactIDs(current.slice(0, 3).map((session) => session.id)),
+          currentLastSessionIDs: compactIDs(current.slice(-3).map((session) => session.id)),
+          currentSessionCount: current.length,
+          deviceID: requestDeviceId,
+          duplicateSessionCount: duplicateIDs.length,
+          duplicateSessionIDs: duplicateIDs,
+          mergedFirstSessionIDs: compactIDs(merged.slice(0, 3).map((session) => session.id)),
+          mergedLastSessionIDs: compactIDs(merged.slice(-3).map((session) => session.id)),
+          mergedSessionCount: merged.length,
+          newSessionCount: olderSessions.length,
+          requestDirectory,
+        });
+        return merged;
+      });
       setHasOlderSessions(olderSessions.length >= SESSION_PAGE_LIMIT);
     } catch (err) {
       setError(errorMessage(err));
@@ -309,6 +336,10 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
 function sessionIDsFromValue(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.filter(isObject).map((session) => stringValue(session.id, "")).filter(Boolean);
+}
+
+function compactIDs(ids: string[]) {
+  return ids.filter(Boolean);
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {

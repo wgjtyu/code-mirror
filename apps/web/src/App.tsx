@@ -270,9 +270,15 @@ export function App() {
     selectedDeviceID: selectedDeviceId,
     activeDirectory,
     activeOpencodeProjectId,
-    rawSessionIDs: sessions.map((session) => session.id).filter(Boolean),
-    resourceSessionIDs: sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id).filter(Boolean),
-    visibleSessionIDs: visibleSessions.map((session) => session.id).filter(Boolean),
+    rawSessionIDs: compactIDs(sessions.map((session) => session.id)),
+    rawSessionFirstIDs: compactIDs(sessions.slice(0, 5).map((session) => session.id)),
+    rawSessionLastIDs: compactIDs(sessions.slice(-5).map((session) => session.id)),
+    resourceOnlySessionAccessRoles: accessRoleCounts(resourceOnlySessions(visibleSessions, sessions, sessionResources)),
+    resourceOnlySessionIDs: compactIDs(resourceOnlySessions(visibleSessions, sessions, sessionResources).map((session) => session.id)),
+    resourceSessionIDs: compactIDs(sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id)),
+    visibleSessionIDs: compactIDs(visibleSessions.map((session) => session.id)),
+    visibleSessionFirstIDs: compactIDs(visibleSessions.slice(0, 5).map((session) => session.id)),
+    visibleSessionLastIDs: compactIDs(visibleSessions.slice(-5).map((session) => session.id)),
     rawSessionCount: sessions.length,
     resourceSessionCount: sessionResources.filter((session) => session.deviceId === selectedDeviceId).length,
     visibleSessionCount: visibleSessions.length,
@@ -1698,6 +1704,27 @@ function opencodeProjectTime(project: OpencodeProject) {
 function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
   if (!activeDirectory) return "";
   return projects.find((project) => project.worktree === activeDirectory)?.id || "";
+}
+
+function compactIDs(ids: string[]) {
+  return ids.filter(Boolean);
+}
+
+function resourceOnlySessions(visibleSessions: Session[], rawSessions: Session[], resources: SessionResource[]) {
+  const rawIDs = new Set(rawSessions.map((session) => session.id));
+  const resourcesByID = new Map(resources.map((resource) => [resource.id, resource]));
+  return visibleSessions
+    .filter((session) => session.id && !rawIDs.has(session.id))
+    .map((session) => resourcesByID.get(session.id))
+    .filter((resource): resource is SessionResource => Boolean(resource));
+}
+
+function accessRoleCounts(resources: SessionResource[]) {
+  return resources.reduce<Record<string, number>>((counts, resource) => {
+    const role = resource.accessRole || "none";
+    counts[role] = (counts[role] || 0) + 1;
+    return counts;
+  }, {});
 }
 
 function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeOpencodeProjectId: string) {
