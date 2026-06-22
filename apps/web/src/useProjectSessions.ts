@@ -55,11 +55,25 @@ export function useProjectSessions({
 
   const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
 
-  async function refreshProjects(deviceId = selectedDeviceId) {
+  async function refreshProjects(deviceId = selectedDeviceId, options: { force?: boolean } = {}) {
     if (!deviceId) return;
+    const cachedProjects = options.force ? [] : normalizeProjects(useWebStore.getState().projectsByDeviceId[deviceId] || []);
+    void logFrontend("info", "frontend projects cache checked", {
+      cacheCount: cachedProjects.length,
+      cacheHit: cachedProjects.length > 0,
+      deviceID: deviceId,
+      force: Boolean(options.force),
+    });
     try {
       const projects = await opencode<unknown>(deviceId, { method: "GET", path: "/project" });
-      setDeviceProjects(deviceId, normalizeProjects(projects));
+      const nextProjects = normalizeProjects(projects);
+      setDeviceProjects(deviceId, nextProjects);
+      void logFrontend("info", "frontend projects loaded", {
+        count: nextProjects.length,
+        deviceID: deviceId,
+        projectIDs: nextProjects.map((project) => project.id),
+        worktrees: nextProjects.map((project) => project.worktree),
+      });
     } catch (err) {
       void logFrontend("warn", "recent projects refresh failed", { deviceID: deviceId, error: errorMessage(err) });
     }

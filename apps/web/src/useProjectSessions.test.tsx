@@ -11,6 +11,57 @@ afterEach(() => {
 });
 
 describe("useProjectSessions cache handling", () => {
+  it("keeps cached projects visible while refreshing and replaces them with fresh projects", async () => {
+    let resolveProjects: (() => void) | undefined;
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/project",
+        delay: new Promise<void>((resolve) => { resolveProjects = resolve; }),
+        body: { ok: true, status: 200, body: [{ id: "proj_fresh", worktree: "/workspace/fresh", time: { created: 2 } }] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      projectsByDeviceId: { dev_1: [{ id: "proj_cached", worktree: "/workspace/cached", time: { created: 1 } }] },
+    });
+    const { result } = renderHook(() => projectSessionsHook());
+
+    let refresh: Promise<void>;
+    await act(async () => {
+      refresh = result.current.refreshProjects("dev_1");
+    });
+
+    expect(result.current.recentProjects.map((project) => project.worktree)).toEqual(["/workspace/cached"]);
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend projects cache checked"'))).toBe(true);
+
+    await act(async () => {
+      resolveProjects?.();
+      await refresh!;
+    });
+
+    expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.worktree)).toEqual(["/workspace/fresh"]);
+  });
+
+  it("keeps cached projects when refresh fails", async () => {
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/project",
+        body: { ok: false, status: 500, error: "agent unavailable", body: null },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      projectsByDeviceId: { dev_1: [{ id: "proj_cached", worktree: "/workspace/cached", time: { created: 1 } }] },
+    });
+    const { result } = renderHook(() => projectSessionsHook());
+
+    await act(async () => {
+      await result.current.refreshProjects("dev_1");
+    });
+
+    expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.worktree)).toEqual(["/workspace/cached"]);
+  });
+
   it("does not overwrite a project session cache from a message load when the active session list is not for that project", async () => {
     mockFetch([
       {
@@ -28,18 +79,7 @@ describe("useProjectSessions cache handling", () => {
       selectedSessionIdByProjectKey: { "dev_1:/workspace/jdp": "ses_jdp" },
       hasOlderSessionsByProjectKey: { "dev_1:/workspace/jdp": true },
     });
-    const { result } = renderHook(() => useProjectSessions({
-      activeProjectPath: "/workspace/code-mirror",
-      projectPath: "/workspace/code-mirror",
-      preserveMessagesScrollPosition: vi.fn(),
-      scrollMessagesToEnd: vi.fn(),
-      selectedDeviceId: "dev_1",
-      selectedSessionId: "",
-      setBusyAction: vi.fn(),
-      setError: vi.fn(),
-      setMessagesLoading: vi.fn(),
-      setSessionStatus: vi.fn(),
-    }));
+    const { result } = renderHook(() => projectSessionsHook());
 
     await act(async () => {
       await result.current.loadMessages("ses_jdp", { deviceId: "dev_1", requestDirectory: "/workspace/jdp", silent: true });
@@ -51,3 +91,18 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/jdp"]).toBe(true);
   });
 });
+
+function projectSessionsHook() {
+  return useProjectSessions({
+    activeProjectPath: "/workspace/code-mirror",
+    projectPath: "/workspace/code-mirror",
+    preserveMessagesScrollPosition: vi.fn(),
+    scrollMessagesToEnd: vi.fn(),
+    selectedDeviceId: "dev_1",
+    selectedSessionId: "",
+    setBusyAction: vi.fn(),
+    setError: vi.fn(),
+    setMessagesLoading: vi.fn(),
+    setSessionStatus: vi.fn(),
+  });
+}
