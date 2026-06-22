@@ -119,27 +119,44 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       const session = event.session;
       options.rememberSessionProjects([session], event.projectPath || currentProjectPath);
       options.setSessions((current) => options.upsertSession(current, session));
+      cacheCurrentProjectSessions(currentDeviceId, event.projectPath || currentProjectPath, currentSessionId);
       return;
     }
     if (event.type === "message.updated" && event.messageInfo?.sessionID === currentSessionId) {
       const messageInfo = event.messageInfo;
       options.setMessages((current) => options.upsertMessageInfo(current, messageInfo));
+      cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       options.scrollMessagesToEnd();
       return;
     }
     if (event.type === "message.removed" && event.sessionID === currentSessionId && event.messageID) {
       options.setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
+      cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       return;
     }
     if (event.type === "message.part.updated" && event.part && options.stringPartValue(event.part.sessionID) === currentSessionId) {
       options.setMessages((current) => options.upsertMessagePart(current, event.part!, event.delta));
+      cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       options.scrollMessagesToEnd();
       return;
     }
     if (event.type === "message.part.removed" && event.sessionID === currentSessionId && event.messageID && event.partID) {
       options.setMessages((current) => options.removeMessagePart(current, event.messageID!, event.partID!));
+      cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
     }
   }
 
   return { applyOpencodeEvent };
+}
+
+function cacheCurrentProjectSessions(deviceId: string, projectPath: string, selectedSessionId: string) {
+  if (!deviceId || !projectPath) return;
+  const store = useWebStore.getState();
+  store.setProjectSessionCache(`${deviceId}:${projectPath}`, store.sessions, selectedSessionId, store.sessions.length >= 30);
+}
+
+function cacheCurrentSessionMessages(deviceId: string, sessionId: string) {
+  if (!deviceId || !sessionId) return;
+  const store = useWebStore.getState();
+  store.setSessionMessageCache(`${deviceId}:${sessionId}`, store.messages);
 }

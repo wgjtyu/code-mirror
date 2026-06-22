@@ -9,10 +9,14 @@ afterEach(() => {
     projectPath: "",
     activeProjectPath: "",
     sessions: [],
+    sessionsByProjectKey: {},
+    selectedSessionIdByProjectKey: {},
+    hasOlderSessionsByProjectKey: {},
     sessionProjectIndex: {},
     projectsByDeviceId: {},
     selectedSessionId: "",
     messages: [],
+    messagesBySessionKey: {},
     olderMessagesAvailableBySessionId: {},
     modelLimits: {},
     selectedModelBySessionId: {},
@@ -35,10 +39,14 @@ describe("web store", () => {
       projectPath: "/workspace/project",
       activeProjectPath: "/workspace/project",
       sessions: [{ id: "ses_1", title: "Session" }],
+      sessionsByProjectKey: { "dev_1:/workspace/project": [{ id: "ses_1", title: "Session" }] },
+      selectedSessionIdByProjectKey: { "dev_1:/workspace/project": "ses_1" },
+      hasOlderSessionsByProjectKey: { "dev_1:/workspace/project": true },
       sessionProjectIndex: { ses_1: { projectPath: "/workspace/project", title: "Session" } },
       projectsByDeviceId: { dev_1: [{ id: "proj_1", worktree: "/workspace/project" }] },
       selectedSessionId: "ses_1",
       messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }],
+      messagesBySessionKey: { "dev_1:ses_1": [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }] },
       olderMessagesAvailableBySessionId: { ses_1: true },
       modelLimits: { "provider/model": { context: 1000 } },
       selectedModelBySessionId: { ses_1: { providerID: "provider", modelID: "model" } },
@@ -60,10 +68,14 @@ describe("web store", () => {
       projectPath: "",
       activeProjectPath: "",
       sessions: [],
+      sessionsByProjectKey: {},
+      selectedSessionIdByProjectKey: {},
+      hasOlderSessionsByProjectKey: {},
       sessionProjectIndex: {},
       projectsByDeviceId: {},
       selectedSessionId: "",
       messages: [],
+      messagesBySessionKey: {},
       olderMessagesAvailableBySessionId: {},
       modelLimits: {},
       selectedModelBySessionId: {},
@@ -129,6 +141,23 @@ describe("web store", () => {
     expect(persisted.state.messages).toHaveLength(30);
     expect(persisted.state.messages[0].info.id).toBe("msg_5");
     expect(persisted.state.messages.at(-1).info.id).toBe("msg_34");
+  });
+
+  it("caps cached project sessions and session messages", () => {
+    const sessions = Array.from({ length: 35 }, (_, index) => ({ id: `ses_${index}`, title: `Session ${index}` }));
+    const messages = Array.from({ length: 35 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [{ type: "text", text: `Message ${index}` }] }));
+
+    useWebStore.getState().setProjectSessionCache("dev_1:/workspace/project", sessions, "ses_3", true);
+    useWebStore.getState().setSessionMessageCache("dev_1:ses_3", messages);
+
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]).toHaveLength(30);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]?.[0]?.id).toBe("ses_0");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]?.at(-1)?.id).toBe("ses_29");
+    expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_3");
+    expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/project"]).toBe(true);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]).toHaveLength(30);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.[0]?.info.id).toBe("msg_5");
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_34");
   });
 
   it("falls back to persisting no messages when localStorage quota is exceeded", () => {

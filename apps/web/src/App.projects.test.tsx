@@ -2,6 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { useWebStore } from "./store";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -15,12 +16,12 @@ describe("App project interactions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
       { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
-      { path: "/api/devices/dev_1/opencode", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded first session" }] }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded first session" }] }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
 
@@ -30,10 +31,8 @@ describe("App project interactions", () => {
     await userEvent.click(screen.getByText("code-mirror"));
     expect(screen.getByLabelText("Project path")).toHaveValue("/Users/alice/work/code-mirror");
     expect(await screen.findAllByText("Project session")).not.toHaveLength(0);
-    expect(await screen.findByText("Loading messages...")).toBeInTheDocument();
     resolveMessages?.();
     expect(await screen.findByText("Loaded first session")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText("Loading messages...")).not.toBeInTheDocument());
     const sessionListCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session"'));
     expect(JSON.parse(String(sessionListCall?.[1]?.body))).toMatchObject({
       path: "/session",
@@ -81,5 +80,37 @@ describe("App project interactions", () => {
       projectPath: "/Users/alice/work/code-mirror",
     });
     expect(olderCall.query).toContain("cmLimit=30");
+  });
+
+  it("shows cached project sessions and messages before refreshing them", async () => {
+    let resolveSessions: (() => void) | undefined;
+    let resolveMessages: (() => void) | undefined;
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { resolveSessions = resolve; }), body: { ok: true, status: 200, body: [{ id: "ses_fresh", title: "Fresh session", directory: "/Users/alice/work/code-mirror" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_fresh/message", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_fresh", role: "assistant" }, parts: [{ type: "text", text: "Fresh message" }] }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      sessionsByProjectKey: { "dev_1:/Users/alice/work/code-mirror": [{ id: "ses_cached", title: "Cached session", directory: "/Users/alice/work/code-mirror" }] },
+      selectedSessionIdByProjectKey: { "dev_1:/Users/alice/work/code-mirror": "ses_cached" },
+      messagesBySessionKey: { "dev_1:ses_cached": [{ info: { id: "msg_cached", role: "assistant" }, parts: [{ type: "text", text: "Cached message" }] }] },
+    });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("code-mirror"));
+    expect(await screen.findAllByText("Cached session")).not.toHaveLength(0);
+    expect(screen.getByText("Cached message")).toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session"'))).toBe(true));
+    resolveSessions?.();
+    resolveMessages?.();
+    expect(await screen.findAllByText("Fresh session")).not.toHaveLength(0);
+    expect(await screen.findByText("Fresh message")).toBeInTheDocument();
   });
 });
