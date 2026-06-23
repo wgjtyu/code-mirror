@@ -1,0 +1,59 @@
+import { createRef } from "react";
+import { render, screen } from "@testing-library/react";
+import { MantineProvider } from "@mantine/core";
+import { describe, expect, it, vi } from "vitest";
+import { ChatPanel } from "./ChatPanel";
+
+describe("ChatPanel", () => {
+  it("shows message refresh progress below the header", () => {
+    render(
+      <MantineProvider>
+        <ChatPanel
+          busy={false}
+          canPrintMessage={() => true}
+          attachmentsDisabled={false}
+          contextUsage={null}
+          currentSessionPermissionCount={0}
+          currentSessionQuestionCount={0}
+          disabled={false}
+          eventState="live"
+          handlePromptKeyDown={vi.fn()}
+          messageBlocks={() => [<span key="text">Hello</span>]}
+          messageViewport={createRef<HTMLDivElement>()}
+          hasOlderMessages={false}
+          messagesLoading
+          messagesRefreshing
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          models={[]}
+          modelSelectDisabled
+          olderMessagesLoading={false}
+          onAgentChange={vi.fn()}
+          onAttachmentsChange={vi.fn()}
+          onLoadOlderMessages={vi.fn()}
+          onModelChange={vi.fn()}
+          onPrintMessage={vi.fn()}
+          onPromptChange={vi.fn()}
+          onStopSession={vi.fn()}
+          onSubmit={vi.fn()}
+          prompt=""
+          promptAttachments={[]}
+          promptAgent="build"
+          promptInputRef={createRef<HTMLTextAreaElement>()}
+          readOnlyNotice=""
+          selectedSession={{ id: "ses_1", title: "Session" }}
+          selectedModelKey=""
+          sendShortcut="shift-enter"
+          sendShortcutLabel={() => "Shift Enter"}
+          sessionStatus="unknown"
+          sessionStatusDetail={{ type: "unknown" }}
+          stopSessionBusy={false}
+          stopSessionDisabled={false}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Refreshing messages")).toBeInTheDocument();
+    expect(screen.getByText("Session")).toBeInTheDocument();
+    expect(screen.getByText("Loading messages...")).toBeInTheDocument();
+  });
+});

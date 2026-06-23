@@ -1,5 +1,5 @@
 import { RefObject, useState } from "react";
-import { ActionIcon, Badge, Button, Card, Group, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Button, Card, Group, Progress, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, Session } from "./api";
 import { Composer } from "./Composer";
@@ -151,10 +151,10 @@ export function ChatPanel({
           </Group>
         </Group>
       </Group>
+      {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <MessageList
         canPrintMessage={canPrintMessage}
         loading={messagesLoading}
-        refreshing={messagesRefreshing}
         messages={safeMessages}
         hasOlderMessages={hasOlderMessages}
         olderMessagesLoading={olderMessagesLoading}

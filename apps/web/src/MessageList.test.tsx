@@ -62,20 +62,4 @@ describe("MessageList", () => {
     expect(onLoadOlderMessages).not.toHaveBeenCalled();
   });
 
-  it("shows a linear indicator while refreshing cached messages", () => {
-    render(
-      <MantineProvider>
-        <MessageList
-          loading={false}
-          refreshing
-          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
-          viewportRef={createRef<HTMLDivElement>()}
-          renderBlocks={() => [<span key="text">Hello</span>]}
-        />
-      </MantineProvider>,
-    );
-
-    expect(screen.getByLabelText("Refreshing messages")).toBeInTheDocument();
-    expect(screen.getByText("Hello")).toBeInTheDocument();
-  });
 });

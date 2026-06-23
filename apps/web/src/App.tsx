@@ -1374,7 +1374,7 @@ export function App() {
           canPrintMessage={canPrintMessage}
           hasOlderMessages={hasOlderMessages}
           messagesLoading={messagesLoading}
-          messagesRefreshing={messagesRefreshing && !messagesLoading}
+          messagesRefreshing={messagesRefreshing}
           messages={messages}
           models={modelOptions}
           modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"}
