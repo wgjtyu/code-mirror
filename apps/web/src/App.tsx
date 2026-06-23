@@ -30,6 +30,7 @@ import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./o
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
+import { isSubAgentSession } from "./sessionFilters";
 import { useNotifications } from "./useNotifications";
 import { canShare, effectiveAccessRole, isViewOnly } from "./accessRoles";
 import { DevicePanel } from "./DevicePanel";
@@ -2110,6 +2111,7 @@ function normalizeTokens(value: unknown): TokenUsage | undefined {
 
 function upsertSession(sessions: Session[], session: Session) {
   if (!session.id) return sessions;
+  if (isSubAgentSession(session)) return sessions.filter((item) => item.id !== session.id);
   const index = sessions.findIndex((item) => item.id === session.id);
   if (index < 0) return [session, ...sessions];
   return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);

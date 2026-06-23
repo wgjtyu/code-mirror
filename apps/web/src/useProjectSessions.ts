@@ -3,6 +3,7 @@ import { MessageBundle, ModelLimits, OpencodeProject, Session, logFrontend, open
 import { useWebStore } from "./store";
 import { normalizeSession } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
+import { displaySessions } from "./sessionFilters";
 
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
@@ -415,10 +416,10 @@ function prependUniqueMessages(olderMessages: MessageBundle[], currentMessages: 
 
 function normalizeSessions(value: unknown): Session[] {
   if (!Array.isArray(value)) return [];
-  return value.filter(isObject).map((session, index) => ({
+  return displaySessions(value.filter(isObject).map((session, index) => ({
     ...normalizeSession(session),
     id: stringValue(session.id, `session_${index}`),
-  }));
+  })));
 }
 
 function normalizeProjects(value: unknown): OpencodeProject[] {

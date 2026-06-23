@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, StateStorage } from "zustand/middleware";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
+import { displaySessions } from "./sessionFilters";
 
 export type PromptAgent = "plan" | "build";
 export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
@@ -167,18 +168,20 @@ export const useWebStore = create<WebState>()(
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
-      setSessions: (value) => set((state) => ({ sessions: safeArray(applyUpdater(value, state.sessions)) })),
+      setSessions: (value) => set((state) => ({ sessions: displaySessions(safeArray(applyUpdater(value, state.sessions))) })),
       setProjectSessionCache: (projectKey, sessions, selectedSessionId = "", hasOlder = false) => set((state) => {
         if (!projectKey) return {};
+        const nextSessions = displaySessions(safeArray(sessions)).slice(0, SESSION_CACHE_LIMIT);
+        const nextSelectedSessionId = nextSessions.some((session) => session.id === selectedSessionId) ? selectedSessionId : nextSessions[0]?.id || "";
         return {
-          sessionsByProjectKey: pruneRecord({ ...state.sessionsByProjectKey, [projectKey]: safeArray(sessions).slice(0, SESSION_CACHE_LIMIT) }, PROJECT_CACHE_LIMIT),
-          selectedSessionIdByProjectKey: pruneRecord({ ...state.selectedSessionIdByProjectKey, [projectKey]: selectedSessionId }, PROJECT_CACHE_LIMIT),
+          sessionsByProjectKey: pruneRecord({ ...state.sessionsByProjectKey, [projectKey]: nextSessions }, PROJECT_CACHE_LIMIT),
+          selectedSessionIdByProjectKey: pruneRecord({ ...state.selectedSessionIdByProjectKey, [projectKey]: nextSelectedSessionId }, PROJECT_CACHE_LIMIT),
           hasOlderSessionsByProjectKey: pruneRecord({ ...state.hasOlderSessionsByProjectKey, [projectKey]: hasOlder }, PROJECT_CACHE_LIMIT),
         };
       }),
       rememberSessionProjects: (sessions, fallbackProjectPath = "") => set((state) => {
         const sessionProjectIndex = { ...state.sessionProjectIndex };
-        for (const session of sessions) {
+        for (const session of displaySessions(safeArray(sessions))) {
           const projectPath = session.directory || fallbackProjectPath;
           if (!session.id || !projectPath) continue;
           sessionProjectIndex[session.id] = {
@@ -267,7 +270,7 @@ export const useWebStore = create<WebState>()(
         selectedDeviceId: state.selectedDeviceId,
         projectPath: state.projectPath,
         activeProjectPath: state.activeProjectPath,
-        sessions: safeArray(state.sessions),
+        sessions: displaySessions(safeArray(state.sessions)),
         sessionsByProjectKey: normalizeSessionArrayRecord(state.sessionsByProjectKey),
         selectedSessionIdByProjectKey: normalizeStringRecord(state.selectedSessionIdByProjectKey),
         hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
@@ -329,7 +332,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     devices: safeArray(state.devices),
     sessionProjectIndex: state.sessionProjectIndex || {},
     projectsByDeviceId: state.projectsByDeviceId || {},
-    sessions: safeArray(state.sessions),
+    sessions: displaySessions(safeArray(state.sessions)),
     sessionsByProjectKey: normalizeSessionArrayRecord(state.sessionsByProjectKey),
     selectedSessionIdByProjectKey: normalizeStringRecord(state.selectedSessionIdByProjectKey),
     hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
@@ -358,7 +361,7 @@ function normalizeStringRecord(value: unknown): Record<string, string> {
 function normalizeSessionArrayRecord(value: unknown): Record<string, Session[]> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).flatMap(([key, sessions]) => (
-    Array.isArray(sessions) ? [[key, sessions.slice(0, SESSION_CACHE_LIMIT) as Session[]]] : []
+    Array.isArray(sessions) ? [[key, displaySessions(sessions as Session[]).slice(0, SESSION_CACHE_LIMIT)]] : []
   )));
 }
 

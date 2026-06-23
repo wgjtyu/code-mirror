@@ -10,6 +10,9 @@ export type Device = {
 
 export type Session = {
   id: string;
+  parentID?: string;
+  parentId?: string;
+  parent_id?: string;
   title?: string;
   directory?: string;
   projectID?: string;

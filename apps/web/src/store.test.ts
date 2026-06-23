@@ -165,6 +165,21 @@ describe("web store", () => {
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_34");
   });
 
+  it("does not store sub-agent sessions with parent_id", () => {
+    useWebStore.getState().setSessions([
+      { id: "ses_main", title: "Main" },
+      { id: "ses_sub", parent_id: "ses_main", title: "Sub" },
+    ]);
+    useWebStore.getState().setProjectSessionCache("dev_1:/workspace/project", [
+      { id: "ses_main", title: "Main" },
+      { id: "ses_sub", parent_id: "ses_main", title: "Sub" },
+    ], "ses_sub", true);
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_main"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"].map((session) => session.id)).toEqual(["ses_main"]);
+    expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_main");
+  });
+
   it("falls back to persisting no messages when localStorage quota is exceeded", () => {
     const realSetItem = Storage.prototype.setItem;
     const setItem = vi.spyOn(Storage.prototype, "setItem");

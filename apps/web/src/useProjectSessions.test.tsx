@@ -90,6 +90,38 @@ describe("useProjectSessions cache handling", () => {
     ]);
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/jdp"]).toBe(true);
   });
+
+  it("hides sub-agent sessions that have a parent_id", async () => {
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        body: { ok: true, status: 200, body: [
+          { id: "ses_main", title: "Main", directory: "/workspace/code-mirror" },
+          { id: "ses_sub", parent_id: "ses_main", title: "Sub", directory: "/workspace/code-mirror" },
+        ] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_main/message",
+        body: { ok: true, status: 200, body: [] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook());
+
+    await act(async () => {
+      await result.current.loadSessions();
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_main"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/code-mirror"].map((session) => session.id)).toEqual(["ses_main"]);
+    expect(useWebStore.getState().sessionProjectIndex.ses_sub).toBeUndefined();
+  });
 });
 
 function projectSessionsHook() {

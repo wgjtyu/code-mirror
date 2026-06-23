@@ -1,6 +1,7 @@
 import { RefObject } from "react";
 import { MessageBundle, Session } from "./api";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
+import { isSubAgentSession } from "./sessionFilters";
 
 export type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
 
@@ -117,6 +118,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     }
     if (event.type === "session.updated" && event.session) {
       const session = event.session;
+      if (isSubAgentSession(session)) return;
       const projectPath = event.projectPath || currentProjectPath;
       options.rememberSessionProjects([session], projectPath);
       options.setSessions((current) => {

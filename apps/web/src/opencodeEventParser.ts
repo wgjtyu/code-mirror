@@ -85,6 +85,7 @@ export function normalizeSession(value: Record<string, unknown>): Session {
   const model = isObject(value.model) ? value.model : undefined;
   return {
     id: stringValue(value.id, ""),
+    parentID: stringPartValue(value.parentID) || stringPartValue(value.parentId) || stringPartValue(value.parent_id),
     title: typeof value.title === "string" ? value.title : undefined,
     directory: stringPartValue(value.directory),
     projectID: stringPartValue(value.projectID) || stringPartValue(value.projectId),
