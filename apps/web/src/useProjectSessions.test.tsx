@@ -32,6 +32,7 @@ describe("useProjectSessions cache handling", () => {
     });
 
     expect(result.current.recentProjects.map((project) => project.worktree)).toEqual(["/workspace/cached"]);
+    expect(result.current.projectsRefreshing).toBe(true);
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend projects cache checked"'))).toBe(true);
 
     await act(async () => {
@@ -40,6 +41,56 @@ describe("useProjectSessions cache handling", () => {
     });
 
     expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.worktree)).toEqual(["/workspace/fresh"]);
+    expect(result.current.projectsRefreshing).toBe(false);
+  });
+
+  it("marks cached sessions and messages as refreshing during background loads", async () => {
+    let resolveSessions: (() => void) | undefined;
+    let resolveMessages: (() => void) | undefined;
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: new Promise<void>((resolve) => { resolveSessions = resolve; }),
+        body: { ok: true, status: 200, body: [{ id: "ses_cached", title: "Cached", directory: "/workspace/code-mirror" }] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_cached/message",
+        delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+        body: { ok: true, status: 200, body: [] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [{ id: "ses_cached", title: "Cached", directory: "/workspace/code-mirror" }],
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": [{ id: "ses_cached", title: "Cached", directory: "/workspace/code-mirror" }] },
+      selectedSessionIdByProjectKey: { "dev_1:/workspace/code-mirror": "ses_cached" },
+      selectedSessionId: "ses_cached",
+      messagesBySessionKey: { "dev_1:ses_cached": [{ info: { id: "msg_cached" }, parts: [] }] },
+    });
+    const { result } = renderHook(() => projectSessionsHook());
+
+    let loadSessionsPromise: Promise<void>;
+    await act(async () => {
+      loadSessionsPromise = result.current.loadSessions();
+    });
+    expect(result.current.sessionsRefreshing).toBe(true);
+    resolveSessions?.();
+    await act(async () => undefined);
+    expect(result.current.messagesRefreshing).toBe(true);
+    resolveMessages?.();
+    await act(async () => {
+      await loadSessionsPromise!;
+    });
+
+    expect(result.current.sessionsRefreshing).toBe(false);
+    expect(result.current.messagesRefreshing).toBe(false);
   });
 
   it("keeps cached projects when refresh fails", async () => {

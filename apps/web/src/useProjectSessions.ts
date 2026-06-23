@@ -48,6 +48,9 @@ export function useProjectSessions({
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
   const [olderSessionsLoading, setOlderSessionsLoading] = useState(false);
+  const [messagesRefreshing, setMessagesRefreshing] = useState(false);
+  const [projectsRefreshing, setProjectsRefreshing] = useState(false);
+  const [sessionsRefreshing, setSessionsRefreshing] = useState(false);
   const [hasOlderSessions, setHasOlderSessions] = useState(false);
   const olderMessagesAvailableBySessionId = useWebStore((state) => state.olderMessagesAvailableBySessionId);
   const currentMessages = useWebStore((state) => state.messages);
@@ -65,6 +68,7 @@ export function useProjectSessions({
       deviceID: deviceId,
       force: Boolean(options.force),
     });
+    setProjectsRefreshing(true);
     try {
       const projects = await opencode<unknown>(deviceId, { method: "GET", path: "/project" });
       const nextProjects = normalizeProjects(projects);
@@ -77,6 +81,8 @@ export function useProjectSessions({
       });
     } catch (err) {
       void logFrontend("warn", "recent projects refresh failed", { deviceID: deviceId, error: errorMessage(err) });
+    } finally {
+      setProjectsRefreshing(false);
     }
   }
 
@@ -122,6 +128,7 @@ export function useProjectSessions({
       setHasOlderSessions(false);
     }
     if (cachedSessions.length === 0) setBusyAction("loadSessions");
+    setSessionsRefreshing(true);
     setError("");
     try {
       const data = await opencode<Session[]>(requestDeviceId, {
@@ -161,6 +168,7 @@ export function useProjectSessions({
     } catch (err) {
       setError(errorMessage(err));
     } finally {
+      setSessionsRefreshing(false);
       setBusyAction(null);
     }
   }
@@ -293,6 +301,7 @@ export function useProjectSessions({
     const hadCache = !options.force && restoreCachedMessages(requestDeviceId, sessionId);
     setSelectedSessionId(sessionId);
     setMessagesLoading(!hadCache);
+    setMessagesRefreshing(true);
     if (!options.silent && !hadCache) {
       setBusyAction("loadMessages");
       setError("");
@@ -323,6 +332,7 @@ export function useProjectSessions({
     } catch (err) {
       if (!options.silent) setError(errorMessage(err));
     } finally {
+      setMessagesRefreshing(false);
       setMessagesLoading(false);
       if (!options.silent && !hadCache) setBusyAction(null);
     }
@@ -367,14 +377,17 @@ export function useProjectSessions({
     loadMessages,
     loadMoreSessions,
     loadOlderMessages,
+    messagesRefreshing,
     loadSessions,
     hasOlderSessions,
     olderMessagesLoading,
     olderSessionsLoading,
     openProject,
+    projectsRefreshing,
     recentProjects,
     refreshModelLimits,
     refreshProjects,
+    sessionsRefreshing,
   };
 }
 

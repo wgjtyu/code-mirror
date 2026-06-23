@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ActionIcon, Badge, Card, Code, Group, Loader, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Card, Code, Group, Loader, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
@@ -16,6 +16,7 @@ export function SessionList({
   onLoadMoreSessions,
   onLoadMessages,
   onShareSession,
+  refreshing = false,
   selectedDevice,
   selectedSessionId,
   sessionAccessRoles,
@@ -30,6 +31,7 @@ export function SessionList({
   onLoadMoreSessions?: () => void;
   onLoadMessages: (session: Session) => void;
   onShareSession: (session: Session) => void;
+  refreshing?: boolean;
   selectedDevice?: Device;
   selectedSessionId: string;
   sessionAccessRoles: Record<string, ResourceAccessRole>;
@@ -115,6 +117,7 @@ export function SessionList({
         <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
         <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
       </Group>
+      {refreshing && <Progress aria-label="Refreshing sessions" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <ScrollArea className="session-scroll-area" offsetScrollbars viewportRef={viewportRef}>
         <Stack gap="sm" pr="xs">
           {loading && (

@@ -1,5 +1,5 @@
 import { ReactNode, RefObject, useEffect } from "react";
-import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Card, Group, Loader, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconPrinter } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
 
@@ -11,6 +11,7 @@ export function MessageList({
   olderMessagesLoading = false,
   onLoadOlderMessages,
   onPrintMessage,
+  refreshing = false,
   viewportRef,
   renderBlocks,
 }: {
@@ -21,6 +22,7 @@ export function MessageList({
   olderMessagesLoading?: boolean;
   onLoadOlderMessages?: () => void;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
+  refreshing?: boolean;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
@@ -39,6 +41,7 @@ export function MessageList({
   return (
     <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={viewportRef}>
       <Stack gap="sm" pr="xs">
+        {refreshing && <Progress aria-label="Refreshing messages" animated color="blue" radius="xl" size="xs" striped value={100} />}
         {loading ? (
           <div className="empty-state">
             <Loader color="blue" size="sm" />

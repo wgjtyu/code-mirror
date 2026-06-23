@@ -83,4 +83,15 @@ describe("SessionList", () => {
 
     expect(onLoadMoreSessions).not.toHaveBeenCalled();
   });
+
+  it("shows a linear indicator while refreshing cached sessions", () => {
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} refreshing />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Refreshing sessions")).toBeInTheDocument();
+    expect(screen.getByText("First session")).toBeInTheDocument();
+  });
 });

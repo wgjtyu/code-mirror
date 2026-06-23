@@ -1,4 +1,4 @@
-import { Button, Card, Group, Stack, TextInput, Title } from "@mantine/core";
+import { Button, Card, Group, Progress, Stack, TextInput, Title } from "@mantine/core";
 import { OpencodeProject, ProjectResource } from "./api";
 import { RecentProjectsList } from "./ProjectList";
 
@@ -13,6 +13,7 @@ export function ProjectPanel({
   pendingCounts,
   projects,
   projectResourcesByDirectory,
+  refreshing,
   selectedDeviceId,
 }: {
   busy: boolean;
@@ -25,6 +26,7 @@ export function ProjectPanel({
   pendingCounts: Record<string, number>;
   projects: OpencodeProject[];
   projectResourcesByDirectory: Record<string, ProjectResource>;
+  refreshing?: boolean;
   selectedDeviceId: string;
 }) {
   return (
@@ -33,6 +35,7 @@ export function ProjectPanel({
         <Title order={2} size="h4">Project</Title>
         <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
       </Group>
+      {refreshing && <Progress aria-label="Refreshing projects" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <Stack className="project-content" gap="sm">
         <RecentProjectsList projects={projects} currentPath={currentPath} pendingCounts={pendingCounts} onSelect={onSelectProject} onShareProject={onShareProject} projectResourcesByDirectory={projectResourcesByDirectory} />
         <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">

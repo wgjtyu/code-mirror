@@ -31,9 +31,11 @@ describe("App device cache", () => {
     renderApp();
 
     expect(await screen.findAllByText("Cached Mac")).not.toHaveLength(0);
+    expect(await screen.findByLabelText("Refreshing devices")).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend devices cache checked"'))).toBe(true);
     resolveDevices?.();
     expect(await screen.findAllByText("Fresh Mac")).not.toHaveLength(0);
+    await waitFor(() => expect(screen.queryByLabelText("Refreshing devices")).not.toBeInTheDocument());
     expect(useWebStore.getState().devices.map((device) => device.id)).toEqual(["dev_fresh"]);
     expect(useWebStore.getState().selectedDeviceId).toBe("dev_fresh");
   });

@@ -15,6 +15,7 @@ import {
   Loader,
   Modal,
   PasswordInput,
+  Progress,
   Stack,
   Text,
   Title,
@@ -119,6 +120,7 @@ export function App() {
   const [shareError, setShareError] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
+  const [devicesRefreshing, setDevicesRefreshing] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const {
@@ -243,7 +245,7 @@ export function App() {
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
   const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
-  const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, olderMessagesLoading, olderSessionsLoading, openProject, recentProjects, refreshModelLimits, refreshProjects } = useProjectSessions({
+  const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, messagesRefreshing, olderMessagesLoading, olderSessionsLoading, openProject, projectsRefreshing, recentProjects, refreshModelLimits, refreshProjects, sessionsRefreshing } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
     preserveMessagesScrollPosition,
@@ -626,6 +628,7 @@ export function App() {
       selectedDeviceID: selectedDeviceId,
     });
     if (!options.silent && cachedDevices.length === 0) setBusyAction("refreshDevices");
+    setDevicesRefreshing(true);
     try {
       const data = await listDevices();
       const nextDevices = Array.isArray(data.devices) ? data.devices : [];
@@ -648,6 +651,7 @@ export function App() {
       });
       throw err;
     } finally {
+      setDevicesRefreshing(false);
       if (!options.silent && cachedDevices.length === 0) setBusyAction(null);
     }
   }
@@ -1312,6 +1316,7 @@ export function App() {
         <Box className="left-sidebar">
         <DevicePanel
           busy={busyAction === "refreshDevices"}
+          refreshing={devicesRefreshing && busyAction !== "refreshDevices"}
           devices={devices}
           onAddDevice={() => setDeviceModalOpen(true)}
           onRefresh={() => refreshDevices()}
@@ -1332,6 +1337,7 @@ export function App() {
           onShareProject={openProjectShare}
           pendingCounts={projectPendingCounts}
           projects={visibleProjects}
+          refreshing={projectsRefreshing}
           projectResourcesByDirectory={projectResourcesByDirectory}
           selectedDeviceId={selectedDeviceId}
         />
@@ -1342,6 +1348,7 @@ export function App() {
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
           loading={busyAction === "loadSessions"}
+          refreshing={sessionsRefreshing && busyAction !== "loadSessions"}
           hasOlderSessions={hasOlderSessions}
           olderSessionsLoading={olderSessionsLoading}
           onLoadMoreSessions={() => void loadMoreSessions()}
@@ -1367,6 +1374,7 @@ export function App() {
           canPrintMessage={canPrintMessage}
           hasOlderMessages={hasOlderMessages}
           messagesLoading={messagesLoading}
+          messagesRefreshing={messagesRefreshing && !messagesLoading}
           messages={messages}
           models={modelOptions}
           modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"}

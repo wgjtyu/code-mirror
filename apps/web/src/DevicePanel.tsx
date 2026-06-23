@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { Badge, Box, Button, Card, Group, Popover, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { Device } from "./api";
 
 export function DevicePanel({
@@ -9,6 +9,7 @@ export function DevicePanel({
   onRefresh,
   onShareDevice,
   onSelectDevice,
+  refreshing,
   shareDisabled,
   sharedDeviceIds,
   selectedDeviceId,
@@ -19,6 +20,7 @@ export function DevicePanel({
   onRefresh: () => void;
   onShareDevice: () => void;
   onSelectDevice: (deviceId: string) => void;
+  refreshing?: boolean;
   shareDisabled: boolean;
   sharedDeviceIds: Set<string>;
   selectedDeviceId: string;
@@ -79,6 +81,7 @@ export function DevicePanel({
           <Button size="xs" onClick={onAddDevice}>Add device</Button>
         )}
       </Group>
+      {refreshing && <Progress aria-label="Refreshing devices" animated color="blue" mt="sm" radius="xl" size="xs" striped value={100} />}
       {!selectedDevice && (
         <div className="empty-state device-empty-state">
           <strong>No devices yet</strong>

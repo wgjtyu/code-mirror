@@ -23,6 +23,7 @@ export function ChatPanel({
   messageViewport,
   hasOlderMessages,
   messagesLoading,
+  messagesRefreshing,
   messages,
   models,
   modelSelectDisabled,
@@ -62,6 +63,7 @@ export function ChatPanel({
   messageViewport: RefObject<HTMLDivElement | null>;
   hasOlderMessages: boolean;
   messagesLoading: boolean;
+  messagesRefreshing?: boolean;
   messages: MessageBundle[];
   models: ModelInfo[];
   modelSelectDisabled: boolean;
@@ -152,6 +154,7 @@ export function ChatPanel({
       <MessageList
         canPrintMessage={canPrintMessage}
         loading={messagesLoading}
+        refreshing={messagesRefreshing}
         messages={safeMessages}
         hasOlderMessages={hasOlderMessages}
         olderMessagesLoading={olderMessagesLoading}
