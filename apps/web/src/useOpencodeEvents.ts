@@ -33,6 +33,7 @@ export type OpencodeEvent = {
 };
 
 type UseOpencodeEventsOptions = {
+  activeOpencodeProjectIdRef: RefObject<string>;
   activeProjectPathRef: RefObject<string>;
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
@@ -64,6 +65,7 @@ type UseOpencodeEventsOptions = {
 export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
   function applyOpencodeEvent(event: OpencodeEvent) {
     const currentDeviceId = options.selectedDeviceIdRef.current;
+    const currentProjectId = options.activeOpencodeProjectIdRef.current;
     const currentProjectPath = options.activeProjectPathRef.current;
     const currentSessionId = options.selectedSessionIdRef.current;
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
@@ -118,23 +120,37 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     }
     if (event.type === "session.updated" && event.session) {
       const session = event.session;
-      logSessionEvent("received", event, currentSessionId, currentProjectPath, currentDeviceId);
+      const eventProjectId = sessionEventProjectID(event);
+      logSessionEvent("received", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId);
       if (isSubAgentSession(session)) {
-        logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, "sub_agent");
+        logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "sub_agent");
         return;
       }
-      const projectPath = event.projectPath || currentProjectPath;
-      logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, "", projectPath);
+      const project = projectForEvent(currentDeviceId, eventProjectId);
+      const projectPath = project?.worktree || "";
+      const sameProject = Boolean(eventProjectId && currentProjectId && eventProjectId === currentProjectId);
+      if (!eventProjectId) {
+        logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "project_id_missing", projectPath);
+        return;
+      }
+      if (!sameProject && !projectPath) {
+        logSessionEvent("cache_skipped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "project_not_found", projectPath);
+        return;
+      }
+      logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath);
       options.rememberSessionProjects([session], projectPath);
+      if (!sameProject) {
+        const nextSessions = cacheProjectSession(currentDeviceId, projectPath, session);
+        logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, [], nextSessions);
+        return;
+      }
       options.setSessions((current) => {
         const nextSessions = options.upsertSession(current, session);
-        logSessionEvent("applied", event, currentSessionId, currentProjectPath, currentDeviceId, "", projectPath, current, nextSessions);
-        if (projectPath && projectPath === currentProjectPath) {
-          queueMicrotask(() => {
-            cacheProjectSessions(currentDeviceId, projectPath, currentSessionId, nextSessions);
-            logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, "", projectPath, nextSessions, nextSessions);
-          });
-        }
+        logSessionEvent("applied", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, current, nextSessions);
+        queueMicrotask(() => {
+          cacheProjectSessions(currentDeviceId, currentProjectPath, currentSessionId, nextSessions);
+          logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", currentProjectPath, nextSessions, nextSessions);
+        });
         return nextSessions;
       });
       return;
@@ -261,19 +277,21 @@ function logMessageEvent(action: "received" | "applied" | "cached" | "dropped", 
   });
 }
 
-function logSessionEvent(action: "received" | "applying" | "applied" | "cache_updated" | "dropped", event: OpencodeEvent, selectedSessionId: string, activeProjectPath: string, selectedDeviceId: string, reason = "", resolvedProjectPath = "", beforeSessions: Session[] = [], afterSessions: Session[] = []) {
+function logSessionEvent(action: "received" | "applying" | "applied" | "cache_updated" | "cache_skipped" | "dropped", event: OpencodeEvent, selectedSessionId: string, activeProjectPath: string, selectedDeviceId: string, activeProjectID: string, eventProjectID: string, reason = "", resolvedProjectPath = "", beforeSessions: Session[] = [], afterSessions: Session[] = []) {
   const session = event.session;
   const projectPath = resolvedProjectPath || event.projectPath || "";
   const beforeSessionIDs = beforeSessions.map((item) => item.id).filter(Boolean);
   const afterSessionIDs = afterSessions.map((item) => item.id).filter(Boolean);
   const eventSessionID = event.sessionID || session?.id || "";
-  void logFrontend(action === "dropped" ? "warn" : "info", `frontend session event ${action}`, {
+  void logFrontend(action === "dropped" || action === "cache_skipped" ? "warn" : "info", `frontend session event ${action}`, {
+    activeProjectID,
     activeProjectPath,
     addedToCurrentList: Boolean(eventSessionID && !beforeSessionIDs.includes(eventSessionID) && afterSessionIDs.includes(eventSessionID)),
     afterSessionIDs,
     beforeSessionIDs,
-    crossProject: Boolean(projectPath && activeProjectPath && projectPath !== activeProjectPath),
+    crossProject: Boolean(activeProjectID && eventProjectID && activeProjectID !== eventProjectID),
     currentSessionCount: beforeSessions.length,
+    eventProjectID,
     eventProjectPath: event.projectPath,
     eventSessionID,
     eventType: event.type,
@@ -285,6 +303,33 @@ function logSessionEvent(action: "received" | "applying" | "applied" | "cache_up
     sessionDirectory: session?.directory,
     sessionProjectID: session?.projectID,
   });
+}
+
+function sessionEventProjectID(event: OpencodeEvent) {
+  return event.projectID || event.session?.projectID || "";
+}
+
+function projectForEvent(deviceId: string, projectId: string) {
+  if (!deviceId || !projectId) return undefined;
+  return (useWebStore.getState().projectsByDeviceId[deviceId] || []).find((project) => project.id === projectId);
+}
+
+function cacheProjectSession(deviceId: string, projectPath: string, session: Session) {
+  if (!deviceId || !projectPath || !session.id) return [];
+  const store = useWebStore.getState();
+  const key = `${deviceId}:${projectPath}`;
+  const current = store.sessionsByProjectKey[key] || [];
+  const nextSessions = upsertCachedSession(current, session);
+  const selectedSessionId = store.selectedSessionIdByProjectKey[key] || nextSessions[0]?.id || "";
+  const hasOlder = store.hasOlderSessionsByProjectKey[key] ?? nextSessions.length >= 30;
+  store.setProjectSessionCache(key, nextSessions, selectedSessionId, hasOlder);
+  return nextSessions;
+}
+
+function upsertCachedSession(sessions: Session[], session: Session) {
+  const index = sessions.findIndex((item) => item.id === session.id);
+  if (index < 0) return [session, ...sessions];
+  return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);
 }
 
 function cacheProjectSessions(deviceId: string, projectPath: string, selectedSessionId: string, sessions: Session[]) {

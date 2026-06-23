@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Session } from "./api";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { useWebStore } from "./store";
 import { useOpencodeEvents } from "./useOpencodeEvents";
@@ -102,12 +103,64 @@ describe("useOpencodeEvents", () => {
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"]?.[0]?.parts[0]).toMatchObject({ text: "Hi" });
     expect(scrollMessagesToEnd).toHaveBeenCalledTimes(1);
   });
+
+  it("caches cross-project session updates by opencode project id without changing current sessions", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectId: "proj_current", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessions: [{ id: "ses_current", title: "Current", projectID: "proj_current" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_current", worktree: "/workspace/app" },
+          { id: "proj_other", worktree: "/workspace/other" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/other": [{ id: "ses_existing", title: "Existing", projectID: "proj_other" }],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "proj_other",
+      projectPath: "/workspace/other",
+      sessionID: "ses_other",
+      session: { id: "ses_other", title: "Other", directory: "/workspace/other", projectID: "proj_other" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_current"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/other"].map((session) => session.id)).toEqual(["ses_other", "ses_existing"]);
+  });
+
+  it("applies same-project session updates to current sessions and cache by opencode project id", async () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectId: "proj_current", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessions: [{ id: "ses_current", title: "Current", projectID: "proj_current" }],
+      projectsByDeviceId: { dev_1: [{ id: "proj_current", worktree: "/workspace/app" }] },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "proj_current",
+      projectPath: "/workspace/app",
+      sessionID: "ses_new",
+      session: { id: "ses_new", title: "New", directory: "/workspace/app", projectID: "proj_current" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_new", "ses_current"]);
+    await Promise.resolve();
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/app"].map((session) => session.id)).toEqual(["ses_new", "ses_current"]);
+  });
 });
 
-function createEvents(options: { currentSessionId: string; scrollMessagesToEnd?: () => void }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; scrollMessagesToEnd?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   return useOpencodeEvents({
-    activeProjectPathRef: { current: "/workspace/app" },
+    activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
+    activeProjectPathRef: { current: options.activeProjectPath || "/workspace/app" },
     notifiedPermissionIdsRef: { current: new Set<string>() },
     notifiedQuestionIdsRef: { current: new Set<string>() },
     selectedDeviceIdRef: { current: "dev_1" },
@@ -118,20 +171,20 @@ function createEvents(options: { currentSessionId: string; scrollMessagesToEnd?:
     notifyQuestionRequested: vi.fn(),
     removePendingPermission: vi.fn(),
     removePendingQuestion: vi.fn(),
-    rememberSessionProjects: vi.fn(),
+    rememberSessionProjects: (sessions, fallbackProjectPath) => useWebStore.getState().rememberSessionProjects(sessions, fallbackProjectPath),
     resolvePendingProjectPath: () => "/workspace/app",
     resolvePendingSessionProject: vi.fn(),
     setMessages: (value) => useWebStore.getState().setMessages(value),
     setSessionStatus: vi.fn(),
     setSessionStatusDetail: vi.fn(),
-    setSessions: vi.fn(),
+    setSessions: options.setSessions || vi.fn(),
     scrollMessagesToEnd: options.scrollMessagesToEnd || vi.fn(),
     stringPartValue,
     upsertMessageInfo,
     upsertMessagePart,
     upsertPendingPermission: vi.fn(),
     upsertPendingQuestion: vi.fn(),
-    upsertSession: (sessions, session) => [...sessions, session],
+    upsertSession,
     removeMessagePart,
   });
 }
@@ -140,4 +193,10 @@ function stringPartValue(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   return "";
+}
+
+function upsertSession(sessions: Session[], session: Session) {
+  const index = sessions.findIndex((item) => item.id === session.id);
+  if (index < 0) return [session, ...sessions];
+  return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);
 }

@@ -168,6 +168,7 @@ export function App() {
   const [sessionStatusDetail, setSessionStatusDetailValue] = useState<SessionStatusDetail>({ type: "unknown" });
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeDirectoryRef = useRef(activeDirectory);
+  const activeOpencodeProjectIdRef = useRef("");
   const selectedSessionIdRef = useRef(selectedSessionId);
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
@@ -290,6 +291,7 @@ export function App() {
   };
   const sessionMergeDebugKey = JSON.stringify(sessionMergeDebug);
   const { applyOpencodeEvent } = useOpencodeEvents({
+    activeOpencodeProjectIdRef,
     activeProjectPathRef: activeDirectoryRef,
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
@@ -331,8 +333,9 @@ export function App() {
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
     activeDirectoryRef.current = activeDirectory;
+    activeOpencodeProjectIdRef.current = activeOpencodeProjectId;
     selectedSessionIdRef.current = selectedSessionId;
-  }, [selectedDeviceId, activeDirectory, selectedSessionId]);
+  }, [selectedDeviceId, activeDirectory, activeOpencodeProjectId, selectedSessionId]);
 
   useEffect(() => {
     return () => {
