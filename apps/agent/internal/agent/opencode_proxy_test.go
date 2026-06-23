@@ -309,6 +309,48 @@ func TestOpencodeProxyPagesSessionsByActivityTime(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyFiltersSubAgentSessionsBeforePaging(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"id":"ses_sub_latest","title":"Sub Latest","parent_id":"ses_main_new","updatedAt":"2026-06-20T00:00:00Z"},
+			{"id":"ses_main_old","title":"Old","updatedAt":"2026-06-17T00:00:00Z"},
+			{"id":"ses_main_new","title":"New","updatedAt":"2026-06-19T00:00:00Z"},
+			{"id":"ses_sub_mid","title":"Sub Mid","parentID":"ses_main_mid","updatedAt":"2026-06-18T12:00:00Z"},
+			{"id":"ses_main_mid","title":"Mid","updatedAt":"2026-06-18T00:00:00Z"},
+			{"id":"ses_sub_old","title":"Sub Old","parentId":"ses_main_old","updatedAt":"2026-06-16T00:00:00Z"}
+		]`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session", Query: "directory=/repo&cmLimit=2"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var sessions []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body, &sessions); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(sessions) != 2 || sessions[0].ID != "ses_main_new" || sessions[1].ID != "ses_main_mid" {
+		t.Fatalf("unexpected filtered session page %#v", sessions)
+	}
+
+	response, err = proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session", Query: "directory=/repo&cmLimit=2&cmBefore=ses_main_mid"})
+	if err != nil {
+		t.Fatalf("proxy handle before: %v", err)
+	}
+	sessions = nil
+	if err := json.Unmarshal(response.Body, &sessions); err != nil {
+		t.Fatalf("decode before response body: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].ID != "ses_main_old" {
+		t.Fatalf("unexpected next filtered session page %#v", sessions)
+	}
+}
+
 func TestOpencodeProxyDeniesRequest(t *testing.T) {
 	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return "http://127.0.0.1:4096", nil }}
 	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "POST", Path: "/session/ses_123/shell"})

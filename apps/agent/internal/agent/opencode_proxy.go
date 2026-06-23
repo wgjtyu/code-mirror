@@ -151,6 +151,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("responseBytes", stats.bodyBytes),
 		zap.Int("messageCount", stats.messageCount),
 		zap.Int("returnedTail", stats.returnedTail),
+		zap.Int("rawSessionCount", stats.rawSessionCount),
+		zap.Int("filteredSessionCount", stats.filteredSessionCount),
+		zap.Int("returnedSessionCount", stats.returnedSessionCount),
 		zap.Bool("truncated", stats.truncated),
 		zap.Duration("upstreamDuration", upstreamDuration),
 		zap.Duration("readDuration", readDuration),
@@ -358,10 +361,13 @@ func (p messagePaging) enabled() bool {
 }
 
 type opencodeResponseStats struct {
-	bodyBytes    int
-	messageCount int
-	returnedTail int
-	truncated    bool
+	bodyBytes            int
+	messageCount         int
+	returnedTail         int
+	rawSessionCount      int
+	filteredSessionCount int
+	returnedSessionCount int
+	truncated            bool
 }
 
 func extractPaging(method string, path string, rawQuery string) (string, messagePaging) {
@@ -417,6 +423,9 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	if err := decoder.Decode(&sessions); err != nil {
 		return protocol.Envelope{}, stats, err
 	}
+	stats.rawSessionCount = len(sessions)
+	sessions = filterMainSessions(sessions)
+	stats.filteredSessionCount = len(sessions)
 	sort.SliceStable(sessions, func(i, j int) bool {
 		leftTime := sessionActivityTime(sessions[i])
 		rightTime := sessionActivityTime(sessions[j])
@@ -451,6 +460,7 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	stats.bodyBytes = len(body)
 	stats.messageCount = len(sessions)
 	stats.returnedTail = len(sessions)
+	stats.returnedSessionCount = len(sessions)
 	if len(body) > protocol.TunnelReadLimit {
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, stats, nil
 	}
@@ -561,6 +571,43 @@ func sessionID(session json.RawMessage) string {
 		return ""
 	}
 	return value.ID
+}
+
+func filterMainSessions(sessions []json.RawMessage) []json.RawMessage {
+	if len(sessions) == 0 {
+		return sessions
+	}
+	mainSessions := sessions[:0]
+	for _, session := range sessions {
+		if !isSubAgentSession(session) {
+			mainSessions = append(mainSessions, session)
+		}
+	}
+	return mainSessions
+}
+
+func isSubAgentSession(session json.RawMessage) bool {
+	var value map[string]any
+	if err := json.Unmarshal(session, &value); err != nil {
+		return false
+	}
+	for _, key := range []string{"parent_id", "parentID", "parentId"} {
+		if hasSessionParent(value[key]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSessionParent(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return false
+	case string:
+		return typed != ""
+	default:
+		return true
+	}
 }
 
 func sessionActivityTime(session json.RawMessage) int64 {
