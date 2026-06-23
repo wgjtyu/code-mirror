@@ -104,7 +104,7 @@ describe("App sharing", () => {
     expect(screen.getByText("alpha")).toBeInTheDocument();
     expect(screen.getByText("beta")).toBeInTheDocument();
     const names = Array.from(container.querySelectorAll(".recent-project-name")).map((element) => element.textContent);
-    expect(names.slice(0, 3)).toEqual(["gamma", "alpha", "beta"]);
+    expect(names.slice(0, 3)).toEqual(["alpha", "beta", "gamma"]);
   });
 
   it("keeps agent project order when only session seenAt is newer", async () => {

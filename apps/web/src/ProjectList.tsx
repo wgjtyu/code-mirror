@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { ActionIcon, Box, Stack, Text, Tooltip } from "@mantine/core";
 import { IconGitBranch, IconShare3 } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
@@ -9,6 +10,7 @@ export function RecentProjectsList({
   pendingCounts,
   onSelect,
   onShareProject,
+  onVisibleProjectKeysChange,
   projectResourcesByDirectory,
 }: {
   projects: OpencodeProject[];
@@ -16,10 +18,34 @@ export function RecentProjectsList({
   pendingCounts: Record<string, number>;
   onSelect: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
+  onVisibleProjectKeysChange?: (keys: string[]) => void;
   projectResourcesByDirectory: Record<string, ProjectResource>;
 }) {
+  const listRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!onVisibleProjectKeysChange) return;
+    const list = listRef.current;
+    if (!list || !("IntersectionObserver" in window)) {
+      onVisibleProjectKeysChange(projects.map(projectKey));
+      return;
+    }
+    const visibleKeys = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.projectKey || "";
+        if (!key) continue;
+        if (entry.isIntersecting) visibleKeys.add(key);
+        else visibleKeys.delete(key);
+      }
+      onVisibleProjectKeysChange([...visibleKeys]);
+    }, { root: list, rootMargin: "80px 0px", threshold: 0 });
+    const elements = Array.from(list.querySelectorAll<HTMLElement>("[data-project-key]"));
+    for (const element of elements) observer.observe(element);
+    return () => observer.disconnect();
+  }, [onVisibleProjectKeysChange, projects]);
+
   return (
-    <Box className="recent-projects-list">
+    <Box className="recent-projects-list" ref={listRef}>
       {projects.length === 0 ? (
         <Text size="xs" c="dimmed">No recent opencode projects found. Enter a path manually.</Text>
       ) : (
@@ -32,7 +58,7 @@ export function RecentProjectsList({
             const name = projectDisplayName(project.worktree);
             const className = ["recent-project", active ? "active" : "", role ? `role-${role}` : ""].filter(Boolean).join(" ");
             return (
-              <div key={project.id || project.worktree} role="button" tabIndex={0} className={className} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
+              <div key={project.id || project.worktree} data-project-key={projectKey(project)} role="button" tabIndex={0} className={className} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
                 {role && <span className="project-role-watermark" aria-hidden="true">{role}</span>}
                 <div className="recent-project-topline">
                   <span className="recent-project-title-group">
@@ -67,6 +93,10 @@ export function RecentProjectsList({
       )}
     </Box>
   );
+}
+
+function projectKey(project: OpencodeProject) {
+  return project.id || project.worktree;
 }
 
 function projectDisplayName(path: string) {

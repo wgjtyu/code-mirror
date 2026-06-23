@@ -1,4 +1,4 @@
-import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Route, Routes } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -170,6 +170,10 @@ export function App() {
   const activeDirectoryRef = useRef(activeDirectory);
   const activeOpencodeProjectIdRef = useRef("");
   const selectedSessionIdRef = useRef(selectedSessionId);
+  const visibleProjectKeysRef = useRef<Set<string>>(new Set());
+  const visibleSessionKeysRef = useRef<Set<string>>(new Set());
+  const stableProjectOrderRef = useRef<StableOrderState>({ order: [], activity: {} });
+  const stableSessionOrderRef = useRef<StableOrderState>({ order: [], activity: {} });
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -258,9 +262,11 @@ export function App() {
     setMessagesLoading,
     setSessionStatus,
   });
-  const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
+  const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
+  const visibleProjects = stableVisibleAwareOrder(mergedProjects, projectStableKey, projectLatestActivityTime, visibleProjectKeysRef.current, stableProjectOrderRef.current);
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
-  const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
+  const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
+  const visibleSessions = stableVisibleAwareOrder(mergedSessions, sessionStableKey, sessionActivityTime, visibleSessionKeysRef.current, stableSessionOrderRef.current);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
@@ -297,6 +303,7 @@ export function App() {
     notifiedQuestionIdsRef,
     selectedDeviceIdRef,
     selectedSessionIdRef,
+    visibleSessionKeysRef,
     hasPendingInteractionForSession,
     logPermissionRequested,
     notifyPermissionRequested,
@@ -330,12 +337,30 @@ export function App() {
     setSessionStatusDetailValue(status);
   }
 
+  const handleVisibleProjectKeysChange = useCallback((keys: string[]) => {
+    visibleProjectKeysRef.current = new Set(keys);
+  }, []);
+
+  const handleVisibleSessionKeysChange = useCallback((keys: string[]) => {
+    visibleSessionKeysRef.current = new Set(keys);
+  }, []);
+
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
     activeDirectoryRef.current = activeDirectory;
     activeOpencodeProjectIdRef.current = activeOpencodeProjectId;
     selectedSessionIdRef.current = selectedSessionId;
   }, [selectedDeviceId, activeDirectory, activeOpencodeProjectId, selectedSessionId]);
+
+  useEffect(() => {
+    stableProjectOrderRef.current = { order: [], activity: {} };
+    visibleProjectKeysRef.current = new Set();
+  }, [selectedDeviceId]);
+
+  useEffect(() => {
+    stableSessionOrderRef.current = { order: [], activity: {} };
+    visibleSessionKeysRef.current = new Set();
+  }, [selectedDeviceId, activeOpencodeProjectId]);
 
   useEffect(() => {
     return () => {
@@ -1338,6 +1363,7 @@ export function App() {
           onRefreshProjects={refreshProjectsAndResources}
           onSelectProject={openProject}
           onShareProject={openProjectShare}
+          onVisibleProjectKeysChange={handleVisibleProjectKeysChange}
           pendingCounts={projectPendingCounts}
           projects={visibleProjects}
           refreshing={projectsRefreshing}
@@ -1357,6 +1383,7 @@ export function App() {
           onLoadMoreSessions={() => void loadMoreSessions()}
           onLoadMessages={loadSessionMessages}
           onShareSession={openSessionShare}
+          onVisibleSessionKeysChange={handleVisibleSessionKeysChange}
           selectedDevice={selectedDevice}
           selectedSessionId={selectedSessionId}
           sessionAccessRoles={sessionAccessRoles}
@@ -1779,6 +1806,67 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
     if (leftOrder !== rightOrder) return leftOrder - rightOrder;
     return left.worktree.localeCompare(right.worktree);
   });
+}
+
+type StableOrderState = {
+  order: string[];
+  activity: Record<string, number>;
+};
+
+function stableVisibleAwareOrder<T>(items: T[], keyForItem: (item: T) => string, activityForItem: (item: T) => number, visibleKeys: Set<string>, state: StableOrderState) {
+  const itemsByKey = new Map<string, T>();
+  const incomingOrder: string[] = [];
+  const nextActivity: Record<string, number> = {};
+  for (const item of items) {
+    const key = keyForItem(item);
+    if (!key) continue;
+    itemsByKey.set(key, item);
+    incomingOrder.push(key);
+    nextActivity[key] = activityForItem(item);
+  }
+  if (state.order.length === 0) {
+    state.order = incomingOrder;
+    state.activity = nextActivity;
+    return incomingOrder.map((key) => itemsByKey.get(key)).filter((item): item is T => Boolean(item));
+  }
+
+  const incomingKeys = new Set(incomingOrder);
+  const previousKeys = new Set(state.order);
+  const changedKeys = new Set<string>();
+  for (const key of incomingOrder) {
+    if (!previousKeys.has(key) || state.activity[key] !== nextActivity[key]) changedKeys.add(key);
+  }
+
+  const nextOrder = state.order.filter((key) => incomingKeys.has(key));
+  for (const key of incomingOrder) {
+    if (!nextOrder.includes(key)) nextOrder.push(key);
+  }
+  for (const key of changedKeys) {
+    if (visibleKeys.has(key)) continue;
+    moveKeyAfterVisibleRange(nextOrder, key, visibleKeys);
+  }
+  state.order = nextOrder;
+  state.activity = nextActivity;
+  return nextOrder.map((key) => itemsByKey.get(key)).filter((item): item is T => Boolean(item));
+}
+
+function moveKeyAfterVisibleRange(order: string[], key: string, visibleKeys: Set<string>) {
+  const currentIndex = order.indexOf(key);
+  if (currentIndex < 0) return;
+  order.splice(currentIndex, 1);
+  let insertIndex = -1;
+  for (let index = 0; index < order.length; index += 1) {
+    if (visibleKeys.has(order[index])) insertIndex = index;
+  }
+  order.splice(insertIndex + 1, 0, key);
+}
+
+function projectStableKey(project: OpencodeProject) {
+  return project.id || project.worktree;
+}
+
+function sessionStableKey(session: Session) {
+  return session.id;
 }
 
 function projectLatestActivityTime(project: OpencodeProject) {

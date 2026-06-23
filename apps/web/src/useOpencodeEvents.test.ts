@@ -154,9 +154,55 @@ describe("useOpencodeEvents", () => {
     await Promise.resolve();
     expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/app"].map((session) => session.id)).toEqual(["ses_new", "ses_current"]);
   });
+
+  it("keeps visible sessions in place when same-project updates arrive", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_visible", activeProjectId: "proj_current", visibleSessionKeys: ["ses_visible"], setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_visible",
+      sessions: [
+        { id: "ses_visible", title: "Visible", projectID: "proj_current" },
+        { id: "ses_other", title: "Other", projectID: "proj_current" },
+      ],
+      projectsByDeviceId: { dev_1: [{ id: "proj_current", worktree: "/workspace/app" }] },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "proj_current",
+      sessionID: "ses_visible",
+      session: { id: "ses_visible", title: "Visible updated", projectID: "proj_current" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_visible", "ses_other"]);
+    expect(useWebStore.getState().sessions[0]?.title).toBe("Visible updated");
+  });
+
+  it("moves invisible updated sessions just after the visible range", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_visible", activeProjectId: "proj_current", visibleSessionKeys: ["ses_visible"], setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_visible",
+      sessions: [
+        { id: "ses_visible", title: "Visible", projectID: "proj_current" },
+        { id: "ses_middle", title: "Middle", projectID: "proj_current" },
+        { id: "ses_invisible", title: "Invisible", projectID: "proj_current" },
+      ],
+      projectsByDeviceId: { dev_1: [{ id: "proj_current", worktree: "/workspace/app" }] },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "proj_current",
+      sessionID: "ses_invisible",
+      session: { id: "ses_invisible", title: "Invisible updated", projectID: "proj_current" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_visible", "ses_invisible", "ses_middle"]);
+  });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; scrollMessagesToEnd?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   return useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
@@ -165,6 +211,7 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     notifiedQuestionIdsRef: { current: new Set<string>() },
     selectedDeviceIdRef: { current: "dev_1" },
     selectedSessionIdRef: { current: options.currentSessionId },
+    visibleSessionKeysRef: { current: new Set(options.visibleSessionKeys || []) },
     hasPendingInteractionForSession: () => false,
     logPermissionRequested: vi.fn(),
     notifyPermissionRequested: vi.fn(),

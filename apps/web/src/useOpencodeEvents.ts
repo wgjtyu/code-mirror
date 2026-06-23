@@ -39,6 +39,7 @@ type UseOpencodeEventsOptions = {
   notifiedQuestionIdsRef: RefObject<Set<string>>;
   selectedDeviceIdRef: RefObject<string>;
   selectedSessionIdRef: RefObject<string>;
+  visibleSessionKeysRef: RefObject<Set<string>>;
   hasPendingInteractionForSession: (sessionID: string) => boolean;
   logPermissionRequested: (permission: PendingPermission) => void;
   notifyPermissionRequested: (permission: PendingPermission) => void;
@@ -140,12 +141,12 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath);
       options.rememberSessionProjects([session], projectPath);
       if (!sameProject) {
-        const nextSessions = cacheProjectSession(currentDeviceId, projectPath, session);
+        const nextSessions = cacheProjectSession(currentDeviceId, projectPath, session, new Set());
         logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, [], nextSessions);
         return;
       }
       options.setSessions((current) => {
-        const nextSessions = options.upsertSession(current, session);
+        const nextSessions = visibleAwareUpsertSession(current, session, options.visibleSessionKeysRef.current, options.upsertSession);
         logSessionEvent("applied", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, current, nextSessions);
         queueMicrotask(() => {
           cacheProjectSessions(currentDeviceId, currentProjectPath, currentSessionId, nextSessions);
@@ -314,12 +315,12 @@ function projectForEvent(deviceId: string, projectId: string) {
   return (useWebStore.getState().projectsByDeviceId[deviceId] || []).find((project) => project.id === projectId);
 }
 
-function cacheProjectSession(deviceId: string, projectPath: string, session: Session) {
+function cacheProjectSession(deviceId: string, projectPath: string, session: Session, visibleSessionKeys: Set<string>) {
   if (!deviceId || !projectPath || !session.id) return [];
   const store = useWebStore.getState();
   const key = `${deviceId}:${projectPath}`;
   const current = store.sessionsByProjectKey[key] || [];
-  const nextSessions = upsertCachedSession(current, session);
+  const nextSessions = visibleAwareUpsertSession(current, session, visibleSessionKeys, upsertCachedSession);
   const selectedSessionId = store.selectedSessionIdByProjectKey[key] || nextSessions[0]?.id || "";
   const hasOlder = store.hasOlderSessionsByProjectKey[key] ?? nextSessions.length >= 30;
   store.setProjectSessionCache(key, nextSessions, selectedSessionId, hasOlder);
@@ -330,6 +331,25 @@ function upsertCachedSession(sessions: Session[], session: Session) {
   const index = sessions.findIndex((item) => item.id === session.id);
   if (index < 0) return [session, ...sessions];
   return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);
+}
+
+function visibleAwareUpsertSession(sessions: Session[], session: Session, visibleSessionKeys: Set<string>, upsert: (sessions: Session[], session: Session) => Session[]) {
+  const nextSessions = upsert(sessions, session);
+  if (!session.id || visibleSessionKeys.has(session.id)) return nextSessions;
+  return moveSessionAfterVisibleRange(nextSessions, session.id, visibleSessionKeys);
+}
+
+function moveSessionAfterVisibleRange(sessions: Session[], sessionID: string, visibleSessionKeys: Set<string>) {
+  const currentIndex = sessions.findIndex((session) => session.id === sessionID);
+  if (currentIndex < 0) return sessions;
+  const nextSessions = [...sessions];
+  const [session] = nextSessions.splice(currentIndex, 1);
+  let insertIndex = -1;
+  for (let index = 0; index < nextSessions.length; index += 1) {
+    if (visibleSessionKeys.has(nextSessions[index].id)) insertIndex = index;
+  }
+  nextSessions.splice(insertIndex + 1, 0, session);
+  return nextSessions;
 }
 
 function cacheProjectSessions(deviceId: string, projectPath: string, selectedSessionId: string, sessions: Session[]) {

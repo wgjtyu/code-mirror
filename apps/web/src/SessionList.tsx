@@ -16,6 +16,7 @@ export function SessionList({
   onLoadMoreSessions,
   onLoadMessages,
   onShareSession,
+  onVisibleSessionKeysChange,
   refreshing = false,
   selectedDevice,
   selectedSessionId,
@@ -31,6 +32,7 @@ export function SessionList({
   onLoadMoreSessions?: () => void;
   onLoadMessages: (session: Session) => void;
   onShareSession: (session: Session) => void;
+  onVisibleSessionKeysChange?: (keys: string[]) => void;
   refreshing?: boolean;
   selectedDevice?: Device;
   selectedSessionId: string;
@@ -111,6 +113,28 @@ export function SessionList({
     if (!olderSessionsLoading) loadMoreRequestedRef.current = false;
   }, [olderSessionsLoading]);
 
+  useEffect(() => {
+    if (!onVisibleSessionKeysChange) return;
+    const viewport = viewportRef.current;
+    if (!viewport || !("IntersectionObserver" in window)) {
+      onVisibleSessionKeysChange(sessions.map(sessionKey));
+      return;
+    }
+    const visibleKeys = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.sessionKey || "";
+        if (!key) continue;
+        if (entry.isIntersecting) visibleKeys.add(key);
+        else visibleKeys.delete(key);
+      }
+      onVisibleSessionKeysChange([...visibleKeys]);
+    }, { root: viewport, rootMargin: "80px 0px", threshold: 0 });
+    const elements = Array.from(viewport.querySelectorAll<HTMLElement>("[data-session-key]"));
+    for (const element of elements) observer.observe(element);
+    return () => observer.disconnect();
+  }, [onVisibleSessionKeysChange, sessions]);
+
   return (
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="sm">
@@ -139,7 +163,7 @@ export function SessionList({
             const accessRole = sessionAccessRoles[session.id];
             const className = ["select-card", "session-card", session.id === selectedSessionId ? "active" : "", accessRole ? `role-${accessRole}` : ""].filter(Boolean).join(" ");
             return (
-              <Card key={session.id} role="button" tabIndex={0} className={className} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
+              <Card key={session.id} data-session-key={sessionKey(session)} role="button" tabIndex={0} className={className} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
                 {accessRole && <span className="session-role-watermark" aria-hidden="true">{accessRole}</span>}
                 <Group justify="space-between" gap="xs" wrap="nowrap">
                   <Text className="session-card-title" fw={700}>{session.title || "Untitled session"}</Text>
@@ -169,6 +193,10 @@ export function SessionList({
       </ScrollArea>
     </Card>
   );
+}
+
+function sessionKey(session: Session) {
+  return session.id;
 }
 
 function sessionViewportDebug(viewport: HTMLDivElement | null, extra: Record<string, unknown>) {
