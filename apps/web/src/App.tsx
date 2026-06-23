@@ -1745,7 +1745,6 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
 
 function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
   const merged = new Map<string, OpencodeProject>();
-  const resourcesByDirectory = new Map<string, ProjectResource>();
   const orderByDirectory = new Map<string, number>();
   let order = 0;
   for (const project of projects) {
@@ -1754,21 +1753,23 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
     orderByDirectory.set(project.worktree, order++);
   }
   for (const resource of resources) {
-    if (resource.deviceId === selectedDeviceId && resource.directory) resourcesByDirectory.set(resource.directory, resource);
     if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
+    const lastSessionTime = Date.parse(resource.lastSessionAt || "") || 0;
     merged.set(resource.directory, {
       id: resource.opencodeProjectId || resource.id,
       worktree: resource.directory,
       vcs: resource.vcs,
+      lastActivityAt: resource.lastSessionAt,
+      lastActivityTime: lastSessionTime || undefined,
       time: {
         initialized: Date.parse(resource.updatedAt) || Date.parse(resource.createdAt) || undefined,
       },
     });
     orderByDirectory.set(resource.directory, order++);
   }
-  return [...merged.values()].map((project) => projectWithResourceActivity(project, resourcesByDirectory.get(project.worktree))).sort((left, right) => {
-    const leftTime = projectLatestActivityTime(left, resourcesByDirectory.get(left.worktree));
-    const rightTime = projectLatestActivityTime(right, resourcesByDirectory.get(right.worktree));
+  return [...merged.values()].sort((left, right) => {
+    const leftTime = projectLatestActivityTime(left);
+    const rightTime = projectLatestActivityTime(right);
     if (leftTime !== rightTime) return rightTime - leftTime;
     const leftOrder = orderByDirectory.get(left.worktree) ?? Number.MAX_SAFE_INTEGER;
     const rightOrder = orderByDirectory.get(right.worktree) ?? Number.MAX_SAFE_INTEGER;
@@ -1777,20 +1778,10 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
   });
 }
 
-function projectWithResourceActivity(project: OpencodeProject, resource: ProjectResource | undefined) {
-  const resourceActivity = Date.parse(resource?.lastSessionAt || "") || 0;
-  const projectActivity = Date.parse(project.lastActivityAt || "") || project.lastActivityTime || 0;
-  if (!resourceActivity || resourceActivity <= projectActivity) return project;
-  return { ...project, lastActivityAt: resource?.lastSessionAt, lastActivityTime: resourceActivity };
-}
-
-function projectLatestActivityTime(project: OpencodeProject, resource: ProjectResource | undefined) {
-  return Date.parse(resource?.lastSessionAt || "")
-    || Date.parse(project.lastActivityAt || "")
+function projectLatestActivityTime(project: OpencodeProject) {
+  return Date.parse(project.lastActivityAt || "")
     || project.lastActivityTime
     || opencodeProjectTime(project)
-    || Date.parse(resource?.updatedAt || "")
-    || Date.parse(resource?.createdAt || "")
     || 0;
 }
 

@@ -81,7 +81,7 @@ describe("App sharing", () => {
     expect(screen.getByText("viewer")).toBeInTheDocument();
   });
 
-  it("sorts projects by latest session activity", async () => {
+  it("inserts resource-only projects without reordering agent projects by resource activity", async () => {
     mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
@@ -101,10 +101,10 @@ describe("App sharing", () => {
     const { container } = renderApp();
 
     expect(await screen.findByText("gamma")).toBeInTheDocument();
-    expect(screen.getByText("beta")).toBeInTheDocument();
     expect(screen.getByText("alpha")).toBeInTheDocument();
+    expect(screen.getByText("beta")).toBeInTheDocument();
     const names = Array.from(container.querySelectorAll(".recent-project-name")).map((element) => element.textContent);
-    expect(names.slice(0, 3)).toEqual(["gamma", "beta", "alpha"]);
+    expect(names.slice(0, 3)).toEqual(["gamma", "alpha", "beta"]);
   });
 
   it("keeps agent project order when only session seenAt is newer", async () => {
