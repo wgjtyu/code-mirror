@@ -1,5 +1,5 @@
 import { RefObject } from "react";
-import { MessageBundle, Session, logFrontend } from "./api";
+import { MessageBundle, Session, Todo, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 import { isSubAgentSession } from "./sessionFilters";
 
@@ -28,6 +28,7 @@ export type OpencodeEvent = {
   part?: Record<string, unknown>;
   delta?: string;
   session?: Session;
+  todos?: Todo[];
   permission?: PendingPermission;
   question?: PendingQuestion;
 };
@@ -153,6 +154,21 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
           logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", currentProjectPath, nextSessions, nextSessions);
         });
         return nextSessions;
+      });
+      return;
+    }
+    if (event.type === "todo.updated") {
+      const sessionID = event.sessionID || "";
+      if (!sessionID) {
+        void logFrontend("warn", "frontend todo event dropped", { reason: "session_id_missing", activeProjectPath: currentProjectPath, selectedSessionID: currentSessionId });
+        return;
+      }
+      useWebStore.getState().setSessionTodos(`${currentDeviceId}:${sessionID}`, event.todos || []);
+      void logFrontend("info", sessionID === currentSessionId ? "frontend todo event applied" : "frontend todo event cached", {
+        activeProjectPath: currentProjectPath,
+        selectedSessionID: currentSessionId,
+        eventSessionID: sessionID,
+        todoCount: event.todos?.length || 0,
       });
       return;
     }

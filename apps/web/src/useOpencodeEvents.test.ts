@@ -21,6 +21,7 @@ afterEach(() => {
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
+    todosBySessionKey: {},
     olderMessagesAvailableBySessionId: {},
     modelLimits: {},
     selectedModelBySessionId: {},
@@ -102,6 +103,21 @@ describe("useOpencodeEvents", () => {
     expect(useWebStore.getState().messages[0]?.parts[0]).toMatchObject({ id: "part_1", messageID: "msg_current", sessionID: "ses_current", text: "Hi" });
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"]?.[0]?.parts[0]).toMatchObject({ text: "Hi" });
     expect(scrollMessagesToEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches todo updates by session", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current" });
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_current" });
+
+    applyOpencodeEvent({
+      type: "todo.updated",
+      sessionID: "ses_other",
+      todos: [{ id: "todo_1", content: "Do work", status: "in_progress", priority: "high" }],
+    });
+
+    expect(useWebStore.getState().todosBySessionKey["dev_1:ses_other"]).toEqual([
+      { id: "todo_1", content: "Do work", status: "in_progress", priority: "high" },
+    ]);
   });
 
   it("caches cross-project session updates by opencode project id without changing current sessions", () => {

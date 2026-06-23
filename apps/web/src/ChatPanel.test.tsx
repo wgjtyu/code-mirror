@@ -1,5 +1,5 @@
 import { createRef } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
 import { ChatPanel } from "./ChatPanel";
@@ -55,5 +55,62 @@ describe("ChatPanel", () => {
     expect(screen.getByLabelText("Refreshing messages")).toBeInTheDocument();
     expect(screen.getByText("Session")).toBeInTheDocument();
     expect(screen.getByText("Loading messages...")).toBeInTheDocument();
+  });
+
+  it("shows todo progress popup in the header", async () => {
+    render(
+      <MantineProvider>
+        <ChatPanel
+          busy={false}
+          canPrintMessage={() => true}
+          attachmentsDisabled={false}
+          contextUsage={null}
+          currentSessionPermissionCount={0}
+          currentSessionQuestionCount={0}
+          disabled={false}
+          eventState="live"
+          handlePromptKeyDown={vi.fn()}
+          messageBlocks={() => []}
+          messageViewport={createRef<HTMLDivElement>()}
+          hasOlderMessages={false}
+          messagesLoading={false}
+          messages={[]}
+          models={[]}
+          modelSelectDisabled
+          olderMessagesLoading={false}
+          onAgentChange={vi.fn()}
+          onAttachmentsChange={vi.fn()}
+          onLoadOlderMessages={vi.fn()}
+          onModelChange={vi.fn()}
+          onPrintMessage={vi.fn()}
+          onPromptChange={vi.fn()}
+          onStopSession={vi.fn()}
+          onSubmit={vi.fn()}
+          prompt=""
+          promptAttachments={[]}
+          promptAgent="build"
+          promptInputRef={createRef<HTMLTextAreaElement>()}
+          readOnlyNotice=""
+          selectedSession={{ id: "ses_1", title: "Session" }}
+          selectedModelKey=""
+          sendShortcut="shift-enter"
+          sendShortcutLabel={() => "Shift Enter"}
+          sessionStatus="unknown"
+          sessionStatusDetail={{ type: "unknown" }}
+          stopSessionBusy={false}
+          stopSessionDisabled={false}
+          todos={[
+            { id: "todo_1", content: "First task", status: "completed", priority: "high" },
+            { id: "todo_2", content: "Second task", status: "in_progress", priority: "medium" },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Todo progress 1/2")).toBeInTheDocument();
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Todo progress 1/2"));
+    expect(await screen.findByText("First task")).toBeInTheDocument();
+    expect(screen.getByText("Second task")).toBeInTheDocument();
   });
 });

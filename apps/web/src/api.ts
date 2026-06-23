@@ -25,6 +25,13 @@ export type Session = {
   model?: { id?: string; providerID?: string; variant?: string };
 };
 
+export type Todo = {
+  id: string;
+  content: string;
+  status: string;
+  priority: string;
+};
+
 export type TokenUsage = {
   total?: number;
   input?: number;

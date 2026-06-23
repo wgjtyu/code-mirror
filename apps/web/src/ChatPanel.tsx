@@ -1,7 +1,7 @@
 import { RefObject, useState } from "react";
-import { ActionIcon, Badge, Button, Card, Group, Progress, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled } from "@tabler/icons-react";
-import { MessageBundle, ModelInfo, Session } from "./api";
+import { MessageBundle, ModelInfo, Session, Todo } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
@@ -49,6 +49,7 @@ export function ChatPanel({
   sessionStatusDetail,
   stopSessionBusy,
   stopSessionDisabled,
+  todos = [],
 }: {
   busy: boolean;
   canPrintMessage: (message: MessageBundle) => boolean;
@@ -89,6 +90,7 @@ export function ChatPanel({
   sessionStatusDetail: SessionStatusDetail;
   stopSessionBusy: boolean;
   stopSessionDisabled: boolean;
+  todos?: Todo[];
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [modelModalOpen, setModelModalOpen] = useState(false);
@@ -139,6 +141,7 @@ export function ChatPanel({
             </Button>
           )}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
+            <TodoProgressPopover todos={todos} />
             <ContextUsageBadge usage={contextUsage} />
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
@@ -182,6 +185,53 @@ export function ChatPanel({
       />
     </Card>
   );
+}
+
+function TodoProgressPopover({ todos }: { todos: Todo[] }) {
+  const safeTodos = Array.isArray(todos) ? todos : [];
+  if (safeTodos.length === 0) return null;
+  const completed = safeTodos.filter((todo) => todo.status === "completed").length;
+  const value = Math.round((completed / safeTodos.length) * 100);
+  return (
+    <Popover position="bottom-end" shadow="md" width={340} withArrow>
+      <Popover.Target>
+        <Box aria-label={`Todo progress ${completed}/${safeTodos.length}`} className="todo-progress-trigger" role="button" tabIndex={0}>
+          <Progress aria-hidden="true" color={value === 100 ? "green" : "blue"} radius="xl" size="lg" value={value} />
+          <Text className="todo-progress-label" fw={700} size="xs">{completed}/{safeTodos.length}</Text>
+        </Box>
+      </Popover.Target>
+      <Popover.Dropdown>
+        <Group justify="space-between" mb="xs">
+          <Text fw={700} size="sm">Todo</Text>
+          <Badge color={value === 100 ? "green" : "blue"} variant="light">{completed}/{safeTodos.length} completed</Badge>
+        </Group>
+        <Stack gap="xs">
+          {safeTodos.map((todo) => (
+            <Box key={todo.id} className={todo.status === "in_progress" ? "todo-popover-item active" : "todo-popover-item"}>
+              <Group gap="xs" mb={4} wrap="nowrap">
+                <Badge color={todoStatusColor(todo.status)} size="xs" variant={todo.status === "in_progress" ? "filled" : "light"}>{todo.status}</Badge>
+                <Badge color={todoPriorityColor(todo.priority)} size="xs" variant="light">{todo.priority}</Badge>
+              </Group>
+              <Text size="sm">{todo.content || "Untitled todo"}</Text>
+            </Box>
+          ))}
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+function todoStatusColor(status: string) {
+  if (status === "completed") return "green";
+  if (status === "in_progress") return "blue";
+  if (status === "cancelled") return "red";
+  return "gray";
+}
+
+function todoPriorityColor(priority: string) {
+  if (priority === "high") return "red";
+  if (priority === "medium") return "yellow";
+  return "gray";
 }
 
 function StatusIcon({ color, icon, label }: { color: string; icon: React.ReactNode; label: string }) {

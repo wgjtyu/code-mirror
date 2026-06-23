@@ -58,6 +58,7 @@ declare global {
   }
 }
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
+const EMPTY_TODOS: [] = [];
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
@@ -268,6 +269,7 @@ export function App() {
   const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
   const visibleSessions = stableVisibleAwareOrder(mergedSessions, sessionStableKey, sessionActivityTime, visibleSessionKeysRef.current, stableSessionOrderRef.current);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
+  const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
   const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
@@ -1430,6 +1432,7 @@ export function App() {
           sessionStatusDetail={sessionStatusDetail}
           stopSessionBusy={busyAction === "abortSession"}
           stopSessionDisabled={!selectedSessionId || selectedSessionViewOnly}
+          todos={selectedSessionTodos}
         />
         </Box>
       </Container>

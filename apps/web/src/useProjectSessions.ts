@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { MessageBundle, ModelLimits, OpencodeProject, Session, logFrontend, opencode } from "./api";
+import { MessageBundle, ModelLimits, OpencodeProject, Session, Todo, logFrontend, opencode } from "./api";
 import { useWebStore } from "./store";
-import { normalizeSession } from "./opencodeEventParser";
+import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
 
@@ -39,6 +39,7 @@ export function useProjectSessions({
   const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const setMessages = useWebStore((state) => state.setMessages);
   const setSessionMessageCache = useWebStore((state) => state.setSessionMessageCache);
+  const setSessionTodos = useWebStore((state) => state.setSessionTodos);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
   const setProjectPath = useWebStore((state) => state.setProjectPath);
   const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
@@ -113,6 +114,7 @@ export function useProjectSessions({
       setSelectedSessionId(cachedSessionId);
       setSessionStatus("unknown");
       restoreCachedMessages(requestDeviceId, cachedSessionId);
+      void loadTodos(cachedSessionId, { deviceId: requestDeviceId, requestDirectory });
       void logFrontend("info", "frontend project sessions cache restored", {
         count: cachedSessions.length,
         deviceID: requestDeviceId,
@@ -299,6 +301,7 @@ export function useProjectSessions({
     const requestDirectory = options.requestDirectory || activeDirectory || projectPathInput.trim();
     rememberSelectedSessionForProject(requestDeviceId, requestDirectory, sessionId);
     const hadCache = !options.force && restoreCachedMessages(requestDeviceId, sessionId);
+    void loadTodos(sessionId, { deviceId: requestDeviceId, requestDirectory });
     setSelectedSessionId(sessionId);
     setMessagesLoading(!hadCache);
     setMessagesRefreshing(true);
@@ -369,6 +372,22 @@ export function useProjectSessions({
       setError(errorMessage(err));
     } finally {
       setOlderMessagesLoading(false);
+    }
+  }
+
+  async function loadTodos(sessionId: string, options: { deviceId?: string; requestDirectory?: string } = {}) {
+    const requestDeviceId = options.deviceId || selectedDeviceId;
+    if (!requestDeviceId || !sessionId) return;
+    const requestDirectory = options.requestDirectory || activeDirectory || projectPathInput.trim();
+    try {
+      const data = await opencode<Todo[]>(requestDeviceId, {
+        method: "GET",
+        path: `/session/${sessionId}/todo`,
+        projectPath: requestDirectory,
+      });
+      setSessionTodos(sessionKey(requestDeviceId, sessionId), normalizeTodos(data));
+    } catch (err) {
+      void logFrontend("warn", "todo refresh failed", { deviceID: requestDeviceId, sessionID: sessionId, error: errorMessage(err) });
     }
   }
 

@@ -1,4 +1,4 @@
-import { MessageBundle, Session, TokenUsage } from "./api";
+import { MessageBundle, Session, Todo, TokenUsage } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, QuestionOption } from "./store";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 
@@ -73,7 +73,23 @@ export function parseOpencodeEvent(data: string): OpencodeEvent | null {
       partID: stringPartValue(properties.partID) || stringPartValue(properties.partId),
     };
   }
+  if (type === "todo.updated") {
+    return { ...event, sessionID, todos: normalizeTodos(properties.todos) };
+  }
   return event;
+}
+
+export function normalizeTodos(value: unknown): Todo[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item, index) => {
+    if (!isObject(item)) return [];
+    return [{
+      id: stringValue(item.id, `todo_${index}`),
+      content: stringPartValue(item.content),
+      status: stringPartValue(item.status) || "pending",
+      priority: stringPartValue(item.priority) || "medium",
+    }];
+  });
 }
 
 export function normalizeQuestionList(value: unknown, deviceId: string, projectPath: string) {

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, StateStorage } from "zustand/middleware";
-import { Device, MessageBundle, ModelLimits, OpencodeProject, Session } from "./api";
+import { Device, MessageBundle, ModelLimits, OpencodeProject, Session, Todo } from "./api";
 import { displaySessions } from "./sessionFilters";
 
 export type PromptAgent = "plan" | "build";
@@ -69,6 +69,7 @@ type WebState = {
   selectedSessionId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
+  todosBySessionKey: Record<string, Todo[]>;
   olderMessagesAvailableBySessionId: Record<string, boolean>;
   modelLimits: ModelLimits;
   selectedModelBySessionId: Record<string, SelectedModel>;
@@ -92,6 +93,7 @@ type WebState = {
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
+  setSessionTodos: (sessionKey: string, todos: Todo[]) => void;
   setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
   setModelLimits: (value: ModelLimits) => void;
   setSelectedSessionModel: (sessionId: string, model: SelectedModel | undefined) => void;
@@ -152,6 +154,7 @@ export const useWebStore = create<WebState>()(
       selectedSessionId: "",
       messages: [],
       messagesBySessionKey: {},
+      todosBySessionKey: {},
       olderMessagesAvailableBySessionId: {},
       modelLimits: {},
       selectedModelBySessionId: {},
@@ -200,6 +203,10 @@ export const useWebStore = create<WebState>()(
       setSessionMessageCache: (sessionKey, messages) => set((state) => {
         if (!sessionKey) return {};
         return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: safeArray(messages).slice(-PERSISTED_MESSAGE_LIMIT) }, SESSION_MESSAGE_CACHE_LIMIT) };
+      }),
+      setSessionTodos: (sessionKey, todos) => set((state) => {
+        if (!sessionKey) return {};
+        return { todosBySessionKey: pruneRecord({ ...state.todosBySessionKey, [sessionKey]: normalizeTodos(todos) }, SESSION_MESSAGE_CACHE_LIMIT) };
       }),
       setOlderMessagesAvailable: (sessionId, value) => set((state) => (
         sessionId ? { olderMessagesAvailableBySessionId: { ...state.olderMessagesAvailableBySessionId, [sessionId]: value } } : {}
@@ -252,6 +259,7 @@ export const useWebStore = create<WebState>()(
         selectedSessionId: "",
         messages: [],
         messagesBySessionKey: {},
+        todosBySessionKey: {},
         olderMessagesAvailableBySessionId: {},
         modelLimits: {},
         selectedModelBySessionId: {},
@@ -279,6 +287,7 @@ export const useWebStore = create<WebState>()(
         selectedSessionId: state.selectedSessionId,
         messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
         messagesBySessionKey: normalizeMessageArrayRecord(state.messagesBySessionKey),
+        todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
         olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
         selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
@@ -338,6 +347,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
     messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
     messagesBySessionKey: normalizeMessageArrayRecord(state.messagesBySessionKey),
+    todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
     olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
     selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
@@ -370,6 +380,27 @@ function normalizeMessageArrayRecord(value: unknown): Record<string, MessageBund
   return Object.fromEntries(Object.entries(value).flatMap(([key, messages]) => (
     Array.isArray(messages) ? [[key, messages.slice(-PERSISTED_MESSAGE_LIMIT) as MessageBundle[]]] : []
   )));
+}
+
+function normalizeTodoArrayRecord(value: unknown): Record<string, Todo[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([key, todos]) => (
+    Array.isArray(todos) ? [[key, normalizeTodos(todos)]] : []
+  )));
+}
+
+function normalizeTodos(value: unknown): Todo[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const todo = item as Partial<Todo>;
+    return [{
+      id: typeof todo.id === "string" && todo.id ? todo.id : `todo_${index}`,
+      content: typeof todo.content === "string" ? todo.content : "",
+      status: typeof todo.status === "string" ? todo.status : "pending",
+      priority: typeof todo.priority === "string" ? todo.priority : "medium",
+    }];
+  });
 }
 
 function pruneRecord<T>(record: Record<string, T>, limit: number) {
