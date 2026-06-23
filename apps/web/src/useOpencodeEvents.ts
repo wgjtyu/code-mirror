@@ -118,13 +118,22 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     }
     if (event.type === "session.updated" && event.session) {
       const session = event.session;
-      if (isSubAgentSession(session)) return;
+      logSessionEvent("received", event, currentSessionId, currentProjectPath, currentDeviceId);
+      if (isSubAgentSession(session)) {
+        logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, "sub_agent");
+        return;
+      }
       const projectPath = event.projectPath || currentProjectPath;
+      logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, "", projectPath);
       options.rememberSessionProjects([session], projectPath);
       options.setSessions((current) => {
         const nextSessions = options.upsertSession(current, session);
+        logSessionEvent("applied", event, currentSessionId, currentProjectPath, currentDeviceId, "", projectPath, current, nextSessions);
         if (projectPath && projectPath === currentProjectPath) {
-          queueMicrotask(() => cacheProjectSessions(currentDeviceId, projectPath, currentSessionId, nextSessions));
+          queueMicrotask(() => {
+            cacheProjectSessions(currentDeviceId, projectPath, currentSessionId, nextSessions);
+            logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, "", projectPath, nextSessions, nextSessions);
+          });
         }
         return nextSessions;
       });
@@ -249,6 +258,32 @@ function logMessageEvent(action: "received" | "applied" | "cached" | "dropped", 
     partSessionID,
     reason,
     selectedSessionID: selectedSessionId,
+  });
+}
+
+function logSessionEvent(action: "received" | "applying" | "applied" | "cache_updated" | "dropped", event: OpencodeEvent, selectedSessionId: string, activeProjectPath: string, selectedDeviceId: string, reason = "", resolvedProjectPath = "", beforeSessions: Session[] = [], afterSessions: Session[] = []) {
+  const session = event.session;
+  const projectPath = resolvedProjectPath || event.projectPath || "";
+  const beforeSessionIDs = beforeSessions.map((item) => item.id).filter(Boolean);
+  const afterSessionIDs = afterSessions.map((item) => item.id).filter(Boolean);
+  const eventSessionID = event.sessionID || session?.id || "";
+  void logFrontend(action === "dropped" ? "warn" : "info", `frontend session event ${action}`, {
+    activeProjectPath,
+    addedToCurrentList: Boolean(eventSessionID && !beforeSessionIDs.includes(eventSessionID) && afterSessionIDs.includes(eventSessionID)),
+    afterSessionIDs,
+    beforeSessionIDs,
+    crossProject: Boolean(projectPath && activeProjectPath && projectPath !== activeProjectPath),
+    currentSessionCount: beforeSessions.length,
+    eventProjectPath: event.projectPath,
+    eventSessionID,
+    eventType: event.type,
+    nextSessionCount: afterSessions.length,
+    projectPath,
+    reason,
+    selectedDeviceID: selectedDeviceId,
+    selectedSessionID: selectedSessionId,
+    sessionDirectory: session?.directory,
+    sessionProjectID: session?.projectID,
   });
 }
 
