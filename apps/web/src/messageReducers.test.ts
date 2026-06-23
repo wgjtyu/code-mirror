@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MessageBundle } from "./api";
-import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 
 describe("messageReducers", () => {
   it("upserts message info without mutating existing messages", () => {
@@ -27,5 +27,21 @@ describe("messageReducers", () => {
 
     expect(updated[0]?.parts[0]?.text).toBe("hello");
     expect(removed[0]?.parts).toEqual([]);
+  });
+
+  it("merges REST messages without dropping SSE-only messages or shorter text", () => {
+    const current: MessageBundle[] = [
+      { info: { id: "m1", role: "assistant" }, parts: [{ id: "p1", type: "text", text: "live text" }] },
+      { info: { id: "m2", role: "assistant" }, parts: [{ id: "p2", type: "text", text: "sse only" }] },
+    ];
+    const fromRest: MessageBundle[] = [
+      { info: { id: "m1", role: "assistant" }, parts: [{ id: "p1", type: "text", text: "" }] },
+    ];
+
+    const merged = mergeMessageBundles(current, fromRest);
+
+    expect(merged.map((message) => message.info.id)).toEqual(["m1", "m2"]);
+    expect(merged[0]?.parts[0]?.text).toBe("live text");
+    expect(merged[1]?.parts[0]?.text).toBe("sse only");
   });
 });

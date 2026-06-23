@@ -187,6 +187,7 @@ export function App() {
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
+  const terminalErrorLogKeyRef = useRef("");
   const sseAuthCheckInFlightRef = useRef(false);
   const {
     notificationPermission,
@@ -280,6 +281,23 @@ export function App() {
   const modelOptions = mergeModels(models, modelLimits);
   const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
+  useEffect(() => {
+    if (!selectedSessionTerminalError || !selectedSessionId) return;
+    const summary = sessionTerminalErrorSummary(messages);
+    const logKey = `${selectedDeviceId}:${selectedSessionId}:${summary.messageID}:${summary.lastStepReason}`;
+    if (terminalErrorLogKeyRef.current === logKey) return;
+    terminalErrorLogKeyRef.current = logKey;
+    void logFrontend("warn", "frontend session terminal error detected", {
+      deviceID: selectedDeviceId,
+      finish: summary.finish,
+      lastPartType: summary.lastPartType,
+      lastStepReason: summary.lastStepReason,
+      messageID: summary.messageID,
+      projectPath: selectedSession?.directory || activeDirectory || projectPathInput.trim(),
+      sessionID: selectedSessionId,
+      sessionStatus,
+    });
+  }, [activeDirectory, messages, projectPathInput, selectedDeviceId, selectedSession?.directory, selectedSessionId, selectedSessionTerminalError, sessionStatus]);
   const sessionMergeDebug = {
     selectedDeviceID: selectedDeviceId,
     activeDirectory,
@@ -1487,6 +1505,19 @@ function sessionHasTerminalError(messages: MessageBundle[]) {
   if (!lastAssistant) return false;
   if (stringPartValue((lastAssistant.info as Record<string, unknown>).finish) === "error") return true;
   return safeParts(lastAssistant).some((part) => stringPartValue(part.type) === "step-finish" && stringPartValue(part.reason) === "error");
+}
+
+function sessionTerminalErrorSummary(messages: MessageBundle[]) {
+  const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
+  const parts = lastAssistant ? safeParts(lastAssistant) : [];
+  const lastPart = parts.at(-1) || {};
+  const lastStep = [...parts].reverse().find((part) => stringPartValue(part.type) === "step-finish") || {};
+  return {
+    finish: stringPartValue((lastAssistant?.info as Record<string, unknown> | undefined)?.finish),
+    lastPartType: stringPartValue(lastPart.type),
+    lastStepReason: stringPartValue(lastStep.reason),
+    messageID: lastAssistant?.info.id || "",
+  };
 }
 
 function sessionPromptModel(session?: Session): SelectedModel | undefined {

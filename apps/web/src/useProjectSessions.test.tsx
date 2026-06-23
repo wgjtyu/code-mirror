@@ -142,6 +142,44 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/jdp"]).toBe(true);
   });
 
+  it("merges stale message loads with live SSE updates", async () => {
+    let resolveMessages: (() => void) | undefined;
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_live/message",
+        delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+        body: { ok: true, status: 200, body: [
+          { info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "" }] },
+        ] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedSessionId: "ses_live",
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let loadMessagesPromise: Promise<void>;
+    await act(async () => {
+      loadMessagesPromise = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror" });
+    });
+    useWebStore.getState().setMessages([
+      { info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "live text" }] },
+      { info: { id: "msg_2", role: "assistant" }, parts: [{ id: "part_2", type: "text", text: "sse only" }] },
+    ]);
+
+    await act(async () => {
+      resolveMessages?.();
+      await loadMessagesPromise!;
+    });
+
+    const messages = useWebStore.getState().messages;
+    expect(messages.map((message) => message.info.id)).toEqual(["msg_1", "msg_2"]);
+    expect(messages[0]?.parts[0]?.text).toBe("live text");
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_live"]?.map((message) => message.info.id)).toEqual(["msg_1", "msg_2"]);
+  });
+
   it("hides sub-agent sessions that have a parent_id", async () => {
     mockFetch([
       {
@@ -175,14 +213,14 @@ describe("useProjectSessions cache handling", () => {
   });
 });
 
-function projectSessionsHook() {
+function projectSessionsHook(selectedSessionId = "") {
   return useProjectSessions({
     activeProjectPath: "/workspace/code-mirror",
     projectPath: "/workspace/code-mirror",
     preserveMessagesScrollPosition: vi.fn(),
     scrollMessagesToEnd: vi.fn(),
     selectedDeviceId: "dev_1",
-    selectedSessionId: "",
+    selectedSessionId,
     setBusyAction: vi.fn(),
     setError: vi.fn(),
     setMessagesLoading: vi.fn(),

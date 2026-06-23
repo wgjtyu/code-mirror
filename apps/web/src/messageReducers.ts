@@ -43,6 +43,13 @@ export function removeMessagePart(messages: MessageBundle[], messageID: string, 
   });
 }
 
+export function mergeMessageBundles(current: MessageBundle[], next: MessageBundle[]) {
+  const currentById = new Map(current.map((message) => [message.info.id, message]));
+  const nextIds = new Set(next.map((message) => message.info.id));
+  const merged = next.map((message) => mergeMessageBundle(currentById.get(message.info.id), message));
+  return [...merged, ...current.filter((message) => !nextIds.has(message.info.id))];
+}
+
 function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
   return {
     id: stringValue(info.id, fallbackId),
@@ -57,6 +64,33 @@ function mergePart(existing: Record<string, unknown>, next: Record<string, unkno
   if (type !== "text" && type !== "reasoning") return next;
   const currentText = stringPartValue(existing.text);
   return { ...existing, ...next, text: `${currentText}${delta}` };
+}
+
+function mergeMessageBundle(current: MessageBundle | undefined, next: MessageBundle): MessageBundle {
+  if (!current) return next;
+  const nextPartsById = new Set(next.parts.map((part) => stringPartValue(part.id)).filter(Boolean));
+  const currentPartsById = new Map<string, Record<string, unknown>>();
+  for (const part of current.parts) {
+    const id = stringPartValue(part.id);
+    if (id) currentPartsById.set(id, part);
+  }
+  return {
+    info: { ...current.info, ...next.info },
+    parts: [
+      ...next.parts.map((part) => mergeRestPart(currentPartsById.get(stringPartValue(part.id)), part)),
+      ...current.parts.filter((part) => !nextPartsById.has(stringPartValue(part.id))),
+    ],
+  };
+}
+
+function mergeRestPart(current: Record<string, unknown> | undefined, next: Record<string, unknown>) {
+  if (!current) return next;
+  const type = stringPartValue(next.type) || stringPartValue(current.type);
+  const merged = { ...current, ...next };
+  if (type !== "text" && type !== "reasoning") return merged;
+  const currentText = stringPartValue(current.text);
+  const nextText = stringPartValue(next.text);
+  return { ...merged, text: currentText.length > nextText.length ? currentText : nextText };
 }
 
 function stringValue(value: unknown, fallback: string) {

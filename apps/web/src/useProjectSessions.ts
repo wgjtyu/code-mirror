@@ -4,6 +4,7 @@ import { useWebStore } from "./store";
 import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
+import { mergeMessageBundles } from "./messageReducers";
 
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
@@ -324,10 +325,13 @@ export function useProjectSessions({
         });
       }
       const nextMessages = normalizeMessageBundles(data);
-      setSessionMessageCache(sessionKey(requestDeviceId, sessionId), nextMessages);
       const currentState = useWebStore.getState();
+      const key = sessionKey(requestDeviceId, sessionId);
+      const currentMessages = currentState.selectedSessionId === sessionId ? currentState.messages : safeMessages(currentState.messagesBySessionKey[key]);
+      const mergedMessages = mergeMessageBundles(currentMessages, nextMessages);
+      setSessionMessageCache(key, mergedMessages);
       if (currentState.selectedSessionId !== sessionId || (requestDirectory && currentState.activeProjectPath !== requestDirectory)) return;
-      setMessages(nextMessages);
+      setMessages(mergedMessages);
       setOlderMessagesAvailable(sessionId, nextMessages.length >= MESSAGE_TAIL_LIMIT);
       setSelectedSessionId(sessionId);
       setSessionStatus("unknown");
