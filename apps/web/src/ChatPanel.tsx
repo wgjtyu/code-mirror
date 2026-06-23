@@ -47,6 +47,7 @@ export function ChatPanel({
   sendShortcutLabel,
   sessionStatus,
   sessionStatusDetail,
+  sessionTerminalError,
   stopSessionBusy,
   stopSessionDisabled,
   todos = [],
@@ -88,6 +89,7 @@ export function ChatPanel({
   sendShortcutLabel: (shortcut: SendShortcut) => string;
   sessionStatus: string;
   sessionStatusDetail: SessionStatusDetail;
+  sessionTerminalError?: boolean;
   stopSessionBusy: boolean;
   stopSessionDisabled: boolean;
   todos?: Todo[];
@@ -141,7 +143,7 @@ export function ChatPanel({
             </Button>
           )}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
-            <TodoProgressPopover todos={todos} />
+            <TodoProgressPopover interrupted={Boolean(sessionTerminalError)} todos={todos} />
             <ContextUsageBadge usage={contextUsage} />
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
@@ -150,6 +152,7 @@ export function ChatPanel({
               loading={stopSessionBusy}
               onStop={onStopSession}
               status={sessionStatus}
+              terminalError={Boolean(sessionTerminalError)}
             />
           </Group>
         </Group>
@@ -187,34 +190,39 @@ export function ChatPanel({
   );
 }
 
-function TodoProgressPopover({ todos }: { todos: Todo[] }) {
+function TodoProgressPopover({ interrupted, todos }: { interrupted: boolean; todos: Todo[] }) {
   const safeTodos = Array.isArray(todos) ? todos : [];
   if (safeTodos.length === 0) return null;
   const completed = safeTodos.filter((todo) => todo.status === "completed").length;
+  const hasInterruptedTodo = interrupted && safeTodos.some((todo) => todo.status === "in_progress");
   const value = Math.round((completed / safeTodos.length) * 100);
+  const progressColor = hasInterruptedTodo ? "red" : value === 100 ? "green" : "blue";
   return (
     <Popover position="bottom-end" shadow="md" width={340} withArrow>
       <Popover.Target>
         <Box aria-label={`Todo progress ${completed}/${safeTodos.length}`} className="todo-progress-trigger" role="button" tabIndex={0}>
-          <Progress aria-hidden="true" color={value === 100 ? "green" : "blue"} radius="xl" size="lg" value={value} />
+          <Progress aria-hidden="true" color={progressColor} radius="xl" size="lg" value={value} />
           <Text className="todo-progress-label" fw={700} size="xs">{completed}/{safeTodos.length}</Text>
         </Box>
       </Popover.Target>
       <Popover.Dropdown>
         <Group justify="space-between" mb="xs">
           <Text fw={700} size="sm">Todo</Text>
-          <Badge color={value === 100 ? "green" : "blue"} variant="light">{completed}/{safeTodos.length} completed</Badge>
+          <Badge color={progressColor} variant="light">{hasInterruptedTodo ? "interrupted" : `${completed}/${safeTodos.length} completed`}</Badge>
         </Group>
         <Stack gap="xs">
-          {safeTodos.map((todo) => (
-            <Box key={todo.id} className={todo.status === "in_progress" ? "todo-popover-item active" : "todo-popover-item"}>
-              <Group gap="xs" mb={4} wrap="nowrap">
-                <Badge color={todoStatusColor(todo.status)} size="xs" variant={todo.status === "in_progress" ? "filled" : "light"}>{todo.status}</Badge>
-                <Badge color={todoPriorityColor(todo.priority)} size="xs" variant="light">{todo.priority}</Badge>
-              </Group>
-              <Text size="sm">{todo.content || "Untitled todo"}</Text>
-            </Box>
-          ))}
+          {safeTodos.map((todo) => {
+            const displayStatus = interrupted && todo.status === "in_progress" ? "interrupted" : todo.status;
+            return (
+              <Box key={todo.id} className={todo.status === "in_progress" && !interrupted ? "todo-popover-item active" : "todo-popover-item"}>
+                <Group gap="xs" mb={4} wrap="nowrap">
+                  <Badge color={todoStatusColor(displayStatus)} size="xs" variant={todo.status === "in_progress" && !interrupted ? "filled" : "light"}>{displayStatus}</Badge>
+                  <Badge color={todoPriorityColor(todo.priority)} size="xs" variant="light">{todo.priority}</Badge>
+                </Group>
+                <Text size="sm">{todo.content || "Untitled todo"}</Text>
+              </Box>
+            );
+          })}
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -224,6 +232,7 @@ function TodoProgressPopover({ todos }: { todos: Todo[] }) {
 function todoStatusColor(status: string) {
   if (status === "completed") return "green";
   if (status === "in_progress") return "blue";
+  if (status === "interrupted") return "red";
   if (status === "cancelled") return "red";
   return "gray";
 }
@@ -244,10 +253,10 @@ function StatusIcon({ color, icon, label }: { color: string; icon: React.ReactNo
   );
 }
 
-function SessionStatusControl({ detail, disabled, loading, onStop, status }: { detail: SessionStatusDetail; disabled: boolean; loading: boolean; onStop: () => void; status: string }) {
-  const icon = sessionStatusIcon(status, detail);
+function SessionStatusControl({ detail, disabled, loading, onStop, status, terminalError }: { detail: SessionStatusDetail; disabled: boolean; loading: boolean; onStop: () => void; status: string; terminalError: boolean }) {
+  const icon = sessionStatusIcon(status, detail, terminalError);
   const canStop = (status === "busy" || status === "retry") && !disabled;
-  const className = `session-status-control status-${status}${canStop ? " stoppable" : ""}`;
+  const className = `session-status-control status-${terminalError ? "error" : status}${canStop ? " stoppable" : ""}`;
   return (
     <Group className={className} gap={4} wrap="nowrap">
       <StatusIcon {...icon} />
@@ -278,7 +287,8 @@ function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconn
   return { color: "gray", icon: <IconPlugConnectedX size={17} stroke={2} />, label: "Offline" };
 }
 
-function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail) {
+function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail, terminalError: boolean) {
+  if (terminalError) return { color: "red", icon: <IconAlertTriangle size={17} stroke={2} />, label: "Error" };
   if (sessionStatus === "idle") return { color: "green", icon: <IconCircleCheck size={17} stroke={2} />, label: "Idle" };
   if (sessionStatus === "busy") return { color: "yellow", icon: <IconLoader2 size={17} stroke={2} />, label: "Busy" };
   if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={17} stroke={2} />, label: "Needs input" };

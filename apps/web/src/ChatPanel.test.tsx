@@ -113,4 +113,58 @@ describe("ChatPanel", () => {
     expect(await screen.findByText("First task")).toBeInTheDocument();
     expect(screen.getByText("Second task")).toBeInTheDocument();
   });
+
+  it("marks active todos interrupted when the session ended with an error", async () => {
+    render(
+      <MantineProvider>
+        <ChatPanel
+          busy={false}
+          canPrintMessage={() => true}
+          attachmentsDisabled={false}
+          contextUsage={null}
+          currentSessionPermissionCount={0}
+          currentSessionQuestionCount={0}
+          disabled={false}
+          eventState="live"
+          handlePromptKeyDown={vi.fn()}
+          messageBlocks={() => []}
+          messageViewport={createRef<HTMLDivElement>()}
+          hasOlderMessages={false}
+          messagesLoading={false}
+          messages={[]}
+          models={[]}
+          modelSelectDisabled
+          olderMessagesLoading={false}
+          onAgentChange={vi.fn()}
+          onAttachmentsChange={vi.fn()}
+          onLoadOlderMessages={vi.fn()}
+          onModelChange={vi.fn()}
+          onPrintMessage={vi.fn()}
+          onPromptChange={vi.fn()}
+          onStopSession={vi.fn()}
+          onSubmit={vi.fn()}
+          prompt=""
+          promptAttachments={[]}
+          promptAgent="build"
+          promptInputRef={createRef<HTMLTextAreaElement>()}
+          readOnlyNotice=""
+          selectedSession={{ id: "ses_1", title: "Session" }}
+          selectedModelKey=""
+          sendShortcut="shift-enter"
+          sendShortcutLabel={() => "Shift Enter"}
+          sessionStatus="idle"
+          sessionStatusDetail={{ type: "idle" }}
+          sessionTerminalError
+          stopSessionBusy={false}
+          stopSessionDisabled={false}
+          todos={[{ id: "todo_1", content: "Run final build", status: "in_progress", priority: "medium" }]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Error")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Todo progress 0/1"));
+    expect(await screen.findAllByText("interrupted")).toHaveLength(2);
+    expect(screen.getByText("Run final build")).toBeInTheDocument();
+  });
 });

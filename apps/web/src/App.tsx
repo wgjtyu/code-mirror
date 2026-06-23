@@ -279,6 +279,7 @@ export function App() {
     : selectedSession;
   const modelOptions = mergeModels(models, modelLimits);
   const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
+  const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
   const sessionMergeDebug = {
     selectedDeviceID: selectedDeviceId,
     activeDirectory,
@@ -1430,6 +1431,7 @@ export function App() {
           sendShortcutLabel={sendShortcutLabel}
           sessionStatus={sessionStatus}
           sessionStatusDetail={sessionStatusDetail}
+          sessionTerminalError={selectedSessionTerminalError}
           stopSessionBusy={busyAction === "abortSession"}
           stopSessionDisabled={!selectedSessionId || selectedSessionViewOnly}
           todos={selectedSessionTodos}
@@ -1478,6 +1480,13 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 
 function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
+}
+
+function sessionHasTerminalError(messages: MessageBundle[]) {
+  const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
+  if (!lastAssistant) return false;
+  if (stringPartValue((lastAssistant.info as Record<string, unknown>).finish) === "error") return true;
+  return safeParts(lastAssistant).some((part) => stringPartValue(part.type) === "step-finish" && stringPartValue(part.reason) === "error");
 }
 
 function sessionPromptModel(session?: Session): SelectedModel | undefined {
@@ -1671,17 +1680,20 @@ function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const tokens = normalizeTokens(part.tokens);
   const total = tokenTotal(tokens);
   const cost = optionalNumberValue(part.cost);
+  const failed = reason === "error";
+  let detail = total > 0 ? `${formatTokenCount(total)} tokens` : "Assistant step finished";
+  if (failed) detail = total > 0 ? `Assistant step failed after ${formatTokenCount(total)} tokens` : "Assistant step failed before reporting token usage";
   return (
     <Card className="event-card step-card" withBorder>
       <Group justify="space-between" gap="xs" wrap="nowrap">
         <Box>
-          <Text fw={700} size="sm">Step {reason}</Text>
+          <Text fw={700} size="sm">{failed ? "Step failed" : `Step ${reason}`}</Text>
           <Text size="xs" c="dimmed">
-            {total > 0 ? `${formatTokenCount(total)} tokens` : "Assistant step finished"}
+            {detail}
             {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
           </Text>
         </Box>
-        <Badge color={reason === "error" ? "red" : "gray"} variant="light">step</Badge>
+        <Badge color={failed ? "red" : "gray"} variant="light">step</Badge>
       </Group>
     </Card>
   );
