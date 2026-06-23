@@ -235,6 +235,19 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 			requestDirectory = p.Manager.ServeRootForEvent(request.ProjectPath, body)
 			p.Manager.ApplyEvent(requestDirectory, body)
 		}
+		debug := opencodeEventDebug(body)
+		if shouldLogOpencodeEventDebug(debug.EventType) {
+			zap.L().Info("opencode event received",
+				zap.String("eventType", debug.EventType),
+				zap.String("sessionID", debug.SessionID),
+				zap.String("messageID", debug.MessageID),
+				zap.String("partID", debug.PartID),
+				zap.String("projectPath", requestDirectory),
+				zap.String("projectID", request.ProjectID),
+				zap.Bool("hasPartSessionID", debug.HasPartSessionID),
+				zap.Bool("hasPartMessageID", debug.HasPartMessageID),
+			)
+		}
 		err := emit(protocol.Envelope{Event: eventName, ProjectID: request.ProjectID, ProjectPath: requestDirectory, Body: body})
 		dataLines = nil
 		eventName = "message"
@@ -277,6 +290,63 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 	if err := scanner.Err(); err != nil && ctx.Err() == nil {
 		zap.L().Warn("opencode event stream scanner failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(fmt.Errorf("scan event stream: %w", err)))
 	}
+}
+
+type opencodeEventDebugInfo struct {
+	EventType        string
+	SessionID        string
+	MessageID        string
+	PartID           string
+	HasPartSessionID bool
+	HasPartMessageID bool
+}
+
+func opencodeEventDebug(body json.RawMessage) opencodeEventDebugInfo {
+	var value any
+	if len(body) == 0 || json.Unmarshal(body, &value) != nil {
+		return opencodeEventDebugInfo{}
+	}
+	return opencodeEventDebugInfo{
+		EventType:        stringFromAny(value, "type"),
+		SessionID:        firstStringFromAny(value, []string{"sessionID", "sessionId"}, []string{"properties", "sessionID"}, []string{"properties", "sessionId"}, []string{"properties", "part", "sessionID"}, []string{"properties", "part", "sessionId"}),
+		MessageID:        firstStringFromAny(value, []string{"messageID", "messageId"}, []string{"properties", "messageID"}, []string{"properties", "messageId"}, []string{"properties", "info", "id"}, []string{"properties", "part", "messageID"}, []string{"properties", "part", "messageId"}),
+		PartID:           firstStringFromAny(value, []string{"partID", "partId"}, []string{"properties", "partID"}, []string{"properties", "partId"}, []string{"properties", "part", "id"}),
+		HasPartSessionID: firstStringFromAny(value, []string{"properties", "part", "sessionID"}, []string{"properties", "part", "sessionId"}) != "",
+		HasPartMessageID: firstStringFromAny(value, []string{"properties", "part", "messageID"}, []string{"properties", "part", "messageId"}) != "",
+	}
+}
+
+func shouldLogOpencodeEventDebug(eventType string) bool {
+	switch eventType {
+	case "message.updated", "message.part.updated", "message.part.removed", "session.idle", "session.status":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstStringFromAny(value any, paths ...[]string) string {
+	for _, path := range paths {
+		if text := stringFromAny(value, path...); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func stringFromAny(value any, path ...string) string {
+	current := value
+	for _, key := range path {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return ""
+		}
+		current = object[key]
+	}
+	if text, ok := current.(string); ok {
+		return text
+	}
+	return ""
 }
 
 func (p *OpencodeProxy) markEventStreamStopped(key string) {

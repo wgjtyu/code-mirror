@@ -1,5 +1,5 @@
 import { RefObject } from "react";
-import { MessageBundle, Session } from "./api";
+import { MessageBundle, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 import { isSubAgentSession } from "./sessionFilters";
 
@@ -130,31 +130,97 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       });
       return;
     }
-    if (event.type === "message.updated" && event.messageInfo?.sessionID === currentSessionId) {
+    if (event.type === "message.updated") {
+      logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
+      if (event.messageInfo?.sessionID !== currentSessionId) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_mismatch");
+        return;
+      }
       const messageInfo = event.messageInfo;
+      logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.upsertMessageInfo(current, messageInfo));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       options.scrollMessagesToEnd();
       return;
     }
-    if (event.type === "message.removed" && event.sessionID === currentSessionId && event.messageID) {
+    if (event.type === "message.removed") {
+      logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
+      if (event.sessionID !== currentSessionId) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_mismatch");
+        return;
+      }
+      if (!event.messageID) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
+        return;
+      }
+      logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       return;
     }
-    if (event.type === "message.part.updated" && event.part && options.stringPartValue(event.part.sessionID) === currentSessionId) {
+    if (event.type === "message.part.updated") {
+      logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
+      if (!event.part) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_missing");
+        return;
+      }
+      if (options.stringPartValue(event.part.sessionID) !== currentSessionId) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_session_mismatch");
+        return;
+      }
+      if (!options.stringPartValue(event.part.messageID)) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
+        return;
+      }
+      if (!options.stringPartValue(event.part.id)) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_id_missing");
+        return;
+      }
+      logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.upsertMessagePart(current, event.part!, event.delta));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       options.scrollMessagesToEnd();
       return;
     }
-    if (event.type === "message.part.removed" && event.sessionID === currentSessionId && event.messageID && event.partID) {
+    if (event.type === "message.part.removed") {
+      logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
+      if (event.sessionID !== currentSessionId) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_mismatch");
+        return;
+      }
+      if (!event.messageID) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
+        return;
+      }
+      if (!event.partID) {
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_id_missing");
+        return;
+      }
+      logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.removeMessagePart(current, event.messageID!, event.partID!));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
     }
   }
 
   return { applyOpencodeEvent };
+}
+
+function logMessageEvent(action: "received" | "applied" | "dropped", event: OpencodeEvent, selectedSessionId: string, activeProjectPath: string, stringPartValue: (value: unknown) => string, reason = "") {
+  const partSessionID = stringPartValue(event.part?.sessionID) || stringPartValue(event.part?.sessionId);
+  const partMessageID = stringPartValue(event.part?.messageID) || stringPartValue(event.part?.messageId);
+  const partID = stringPartValue(event.part?.id) || event.partID || "";
+  void logFrontend(action === "dropped" ? "warn" : "info", `frontend message event ${action}`, {
+    activeProjectPath,
+    eventProjectPath: event.projectPath,
+    eventSessionID: event.sessionID,
+    eventType: event.type,
+    messageID: event.messageID || partMessageID || stringPartValue(event.messageInfo?.id),
+    partID,
+    partMessageID,
+    partSessionID,
+    reason,
+    selectedSessionID: selectedSessionId,
+  });
 }
 
 function cacheProjectSessions(deviceId: string, projectPath: string, selectedSessionId: string, sessions: Session[]) {

@@ -409,7 +409,27 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			if name == "" {
 				name = "message"
 			}
-			if !s.canSendOpencodeEvent(scope, event) {
+			allowed := s.canSendOpencodeEvent(scope, event)
+			debug := opencodeEventDebug(event)
+			if shouldLogOpencodeEventDebug(debug.EventType) {
+				zap.L().Info("opencode event routing decision", append(requestLogFields(r),
+					zap.String("deviceID", deviceID),
+					zap.String("userID", user.ID),
+					zap.String("username", user.Username),
+					zap.String("eventType", debug.EventType),
+					zap.String("sessionID", debug.SessionID),
+					zap.String("messageID", debug.MessageID),
+					zap.String("partID", debug.PartID),
+					zap.String("projectPath", event.ProjectPath),
+					zap.String("projectID", event.ProjectID),
+					zap.Bool("hasPartSessionID", debug.HasPartSessionID),
+					zap.Bool("hasPartMessageID", debug.HasPartMessageID),
+					zap.Bool("scopeFullDevice", scope.FullDevice),
+					zap.Bool("forwarded", allowed),
+					zap.String("dropReason", s.opencodeEventDropReason(scope, event)),
+				)...)
+			}
+			if !allowed {
 				continue
 			}
 			eventsSent++
@@ -491,6 +511,41 @@ func (s *Server) canSendOpencodeEvent(scope opencodeEventScope, event protocol.E
 	return resource.ProjectPath != "" && scope.ProjectPaths[resource.ProjectPath]
 }
 
+func (s *Server) opencodeEventDropReason(scope opencodeEventScope, event protocol.Envelope) string {
+	if scope.FullDevice {
+		return ""
+	}
+	if !scope.Allowed() {
+		return "no_scope"
+	}
+	resource := extractOpencodeEventResource(event)
+	if resource.SessionID != "" {
+		if scope.SessionIDs[resource.SessionID] {
+			return ""
+		}
+		if session, err := s.resources.sessionByID(resource.SessionID); err == nil {
+			if scope.ProjectIDs[session.ProjectID] || (session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID]) || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
+				return ""
+			}
+			return "session_project_not_allowed"
+		}
+		return "session_not_allowed"
+	}
+	if resource.ProjectID != "" {
+		if scope.OpencodeProjectIDs[resource.ProjectID] {
+			return ""
+		}
+		return "project_not_allowed"
+	}
+	if resource.ProjectPath != "" {
+		if scope.ProjectPaths[resource.ProjectPath] {
+			return ""
+		}
+		return "project_path_not_allowed"
+	}
+	return "missing_resource_identity"
+}
+
 func extractOpencodeEventResource(event protocol.Envelope) opencodeEventResource {
 	resource := opencodeEventResource{ProjectID: event.ProjectID, ProjectPath: cleanDirectory(event.ProjectPath)}
 	var body any
@@ -506,6 +561,48 @@ func extractOpencodeEventResource(event protocol.Envelope) opencodeEventResource
 		}
 	}
 	return resource
+}
+
+type opencodeEventDebugInfo struct {
+	EventType        string
+	SessionID        string
+	MessageID        string
+	PartID           string
+	HasPartSessionID bool
+	HasPartMessageID bool
+}
+
+func opencodeEventDebug(event protocol.Envelope) opencodeEventDebugInfo {
+	var body any
+	if len(event.Body) == 0 || json.Unmarshal(event.Body, &body) != nil {
+		return opencodeEventDebugInfo{}
+	}
+	return opencodeEventDebugInfo{
+		EventType:        stringFromNested(body, "type"),
+		SessionID:        firstStringFromNested(body, []string{"sessionID", "sessionId"}, []string{"properties", "sessionID"}, []string{"properties", "sessionId"}, []string{"properties", "part", "sessionID"}, []string{"properties", "part", "sessionId"}),
+		MessageID:        firstStringFromNested(body, []string{"messageID", "messageId"}, []string{"properties", "messageID"}, []string{"properties", "messageId"}, []string{"properties", "info", "id"}, []string{"properties", "part", "messageID"}, []string{"properties", "part", "messageId"}),
+		PartID:           firstStringFromNested(body, []string{"partID", "partId"}, []string{"properties", "partID"}, []string{"properties", "partId"}, []string{"properties", "part", "id"}),
+		HasPartSessionID: firstStringFromNested(body, []string{"properties", "part", "sessionID"}, []string{"properties", "part", "sessionId"}) != "",
+		HasPartMessageID: firstStringFromNested(body, []string{"properties", "part", "messageID"}, []string{"properties", "part", "messageId"}) != "",
+	}
+}
+
+func shouldLogOpencodeEventDebug(eventType string) bool {
+	switch eventType {
+	case "message.updated", "message.part.updated", "message.part.removed", "session.idle", "session.status":
+		return true
+	default:
+		return false
+	}
+}
+
+func firstStringFromNested(value any, paths ...[]string) string {
+	for _, path := range paths {
+		if text := stringFromNested(value, path...); text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 func stringFromNested(value any, keys ...string) string {
