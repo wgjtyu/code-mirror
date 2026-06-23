@@ -444,12 +444,14 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
       worktree: stringValue(project.worktree, stringPartValue(project.directory)),
       vcsDir: stringPartValue(project.vcsDir),
       vcs: stringPartValue(project.vcs),
+      lastActivityAt: stringPartValue(project.lastActivityAt),
+      lastActivityTime: optionalNumberValue(project.lastActivityTime),
       time: {
         created: optionalNumberValue(time.created),
         initialized: optionalNumberValue(time.initialized),
       },
     };
-  }).filter((project) => project.worktree).sort((a, b) => projectSortTime(b) - projectSortTime(a));
+  }).filter((project) => project.worktree);
 }
 
 function sessionIDsFromValue(value: unknown) {
@@ -474,10 +476,6 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
       parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
     };
   });
-}
-
-function projectSortTime(project: OpencodeProject) {
-  return project.time?.initialized || project.time?.created || 0;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

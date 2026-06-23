@@ -74,7 +74,7 @@ function projectDisplayName(path: string) {
 }
 
 function formatProjectTime(project: OpencodeProject) {
-  const time = project.time?.initialized || project.time?.created || 0;
+  const time = Date.parse(project.lastActivityAt || "") || project.lastActivityTime || project.time?.initialized || project.time?.created || 0;
   if (!time) return "";
   return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }

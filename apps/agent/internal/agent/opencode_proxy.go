@@ -131,6 +131,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if err == nil && envelope.OK && p.Manager != nil && strings.HasPrefix(request.Path, "/session") {
 		p.Manager.RememberSessions(request.ProjectPath, envelope.Body)
 	}
+	if err == nil && envelope.OK && request.Method == http.MethodGet && request.Path == "/project" {
+		envelope, stats = p.sortProjectResponse(ctx, client, baseURL, envelope, stats)
+	}
 	if err == nil && envelope.OK && p.Manager != nil && request.Method == http.MethodGet && request.Path == "/project" {
 		p.Manager.RememberProjects(envelope.Body)
 	}
@@ -154,6 +157,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("rawSessionCount", stats.rawSessionCount),
 		zap.Int("filteredSessionCount", stats.filteredSessionCount),
 		zap.Int("returnedSessionCount", stats.returnedSessionCount),
+		zap.Int("rawProjectCount", stats.rawProjectCount),
+		zap.Int("sortedProjectCount", stats.sortedProjectCount),
 		zap.Bool("truncated", stats.truncated),
 		zap.Duration("upstreamDuration", upstreamDuration),
 		zap.Duration("readDuration", readDuration),
@@ -367,7 +372,115 @@ type opencodeResponseStats struct {
 	rawSessionCount      int
 	filteredSessionCount int
 	returnedSessionCount int
+	rawProjectCount      int
+	sortedProjectCount   int
 	truncated            bool
+}
+
+func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Client, baseURL string, envelope protocol.Envelope, stats opencodeResponseStats) (protocol.Envelope, opencodeResponseStats) {
+	projects, ok := decodeProjectMetadata(envelope.Body)
+	if !ok {
+		return envelope, stats
+	}
+	stats.rawProjectCount = len(projects)
+	for index := range projects {
+		projects[index].Order = index
+		projects[index].LastActivityTime = projectMetadataTime(projects[index].Raw)
+		if projects[index].Worktree == "" {
+			continue
+		}
+		activityTime := p.projectSessionActivityTime(ctx, client, baseURL, projects[index].Worktree)
+		if activityTime > projects[index].LastActivityTime {
+			projects[index].LastActivityTime = activityTime
+		}
+		if projects[index].LastActivityTime > 0 {
+			projects[index].Raw["lastActivityAt"] = time.UnixMilli(projects[index].LastActivityTime).UTC().Format(time.RFC3339Nano)
+			projects[index].Raw["lastActivityTime"] = projects[index].LastActivityTime
+		}
+	}
+	sort.SliceStable(projects, func(i, j int) bool {
+		if projects[i].LastActivityTime != projects[j].LastActivityTime {
+			return projects[i].LastActivityTime > projects[j].LastActivityTime
+		}
+		return projects[i].Order < projects[j].Order
+	})
+	sorted := make([]map[string]any, 0, len(projects))
+	projectOrder := make([]string, 0, len(projects))
+	for _, project := range projects {
+		sorted = append(sorted, project.Raw)
+		projectOrder = append(projectOrder, project.Worktree)
+	}
+	body, err := json.Marshal(sorted)
+	if err != nil || len(body) > protocol.TunnelReadLimit {
+		return envelope, stats
+	}
+	stats.bodyBytes = len(body)
+	stats.sortedProjectCount = len(sorted)
+	zap.L().Info("opencode project response sorted",
+		zap.String("baseURL", baseURL),
+		zap.Int("rawProjectCount", stats.rawProjectCount),
+		zap.Int("sortedProjectCount", stats.sortedProjectCount),
+		zap.Strings("projectOrder", projectOrder),
+	)
+	envelope.Body = body
+	return envelope, stats
+}
+
+func (p *OpencodeProxy) projectSessionActivityTime(ctx context.Context, client *http.Client, baseURL string, directory string) int64 {
+	query := url.Values{}
+	query.Set("directory", directory)
+	targetURL, err := joinURL(baseURL, "/session", query.Encode())
+	if err != nil {
+		return 0
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		zap.L().Warn("opencode project session activity request failed", zap.String("directory", directory), zap.String("targetURL", targetURL), zap.Error(err))
+		return 0
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return 0
+	}
+	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	var sessions []json.RawMessage
+	if err := decoder.Decode(&sessions); err != nil {
+		return 0
+	}
+	maxTime := int64(0)
+	for _, session := range filterMainSessions(sessions) {
+		if activityTime := projectSessionActivityTime(session); activityTime > maxTime {
+			maxTime = activityTime
+		}
+	}
+	return maxTime
+}
+
+type projectMetadata struct {
+	Raw              map[string]any
+	Worktree         string
+	Order            int
+	LastActivityTime int64
+}
+
+func decodeProjectMetadata(body json.RawMessage) ([]projectMetadata, bool) {
+	var rawProjects []map[string]any
+	if err := json.Unmarshal(body, &rawProjects); err != nil {
+		return nil, false
+	}
+	projects := make([]projectMetadata, 0, len(rawProjects))
+	for _, rawProject := range rawProjects {
+		worktree := stringFromAny(rawProject, "worktree")
+		if worktree == "" {
+			worktree = stringFromAny(rawProject, "directory")
+		}
+		projects = append(projects, projectMetadata{Raw: rawProject, Worktree: worktree})
+	}
+	return projects, true
 }
 
 func extractPaging(method string, path string, rawQuery string) (string, messagePaging) {
@@ -608,6 +721,68 @@ func hasSessionParent(value any) bool {
 	default:
 		return true
 	}
+}
+
+func projectMetadataTime(project map[string]any) int64 {
+	if value := activityTimeFromValue(project["lastActivityAt"], project["lastActivityTime"], project["updatedAt"], project["createdAt"]); value > 0 {
+		return value
+	}
+	if timeValue, ok := project["time"].(map[string]any); ok {
+		return activityTimeFromValue(timeValue["updated"], timeValue["initialized"], timeValue["created"])
+	}
+	return 0
+}
+
+func projectSessionActivityTime(session json.RawMessage) int64 {
+	var value map[string]any
+	if err := json.Unmarshal(session, &value); err != nil {
+		return 0
+	}
+	if activityTime := activityTimeFromValue(value["updatedAt"], value["createdAt"]); activityTime > 0 {
+		return activityTime
+	}
+	if timeValue, ok := value["time"].(map[string]any); ok {
+		return activityTimeFromValue(timeValue["updated"], timeValue["created"])
+	}
+	return activityTimeFromValue(value["time"])
+}
+
+func activityTimeFromValue(values ...any) int64 {
+	for _, value := range values {
+		switch typed := value.(type) {
+		case string:
+			if typed == "" {
+				continue
+			}
+			if parsed, err := time.Parse(time.RFC3339Nano, typed); err == nil {
+				return parsed.UnixMilli()
+			}
+		case float64:
+			if typed > 0 {
+				return normalizeActivityMillis(int64(typed))
+			}
+		case int64:
+			if typed > 0 {
+				return normalizeActivityMillis(typed)
+			}
+		case int:
+			if typed > 0 {
+				return normalizeActivityMillis(int64(typed))
+			}
+		case json.Number:
+			if parsed, err := typed.Int64(); err == nil && parsed > 0 {
+				return normalizeActivityMillis(parsed)
+			}
+		}
+	}
+	return 0
+}
+
+func normalizeActivityMillis(value int64) int64 {
+	if value > 0 && value < 1_000_000_000_000 {
+		return value * 1000
+	}
+	return value
 }
 
 func sessionActivityTime(session json.RawMessage) int64 {

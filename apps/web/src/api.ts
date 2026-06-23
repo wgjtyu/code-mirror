@@ -70,6 +70,8 @@ export type OpencodeProject = {
   worktree: string;
   vcsDir?: string;
   vcs?: string;
+  lastActivityAt?: string;
+  lastActivityTime?: number;
   time?: {
     created?: number;
     initialized?: number;

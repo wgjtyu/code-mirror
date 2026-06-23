@@ -351,6 +351,59 @@ func TestOpencodeProxyFiltersSubAgentSessionsBeforePaging(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxySortsProjectsByMainSessionActivity(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`[
+				{"id":"proj_old","worktree":"/repo/old","time":{"created":2}},
+				{"id":"proj_new","worktree":"/repo/new","time":{"created":1}},
+				{"id":"proj_empty","worktree":"/repo/empty","time":{"created":3}}
+			]`))
+		case "/session":
+			switch r.URL.Query().Get("directory") {
+			case "/repo/old":
+				_, _ = w.Write([]byte(`[{"id":"ses_old","updatedAt":"2026-06-01T00:00:00Z"}]`))
+			case "/repo/new":
+				_, _ = w.Write([]byte(`[
+					{"id":"ses_sub","parent_id":"ses_new","updatedAt":"2026-06-23T00:00:00Z"},
+					{"id":"ses_new","updatedAt":"2026-06-20T00:00:00Z"}
+				]`))
+			case "/repo/empty":
+				_, _ = w.Write([]byte(`[]`))
+			default:
+				t.Fatalf("unexpected directory %q", r.URL.Query().Get("directory"))
+			}
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var projects []struct {
+		ID             string `json:"id"`
+		LastActivityAt string `json:"lastActivityAt"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 3 {
+		t.Fatalf("expected 3 projects, got %#v", projects)
+	}
+	if projects[0].ID != "proj_new" || projects[1].ID != "proj_old" || projects[2].ID != "proj_empty" {
+		t.Fatalf("unexpected project order %#v", projects)
+	}
+	if projects[0].LastActivityAt != "2026-06-20T00:00:00Z" {
+		t.Fatalf("expected main session activity, got %#v", projects[0])
+	}
+}
+
 func TestOpencodeProxyDeniesRequest(t *testing.T) {
 	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return "http://127.0.0.1:4096", nil }}
 	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "POST", Path: "/session/ses_123/shell"})

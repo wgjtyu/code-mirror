@@ -107,6 +107,29 @@ describe("App sharing", () => {
     expect(names.slice(0, 3)).toEqual(["gamma", "beta", "alpha"]);
   });
 
+  it("keeps agent project order when only session seenAt is newer", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_recent", worktree: "/workspace/recent", vcs: "git", lastActivityAt: "2026-06-20T00:00:00Z", time: { initialized: 2000 } },
+        { id: "proj_stale", worktree: "/workspace/stale", vcs: "git", lastActivityAt: "2026-06-01T00:00:00Z", time: { initialized: 1000 } },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [
+        { id: "ses_stale", deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/stale", title: "Stale", accessRole: "owner", seenAt: "2026-06-23T00:00:00Z" },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp();
+
+    expect(await screen.findByText("recent")).toBeInTheDocument();
+    expect(screen.getByText("stale")).toBeInTheDocument();
+    const names = Array.from(container.querySelectorAll(".recent-project-name")).map((element) => element.textContent);
+    expect(names.slice(0, 2)).toEqual(["recent", "stale"]);
+  });
+
   it("opens shared projects from the navbar popover", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },
