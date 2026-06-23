@@ -945,8 +945,13 @@ export function App() {
 </html>`);
     printWindow.document.close();
     printWindow.focus();
+    const closePrintWindow = () => {
+      if (!printWindow.closed) printWindow.close();
+    };
+    printWindow.onafterprint = closePrintWindow;
     window.setTimeout(() => {
       printWindow.print();
+      window.setTimeout(closePrintWindow, 500);
     }, 100);
   }
 
