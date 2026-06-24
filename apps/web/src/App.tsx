@@ -197,10 +197,7 @@ export function App() {
   const activeDirectoryRef = useRef(activeDirectory);
   const activeOpencodeProjectIdRef = useRef("");
   const selectedSessionIdRef = useRef(selectedSessionId);
-  const visibleProjectKeysRef = useRef<Set<string>>(new Set());
   const visibleSessionKeysRef = useRef<Set<string>>(new Set());
-  const stableProjectOrderRef = useRef<StableOrderState>({ order: [], activity: {} });
-  const stableSessionOrderRef = useRef<StableOrderState>({ order: [], activity: {} });
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -293,10 +290,10 @@ export function App() {
     setSessionStatus,
   });
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
-  const visibleProjects = stableVisibleAwareOrder(mergedProjects, projectStableKey, projectLatestActivityTime, visibleProjectKeysRef.current, stableProjectOrderRef.current);
+  const visibleProjects = mergedProjects;
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
   const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
-  const visibleSessions = stableVisibleAwareOrder(mergedSessions, sessionStableKey, sessionActivityTime, visibleSessionKeysRef.current, stableSessionOrderRef.current);
+  const visibleSessions = mergedSessions;
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
@@ -387,10 +384,6 @@ export function App() {
     setSessionStatusDetailValue(status);
   }
 
-  const handleVisibleProjectKeysChange = useCallback((keys: string[]) => {
-    visibleProjectKeysRef.current = new Set(keys);
-  }, []);
-
   const handleVisibleSessionKeysChange = useCallback((keys: string[]) => {
     visibleSessionKeysRef.current = new Set(keys);
   }, []);
@@ -403,12 +396,6 @@ export function App() {
   }, [selectedDeviceId, activeDirectory, activeOpencodeProjectId, selectedSessionId]);
 
   useEffect(() => {
-    stableProjectOrderRef.current = { order: [], activity: {} };
-    visibleProjectKeysRef.current = new Set();
-  }, [selectedDeviceId]);
-
-  useEffect(() => {
-    stableSessionOrderRef.current = { order: [], activity: {} };
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, activeOpencodeProjectId]);
 
@@ -1572,7 +1559,6 @@ export function App() {
           onRefreshProjects={refreshProjectsAndResources}
           onSelectProject={openProject}
           onShareProject={openProjectShare}
-          onVisibleProjectKeysChange={handleVisibleProjectKeysChange}
           pendingCounts={projectPendingCounts}
           projects={visibleProjects}
           refreshing={projectsRefreshing}
@@ -2048,17 +2034,15 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
 
 function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
   const merged = new Map<string, OpencodeProject>();
-  const orderByDirectory = new Map<string, number>();
-  let order = 0;
   for (const project of projects) {
     if (!project.worktree) continue;
     merged.set(project.worktree, project);
-    orderByDirectory.set(project.worktree, order++);
   }
+  const resourceOnlyProjects: OpencodeProject[] = [];
   for (const resource of resources) {
     if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
     const lastSessionTime = Date.parse(resource.lastSessionAt || "") || 0;
-    merged.set(resource.directory, {
+    resourceOnlyProjects.push({
       id: resource.opencodeProjectId || resource.id,
       worktree: resource.directory,
       vcs: resource.vcs,
@@ -2068,78 +2052,9 @@ function mergeProjectResources(projects: OpencodeProject[], resources: ProjectRe
         initialized: Date.parse(resource.updatedAt) || Date.parse(resource.createdAt) || undefined,
       },
     });
-    orderByDirectory.set(resource.directory, order++);
   }
-  return [...merged.values()].sort((left, right) => {
-    const leftTime = projectLatestActivityTime(left);
-    const rightTime = projectLatestActivityTime(right);
-    if (leftTime !== rightTime) return rightTime - leftTime;
-    const leftOrder = orderByDirectory.get(left.worktree) ?? Number.MAX_SAFE_INTEGER;
-    const rightOrder = orderByDirectory.get(right.worktree) ?? Number.MAX_SAFE_INTEGER;
-    if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-    return left.worktree.localeCompare(right.worktree);
-  });
-}
-
-type StableOrderState = {
-  order: string[];
-  activity: Record<string, number>;
-};
-
-function stableVisibleAwareOrder<T>(items: T[], keyForItem: (item: T) => string, activityForItem: (item: T) => number, visibleKeys: Set<string>, state: StableOrderState) {
-  const itemsByKey = new Map<string, T>();
-  const incomingOrder: string[] = [];
-  const nextActivity: Record<string, number> = {};
-  for (const item of items) {
-    const key = keyForItem(item);
-    if (!key) continue;
-    itemsByKey.set(key, item);
-    incomingOrder.push(key);
-    nextActivity[key] = activityForItem(item);
-  }
-  if (state.order.length === 0) {
-    state.order = incomingOrder;
-    state.activity = nextActivity;
-    return incomingOrder.map((key) => itemsByKey.get(key)).filter((item): item is T => Boolean(item));
-  }
-
-  const incomingKeys = new Set(incomingOrder);
-  const previousKeys = new Set(state.order);
-  const changedKeys = new Set<string>();
-  for (const key of incomingOrder) {
-    if (!previousKeys.has(key) || state.activity[key] !== nextActivity[key]) changedKeys.add(key);
-  }
-
-  const nextOrder = state.order.filter((key) => incomingKeys.has(key));
-  for (const key of incomingOrder) {
-    if (!nextOrder.includes(key)) nextOrder.push(key);
-  }
-  for (const key of changedKeys) {
-    if (visibleKeys.has(key)) continue;
-    moveKeyAfterVisibleRange(nextOrder, key, visibleKeys);
-  }
-  state.order = nextOrder;
-  state.activity = nextActivity;
-  return nextOrder.map((key) => itemsByKey.get(key)).filter((item): item is T => Boolean(item));
-}
-
-function moveKeyAfterVisibleRange(order: string[], key: string, visibleKeys: Set<string>) {
-  const currentIndex = order.indexOf(key);
-  if (currentIndex < 0) return;
-  order.splice(currentIndex, 1);
-  let insertIndex = -1;
-  for (let index = 0; index < order.length; index += 1) {
-    if (visibleKeys.has(order[index])) insertIndex = index;
-  }
-  order.splice(insertIndex + 1, 0, key);
-}
-
-function projectStableKey(project: OpencodeProject) {
-  return project.id || project.worktree;
-}
-
-function sessionStableKey(session: Session) {
-  return session.id;
+  resourceOnlyProjects.sort((left, right) => projectLatestActivityTime(right) - projectLatestActivityTime(left) || left.worktree.localeCompare(right.worktree));
+  return [...merged.values(), ...resourceOnlyProjects];
 }
 
 function projectLatestActivityTime(project: OpencodeProject) {

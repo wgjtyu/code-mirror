@@ -790,17 +790,13 @@ func sessionActivityTime(session json.RawMessage) int64 {
 	if err := json.Unmarshal(session, &value); err != nil {
 		return 0
 	}
-	for _, key := range []string{"updatedAt", "seenAt", "createdAt"} {
-		if text, ok := value[key].(string); ok && text != "" {
-			if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
-				return parsed.UnixNano()
-			}
-		}
+	if activityTime := activityTimeFromValue(value["updatedAt"], value["seenAt"], value["createdAt"]); activityTime > 0 {
+		return activityTime
 	}
-	if rawTime, ok := value["time"].(float64); ok {
-		return int64(rawTime)
+	if timeValue, ok := value["time"].(map[string]any); ok {
+		return activityTimeFromValue(timeValue["updated"], timeValue["created"])
 	}
-	return 0
+	return activityTimeFromValue(value["time"])
 }
 
 func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeResponseStats, error) {

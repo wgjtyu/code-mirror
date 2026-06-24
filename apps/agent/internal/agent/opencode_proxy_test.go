@@ -271,9 +271,9 @@ func TestOpencodeProxyPagesSessionsByActivityTime(t *testing.T) {
 		upstreamQuery = r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[
-			{"id":"ses_old","title":"Old","updatedAt":"2026-06-17T00:00:00Z"},
+			{"id":"ses_old","title":"Old","time":{"updated":1781654400000}},
 			{"id":"ses_new","title":"New","updatedAt":"2026-06-19T00:00:00Z"},
-			{"id":"ses_mid","title":"Mid","updatedAt":"2026-06-18T00:00:00Z"}
+			{"id":"ses_mid","title":"Mid","time":{"updated":1781740800000}}
 		]`))
 	}))
 	defer opencode.Close()

@@ -47,6 +47,58 @@ describe("App project interactions", () => {
     });
   });
 
+  it("keeps full project and session refreshes in activity order", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+        { id: "proj_jdp", worktree: "/workspace/jdp", vcs: "git", lastActivityAt: "2026-06-24T12:32:36.796Z" },
+        { id: "proj_wf", worktree: "/workspace/wffrontend", vcs: "git", lastActivityAt: "2026-06-24T12:06:04.727Z" },
+        { id: "proj_perf", worktree: "/workspace/jdp/perf-mini", vcs: "git", lastActivityAt: "2026-06-23T07:24:16.828Z" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [
+        { id: "ses_new", title: "Newest session", directory: "/workspace/wffrontend", time: { updated: 1782302764727 } },
+        { id: "ses_mid", title: "Middle session", directory: "/workspace/wffrontend", time: { updated: 1778827679280 } },
+        { id: "ses_old", title: "Oldest session", directory: "/workspace/wffrontend", time: { updated: 1775290514200 } },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_new/message", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+          { id: "proj_jdp", worktree: "/workspace/jdp", vcs: "git", lastActivityAt: "2026-06-24T12:32:36.796Z" },
+          { id: "proj_perf", worktree: "/workspace/jdp/perf-mini", vcs: "git", lastActivityAt: "2026-06-23T07:24:16.828Z" },
+          { id: "proj_wf", worktree: "/workspace/wffrontend", vcs: "git", lastActivityAt: "2026-06-24T12:06:04.727Z" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/wffrontend": [
+          { id: "ses_old", title: "Oldest session", directory: "/workspace/wffrontend", time: { updated: 1775290514200 } },
+          { id: "ses_mid", title: "Middle session", directory: "/workspace/wffrontend", time: { updated: 1778827679280 } },
+          { id: "ses_new", title: "Newest session", directory: "/workspace/wffrontend", time: { updated: 1782302764727 } },
+        ],
+      },
+      selectedSessionIdByProjectKey: { "dev_1:/workspace/wffrontend": "ses_old" },
+    });
+
+    const { container } = renderApp();
+
+    await screen.findByText("wffrontend");
+    await waitFor(() => {
+      expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_wf", "proj_perf"]);
+    });
+    await userEvent.click(screen.getByText("wffrontend"));
+    await waitFor(() => {
+      expect(sessionKeys(container).slice(0, 3)).toEqual(["ses_new", "ses_mid", "ses_old"]);
+    });
+  });
+
   it("loads older messages before the current oldest message", async () => {
     const initialMessages = Array.from({ length: 30 }, (_, index) => ({
       info: { id: `msg_${index}`, role: index % 2 === 0 ? "user" : "assistant" },
@@ -115,3 +167,11 @@ describe("App project interactions", () => {
     expect(await screen.findByText("Fresh message")).toBeInTheDocument();
   });
 });
+
+function projectKeys(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLElement>("[data-project-key]")].map((element) => element.dataset.projectKey || "");
+}
+
+function sessionKeys(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLElement>("[data-session-key]")].map((element) => element.dataset.sessionKey || "");
+}
