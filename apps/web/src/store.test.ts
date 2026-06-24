@@ -174,8 +174,8 @@ describe("web store", () => {
     expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_1004");
   });
 
-  it("persists only the latest 200 messages", () => {
-    const messages = Array.from({ length: 205 }, (_, index) => ({
+  it("persists only the latest 500 messages", () => {
+    const messages = Array.from({ length: 505 }, (_, index) => ({
       info: { id: `msg_${index}` },
       parts: [{ type: "text", text: `Message ${index}` }],
     }));
@@ -183,14 +183,14 @@ describe("web store", () => {
     useWebStore.getState().setMessages(messages);
 
     const persisted = JSON.parse(localStorage.getItem("code-mirror-web-state-v1") || "{}");
-    expect(persisted.state.messages).toHaveLength(200);
+    expect(persisted.state.messages).toHaveLength(500);
     expect(persisted.state.messages[0].info.id).toBe("msg_5");
-    expect(persisted.state.messages.at(-1).info.id).toBe("msg_204");
+    expect(persisted.state.messages.at(-1).info.id).toBe("msg_504");
   });
 
   it("caps cached project sessions and session messages", () => {
     const sessions = Array.from({ length: 35 }, (_, index) => ({ id: `ses_${index}`, title: `Session ${index}` }));
-    const messages = Array.from({ length: 205 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [{ type: "text", text: `Message ${index}` }] }));
+    const messages = Array.from({ length: 505 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [{ type: "text", text: `Message ${index}` }] }));
 
     useWebStore.getState().setProjectSessionCache("dev_1:/workspace/project", sessions, "ses_3", true);
     useWebStore.getState().setSessionMessageCache("dev_1:ses_3", messages);
@@ -200,9 +200,9 @@ describe("web store", () => {
     expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]?.at(-1)?.id).toBe("ses_29");
     expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_3");
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/project"]).toBe(true);
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]).toHaveLength(200);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]).toHaveLength(500);
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.[0]?.info.id).toBe("msg_5");
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_204");
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_504");
   });
 
   it("does not store sub-agent sessions with parent_id", () => {

@@ -2,7 +2,8 @@ import { StateStorage } from "zustand/middleware";
 
 const DB_NAME = "code-mirror-web-state";
 const STORE_NAME = "kv";
-const DB_VERSION = 1;
+const SESSION_MESSAGES_STORE_NAME = "sessionMessages";
+const DB_VERSION = 2;
 
 export function createIndexedDbStorage(): StateStorage {
   return {
@@ -49,23 +50,28 @@ function hasIndexedDB() {
   return typeof indexedDB !== "undefined";
 }
 
-function openDB() {
+export function canUseIndexedDB() {
+  return hasIndexedDB();
+}
+
+export function openCodeMirrorDB() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
+      if (!db.objectStoreNames.contains(SESSION_MESSAGES_STORE_NAME)) db.createObjectStore(SESSION_MESSAGES_STORE_NAME, { keyPath: "key" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-async function withStore<T>(mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
-  const db = await openDB();
+export async function withCodeMirrorStore<T>(storeName: string, mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
+  const db = await openCodeMirrorDB();
   return new Promise<T>((resolve, reject) => {
-    const transaction = db.transaction(STORE_NAME, mode);
-    const store = transaction.objectStore(STORE_NAME);
+    const transaction = db.transaction(storeName, mode);
+    const store = transaction.objectStore(storeName);
     const request = action(store);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -82,14 +88,16 @@ async function withStore<T>(mode: IDBTransactionMode, action: (store: IDBObjectS
 }
 
 async function idbGet(name: string) {
-  const value = await withStore<string | undefined>("readonly", (store) => store.get(name));
+  const value = await withCodeMirrorStore<string | undefined>(STORE_NAME, "readonly", (store) => store.get(name));
   return value ?? null;
 }
 
 function idbSet(name: string, value: string) {
-  return withStore<IDBValidKey>("readwrite", (store) => store.put(value, name));
+  return withCodeMirrorStore<IDBValidKey>(STORE_NAME, "readwrite", (store) => store.put(value, name));
 }
 
 function idbDelete(name: string) {
-  return withStore<undefined>("readwrite", (store) => store.delete(name));
+  return withCodeMirrorStore<undefined>(STORE_NAME, "readwrite", (store) => store.delete(name));
 }
+
+export const SESSION_MESSAGES_STORE = SESSION_MESSAGES_STORE_NAME;

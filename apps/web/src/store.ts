@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, Session, Todo } from "./api";
 import { createIndexedDbStorage } from "./indexedDbStorage";
+import { migrateCachedSessionMessages, PERSISTED_SESSION_MESSAGE_LIMIT, SESSION_MESSAGE_CACHE_LIMIT, setCachedSessionMessages } from "./messageCacheDb";
 import { displaySessions } from "./sessionFilters";
 
 export type PromptAgent = "plan" | "build";
@@ -125,10 +126,9 @@ type WebState = {
 };
 
 const MESSAGE_CACHE_LIMIT = 1000;
-const PERSISTED_MESSAGE_LIMIT = 200;
+const PERSISTED_MESSAGE_LIMIT = PERSISTED_SESSION_MESSAGE_LIMIT;
 const SESSION_CACHE_LIMIT = 30;
 const PROJECT_CACHE_LIMIT = 50;
-const SESSION_MESSAGE_CACHE_LIMIT = 100;
 
 export const useWebStore = create<WebState>()(
   persist(
@@ -199,7 +199,9 @@ export const useWebStore = create<WebState>()(
       setMessages: (value) => set((state) => ({ messages: safeArray(applyUpdater(value, state.messages)).slice(-MESSAGE_CACHE_LIMIT) })),
       setSessionMessageCache: (sessionKey, messages) => set((state) => {
         if (!sessionKey) return {};
-        return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: safeArray(messages).slice(-PERSISTED_MESSAGE_LIMIT) }, SESSION_MESSAGE_CACHE_LIMIT) };
+        const nextMessages = safeArray(messages).slice(-PERSISTED_MESSAGE_LIMIT);
+        void setCachedSessionMessages(sessionKey, nextMessages);
+        return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: nextMessages }, SESSION_MESSAGE_CACHE_LIMIT) };
       }),
       setSessionTodos: (sessionKey, todos) => set((state) => {
         if (!sessionKey) return {};
@@ -288,7 +290,7 @@ export const useWebStore = create<WebState>()(
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
         messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
-        messagesBySessionKey: normalizeMessageArrayRecord(state.messagesBySessionKey),
+        messagesBySessionKey: {},
         todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
         olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
@@ -329,6 +331,7 @@ function upsertById<T extends { id: string }>(items: T[], item: T) {
 function migratePersistedState(persistedState: unknown): Partial<WebState> {
   if (!persistedState || typeof persistedState !== "object") return {};
   const state = persistedState as Partial<WebState>;
+  void migrateCachedSessionMessages(state.messagesBySessionKey);
   return {
     ...state,
     devices: safeArray(state.devices),
@@ -339,7 +342,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     selectedSessionIdByProjectKey: normalizeStringRecord(state.selectedSessionIdByProjectKey),
     hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
     messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
-    messagesBySessionKey: normalizeMessageArrayRecord(state.messagesBySessionKey),
+    messagesBySessionKey: {},
     todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
     olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
@@ -370,13 +373,6 @@ function normalizeSessionArrayRecord(value: unknown): Record<string, Session[]> 
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).flatMap(([key, sessions]) => (
     Array.isArray(sessions) ? [[key, displaySessions(sessions as Session[]).slice(0, SESSION_CACHE_LIMIT)]] : []
-  )));
-}
-
-function normalizeMessageArrayRecord(value: unknown): Record<string, MessageBundle[]> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).flatMap(([key, messages]) => (
-    Array.isArray(messages) ? [[key, messages.slice(-PERSISTED_MESSAGE_LIMIT) as MessageBundle[]]] : []
   )));
 }
 

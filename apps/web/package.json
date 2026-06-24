@@ -31,6 +31,7 @@
     "@testing-library/user-event": "^14.6.1",
     "@types/react": "^19.2.16",
     "@types/react-dom": "^19.2.3",
+    "fake-indexeddb": "^6.2.5",
     "jsdom": "^29.1.1",
     "sass": "^1.100.0",
     "vitest": "^4.1.8"

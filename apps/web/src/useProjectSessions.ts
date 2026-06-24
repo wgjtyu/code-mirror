@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { MessageBundle, ModelLimits, OpencodeProject, Session, Todo, logFrontend, opencode } from "./api";
+import { getCachedSessionMessages } from "./messageCacheDb";
 import { useWebStore } from "./store";
 import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
@@ -281,12 +282,17 @@ export function useProjectSessions({
     }
   }
 
-  function restoreCachedMessages(deviceId: string, sessionId: string) {
+  async function restoreCachedMessages(deviceId: string, sessionId: string) {
     if (!deviceId || !sessionId) {
       setMessages([]);
       return false;
     }
-    const cachedMessages = safeMessages(useWebStore.getState().messagesBySessionKey[sessionKey(deviceId, sessionId)]);
+    const key = sessionKey(deviceId, sessionId);
+    let cachedMessages = safeMessages(useWebStore.getState().messagesBySessionKey[key]);
+    if (cachedMessages.length === 0) {
+      cachedMessages = safeMessages(await getCachedSessionMessages(key));
+      if (cachedMessages.length > 0) setSessionMessageCache(key, cachedMessages);
+    }
     if (cachedMessages.length === 0) {
       setMessages([]);
       return false;
@@ -310,7 +316,7 @@ export function useProjectSessions({
       silent: Boolean(options.silent),
     });
     rememberSelectedSessionForProject(requestDeviceId, requestDirectory, sessionId);
-    const hadCache = !options.force && restoreCachedMessages(requestDeviceId, sessionId);
+    const hadCache = !options.force && await restoreCachedMessages(requestDeviceId, sessionId);
     const cachedMessages = safeMessages(useWebStore.getState().messagesBySessionKey[sessionKey(requestDeviceId, sessionId)]);
     void logFrontend("info", "frontend session messages cache restored", {
       cacheCount: cachedMessages.length,

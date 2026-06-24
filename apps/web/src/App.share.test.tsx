@@ -276,8 +276,10 @@ describe("App sharing", () => {
     const sharedSession = await screen.findByText("Shared session");
     fireEvent.click(sharedSession.closest('[role="button"]') as HTMLElement);
 
-    const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
-    expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
+    await waitFor(() => {
+      const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_shared/message"));
+      expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({ projectPath: "/workspace/shared-app" });
+    });
   });
 
   it("opens shared sessions from another device in the navbar popover", async () => {
