@@ -300,8 +300,27 @@ export function useProjectSessions({
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId || !sessionId) return;
     const requestDirectory = options.requestDirectory || activeDirectory || projectPathInput.trim();
+    void logFrontend("info", "frontend session messages load started", {
+      activeProjectPath: useWebStore.getState().activeProjectPath,
+      deviceID: requestDeviceId,
+      force: Boolean(options.force),
+      requestDirectory,
+      selectedSessionID: useWebStore.getState().selectedSessionId,
+      sessionID: sessionId,
+      silent: Boolean(options.silent),
+    });
     rememberSelectedSessionForProject(requestDeviceId, requestDirectory, sessionId);
     const hadCache = !options.force && restoreCachedMessages(requestDeviceId, sessionId);
+    const cachedMessages = safeMessages(useWebStore.getState().messagesBySessionKey[sessionKey(requestDeviceId, sessionId)]);
+    void logFrontend("info", "frontend session messages cache restored", {
+      cacheCount: cachedMessages.length,
+      cacheHit: hadCache,
+      cacheLastMessageID: lastMessageID(cachedMessages),
+      cacheLastRole: lastMessageRole(cachedMessages),
+      deviceID: requestDeviceId,
+      requestDirectory,
+      sessionID: sessionId,
+    });
     void loadTodos(sessionId, { deviceId: requestDeviceId, requestDirectory });
     setSelectedSessionId(sessionId);
     setMessagesLoading(!hadCache);
@@ -328,15 +347,64 @@ export function useProjectSessions({
       const currentState = useWebStore.getState();
       const key = sessionKey(requestDeviceId, sessionId);
       const currentMessages = currentState.selectedSessionId === sessionId ? currentState.messages : safeMessages(currentState.messagesBySessionKey[key]);
+      void logFrontend("info", "frontend session messages loaded", {
+        currentActiveProjectPath: currentState.activeProjectPath,
+        currentSelectedSessionID: currentState.selectedSessionId,
+        deviceID: requestDeviceId,
+        requestDirectory,
+        returnedCount: nextMessages.length,
+        returnedFirstMessageID: firstMessageID(nextMessages),
+        returnedLastMessageID: lastMessageID(nextMessages),
+        returnedLastRole: lastMessageRole(nextMessages),
+        sessionID: sessionId,
+      });
       const mergedMessages = mergeMessageBundles(currentMessages, nextMessages);
+      void logFrontend("info", "frontend session messages merged", {
+        currentCount: currentMessages.length,
+        currentLastMessageID: lastMessageID(currentMessages),
+        currentLastRole: lastMessageRole(currentMessages),
+        deviceID: requestDeviceId,
+        mergedCount: mergedMessages.length,
+        mergedLastMessageID: lastMessageID(mergedMessages),
+        mergedLastRole: lastMessageRole(mergedMessages),
+        requestDirectory,
+        returnedCount: nextMessages.length,
+        returnedLastMessageID: lastMessageID(nextMessages),
+        returnedLastRole: lastMessageRole(nextMessages),
+        sessionID: sessionId,
+      });
       setSessionMessageCache(key, mergedMessages);
-      if (currentState.selectedSessionId !== sessionId || (requestDirectory && currentState.activeProjectPath !== requestDirectory)) return;
+      if (currentState.selectedSessionId !== sessionId || (requestDirectory && currentState.activeProjectPath !== requestDirectory)) {
+        void logFrontend("info", "frontend session messages load ignored", {
+          currentActiveProjectPath: currentState.activeProjectPath,
+          currentSelectedSessionID: currentState.selectedSessionId,
+          deviceID: requestDeviceId,
+          reason: currentState.selectedSessionId !== sessionId ? "session_changed" : "project_changed",
+          requestDirectory,
+          sessionID: sessionId,
+        });
+        return;
+      }
       setMessages(mergedMessages);
       setOlderMessagesAvailable(sessionId, nextMessages.length >= MESSAGE_TAIL_LIMIT);
       setSelectedSessionId(sessionId);
       setSessionStatus("unknown");
+      void logFrontend("info", "frontend session messages applied", {
+        deviceID: requestDeviceId,
+        messageCount: mergedMessages.length,
+        lastMessageID: lastMessageID(mergedMessages),
+        lastRole: lastMessageRole(mergedMessages),
+        requestDirectory,
+        sessionID: sessionId,
+      });
       if (options.scrollToEnd !== false) scrollMessagesToEnd();
     } catch (err) {
+      void logFrontend("warn", "frontend session messages load failed", {
+        deviceID: requestDeviceId,
+        error: errorMessage(err),
+        requestDirectory,
+        sessionID: sessionId,
+      });
       if (!options.silent) setError(errorMessage(err));
     } finally {
       setMessagesRefreshing(false);
@@ -484,6 +552,18 @@ function sessionIDsFromValue(value: unknown) {
 
 function compactIDs(ids: string[]) {
   return ids.filter(Boolean);
+}
+
+function firstMessageID(messages: MessageBundle[]) {
+  return messages[0]?.info?.id || "";
+}
+
+function lastMessageID(messages: MessageBundle[]) {
+  return messages[messages.length - 1]?.info?.id || "";
+}
+
+function lastMessageRole(messages: MessageBundle[]) {
+  return messages[messages.length - 1]?.info?.role || "";
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {
