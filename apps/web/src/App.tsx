@@ -190,6 +190,7 @@ export function App() {
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const suppressNextMessageLengthAutoScrollRef = useRef(false);
+  const lastMessageAutoScrollSessionIdRef = useRef("");
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
@@ -349,6 +350,7 @@ export function App() {
     setSessionStatusDetail,
     setSessions,
     scrollMessagesToEnd,
+    scrollMessagesToEndIfNearBottom,
     stringPartValue,
     upsertMessageInfo,
     upsertMessagePart,
@@ -493,7 +495,12 @@ export function App() {
       suppressNextMessageLengthAutoScrollRef.current = false;
       return;
     }
-    scrollMessagesToEnd();
+    if (lastMessageAutoScrollSessionIdRef.current !== selectedSessionId) {
+      lastMessageAutoScrollSessionIdRef.current = selectedSessionId;
+      scrollMessagesToEnd();
+      return;
+    }
+    scrollMessagesToEndIfNearBottom();
   }, [messages.length, selectedSessionId]);
 
   useEffect(() => {
@@ -630,7 +637,7 @@ export function App() {
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         void logFrontend("info", "task completed from sse", { sessionID: opencodeEvent.sessionID, type: opencodeEvent.type });
         notifyTaskCompleted(opencodeEvent.sessionID);
-        scrollMessagesToEnd();
+        scrollMessagesToEndIfNearBottom();
       }
     };
     source.onopen = () => {
@@ -821,6 +828,16 @@ export function App() {
     };
 
     scrollFrameRef.current = window.requestAnimationFrame(tick);
+  }
+
+  function isMessagesNearBottom(threshold = 120) {
+    const viewport = messageViewport.current;
+    if (!viewport) return true;
+    return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= threshold;
+  }
+
+  function scrollMessagesToEndIfNearBottom() {
+    if (isMessagesNearBottom()) scrollMessagesToEnd();
   }
 
   function preserveMessagesScrollPosition() {

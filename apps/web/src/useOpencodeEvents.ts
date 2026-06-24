@@ -55,6 +55,7 @@ type UseOpencodeEventsOptions = {
   setSessionStatusDetail: (status: SessionStatusDetail) => void;
   setSessions: (value: Session[] | ((current: Session[]) => Session[])) => void;
   scrollMessagesToEnd: () => void;
+  scrollMessagesToEndIfNearBottom: () => void;
   stringPartValue: (value: unknown) => string;
   upsertMessageInfo: (messages: MessageBundle[], info: Record<string, unknown>) => MessageBundle[];
   upsertMessagePart: (messages: MessageBundle[], part: Record<string, unknown>, delta?: string) => MessageBundle[];
@@ -192,7 +193,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.upsertMessageInfo(current, messageInfo));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
-      options.scrollMessagesToEnd();
+      options.scrollMessagesToEndIfNearBottom();
       return;
     }
     if (event.type === "message.removed") {
@@ -244,7 +245,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.upsertMessagePart(current, part, event.delta));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
-      options.scrollMessagesToEnd();
+      options.scrollMessagesToEndIfNearBottom();
       return;
     }
     if (event.type === "message.part.removed") {

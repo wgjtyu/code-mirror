@@ -94,7 +94,8 @@ describe("useOpencodeEvents", () => {
 
   it("updates current messages and current message cache for current session events", () => {
     const scrollMessagesToEnd = vi.fn();
-    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", scrollMessagesToEnd });
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", scrollMessagesToEnd, scrollMessagesToEndIfNearBottom });
     useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_current", messages: [] });
 
     applyOpencodeEvent({
@@ -107,7 +108,8 @@ describe("useOpencodeEvents", () => {
 
     expect(useWebStore.getState().messages[0]?.parts[0]).toMatchObject({ id: "part_1", messageID: "msg_current", sessionID: "ses_current", text: "Hi" });
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"]?.[0]?.parts[0]).toMatchObject({ text: "Hi" });
-    expect(scrollMessagesToEnd).toHaveBeenCalledTimes(1);
+    expect(scrollMessagesToEnd).not.toHaveBeenCalled();
+    expect(scrollMessagesToEndIfNearBottom).toHaveBeenCalledTimes(1);
   });
 
   it("caches todo updates by session", () => {
@@ -223,7 +225,7 @@ describe("useOpencodeEvents", () => {
   });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   return useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
@@ -247,6 +249,7 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     setSessionStatusDetail: vi.fn(),
     setSessions: options.setSessions || vi.fn(),
     scrollMessagesToEnd: options.scrollMessagesToEnd || vi.fn(),
+    scrollMessagesToEndIfNearBottom: options.scrollMessagesToEndIfNearBottom || vi.fn(),
     stringPartValue,
     upsertMessageInfo,
     upsertMessagePart,
