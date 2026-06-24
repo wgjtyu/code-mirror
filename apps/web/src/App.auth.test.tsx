@@ -118,6 +118,10 @@ describe("App auth interactions", () => {
     expect(screen.getByDisplayValue("Shift + Enter")).toBeInTheDocument();
     expect(screen.getByText("Notifications")).toBeInTheDocument();
     expect(screen.getByText("Print")).toBeInTheDocument();
+    expect(screen.getByText("Font")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("System Sans")).toBeInTheDocument();
+    expect(screen.getByText("Font size")).toBeInTheDocument();
+    expect(screen.getByText("11pt")).toBeInTheDocument();
     expect(screen.getByText("18mm")).toBeInTheDocument();
     expect(screen.getByText("Debug print area")).toBeInTheDocument();
     expect(screen.getByText("Sound alerts")).toBeInTheDocument();

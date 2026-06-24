@@ -30,6 +30,9 @@ afterEach(() => {
     soundAlertVolume: 0.6,
     printMarginMm: 18,
     printDebugEnabled: false,
+    printFontPreset: "system",
+    printCustomFontFamily: "",
+    printFontSizePt: 11,
     pendingTaskSessionIds: [],
     pendingPermissions: [],
     pendingQuestions: [],
@@ -64,6 +67,9 @@ describe("web store", () => {
       soundAlertVolume: 0.35,
       printMarginMm: 24,
       printDebugEnabled: true,
+      printFontPreset: "custom",
+      printCustomFontFamily: "Inter, sans-serif",
+      printFontSizePt: 14,
       pendingTaskSessionIds: ["ses_1"],
       pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
       pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
@@ -97,6 +103,9 @@ describe("web store", () => {
       soundAlertVolume: 0.35,
       printMarginMm: 24,
       printDebugEnabled: true,
+      printFontPreset: "custom",
+      printCustomFontFamily: "Inter, sans-serif",
+      printFontSizePt: 14,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -117,6 +126,20 @@ describe("web store", () => {
 
     useWebStore.getState().setPrintMarginMm(-5);
     expect(useWebStore.getState().printMarginMm).toBe(0);
+  });
+
+  it("normalizes print font settings", () => {
+    useWebStore.getState().setPrintFontSizePt(40);
+    expect(useWebStore.getState().printFontSizePt).toBe(18);
+
+    useWebStore.getState().setPrintFontSizePt(4);
+    expect(useWebStore.getState().printFontSizePt).toBe(8);
+
+    useWebStore.getState().setPrintFontPreset("mono");
+    expect(useWebStore.getState().printFontPreset).toBe("mono");
+
+    useWebStore.getState().setPrintCustomFontFamily('Inter;\nbody{} <script>, "PingFang SC"');
+    expect(useWebStore.getState().printCustomFontFamily).toBe('Interbody script, "PingFang SC"');
   });
 
   it("normalizes null array writes to empty arrays", () => {

@@ -3,25 +3,44 @@ import { messagePrintCSS } from "./App";
 
 describe("messagePrintCSS", () => {
   it("uses the configured margin as printable content padding", () => {
-    const css = messagePrintCSS(30);
+    const css = messagePrintCSS({ marginMm: 30 });
 
     expect(css).toContain("@page { margin: 0; }");
     expect(css).toContain("body { padding: 30mm; }");
+    expect(css).toContain('font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;');
+    expect(css).toContain("font-size: 11pt;");
     expect(css).toContain(".print-markdown-content { max-width: none; margin: 0; }");
     expect(css).not.toContain("outline: 1.5mm solid");
   });
 
   it("clamps invalid margins", () => {
-    expect(messagePrintCSS(80)).toContain("body { padding: 40mm; }");
-    expect(messagePrintCSS(-5)).toContain("body { padding: 0mm; }");
+    expect(messagePrintCSS({ marginMm: 80 })).toContain("body { padding: 40mm; }");
+    expect(messagePrintCSS({ marginMm: -5 })).toContain("body { padding: 0mm; }");
   });
 
   it("adds printable area debug styles when enabled", () => {
-    const css = messagePrintCSS(12, true);
+    const css = messagePrintCSS({ marginMm: 12, debugEnabled: true });
 
     expect(css).toContain("outline: 1.5mm solid rgba(220, 38, 38, 0.85);");
     expect(css).toContain("background: rgba(59, 130, 246, 0.08) !important;");
     expect(css).toContain("min-height: calc(100vh - (12mm * 2));");
     expect(css).toContain("background: rgba(34, 197, 94, 0.08);");
+  });
+
+  it("uses configured print font settings", () => {
+    const css = messagePrintCSS({
+      marginMm: 18,
+      fontPreset: "custom",
+      customFontFamily: 'Inter; body{} <script>, "PingFang SC"',
+      fontSizePt: 16,
+    });
+
+    expect(css).toContain('font-family: Inter body script, "PingFang SC";');
+    expect(css).toContain("font-size: 16pt;");
+  });
+
+  it("clamps print font size", () => {
+    expect(messagePrintCSS({ marginMm: 18, fontSizePt: 40 })).toContain("font-size: 18pt;");
+    expect(messagePrintCSS({ marginMm: 18, fontSizePt: 4 })).toContain("font-size: 8pt;");
   });
 });

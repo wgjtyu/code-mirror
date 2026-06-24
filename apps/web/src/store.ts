@@ -6,6 +6,7 @@ import { displaySessions } from "./sessionFilters";
 export type PromptAgent = "plan" | "build";
 export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
 export type SelectedModel = { providerID: string; modelID: string };
+export type PrintFontPreset = "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
 
 export type PendingPermission = {
   id: string;
@@ -81,6 +82,9 @@ type WebState = {
   soundAlertVolume: number;
   printMarginMm: number;
   printDebugEnabled: boolean;
+  printFontPreset: PrintFontPreset;
+  printCustomFontFamily: string;
+  printFontSizePt: number;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
@@ -107,6 +111,9 @@ type WebState = {
   setSoundAlertVolume: (value: number) => void;
   setPrintMarginMm: (value: number) => void;
   setPrintDebugEnabled: (enabled: boolean) => void;
+  setPrintFontPreset: (preset: PrintFontPreset) => void;
+  setPrintCustomFontFamily: (fontFamily: string) => void;
+  setPrintFontSizePt: (fontSizePt: number) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -170,6 +177,9 @@ export const useWebStore = create<WebState>()(
       soundAlertVolume: 0.6,
       printMarginMm: 18,
       printDebugEnabled: false,
+      printFontPreset: "system",
+      printCustomFontFamily: "",
+      printFontSizePt: 11,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -233,6 +243,9 @@ export const useWebStore = create<WebState>()(
       setSoundAlertVolume: (soundAlertVolume) => set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
       setPrintMarginMm: (printMarginMm) => set({ printMarginMm: clampPrintMargin(printMarginMm) }),
       setPrintDebugEnabled: (printDebugEnabled) => set({ printDebugEnabled }),
+      setPrintFontPreset: (printFontPreset) => set({ printFontPreset: normalizePrintFontPreset(printFontPreset) }),
+      setPrintCustomFontFamily: (printCustomFontFamily) => set({ printCustomFontFamily: sanitizePrintFontFamily(printCustomFontFamily) }),
+      setPrintFontSizePt: (printFontSizePt) => set({ printFontSizePt: clampPrintFontSize(printFontSizePt) }),
       addPendingTaskSession: (sessionID) => set((state) => (
         state.pendingTaskSessionIds.includes(sessionID)
           ? {}
@@ -307,6 +320,9 @@ export const useWebStore = create<WebState>()(
         soundAlertVolume: state.soundAlertVolume,
         printMarginMm: clampPrintMargin(state.printMarginMm),
         printDebugEnabled: state.printDebugEnabled,
+        printFontPreset: normalizePrintFontPreset(state.printFontPreset),
+        printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
+        printFontSizePt: clampPrintFontSize(state.printFontSizePt),
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
@@ -364,6 +380,9 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
     printDebugEnabled: Boolean(state.printDebugEnabled),
+    printFontPreset: normalizePrintFontPreset(state.printFontPreset),
+    printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
+    printFontSizePt: clampPrintFontSize(state.printFontSizePt ?? 11),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
@@ -438,6 +457,18 @@ function clampVolume(value: unknown) {
 
 function clampPrintMargin(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(40, Math.max(0, Math.round(value))) : 18;
+}
+
+function clampPrintFontSize(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(18, Math.max(8, Math.round(value))) : 11;
+}
+
+function normalizePrintFontPreset(value: unknown): PrintFontPreset {
+  return value === "serif" || value === "mono" || value === "chinese-sans" || value === "chinese-serif" || value === "custom" ? value : "system";
+}
+
+function sanitizePrintFontFamily(value: unknown) {
+  return typeof value === "string" ? value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160) : "";
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {

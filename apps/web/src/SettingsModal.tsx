@@ -1,6 +1,6 @@
-import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Text, Title } from "@mantine/core";
+import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Text, TextInput, Title } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
-import { SendShortcut } from "./store";
+import { PrintFontPreset, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
 
 export function SettingsModal({
@@ -15,10 +15,16 @@ export function SettingsModal({
   onPreviewDoneSound,
   onPreviewInputSound,
   onPrintDebugChange,
+  onPrintCustomFontFamilyChange,
+  onPrintFontPresetChange,
+  onPrintFontSizeChange,
   onPrintMarginChange,
   onToastNotificationsChange,
   opened,
   printDebugEnabled,
+  printCustomFontFamily,
+  printFontPreset,
+  printFontSizePt,
   printMarginMm,
   sendShortcut,
   soundAlertVolume,
@@ -36,10 +42,16 @@ export function SettingsModal({
   onPreviewDoneSound: () => void;
   onPreviewInputSound: () => void;
   onPrintDebugChange: (enabled: boolean) => void;
+  onPrintCustomFontFamilyChange: (fontFamily: string) => void;
+  onPrintFontPresetChange: (preset: PrintFontPreset) => void;
+  onPrintFontSizeChange: (fontSizePt: number) => void;
   onPrintMarginChange: (marginMm: number) => void;
   onToastNotificationsChange: (enabled: boolean) => void;
   opened: boolean;
   printDebugEnabled: boolean;
+  printCustomFontFamily: string;
+  printFontPreset: PrintFontPreset;
+  printFontSizePt: number;
   printMarginMm: number;
   sendShortcut: SendShortcut;
   soundAlertVolume: number;
@@ -80,6 +92,36 @@ export function SettingsModal({
         </Stack>
         <Stack gap="xs">
           <Title order={3} size="h5">Print</Title>
+          <Select
+            label="Font"
+            value={printFontPreset}
+            onChange={(value) => onPrintFontPresetChange((value || "system") as PrintFontPreset)}
+            data={printFontOptions()}
+            allowDeselect={false}
+          />
+          {printFontPreset === "custom" && (
+            <TextInput
+              label="Custom font family"
+              placeholder={'Inter, "PingFang SC", sans-serif'}
+              value={printCustomFontFamily}
+              onChange={(event) => onPrintCustomFontFamilyChange(event.currentTarget.value)}
+            />
+          )}
+          <Stack gap={6}>
+            <Group justify="space-between" gap="xs">
+              <Text size="sm" fw={600}>Font size</Text>
+              <Text size="sm" c="dimmed">{printFontSizePt}pt</Text>
+            </Group>
+            <Slider
+              aria-label="Print font size"
+              label={(value) => `${value}pt`}
+              max={18}
+              min={8}
+              onChange={onPrintFontSizeChange}
+              step={1}
+              value={printFontSizePt}
+            />
+          </Stack>
           <Stack gap={6}>
             <Group justify="space-between" gap="xs">
               <Text size="sm" fw={600}>Page margin</Text>
@@ -153,6 +195,17 @@ function sendShortcutOptions() {
     { value: "ctrl-enter", label: "Ctrl + Enter" },
     { value: "meta-enter", label: "Cmd/Ctrl + Enter" },
     { value: "enter", label: "Enter" },
+  ];
+}
+
+function printFontOptions() {
+  return [
+    { value: "system", label: "System Sans" },
+    { value: "serif", label: "Serif" },
+    { value: "mono", label: "Mono" },
+    { value: "chinese-sans", label: "Chinese Sans" },
+    { value: "chinese-serif", label: "Chinese Serif" },
+    { value: "custom", label: "Custom" },
   ];
 }
 

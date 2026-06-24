@@ -107,6 +107,12 @@ export function App() {
   const setPrintMarginMm = useWebStore((state) => state.setPrintMarginMm);
   const printDebugEnabled = useWebStore((state) => state.printDebugEnabled);
   const setPrintDebugEnabled = useWebStore((state) => state.setPrintDebugEnabled);
+  const printFontPreset = useWebStore((state) => state.printFontPreset);
+  const setPrintFontPreset = useWebStore((state) => state.setPrintFontPreset);
+  const printCustomFontFamily = useWebStore((state) => state.printCustomFontFamily);
+  const setPrintCustomFontFamily = useWebStore((state) => state.setPrintCustomFontFamily);
+  const printFontSizePt = useWebStore((state) => state.printFontSizePt);
+  const setPrintFontSizePt = useWebStore((state) => state.setPrintFontSizePt);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
@@ -943,7 +949,13 @@ export function App() {
 <head>
   <meta charset="utf-8" />
   <title>Print message</title>
-  <style>${messagePrintCSS(printMarginMm, printDebugEnabled)}</style>
+  <style>${messagePrintCSS({
+    marginMm: printMarginMm,
+    debugEnabled: printDebugEnabled,
+    fontPreset: printFontPreset,
+    customFontFamily: printCustomFontFamily,
+    fontSizePt: printFontSizePt,
+  })}</style>
 </head>
 <body><main class="markdown-content print-markdown-content">${contentHTML}</main></body>
 </html>`);
@@ -1310,10 +1322,16 @@ export function App() {
         onPreviewDoneSound={() => playAlertSound("done")}
         onPreviewInputSound={() => playAlertSound("input")}
         onPrintDebugChange={setPrintDebugEnabled}
+        onPrintCustomFontFamilyChange={setPrintCustomFontFamily}
+        onPrintFontPresetChange={setPrintFontPreset}
+        onPrintFontSizeChange={setPrintFontSizePt}
         onPrintMarginChange={setPrintMarginMm}
         onToastNotificationsChange={setToastNotificationsEnabled}
         opened={settingsModalOpen}
         printDebugEnabled={printDebugEnabled}
+        printCustomFontFamily={printCustomFontFamily}
+        printFontPreset={printFontPreset}
+        printFontSizePt={printFontSizePt}
         printMarginMm={printMarginMm}
         sendShortcut={sendShortcut}
         soundAlertVolume={soundAlertVolume}
@@ -1606,8 +1624,16 @@ function printableMessageMarkdown(message: MessageBundle) {
     .join("\n\n");
 }
 
-export function messagePrintCSS(marginMm: number, debugEnabled = false) {
+export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11 }: {
+  marginMm: number;
+  debugEnabled?: boolean;
+  fontPreset?: string;
+  customFontFamily?: string;
+  fontSizePt?: number;
+}) {
   const pageMarginMm = Math.min(40, Math.max(0, Math.round(Number.isFinite(marginMm) ? marginMm : 18)));
+  const printFontSizePt = Math.min(18, Math.max(8, Math.round(Number.isFinite(fontSizePt) ? fontSizePt : 11)));
+  const printFontFamily = printFontFamilyForPreset(fontPreset, customFontFamily);
   const debugCSS = debugEnabled ? `
       html { background: #ffffff; }
       body {
@@ -1628,7 +1654,8 @@ export function messagePrintCSS(marginMm: number, debugEnabled = false) {
       padding: 32px;
       color: #0f172a;
       background: #ffffff;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: ${printFontFamily};
+      font-size: ${printFontSizePt}pt;
       line-height: 1.55;
     }
     .print-markdown-content { max-width: 760px; margin: 0 auto; }
@@ -1657,6 +1684,19 @@ export function messagePrintCSS(marginMm: number, debugEnabled = false) {
       ${debugCSS}
     }
   `;
+}
+
+function printFontFamilyForPreset(preset: string, customFontFamily: string) {
+  if (preset === "serif") return 'Georgia, "Times New Roman", serif';
+  if (preset === "mono") return '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
+  if (preset === "chinese-sans") return '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+  if (preset === "chinese-serif") return '"Songti SC", SimSun, "Noto Serif CJK SC", serif';
+  if (preset === "custom") return sanitizePrintFontFamily(customFontFamily) || '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  return '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+}
+
+function sanitizePrintFontFamily(value: string) {
+  return value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160);
 }
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string) {
