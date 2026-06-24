@@ -1594,7 +1594,7 @@ export function App() {
           disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly}
           eventState={eventState}
           handlePromptKeyDown={handlePromptKeyDown}
-          messageBlocks={(message) => messageBlocks(message, selectedDeviceId)}
+          messageBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim())}
           messageViewport={messageViewport}
           canPrintMessage={canPrintMessage}
           hasOlderMessages={hasOlderMessages}
@@ -1753,8 +1753,8 @@ function normalizeModels(value: unknown): ModelInfo[] {
   }).filter((model) => model.key && model.providerID && model.modelID);
 }
 
-function messageBlocks(message: MessageBundle, deviceId: string) {
-  const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId)).filter(Boolean);
+function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string) {
+  const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true)).filter(Boolean);
   return blocks;
 }
 
@@ -1842,13 +1842,20 @@ function sanitizePrintFontFamily(value: string) {
   return value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} />;
   if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
-  if (type === "tool") return <ToolBlock key={partKey(part, index)} part={part} />;
+  if (type === "tool") {
+    const tool = stringPartValue(part.tool);
+    const subAgentSessionId = subAgentTaskSessionId(part);
+    if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
+      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} part={part} projectPath={projectPath} />;
+    }
+    return <ToolBlock key={partKey(part, index)} part={part} />;
+  }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
   if (type === "agent") return <AgentBlock key={partKey(part, index)} part={part} />;
@@ -1902,6 +1909,122 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
       )}
     </Card>
   );
+}
+
+function SubAgentTaskBlock({ deviceId, part, projectPath }: { deviceId: string; part: MessageBundle["parts"][number]; projectPath: string }) {
+  const state = isObject(part.state) ? part.state : {};
+  const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
+  const metadata = isObject(state.metadata) ? state.metadata : {};
+  const status = stringPartValue(state.status) || "running";
+  const output = formattedPartValue(state.output ?? part.output);
+  const title = stringPartValue(state.title) || stringPartValue(input.description) || "Sub-agent task";
+  const subagentType = stringPartValue(input.subagent_type) || stringPartValue(input.subagentType) || "sub-agent";
+  const sessionId = subAgentTaskSessionId(part);
+  const parentSessionId = stringPartValue(metadata.parentSessionId) || stringPartValue(metadata.parentSessionID) || stringPartValue(metadata.parent_session_id);
+  const model = isObject(metadata.model) ? metadata.model : {};
+  const modelLabel = [stringPartValue(model.providerID), stringPartValue(model.modelID) || stringPartValue(model.id)].filter(Boolean).join(" / ");
+  const failed = status === "failed" || status === "error";
+  const completed = status === "completed";
+  const [opened, setOpened] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [subMessages, setSubMessages] = useState<MessageBundle[]>([]);
+
+  async function openMessages() {
+    setOpened(true);
+    if (!deviceId || !sessionId || loading || subMessages.length > 0) return;
+    setLoading(true);
+    setError("");
+    try {
+      const data = await opencode<MessageBundle[]>(deviceId, {
+        method: "GET",
+        path: `/session/${sessionId}/message`,
+        query: "cmTail=30",
+        projectPath,
+      });
+      setSubMessages(normalizeSubAgentMessages(data));
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Card className="tool-card sub-agent-task-card" withBorder>
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">{title}</Text>
+          <Text size="xs" c="dimmed">{subagentType}{sessionId ? ` · ${shortSessionID(sessionId)}` : ""}</Text>
+        </Box>
+        <Badge color={failed ? "red" : completed ? "green" : "blue"} variant="light">{status}</Badge>
+      </Group>
+      <Stack gap={4} mt="xs">
+        {modelLabel && <Text size="xs" c="dimmed">Model {modelLabel}</Text>}
+        {parentSessionId && <Text size="xs" c="dimmed">Parent {shortSessionID(parentSessionId)}</Text>}
+      </Stack>
+      {!completed && !failed && <Progress aria-label="Sub-agent task running" animated color="blue" mt="sm" radius="xl" size="xs" striped value={100} />}
+      <Group gap="xs" mt="sm">
+        <Button size="xs" variant="light" onClick={openMessages}>View sub-agent messages</Button>
+      </Group>
+      {output && (
+        <details className="tool-output">
+          <summary>Output</summary>
+          <Code block>{truncateText(output, 4000)}</Code>
+        </details>
+      )}
+      {Object.keys(input).length > 0 && (
+        <details className="tool-output">
+          <summary>Input</summary>
+          <Code block>{truncateText(formatJSON(input), 4000)}</Code>
+        </details>
+      )}
+      <Modal opened={opened} onClose={() => setOpened(false)} title={title} size="xl" centered>
+        <Stack gap="sm">
+          <Group justify="space-between" gap="xs">
+            <Text size="xs" c="dimmed">Sub-agent session {shortSessionID(sessionId)}</Text>
+            <Badge color={failed ? "red" : completed ? "green" : "blue"} variant="light">{status}</Badge>
+          </Group>
+          {loading && (
+            <div className="empty-state">
+              <Loader color="blue" size="sm" />
+              <Text size="sm" c="dimmed">Loading sub-agent messages...</Text>
+            </div>
+          )}
+          {error && <Alert color="red" title="Failed to load sub-agent messages">{error}</Alert>}
+          {!loading && !error && subMessages.length === 0 && <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>}
+          {!loading && !error && subMessages.length > 0 && (
+            <Stack gap="sm">
+              {subMessages.map((message) => {
+                const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectPath, false)).filter(Boolean);
+                if (blocks.length === 0) return null;
+                return (
+                  <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
+                    <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} mb="xs" variant="light">{message.info.role || "message"}</Badge>
+                    <Stack gap="xs">{blocks}</Stack>
+                  </Card>
+                );
+              })}
+            </Stack>
+          )}
+        </Stack>
+      </Modal>
+    </Card>
+  );
+}
+
+function subAgentTaskSessionId(part: MessageBundle["parts"][number]) {
+  const state = isObject(part.state) ? part.state : {};
+  const metadata = isObject(state.metadata) ? state.metadata : {};
+  return stringPartValue(metadata.sessionId) || stringPartValue(metadata.sessionID) || stringPartValue(metadata.session_id);
+}
+
+function normalizeSubAgentMessages(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!isObject(item) || !isObject(item.info)) return [];
+    return [{ info: { id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`, role: stringPartValue(item.info.role), time: numberValue(item.info.time) }, parts: Array.isArray(item.parts) ? item.parts : [] }];
+  });
 }
 
 function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
