@@ -44,4 +44,20 @@ describe("messageReducers", () => {
     expect(merged[0]?.parts[0]?.text).toBe("live text");
     expect(merged[1]?.parts[0]?.text).toBe("sse only");
   });
+
+  it("does not append older current-only messages after a newer REST tail", () => {
+    const current: MessageBundle[] = [
+      { info: { id: "m2", role: "assistant" }, parts: [] },
+      { info: { id: "m0", role: "assistant" }, parts: [] },
+    ];
+    const fromRest: MessageBundle[] = [
+      { info: { id: "m1", role: "assistant" }, parts: [] },
+      { info: { id: "m2", role: "assistant" }, parts: [] },
+      { info: { id: "m3", role: "assistant" }, parts: [] },
+    ];
+
+    const merged = mergeMessageBundles(current, fromRest);
+
+    expect(merged.map((message) => message.info.id)).toEqual(["m1", "m2", "m3"]);
+  });
 });

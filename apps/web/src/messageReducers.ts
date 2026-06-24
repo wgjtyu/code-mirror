@@ -46,8 +46,9 @@ export function removeMessagePart(messages: MessageBundle[], messageID: string, 
 export function mergeMessageBundles(current: MessageBundle[], next: MessageBundle[]) {
   const currentById = new Map(current.map((message) => [message.info.id, message]));
   const nextIds = new Set(next.map((message) => message.info.id));
+  const lastNextId = next[next.length - 1]?.info.id || "";
   const merged = next.map((message) => mergeMessageBundle(currentById.get(message.info.id), message));
-  return [...merged, ...current.filter((message) => !nextIds.has(message.info.id))];
+  return [...merged, ...current.filter((message) => !nextIds.has(message.info.id) && isAfterMessageID(message.info.id, lastNextId))];
 }
 
 function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
@@ -95,6 +96,10 @@ function mergeRestPart(current: Record<string, unknown> | undefined, next: Recor
 
 function stringValue(value: unknown, fallback: string) {
   return typeof value === "string" && value ? value : fallback;
+}
+
+function isAfterMessageID(id: string, referenceId: string) {
+  return !referenceId || id > referenceId;
 }
 
 function stringPartValue(value: unknown): string {
