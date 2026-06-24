@@ -1,6 +1,7 @@
 import { create } from "zustand";
-import { createJSONStorage, persist, StateStorage } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, Session, Todo } from "./api";
+import { createIndexedDbStorage } from "./indexedDbStorage";
 import { displaySessions } from "./sessionFilters";
 
 export type PromptAgent = "plan" | "build";
@@ -124,30 +125,10 @@ type WebState = {
 };
 
 const MESSAGE_CACHE_LIMIT = 1000;
-const PERSISTED_MESSAGE_LIMIT = 60;
+const PERSISTED_MESSAGE_LIMIT = 200;
 const SESSION_CACHE_LIMIT = 30;
-const PROJECT_CACHE_LIMIT = 20;
-const SESSION_MESSAGE_CACHE_LIMIT = 20;
-
-const quotaSafeStorage: StateStorage = {
-  getItem: (name) => localStorage.getItem(name),
-  removeItem: (name) => localStorage.removeItem(name),
-  setItem: (name, value) => {
-    try {
-      localStorage.setItem(name, value);
-      return;
-    } catch (err) {
-      if (!isQuotaExceededError(err)) throw err;
-    }
-
-    const fallbackValue = withoutPersistedMessages(value);
-    if (fallbackValue) {
-      localStorage.setItem(name, fallbackValue);
-      return;
-    }
-    localStorage.removeItem(name);
-  },
-};
+const PROJECT_CACHE_LIMIT = 50;
+const SESSION_MESSAGE_CACHE_LIMIT = 100;
 
 export const useWebStore = create<WebState>()(
   persist(
@@ -291,7 +272,7 @@ export const useWebStore = create<WebState>()(
     }),
     {
       name: "code-mirror-web-state-v1",
-      storage: createJSONStorage(() => quotaSafeStorage),
+      storage: createJSONStorage(() => createIndexedDbStorage()),
       version: 2,
       migrate: (persistedState) => migratePersistedState(persistedState) as WebState,
       partialize: (state) => ({
@@ -333,20 +314,6 @@ export const useWebStore = create<WebState>()(
 
 function applyUpdater<T>(value: Updater<T>, current: T) {
   return typeof value === "function" ? (value as (current: T) => T)(current) : value;
-}
-
-function withoutPersistedMessages(value: string) {
-  try {
-    const parsed = JSON.parse(value);
-    if (!parsed || typeof parsed !== "object" || !parsed.state || typeof parsed.state !== "object") return "";
-    return JSON.stringify({ ...parsed, state: { ...parsed.state, messages: [] } });
-  } catch {
-    return "";
-  }
-}
-
-function isQuotaExceededError(err: unknown) {
-  return err instanceof DOMException && (err.name === "QuotaExceededError" || err.name === "NS_ERROR_DOM_QUOTA_REACHED");
 }
 
 function safeArray<T>(value: T[] | null | undefined): T[] {

@@ -174,8 +174,8 @@ describe("web store", () => {
     expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_1004");
   });
 
-  it("persists only the latest 60 messages", () => {
-    const messages = Array.from({ length: 65 }, (_, index) => ({
+  it("persists only the latest 200 messages", () => {
+    const messages = Array.from({ length: 205 }, (_, index) => ({
       info: { id: `msg_${index}` },
       parts: [{ type: "text", text: `Message ${index}` }],
     }));
@@ -183,14 +183,14 @@ describe("web store", () => {
     useWebStore.getState().setMessages(messages);
 
     const persisted = JSON.parse(localStorage.getItem("code-mirror-web-state-v1") || "{}");
-    expect(persisted.state.messages).toHaveLength(60);
+    expect(persisted.state.messages).toHaveLength(200);
     expect(persisted.state.messages[0].info.id).toBe("msg_5");
-    expect(persisted.state.messages.at(-1).info.id).toBe("msg_64");
+    expect(persisted.state.messages.at(-1).info.id).toBe("msg_204");
   });
 
   it("caps cached project sessions and session messages", () => {
     const sessions = Array.from({ length: 35 }, (_, index) => ({ id: `ses_${index}`, title: `Session ${index}` }));
-    const messages = Array.from({ length: 65 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [{ type: "text", text: `Message ${index}` }] }));
+    const messages = Array.from({ length: 205 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [{ type: "text", text: `Message ${index}` }] }));
 
     useWebStore.getState().setProjectSessionCache("dev_1:/workspace/project", sessions, "ses_3", true);
     useWebStore.getState().setSessionMessageCache("dev_1:ses_3", messages);
@@ -200,9 +200,9 @@ describe("web store", () => {
     expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]?.at(-1)?.id).toBe("ses_29");
     expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_3");
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/project"]).toBe(true);
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]).toHaveLength(60);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]).toHaveLength(200);
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.[0]?.info.id).toBe("msg_5");
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_64");
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_204");
   });
 
   it("does not store sub-agent sessions with parent_id", () => {
@@ -220,24 +220,4 @@ describe("web store", () => {
     expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_main");
   });
 
-  it("falls back to persisting no messages when localStorage quota is exceeded", () => {
-    const realSetItem = Storage.prototype.setItem;
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
-    setItem.mockImplementationOnce(() => {
-      throw new DOMException("quota exceeded", "QuotaExceededError");
-    });
-    setItem.mockImplementation(function (this: Storage, key: string, value: string) {
-      return realSetItem.call(this, key, value);
-    });
-
-    const messages = Array.from({ length: 35 }, (_, index) => ({
-      info: { id: `msg_${index}` },
-      parts: [{ type: "text", text: `Message ${index}` }],
-    }));
-
-    expect(() => useWebStore.getState().setMessages(messages)).not.toThrow();
-
-    const persisted = JSON.parse(localStorage.getItem("code-mirror-web-state-v1") || "{}");
-    expect(persisted.state.messages).toEqual([]);
-  });
 });
