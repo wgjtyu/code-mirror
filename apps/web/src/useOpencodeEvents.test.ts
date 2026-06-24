@@ -31,6 +31,7 @@ afterEach(() => {
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
     soundAlertVolume: 0.6,
+    printMarginMm: 18,
     pendingTaskSessionIds: [],
     pendingPermissions: [],
     pendingQuestions: [],

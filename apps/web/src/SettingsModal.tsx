@@ -14,8 +14,10 @@ export function SettingsModal({
   onSoundAlertsChange,
   onPreviewDoneSound,
   onPreviewInputSound,
+  onPrintMarginChange,
   onToastNotificationsChange,
   opened,
+  printMarginMm,
   sendShortcut,
   soundAlertVolume,
   soundAlertsEnabled,
@@ -31,8 +33,10 @@ export function SettingsModal({
   onSoundAlertsChange: (enabled: boolean) => void;
   onPreviewDoneSound: () => void;
   onPreviewInputSound: () => void;
+  onPrintMarginChange: (marginMm: number) => void;
   onToastNotificationsChange: (enabled: boolean) => void;
   opened: boolean;
+  printMarginMm: number;
   sendShortcut: SendShortcut;
   soundAlertVolume: number;
   soundAlertsEnabled: boolean;
@@ -69,6 +73,25 @@ export function SettingsModal({
             <Button variant="light" onClick={onRequestNotifications}>Enable browser notifications</Button>
           )}
           {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
+        </Stack>
+        <Stack gap="xs">
+          <Title order={3} size="h5">Print</Title>
+          <Stack gap={6}>
+            <Group justify="space-between" gap="xs">
+              <Text size="sm" fw={600}>Page margin</Text>
+              <Text size="sm" c="dimmed">{printMarginMm}mm</Text>
+            </Group>
+            <Slider
+              aria-label="Print page margin"
+              label={(value) => `${value}mm`}
+              max={40}
+              min={0}
+              onChange={onPrintMarginChange}
+              step={1}
+              value={printMarginMm}
+            />
+            <Text size="xs" c="dimmed">Used when printing markdown messages.</Text>
+          </Stack>
         </Stack>
         <Stack gap="xs">
           <Title order={3} size="h5">Sound alerts</Title>

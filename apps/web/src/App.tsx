@@ -103,6 +103,8 @@ export function App() {
   const setSoundAlertsEnabled = useWebStore((state) => state.setSoundAlertsEnabled);
   const soundAlertVolume = useWebStore((state) => state.soundAlertVolume);
   const setSoundAlertVolume = useWebStore((state) => state.setSoundAlertVolume);
+  const printMarginMm = useWebStore((state) => state.printMarginMm);
+  const setPrintMarginMm = useWebStore((state) => state.setPrintMarginMm);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
@@ -939,7 +941,7 @@ export function App() {
 <head>
   <meta charset="utf-8" />
   <title>Print message</title>
-  <style>${messagePrintCSS()}</style>
+  <style>${messagePrintCSS(printMarginMm)}</style>
 </head>
 <body><main class="markdown-content print-markdown-content">${contentHTML}</main></body>
 </html>`);
@@ -1305,8 +1307,10 @@ export function App() {
         onSoundAlertsChange={setSoundAlertsEnabled}
         onPreviewDoneSound={() => playAlertSound("done")}
         onPreviewInputSound={() => playAlertSound("input")}
+        onPrintMarginChange={setPrintMarginMm}
         onToastNotificationsChange={setToastNotificationsEnabled}
         opened={settingsModalOpen}
+        printMarginMm={printMarginMm}
         sendShortcut={sendShortcut}
         soundAlertVolume={soundAlertVolume}
         soundAlertsEnabled={soundAlertsEnabled}
@@ -1598,7 +1602,8 @@ function printableMessageMarkdown(message: MessageBundle) {
     .join("\n\n");
 }
 
-function messagePrintCSS() {
+function messagePrintCSS(marginMm: number) {
+  const pageMarginMm = Math.min(40, Math.max(0, Math.round(Number.isFinite(marginMm) ? marginMm : 18)));
   return `
     :root { color-scheme: light; }
     * { box-sizing: border-box; }
@@ -1629,7 +1634,7 @@ function messagePrintCSS() {
     th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; }
     th { background: #eff6ff; }
     a { color: #1d4ed8; text-decoration: underline; }
-    @page { margin: 18mm; }
+    @page { margin: ${pageMarginMm}mm; }
     @media print { body { padding: 0; } }
   `;
 }

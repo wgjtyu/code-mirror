@@ -28,6 +28,7 @@ afterEach(() => {
     desktopNotificationsEnabled: true,
     soundAlertsEnabled: true,
     soundAlertVolume: 0.6,
+    printMarginMm: 18,
     pendingTaskSessionIds: [],
     pendingPermissions: [],
     pendingQuestions: [],
@@ -60,6 +61,7 @@ describe("web store", () => {
       desktopNotificationsEnabled: false,
       soundAlertsEnabled: false,
       soundAlertVolume: 0.35,
+      printMarginMm: 24,
       pendingTaskSessionIds: ["ses_1"],
       pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
       pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
@@ -91,6 +93,7 @@ describe("web store", () => {
       desktopNotificationsEnabled: false,
       soundAlertsEnabled: false,
       soundAlertVolume: 0.35,
+      printMarginMm: 24,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -103,6 +106,14 @@ describe("web store", () => {
 
     useWebStore.getState().setSoundAlertVolume(-1);
     expect(useWebStore.getState().soundAlertVolume).toBe(0);
+  });
+
+  it("clamps print page margin", () => {
+    useWebStore.getState().setPrintMarginMm(80);
+    expect(useWebStore.getState().printMarginMm).toBe(40);
+
+    useWebStore.getState().setPrintMarginMm(-5);
+    expect(useWebStore.getState().printMarginMm).toBe(0);
   });
 
   it("normalizes null array writes to empty arrays", () => {

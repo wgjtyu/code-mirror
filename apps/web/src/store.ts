@@ -79,6 +79,7 @@ type WebState = {
   desktopNotificationsEnabled: boolean;
   soundAlertsEnabled: boolean;
   soundAlertVolume: number;
+  printMarginMm: number;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
@@ -103,6 +104,7 @@ type WebState = {
   setDesktopNotificationsEnabled: (value: boolean) => void;
   setSoundAlertsEnabled: (value: boolean) => void;
   setSoundAlertVolume: (value: number) => void;
+  setPrintMarginMm: (value: number) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -164,6 +166,7 @@ export const useWebStore = create<WebState>()(
       desktopNotificationsEnabled: true,
       soundAlertsEnabled: true,
       soundAlertVolume: 0.6,
+      printMarginMm: 18,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -225,6 +228,7 @@ export const useWebStore = create<WebState>()(
       setDesktopNotificationsEnabled: (desktopNotificationsEnabled) => set({ desktopNotificationsEnabled }),
       setSoundAlertsEnabled: (soundAlertsEnabled) => set({ soundAlertsEnabled }),
       setSoundAlertVolume: (soundAlertVolume) => set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
+      setPrintMarginMm: (printMarginMm) => set({ printMarginMm: clampPrintMargin(printMarginMm) }),
       addPendingTaskSession: (sessionID) => set((state) => (
         state.pendingTaskSessionIds.includes(sessionID)
           ? {}
@@ -297,6 +301,7 @@ export const useWebStore = create<WebState>()(
         desktopNotificationsEnabled: state.desktopNotificationsEnabled,
         soundAlertsEnabled: state.soundAlertsEnabled,
         soundAlertVolume: state.soundAlertVolume,
+        printMarginMm: clampPrintMargin(state.printMarginMm),
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
@@ -352,6 +357,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     modelLimits: state.modelLimits || {},
     selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
+    printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
@@ -422,6 +428,10 @@ function normalizeSelectedModelRecord(value: unknown): Record<string, SelectedMo
 
 function clampVolume(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.6;
+}
+
+function clampPrintMargin(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(40, Math.max(0, Math.round(value))) : 18;
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {
