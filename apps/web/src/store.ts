@@ -136,7 +136,6 @@ type WebState = {
   removePendingTaskSession: (sessionID: string) => void;
   markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   clearSessionIdleNotice: (sessionID: string) => void;
-  clearProjectIdleNotices: (projectPath: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
@@ -287,9 +286,6 @@ export const useWebStore = create<WebState>()(
       }),
       clearSessionIdleNotice: (sessionID) => set((state) => ({
         recentIdleSessions: Object.fromEntries(Object.entries(state.recentIdleSessions).filter(([id]) => id !== sessionID)),
-      })),
-      clearProjectIdleNotices: (projectPath) => set((state) => ({
-        recentIdleSessions: Object.fromEntries(Object.entries(state.recentIdleSessions).filter(([, notice]) => !notice.projectPath || notice.projectPath !== projectPath)),
       })),
       upsertPendingPermission: (permission) => set((state) => ({
         pendingPermissions: upsertById(state.pendingPermissions, permission),

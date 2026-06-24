@@ -131,7 +131,6 @@ export function App() {
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const recentIdleSessions = useWebStore((state) => state.recentIdleSessions);
   const clearSessionIdleNotice = useWebStore((state) => state.clearSessionIdleNotice);
-  const clearProjectIdleNotices = useWebStore((state) => state.clearProjectIdleNotices);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
@@ -1208,7 +1207,6 @@ export function App() {
   }
 
   function handleOpenProject(projectPath: string) {
-    clearProjectIdleNotices(projectPath);
     openProject(projectPath);
   }
 
@@ -1217,7 +1215,6 @@ export function App() {
       clearDeviceWorkspaceState();
       setSelectedDeviceId(project.deviceId);
     }
-    clearProjectIdleNotices(project.directory);
     openProject(project.directory, { deviceId: project.deviceId });
   }
 
@@ -1227,7 +1224,6 @@ export function App() {
       setSelectedDeviceId(session.deviceId);
     }
     if (session.directory) {
-      clearProjectIdleNotices(session.directory);
       setProjectPath(session.directory);
       setActiveProjectPath(session.directory);
     }

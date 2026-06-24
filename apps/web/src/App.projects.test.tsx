@@ -47,6 +47,39 @@ describe("App project interactions", () => {
     });
   });
 
+  it("keeps project idle dot until idle sessions are opened", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/app", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Idle session", directory: "/workspace/app" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectsByDeviceId: { dev_1: [{ id: "proj_1", worktree: "/workspace/app", vcs: "git", time: { created: 1 } }] },
+      recentIdleSessions: { ses_1: { sessionID: "ses_1", projectPath: "/workspace/app", title: "Idle session", createdAt: 1 } },
+      sessionProjectIndex: { ses_1: { projectPath: "/workspace/app", title: "Idle session" } },
+    });
+
+    renderApp();
+
+    await screen.findByText("app");
+    expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("app"));
+    expect(useWebStore.getState().recentIdleSessions.ses_1).toBeDefined();
+    expect(await screen.findAllByText("Idle session")).not.toHaveLength(0);
+    expect(screen.getAllByLabelText("Recently idle")).toHaveLength(2);
+
+    await userEvent.click(screen.getAllByText("Idle session")[0]);
+    await waitFor(() => expect(useWebStore.getState().recentIdleSessions.ses_1).toBeUndefined());
+    expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
+  });
+
   it("keeps full project and session refreshes in activity order", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
