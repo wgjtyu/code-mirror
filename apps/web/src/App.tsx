@@ -927,29 +927,28 @@ export function App() {
   async function refreshSelectedSessionStatus(reason: string) {
     const sessionID = selectedSessionIdRef.current;
     if (!sessionID) return;
-    await refreshSessionStatuses([sessionID], reason);
+    await refreshSessionStatuses([sessionID], reason, statusRequestDirectory());
   }
 
   async function refreshPendingSessionStatuses(reason: string) {
     const sessionIDs = Array.from(new Set([...pendingTaskSessionIds, selectedSessionIdRef.current].filter(Boolean)));
     if (sessionIDs.length === 0) return;
-    const requestProjectPath = statusRequestDirectory();
+    const groups = statusRefreshGroups(sessionIDs, statusRequestDirectory());
     void logFrontend("info", "pending session status refresh scheduled", {
       activeProjectPath: activeDirectoryRef.current,
       pendingTaskSessionIDs: pendingTaskSessionIds,
       pendingTaskSessions: pendingTaskDebugInfo(pendingTaskSessions),
       reason,
-      requestProjectPath,
+      requestGroups: groups,
       selectedSessionID: selectedSessionIdRef.current,
       sessionIDs,
     });
-    await refreshSessionStatuses(sessionIDs, reason);
+    await Promise.all(groups.map((group) => refreshSessionStatuses(group.sessionIDs, reason, group.projectPath)));
   }
 
-  async function refreshSessionStatuses(sessionIDs: string[], reason: string) {
+  async function refreshSessionStatuses(sessionIDs: string[], reason: string, requestProjectPath = statusRequestDirectory()) {
     const deviceID = selectedDeviceIdRef.current;
     if (!deviceID) return;
-    const requestProjectPath = statusRequestDirectory();
     void logFrontend("info", "session status refresh request", {
       activeProjectPath: activeDirectoryRef.current,
       deviceID,
@@ -977,10 +976,11 @@ export function App() {
       for (const sessionID of sessionIDs) {
         const statusEntry = statuses?.[sessionID];
         const pendingTask = pendingTaskSessions[sessionID];
+        const isPendingTaskSession = Boolean(pendingTask || pendingTaskSessionIds.includes(sessionID));
         const pendingTaskProjectPath = pendingTask?.projectPath || "";
         const projectPathMismatch = Boolean(pendingTaskProjectPath && requestProjectPath && pendingTaskProjectPath !== requestProjectPath);
         if (!statusEntry) {
-          void logFrontend("info", "session missing from status refresh; treating idle", {
+          void logFrontend("info", "session missing from status refresh; keeping pending", {
             activeProjectPath: activeDirectoryRef.current,
             pendingTaskProjectPath,
             pendingTaskTitle: pendingTask?.title || "",
@@ -991,8 +991,7 @@ export function App() {
             selectedSessionId: selectedSessionIdRef.current,
             sessionID,
           });
-          if (sessionID === selectedSessionIdRef.current) setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : "idle" });
-          notifyTaskCompleted(sessionID);
+          if (sessionID === selectedSessionIdRef.current) setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : isPendingTaskSession ? "unknown" : "idle" });
           continue;
         }
 
@@ -1020,6 +1019,16 @@ export function App() {
 
   function statusRequestDirectory() {
     return selectedSession?.directory || activeDirectoryRef.current || projectPathInput.trim();
+  }
+
+  function statusRefreshGroups(sessionIDs: string[], fallbackProjectPath: string) {
+    const groups = new Map<string, string[]>();
+    for (const sessionID of sessionIDs) {
+      const projectPath = pendingTaskSessions[sessionID]?.projectPath || (sessionID === selectedSessionIdRef.current ? fallbackProjectPath : fallbackProjectPath);
+      const key = projectPath || fallbackProjectPath;
+      groups.set(key, [...(groups.get(key) || []), sessionID]);
+    }
+    return Array.from(groups.entries()).map(([projectPath, groupedSessionIDs]) => ({ projectPath, sessionIDs: groupedSessionIDs }));
   }
 
   async function abortSelectedSession() {
