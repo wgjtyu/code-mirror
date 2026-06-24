@@ -127,6 +127,7 @@ export function App() {
   const printFontSizePt = useWebStore((state) => state.printFontSizePt);
   const setPrintFontSizePt = useWebStore((state) => state.setPrintFontSizePt);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
+  const pendingTaskSessions = useWebStore((state) => state.pendingTaskSessions);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
@@ -225,6 +226,7 @@ export function App() {
   } = useNotifications({
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
+    resolveSessionTitle,
     scrollMessagesToEnd,
     sessionsRef,
   });
@@ -898,6 +900,23 @@ export function App() {
     });
   }
 
+  function resolveSessionTitle(sessionID: string) {
+    if (!sessionID) return "Session";
+    const pendingTitle = pendingTaskSessions[sessionID]?.title?.trim();
+    if (pendingTitle) return pendingTitle;
+    const currentTitle = sessionsRef.current.find((session) => session.id === sessionID)?.title?.trim();
+    if (currentTitle) return currentTitle;
+    const cachedTitle = Object.values(useWebStore.getState().sessionsByProjectKey)
+      .flat()
+      .find((session) => session.id === sessionID)?.title?.trim();
+    if (cachedTitle) return cachedTitle;
+    const resourceTitle = sessionResources.find((session) => session.id === sessionID)?.title?.trim();
+    if (resourceTitle) return resourceTitle;
+    const indexedTitle = useWebStore.getState().sessionProjectIndex[sessionID]?.title?.trim();
+    if (indexedTitle) return indexedTitle;
+    return `Session ${shortSessionID(sessionID)}`;
+  }
+
   async function refreshSelectedSessionStatus(reason: string) {
     const sessionID = selectedSessionIdRef.current;
     if (!sessionID) return;
@@ -1261,7 +1280,10 @@ export function App() {
         projectPath: activeDirectory || projectPathInput.trim(),
         body: { agent: promptAgent, model: selectedPromptModel, parts },
       });
-      addPendingTaskSession(selectedSessionId);
+      addPendingTaskSession(selectedSessionId, {
+        title: resolveSessionTitle(selectedSessionId),
+        projectPath: selectedSession?.directory || activeDirectory || projectPathInput.trim(),
+      });
       void logFrontend("info", "task session marked pending", { sessionID: selectedSessionId });
       setSessionStatus("busy");
       setPrompt("");
@@ -2206,6 +2228,11 @@ function shortPath(path: string) {
   const markerIndex = path.indexOf(marker);
   if (markerIndex >= 0) return path.slice(markerIndex + marker.length);
   return path.split("/").filter(Boolean).slice(-3).join("/") || path;
+}
+
+function shortSessionID(sessionID: string) {
+  if (!sessionID) return "unknown";
+  return sessionID.length > 12 ? `${sessionID.slice(0, 8)}...${sessionID.slice(-4)}` : sessionID;
 }
 
 function projectName(path: string) {

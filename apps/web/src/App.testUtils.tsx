@@ -111,6 +111,7 @@ export function resetStore() {
     printCustomFontFamily: "",
     printFontSizePt: 11,
     pendingTaskSessionIds: [],
+    pendingTaskSessions: {},
     pendingPermissions: [],
     pendingQuestions: [],
   });

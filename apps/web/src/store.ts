@@ -50,6 +50,13 @@ export type PendingQuestion = {
   createdAt: number;
 };
 
+export type PendingTaskSession = {
+  sessionID: string;
+  title?: string;
+  projectPath?: string;
+  createdAt: number;
+};
+
 export type SessionProjectInfo = {
   projectPath: string;
   projectID?: string;
@@ -88,6 +95,7 @@ type WebState = {
   printCustomFontFamily: string;
   printFontSizePt: number;
   pendingTaskSessionIds: string[];
+  pendingTaskSessions: Record<string, PendingTaskSession>;
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
   setDevices: (value: Updater<Device[]>) => void;
@@ -116,7 +124,7 @@ type WebState = {
   setPrintFontPreset: (preset: PrintFontPreset) => void;
   setPrintCustomFontFamily: (fontFamily: string) => void;
   setPrintFontSizePt: (fontSizePt: number) => void;
-  addPendingTaskSession: (sessionID: string) => void;
+  addPendingTaskSession: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string) => void;
@@ -162,6 +170,7 @@ export const useWebStore = create<WebState>()(
       printCustomFontFamily: "",
       printFontSizePt: 11,
       pendingTaskSessionIds: [],
+      pendingTaskSessions: {},
       pendingPermissions: [],
       pendingQuestions: [],
       setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
@@ -229,13 +238,26 @@ export const useWebStore = create<WebState>()(
       setPrintFontPreset: (printFontPreset) => set({ printFontPreset: normalizePrintFontPreset(printFontPreset) }),
       setPrintCustomFontFamily: (printCustomFontFamily) => set({ printCustomFontFamily: sanitizePrintFontFamily(printCustomFontFamily) }),
       setPrintFontSizePt: (printFontSizePt) => set({ printFontSizePt: clampPrintFontSize(printFontSizePt) }),
-      addPendingTaskSession: (sessionID) => set((state) => (
-        state.pendingTaskSessionIds.includes(sessionID)
-          ? {}
-          : { pendingTaskSessionIds: [...state.pendingTaskSessionIds, sessionID] }
-      )),
+      addPendingTaskSession: (sessionID, info = {}) => set((state) => {
+        if (!sessionID) return {};
+        const pendingTaskSessionIds = state.pendingTaskSessionIds.includes(sessionID) ? state.pendingTaskSessionIds : [...state.pendingTaskSessionIds, sessionID];
+        return {
+          pendingTaskSessionIds,
+          pendingTaskSessions: {
+            ...state.pendingTaskSessions,
+            [sessionID]: {
+              ...(state.pendingTaskSessions[sessionID] || {}),
+              sessionID,
+              title: info.title || state.pendingTaskSessions[sessionID]?.title,
+              projectPath: info.projectPath || state.pendingTaskSessions[sessionID]?.projectPath,
+              createdAt: state.pendingTaskSessions[sessionID]?.createdAt || Date.now(),
+            },
+          },
+        };
+      }),
       removePendingTaskSession: (sessionID) => set((state) => ({
         pendingTaskSessionIds: state.pendingTaskSessionIds.filter((id) => id !== sessionID),
+        pendingTaskSessions: Object.fromEntries(Object.entries(state.pendingTaskSessions).filter(([id]) => id !== sessionID)),
       })),
       upsertPendingPermission: (permission) => set((state) => ({
         pendingPermissions: upsertById(state.pendingPermissions, permission),
@@ -268,6 +290,7 @@ export const useWebStore = create<WebState>()(
         modelLimits: {},
         selectedModelBySessionId: {},
         pendingTaskSessionIds: [],
+        pendingTaskSessions: {},
         pendingPermissions: [],
         pendingQuestions: [],
       }),
@@ -307,6 +330,7 @@ export const useWebStore = create<WebState>()(
         printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
         printFontSizePt: clampPrintFontSize(state.printFontSizePt),
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
+        pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
       }),
@@ -354,6 +378,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
     printFontSizePt: clampPrintFontSize(state.printFontSizePt ?? 11),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
+    pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
@@ -432,6 +457,27 @@ function normalizePrintFontPreset(value: unknown): PrintFontPreset {
 
 function sanitizePrintFontFamily(value: unknown) {
   return typeof value === "string" ? value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160) : "";
+}
+
+function normalizePendingTaskSessions(value: unknown, legacyIds: unknown): Record<string, PendingTaskSession> {
+  const tasks: Record<string, PendingTaskSession> = {};
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [sessionID, task] of Object.entries(value)) {
+      if (!sessionID || !task || typeof task !== "object" || Array.isArray(task)) continue;
+      const candidate = task as Partial<PendingTaskSession>;
+      tasks[sessionID] = {
+        sessionID,
+        title: typeof candidate.title === "string" ? candidate.title : undefined,
+        projectPath: typeof candidate.projectPath === "string" ? candidate.projectPath : undefined,
+        createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
+      };
+    }
+  }
+  const legacySessionIds = Array.isArray(legacyIds) ? legacyIds : [];
+  for (const sessionID of legacySessionIds.filter((id): id is string => typeof id === "string" && Boolean(id))) {
+    if (!tasks[sessionID]) tasks[sessionID] = { sessionID, createdAt: Date.now() };
+  }
+  return tasks;
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {

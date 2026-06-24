@@ -34,6 +34,7 @@ afterEach(() => {
     printCustomFontFamily: "",
     printFontSizePt: 11,
     pendingTaskSessionIds: [],
+    pendingTaskSessions: {},
     pendingPermissions: [],
     pendingQuestions: [],
   });
@@ -71,6 +72,7 @@ describe("web store", () => {
       printCustomFontFamily: "Inter, sans-serif",
       printFontSizePt: 14,
       pendingTaskSessionIds: ["ses_1"],
+      pendingTaskSessions: { ses_1: { sessionID: "ses_1", title: "Session", projectPath: "/workspace/project", createdAt: 1 } },
       pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
       pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
     });
@@ -107,6 +109,7 @@ describe("web store", () => {
       printCustomFontFamily: "Inter, sans-serif",
       printFontSizePt: 14,
       pendingTaskSessionIds: [],
+      pendingTaskSessions: {},
       pendingPermissions: [],
       pendingQuestions: [],
     });
@@ -140,6 +143,22 @@ describe("web store", () => {
 
     useWebStore.getState().setPrintCustomFontFamily('Inter;\nbody{} <script>, "PingFang SC"');
     expect(useWebStore.getState().printCustomFontFamily).toBe('Interbody script, "PingFang SC"');
+  });
+
+  it("stores pending task session metadata", () => {
+    useWebStore.getState().addPendingTaskSession("ses_1", { title: "Implement search", projectPath: "/workspace/app" });
+
+    expect(useWebStore.getState().pendingTaskSessionIds).toEqual(["ses_1"]);
+    expect(useWebStore.getState().pendingTaskSessions.ses_1).toMatchObject({
+      sessionID: "ses_1",
+      title: "Implement search",
+      projectPath: "/workspace/app",
+    });
+
+    useWebStore.getState().removePendingTaskSession("ses_1");
+
+    expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
+    expect(useWebStore.getState().pendingTaskSessions).toEqual({});
   });
 
   it("normalizes null array writes to empty arrays", () => {

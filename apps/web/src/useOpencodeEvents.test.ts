@@ -37,6 +37,7 @@ afterEach(() => {
     printCustomFontFamily: "",
     printFontSizePt: 11,
     pendingTaskSessionIds: [],
+    pendingTaskSessions: {},
     pendingPermissions: [],
     pendingQuestions: [],
   });

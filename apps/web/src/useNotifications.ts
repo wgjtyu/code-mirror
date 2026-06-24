@@ -8,11 +8,13 @@ export type BrowserNotificationPermission = NotificationPermission | "unsupporte
 export function useNotifications({
   notifiedPermissionIdsRef,
   notifiedQuestionIdsRef,
+  resolveSessionTitle,
   scrollMessagesToEnd,
   sessionsRef,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
+  resolveSessionTitle: (sessionID: string) => string;
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
 }) {
@@ -42,13 +44,14 @@ export function useNotifications({
   }
 
   function notifyTaskCompleted(sessionID: string) {
-    const pendingSessions = useWebStore.getState().pendingTaskSessionIds;
-    if (!pendingSessions.includes(sessionID)) {
+    const store = useWebStore.getState();
+    const pendingTask = store.pendingTaskSessions[sessionID];
+    if (!pendingTask && !store.pendingTaskSessionIds.includes(sessionID)) {
       void logFrontend("info", "task notification skipped: session is not pending", { sessionID });
       return;
     }
-    useWebStore.getState().removePendingTaskSession(sessionID);
-    const title = sessionsRef.current.find((session) => session.id === sessionID)?.title || "Current session";
+    store.removePendingTaskSession(sessionID);
+    const title = pendingTask?.title || resolveSessionTitle(sessionID) || sessionsRef.current.find((session) => session.id === sessionID)?.title || `Session ${shortSessionID(sessionID)}`;
     const message = `${title} is idle.`;
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode task completed", message, color: "green" });
@@ -79,6 +82,11 @@ export function useNotifications({
       notification.close();
     };
   }
+
+function shortSessionID(sessionID: string) {
+  if (!sessionID) return "unknown";
+  return sessionID.length > 12 ? `${sessionID.slice(0, 8)}...${sessionID.slice(-4)}` : sessionID;
+}
 
   function notifyPermissionRequested(permission: PendingPermission) {
     if (notifiedPermissionIdsRef.current.has(permission.id)) return;
