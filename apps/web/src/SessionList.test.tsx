@@ -94,4 +94,14 @@ describe("SessionList", () => {
     expect(screen.getByLabelText("Refreshing sessions")).toBeInTheDocument();
     expect(screen.getByText("First session")).toBeInTheDocument();
   });
+
+  it("marks recently idle sessions", () => {
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} idleSessionIds={new Set(["ses_1"])} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
+  });
 });

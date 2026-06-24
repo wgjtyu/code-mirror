@@ -7,6 +7,7 @@ import { canShare } from "./accessRoles";
 export function RecentProjectsList({
   projects,
   currentPath,
+  idleProjectPaths,
   pendingCounts,
   onSelect,
   onShareProject,
@@ -15,6 +16,7 @@ export function RecentProjectsList({
 }: {
   projects: OpencodeProject[];
   currentPath: string;
+  idleProjectPaths?: Set<string>;
   pendingCounts: Record<string, number>;
   onSelect: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
@@ -53,6 +55,7 @@ export function RecentProjectsList({
           {projects.map((project) => {
             const active = project.worktree === currentPath.trim();
             const pendingCount = pendingCounts[project.worktree] || 0;
+            const recentlyIdle = Boolean(idleProjectPaths?.has(project.worktree));
             const resource = projectResourcesByDirectory[project.worktree];
             const role = resource?.accessRole;
             const name = projectDisplayName(project.worktree);
@@ -68,6 +71,7 @@ export function RecentProjectsList({
                       </Tooltip>
                     )}
                     <strong className="recent-project-name">{name}</strong>
+                    {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
                     {pendingCount > 0 && <span className="project-pending-chip">{pendingCount}</span>}
                   </span>
                   <span className="recent-project-actions">

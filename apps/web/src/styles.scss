@@ -248,6 +248,21 @@ body {
   white-space: nowrap;
 }
 
+.session-card-title-group {
+  min-width: 0;
+}
+
+.idle-notice-dot {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18), 0 0 10px rgba(22, 163, 74, 0.38);
+}
+
 .session-card .mantine-Group-root:first-of-type {
   min-width: 0;
 }

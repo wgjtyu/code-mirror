@@ -23,7 +23,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PromptAgent, RecentIdleSession, SelectedModel, SendShortcut, SessionProjectInfo, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
@@ -129,6 +129,9 @@ export function App() {
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const pendingTaskSessions = useWebStore((state) => state.pendingTaskSessions);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
+  const recentIdleSessions = useWebStore((state) => state.recentIdleSessions);
+  const clearSessionIdleNotice = useWebStore((state) => state.clearSessionIdleNotice);
+  const clearProjectIdleNotices = useWebStore((state) => state.clearProjectIdleNotices);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
@@ -294,6 +297,8 @@ export function App() {
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
   const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
   const visibleSessions = mergedSessions;
+  const recentIdleSessionIds = new Set(Object.keys(recentIdleSessions));
+  const recentIdleProjectPaths = idleProjectPaths(recentIdleSessions, sessionProjectIndex, visibleSessions);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
@@ -1192,6 +1197,7 @@ export function App() {
   }
 
   function loadSessionMessages(session: Session) {
+    clearSessionIdleNotice(session.id);
     void logFrontend("info", "frontend session message load requested", {
       deviceID: selectedDeviceId,
       sessionID: session.id,
@@ -1201,11 +1207,17 @@ export function App() {
     void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
   }
 
+  function handleOpenProject(projectPath: string) {
+    clearProjectIdleNotices(projectPath);
+    openProject(projectPath);
+  }
+
   function openSharedProject(project: ProjectResource) {
     if (project.deviceId !== selectedDeviceId) {
       clearDeviceWorkspaceState();
       setSelectedDeviceId(project.deviceId);
     }
+    clearProjectIdleNotices(project.directory);
     openProject(project.directory, { deviceId: project.deviceId });
   }
 
@@ -1215,9 +1227,11 @@ export function App() {
       setSelectedDeviceId(session.deviceId);
     }
     if (session.directory) {
+      clearProjectIdleNotices(session.directory);
       setProjectPath(session.directory);
       setActiveProjectPath(session.directory);
     }
+    clearSessionIdleNotice(session.id);
     void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
   }
 
@@ -1557,8 +1571,9 @@ export function App() {
           onOpen={() => loadSessions()}
           onPathChange={setProjectPath}
           onRefreshProjects={refreshProjectsAndResources}
-          onSelectProject={openProject}
+          onSelectProject={handleOpenProject}
           onShareProject={openProjectShare}
+          idleProjectPaths={recentIdleProjectPaths}
           pendingCounts={projectPendingCounts}
           projects={visibleProjects}
           refreshing={projectsRefreshing}
@@ -1579,6 +1594,7 @@ export function App() {
           onLoadMessages={loadSessionMessages}
           onShareSession={openSessionShare}
           onVisibleSessionKeysChange={handleVisibleSessionKeysChange}
+          idleSessionIds={recentIdleSessionIds}
           selectedDevice={selectedDevice}
           selectedSessionId={selectedSessionId}
           sessionAccessRoles={sessionAccessRoles}
@@ -2348,6 +2364,16 @@ function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPat
     projectPath: task.projectPath || "",
     createdAt: task.createdAt || 0,
   }));
+}
+
+function idleProjectPaths(recentIdleSessions: Record<string, RecentIdleSession>, sessionProjectIndex: Record<string, SessionProjectInfo>, sessions: Session[]) {
+  const paths = new Set<string>();
+  const visibleSessionDirectories = new Map(sessions.map((session) => [session.id, session.directory || ""]));
+  for (const [sessionID, notice] of Object.entries(recentIdleSessions)) {
+    const projectPath = notice.projectPath || sessionProjectIndex[sessionID]?.projectPath || visibleSessionDirectories.get(sessionID) || "";
+    if (projectPath) paths.add(projectPath);
+  }
+  return paths;
 }
 
 function projectName(path: string) {

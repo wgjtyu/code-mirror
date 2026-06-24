@@ -11,6 +11,7 @@ export function SessionList({
   devicePendingPermissions,
   devicePendingQuestions,
   hasOlderSessions = false,
+  idleSessionIds,
   loading,
   olderSessionsLoading = false,
   onLoadMoreSessions,
@@ -27,6 +28,7 @@ export function SessionList({
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
   hasOlderSessions?: boolean;
+  idleSessionIds?: Set<string>;
   loading: boolean;
   olderSessionsLoading?: boolean;
   onLoadMoreSessions?: () => void;
@@ -160,13 +162,17 @@ export function SessionList({
           {!loading && sessions.map((session) => {
             const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
             const sessionNeedsInput = sessionPendingCount > 0;
+            const recentlyIdle = Boolean(idleSessionIds?.has(session.id));
             const accessRole = sessionAccessRoles[session.id];
             const className = ["select-card", "session-card", session.id === selectedSessionId ? "active" : "", accessRole ? `role-${accessRole}` : ""].filter(Boolean).join(" ");
             return (
               <Card key={session.id} data-session-key={sessionKey(session)} role="button" tabIndex={0} className={className} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
                 {accessRole && <span className="session-role-watermark" aria-hidden="true">{accessRole}</span>}
                 <Group justify="space-between" gap="xs" wrap="nowrap">
-                  <Text className="session-card-title" fw={700}>{session.title || "Untitled session"}</Text>
+                  <Group gap={6} wrap="nowrap" className="session-card-title-group">
+                    <Text className="session-card-title" fw={700}>{session.title || "Untitled session"}</Text>
+                    {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
+                  </Group>
                   <Group gap="xs" justify="flex-end">
                     {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
                     {canShare(accessRole) && (

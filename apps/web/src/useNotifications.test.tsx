@@ -16,6 +16,7 @@ afterEach(() => {
   useWebStore.setState({
     pendingTaskSessionIds: [],
     pendingTaskSessions: {},
+    recentIdleSessions: {},
     toastNotificationsEnabled: true,
     desktopNotificationsEnabled: false,
     soundAlertsEnabled: false,
@@ -39,6 +40,11 @@ describe("useNotifications", () => {
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "Build checkout flow is idle." }));
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
     expect(useWebStore.getState().pendingTaskSessions).toEqual({});
+    expect(useWebStore.getState().recentIdleSessions.ses_1).toMatchObject({
+      projectPath: "/workspace/app",
+      sessionID: "ses_1",
+      title: "Build checkout flow",
+    });
   });
 
   it("falls back to a specific session id instead of Current session", () => {

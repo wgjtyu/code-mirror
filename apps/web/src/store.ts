@@ -57,6 +57,13 @@ export type PendingTaskSession = {
   createdAt: number;
 };
 
+export type RecentIdleSession = {
+  sessionID: string;
+  title?: string;
+  projectPath?: string;
+  createdAt: number;
+};
+
 export type SessionProjectInfo = {
   projectPath: string;
   projectID?: string;
@@ -96,6 +103,7 @@ type WebState = {
   printFontSizePt: number;
   pendingTaskSessionIds: string[];
   pendingTaskSessions: Record<string, PendingTaskSession>;
+  recentIdleSessions: Record<string, RecentIdleSession>;
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
   setDevices: (value: Updater<Device[]>) => void;
@@ -126,6 +134,9 @@ type WebState = {
   setPrintFontSizePt: (fontSizePt: number) => void;
   addPendingTaskSession: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   removePendingTaskSession: (sessionID: string) => void;
+  markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
+  clearSessionIdleNotice: (sessionID: string) => void;
+  clearProjectIdleNotices: (projectPath: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
@@ -171,6 +182,7 @@ export const useWebStore = create<WebState>()(
       printFontSizePt: 11,
       pendingTaskSessionIds: [],
       pendingTaskSessions: {},
+      recentIdleSessions: {},
       pendingPermissions: [],
       pendingQuestions: [],
       setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
@@ -259,6 +271,26 @@ export const useWebStore = create<WebState>()(
         pendingTaskSessionIds: state.pendingTaskSessionIds.filter((id) => id !== sessionID),
         pendingTaskSessions: Object.fromEntries(Object.entries(state.pendingTaskSessions).filter(([id]) => id !== sessionID)),
       })),
+      markSessionIdleNotified: (sessionID, info = {}) => set((state) => {
+        if (!sessionID) return {};
+        return {
+          recentIdleSessions: pruneRecord({
+            ...state.recentIdleSessions,
+            [sessionID]: {
+              sessionID,
+              title: info.title || state.recentIdleSessions[sessionID]?.title,
+              projectPath: info.projectPath || state.recentIdleSessions[sessionID]?.projectPath,
+              createdAt: Date.now(),
+            },
+          }, SESSION_CACHE_LIMIT),
+        };
+      }),
+      clearSessionIdleNotice: (sessionID) => set((state) => ({
+        recentIdleSessions: Object.fromEntries(Object.entries(state.recentIdleSessions).filter(([id]) => id !== sessionID)),
+      })),
+      clearProjectIdleNotices: (projectPath) => set((state) => ({
+        recentIdleSessions: Object.fromEntries(Object.entries(state.recentIdleSessions).filter(([, notice]) => !notice.projectPath || notice.projectPath !== projectPath)),
+      })),
       upsertPendingPermission: (permission) => set((state) => ({
         pendingPermissions: upsertById(state.pendingPermissions, permission),
       })),
@@ -291,6 +323,7 @@ export const useWebStore = create<WebState>()(
         selectedModelBySessionId: {},
         pendingTaskSessionIds: [],
         pendingTaskSessions: {},
+        recentIdleSessions: {},
         pendingPermissions: [],
         pendingQuestions: [],
       }),
@@ -331,6 +364,7 @@ export const useWebStore = create<WebState>()(
         printFontSizePt: clampPrintFontSize(state.printFontSizePt),
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
         pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
+        recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
       }),
@@ -379,6 +413,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     printFontSizePt: clampPrintFontSize(state.printFontSizePt ?? 11),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
+    recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
@@ -478,6 +513,20 @@ function normalizePendingTaskSessions(value: unknown, legacyIds: unknown): Recor
     if (!tasks[sessionID]) tasks[sessionID] = { sessionID, createdAt: Date.now() };
   }
   return tasks;
+}
+
+function normalizeRecentIdleSessions(value: unknown): Record<string, RecentIdleSession> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([sessionID, notice]) => {
+    if (!sessionID || !notice || typeof notice !== "object" || Array.isArray(notice)) return [];
+    const candidate = notice as Partial<RecentIdleSession>;
+    return [[sessionID, {
+      sessionID,
+      title: typeof candidate.title === "string" ? candidate.title : undefined,
+      projectPath: typeof candidate.projectPath === "string" ? candidate.projectPath : undefined,
+      createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
+    }]];
+  }));
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {

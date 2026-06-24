@@ -112,6 +112,7 @@ export function resetStore() {
     printFontSizePt: 11,
     pendingTaskSessionIds: [],
     pendingTaskSessions: {},
+    recentIdleSessions: {},
     pendingPermissions: [],
     pendingQuestions: [],
   });

@@ -57,6 +57,7 @@ export function useNotifications({
     const title = pendingTask?.title || resolvedTitle || sessionRefTitle || fallbackTitle;
     const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
     const message = `${title} is idle.`;
+    store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
     void logFrontend("info", "task completion notification resolved", {
       pendingTaskAgeMs: pendingTask?.createdAt ? Date.now() - pendingTask.createdAt : undefined,
       pendingTaskProjectPath: pendingTask?.projectPath || "",
