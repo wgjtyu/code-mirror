@@ -80,6 +80,7 @@ type WebState = {
   soundAlertsEnabled: boolean;
   soundAlertVolume: number;
   printMarginMm: number;
+  printDebugEnabled: boolean;
   pendingTaskSessionIds: string[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
@@ -105,6 +106,7 @@ type WebState = {
   setSoundAlertsEnabled: (value: boolean) => void;
   setSoundAlertVolume: (value: number) => void;
   setPrintMarginMm: (value: number) => void;
+  setPrintDebugEnabled: (enabled: boolean) => void;
   addPendingTaskSession: (sessionID: string) => void;
   removePendingTaskSession: (sessionID: string) => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -167,6 +169,7 @@ export const useWebStore = create<WebState>()(
       soundAlertsEnabled: true,
       soundAlertVolume: 0.6,
       printMarginMm: 18,
+      printDebugEnabled: false,
       pendingTaskSessionIds: [],
       pendingPermissions: [],
       pendingQuestions: [],
@@ -229,6 +232,7 @@ export const useWebStore = create<WebState>()(
       setSoundAlertsEnabled: (soundAlertsEnabled) => set({ soundAlertsEnabled }),
       setSoundAlertVolume: (soundAlertVolume) => set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
       setPrintMarginMm: (printMarginMm) => set({ printMarginMm: clampPrintMargin(printMarginMm) }),
+      setPrintDebugEnabled: (printDebugEnabled) => set({ printDebugEnabled }),
       addPendingTaskSession: (sessionID) => set((state) => (
         state.pendingTaskSessionIds.includes(sessionID)
           ? {}
@@ -302,6 +306,7 @@ export const useWebStore = create<WebState>()(
         soundAlertsEnabled: state.soundAlertsEnabled,
         soundAlertVolume: state.soundAlertVolume,
         printMarginMm: clampPrintMargin(state.printMarginMm),
+        printDebugEnabled: state.printDebugEnabled,
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
@@ -358,6 +363,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
+    printDebugEnabled: Boolean(state.printDebugEnabled),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),

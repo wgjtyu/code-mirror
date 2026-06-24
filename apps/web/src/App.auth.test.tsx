@@ -119,6 +119,7 @@ describe("App auth interactions", () => {
     expect(screen.getByText("Notifications")).toBeInTheDocument();
     expect(screen.getByText("Print")).toBeInTheDocument();
     expect(screen.getByText("18mm")).toBeInTheDocument();
+    expect(screen.getByText("Debug print area")).toBeInTheDocument();
     expect(screen.getByText("Sound alerts")).toBeInTheDocument();
   });
 

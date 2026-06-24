@@ -14,9 +14,11 @@ export function SettingsModal({
   onSoundAlertsChange,
   onPreviewDoneSound,
   onPreviewInputSound,
+  onPrintDebugChange,
   onPrintMarginChange,
   onToastNotificationsChange,
   opened,
+  printDebugEnabled,
   printMarginMm,
   sendShortcut,
   soundAlertVolume,
@@ -33,9 +35,11 @@ export function SettingsModal({
   onSoundAlertsChange: (enabled: boolean) => void;
   onPreviewDoneSound: () => void;
   onPreviewInputSound: () => void;
+  onPrintDebugChange: (enabled: boolean) => void;
   onPrintMarginChange: (marginMm: number) => void;
   onToastNotificationsChange: (enabled: boolean) => void;
   opened: boolean;
+  printDebugEnabled: boolean;
   printMarginMm: number;
   sendShortcut: SendShortcut;
   soundAlertVolume: number;
@@ -92,6 +96,12 @@ export function SettingsModal({
             />
             <Text size="xs" c="dimmed">Used when printing markdown messages.</Text>
           </Stack>
+          <Switch
+            label="Debug print area"
+            description="Draws a border and light backgrounds around printable areas."
+            checked={printDebugEnabled}
+            onChange={(event) => onPrintDebugChange(event.currentTarget.checked)}
+          />
         </Stack>
         <Stack gap="xs">
           <Title order={3} size="h5">Sound alerts</Title>

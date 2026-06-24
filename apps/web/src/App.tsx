@@ -105,6 +105,8 @@ export function App() {
   const setSoundAlertVolume = useWebStore((state) => state.setSoundAlertVolume);
   const printMarginMm = useWebStore((state) => state.printMarginMm);
   const setPrintMarginMm = useWebStore((state) => state.setPrintMarginMm);
+  const printDebugEnabled = useWebStore((state) => state.printDebugEnabled);
+  const setPrintDebugEnabled = useWebStore((state) => state.setPrintDebugEnabled);
   const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
@@ -941,7 +943,7 @@ export function App() {
 <head>
   <meta charset="utf-8" />
   <title>Print message</title>
-  <style>${messagePrintCSS(printMarginMm)}</style>
+  <style>${messagePrintCSS(printMarginMm, printDebugEnabled)}</style>
 </head>
 <body><main class="markdown-content print-markdown-content">${contentHTML}</main></body>
 </html>`);
@@ -1307,9 +1309,11 @@ export function App() {
         onSoundAlertsChange={setSoundAlertsEnabled}
         onPreviewDoneSound={() => playAlertSound("done")}
         onPreviewInputSound={() => playAlertSound("input")}
+        onPrintDebugChange={setPrintDebugEnabled}
         onPrintMarginChange={setPrintMarginMm}
         onToastNotificationsChange={setToastNotificationsEnabled}
         opened={settingsModalOpen}
+        printDebugEnabled={printDebugEnabled}
         printMarginMm={printMarginMm}
         sendShortcut={sendShortcut}
         soundAlertVolume={soundAlertVolume}
@@ -1602,8 +1606,20 @@ function printableMessageMarkdown(message: MessageBundle) {
     .join("\n\n");
 }
 
-export function messagePrintCSS(marginMm: number) {
+export function messagePrintCSS(marginMm: number, debugEnabled = false) {
   const pageMarginMm = Math.min(40, Math.max(0, Math.round(Number.isFinite(marginMm) ? marginMm : 18)));
+  const debugCSS = debugEnabled ? `
+      html { background: #ffffff; }
+      body {
+        outline: 1.5mm solid rgba(220, 38, 38, 0.85);
+        outline-offset: -1.5mm;
+        background: rgba(59, 130, 246, 0.08) !important;
+      }
+      .print-markdown-content {
+        min-height: calc(100vh - (${pageMarginMm}mm * 2));
+        background: rgba(34, 197, 94, 0.08);
+      }
+    ` : "";
   return `
     :root { color-scheme: light; }
     * { box-sizing: border-box; }
@@ -1638,6 +1654,7 @@ export function messagePrintCSS(marginMm: number) {
     @media print {
       body { padding: ${pageMarginMm}mm; }
       .print-markdown-content { max-width: none; margin: 0; }
+      ${debugCSS}
     }
   `;
 }
