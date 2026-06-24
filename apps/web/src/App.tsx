@@ -656,7 +656,14 @@ export function App() {
       }
       applyOpencodeEvent(opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
-        void logFrontend("info", "task completed from sse", { sessionID: opencodeEvent.sessionID, type: opencodeEvent.type });
+        const pendingTask = useWebStore.getState().pendingTaskSessions[opencodeEvent.sessionID];
+        void logFrontend("info", "task completed from sse", {
+          activeProjectPath: activeDirectoryRef.current,
+          pendingTaskProjectPath: pendingTask?.projectPath || "",
+          pendingTaskTitle: pendingTask?.title || "",
+          sessionID: opencodeEvent.sessionID,
+          type: opencodeEvent.type,
+        });
         notifyTaskCompleted(opencodeEvent.sessionID);
         scrollMessagesToEndIfNearBottom();
       }
@@ -926,22 +933,64 @@ export function App() {
   async function refreshPendingSessionStatuses(reason: string) {
     const sessionIDs = Array.from(new Set([...pendingTaskSessionIds, selectedSessionIdRef.current].filter(Boolean)));
     if (sessionIDs.length === 0) return;
+    const requestProjectPath = statusRequestDirectory();
+    void logFrontend("info", "pending session status refresh scheduled", {
+      activeProjectPath: activeDirectoryRef.current,
+      pendingTaskSessionIDs: pendingTaskSessionIds,
+      pendingTaskSessions: pendingTaskDebugInfo(pendingTaskSessions),
+      reason,
+      requestProjectPath,
+      selectedSessionID: selectedSessionIdRef.current,
+      sessionIDs,
+    });
     await refreshSessionStatuses(sessionIDs, reason);
   }
 
   async function refreshSessionStatuses(sessionIDs: string[], reason: string) {
     const deviceID = selectedDeviceIdRef.current;
     if (!deviceID) return;
+    const requestProjectPath = statusRequestDirectory();
+    void logFrontend("info", "session status refresh request", {
+      activeProjectPath: activeDirectoryRef.current,
+      deviceID,
+      reason,
+      requestProjectPath,
+      selectedSessionID: selectedSessionIdRef.current,
+      sessionIDs,
+    });
     try {
       const statuses = await opencode<Record<string, unknown>>(deviceID, {
         method: "GET",
         path: "/session/status",
-        projectPath: statusRequestDirectory(),
+        projectPath: requestProjectPath,
+      });
+      const returnedSessionIDs = isObject(statuses) ? Object.keys(statuses) : [];
+      const missingSessionIDs = sessionIDs.filter((sessionID) => !returnedSessionIDs.includes(sessionID));
+      void logFrontend("info", "session status refresh response", {
+        missingSessionIDs,
+        reason,
+        requestProjectPath,
+        requestedSessionIDs: sessionIDs,
+        returnedSessionIDs,
+        statusCount: returnedSessionIDs.length,
       });
       for (const sessionID of sessionIDs) {
         const statusEntry = statuses?.[sessionID];
+        const pendingTask = pendingTaskSessions[sessionID];
+        const pendingTaskProjectPath = pendingTask?.projectPath || "";
+        const projectPathMismatch = Boolean(pendingTaskProjectPath && requestProjectPath && pendingTaskProjectPath !== requestProjectPath);
         if (!statusEntry) {
-          void logFrontend("info", "session missing from status refresh; treating idle", { sessionID, selectedSessionId: selectedSessionIdRef.current, reason });
+          void logFrontend("info", "session missing from status refresh; treating idle", {
+            activeProjectPath: activeDirectoryRef.current,
+            pendingTaskProjectPath,
+            pendingTaskTitle: pendingTask?.title || "",
+            projectPathMismatch,
+            reason,
+            requestProjectPath,
+            returnedSessionIDs,
+            selectedSessionId: selectedSessionIdRef.current,
+            sessionID,
+          });
           if (sessionID === selectedSessionIdRef.current) setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : "idle" });
           notifyTaskCompleted(sessionID);
           continue;
@@ -952,7 +1001,15 @@ export function App() {
           setSessionStatusDetail(hasPendingInteractionForSession(sessionID) ? { type: "attention" } : detail);
         }
         if (detail.type === "idle") {
-          void logFrontend("info", "task completed from status refresh", { sessionID, reason });
+          void logFrontend("info", "task completed from status refresh", {
+            pendingTaskProjectPath,
+            pendingTaskTitle: pendingTask?.title || "",
+            projectPathMismatch,
+            reason,
+            requestProjectPath,
+            sessionID,
+            statusDetail: detail,
+          });
           notifyTaskCompleted(sessionID);
         }
       }
@@ -1280,11 +1337,13 @@ export function App() {
         projectPath: activeDirectory || projectPathInput.trim(),
         body: { agent: promptAgent, model: selectedPromptModel, parts },
       });
+      const pendingTaskTitle = resolveSessionTitle(selectedSessionId);
+      const pendingTaskProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
       addPendingTaskSession(selectedSessionId, {
-        title: resolveSessionTitle(selectedSessionId),
-        projectPath: selectedSession?.directory || activeDirectory || projectPathInput.trim(),
+        title: pendingTaskTitle,
+        projectPath: pendingTaskProjectPath,
       });
-      void logFrontend("info", "task session marked pending", { sessionID: selectedSessionId });
+      void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: selectedSessionId, title: pendingTaskTitle });
       setSessionStatus("busy");
       setPrompt("");
       setPromptAttachments([]);
@@ -2233,6 +2292,15 @@ function shortPath(path: string) {
 function shortSessionID(sessionID: string) {
   if (!sessionID) return "unknown";
   return sessionID.length > 12 ? `${sessionID.slice(0, 8)}...${sessionID.slice(-4)}` : sessionID;
+}
+
+function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPath?: string; createdAt?: number }>) {
+  return Object.entries(tasks).map(([sessionID, task]) => ({
+    sessionID,
+    title: task.title || "",
+    projectPath: task.projectPath || "",
+    createdAt: task.createdAt || 0,
+  }));
 }
 
 function projectName(path: string) {

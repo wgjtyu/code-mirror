@@ -51,8 +51,19 @@ export function useNotifications({
       return;
     }
     store.removePendingTaskSession(sessionID);
-    const title = pendingTask?.title || resolveSessionTitle(sessionID) || sessionsRef.current.find((session) => session.id === sessionID)?.title || `Session ${shortSessionID(sessionID)}`;
+    const resolvedTitle = resolveSessionTitle(sessionID);
+    const sessionRefTitle = sessionsRef.current.find((session) => session.id === sessionID)?.title || "";
+    const fallbackTitle = `Session ${shortSessionID(sessionID)}`;
+    const title = pendingTask?.title || resolvedTitle || sessionRefTitle || fallbackTitle;
+    const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
     const message = `${title} is idle.`;
+    void logFrontend("info", "task completion notification resolved", {
+      pendingTaskAgeMs: pendingTask?.createdAt ? Date.now() - pendingTask.createdAt : undefined,
+      pendingTaskProjectPath: pendingTask?.projectPath || "",
+      sessionID,
+      title,
+      titleSource,
+    });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode task completed", message, color: "green" });
     }
