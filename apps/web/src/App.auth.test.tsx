@@ -125,6 +125,8 @@ describe("App auth interactions", () => {
     expect(screen.getByText("18mm")).toBeInTheDocument();
     expect(screen.getByText("Debug print area")).toBeInTheDocument();
     expect(screen.getByText("Sound alerts")).toBeInTheDocument();
+    expect(screen.getByText("Storage")).toBeInTheDocument();
+    expect(screen.getByText("Message cache")).toBeInTheDocument();
   });
 
   it("opens the add device modal from the devices header", async () => {

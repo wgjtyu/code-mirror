@@ -44,6 +44,30 @@ export async function deleteCachedSessionMessages(key: string) {
   }
 }
 
+export async function clearCachedSessionMessages() {
+  if (!canUseIndexedDB()) return;
+  try {
+    await withCodeMirrorStore<undefined>(SESSION_MESSAGES_STORE, "readwrite", (store) => store.clear());
+  } catch {
+    // Best-effort cache cleanup.
+  }
+}
+
+export async function getSessionMessageCacheStats() {
+  if (!canUseIndexedDB()) return { available: false, sessionCount: 0, messageCount: 0, updatedAt: 0 };
+  try {
+    const records = await withCodeMirrorStore<SessionMessagesRecord[]>(SESSION_MESSAGES_STORE, "readonly", (store) => store.getAll());
+    return records.reduce((stats, record) => ({
+      available: true,
+      sessionCount: stats.sessionCount + 1,
+      messageCount: stats.messageCount + normalizeMessages(record.messages).length,
+      updatedAt: Math.max(stats.updatedAt, record.updatedAt || 0),
+    }), { available: true, sessionCount: 0, messageCount: 0, updatedAt: 0 });
+  } catch {
+    return { available: false, sessionCount: 0, messageCount: 0, updatedAt: 0 };
+  }
+}
+
 export async function migrateCachedSessionMessages(messagesBySessionKey: unknown) {
   if (!messagesBySessionKey || typeof messagesBySessionKey !== "object" || Array.isArray(messagesBySessionKey)) return;
   await Promise.all(Object.entries(messagesBySessionKey).map(([key, messages]) => (

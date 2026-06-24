@@ -29,6 +29,8 @@ import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { canUseIndexedDB } from "./indexedDbStorage";
+import { clearCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
 import { PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { isSubAgentSession } from "./sessionFilters";
@@ -39,7 +41,7 @@ import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
-import { SettingsModal } from "./SettingsModal";
+import { SettingsModal, StorageStats } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
 import { ResourceShareModal, ShareTarget } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
@@ -59,6 +61,17 @@ declare global {
 }
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 const EMPTY_TODOS: [] = [];
+
+function emptyStorageStats(): StorageStats {
+  return {
+    indexedDbAvailable: canUseIndexedDB(),
+    usageBytes: 0,
+    quotaBytes: 0,
+    messageCacheSessions: 0,
+    messageCacheMessages: 0,
+    messageCacheUpdatedAt: 0,
+  };
+}
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
@@ -133,6 +146,8 @@ export function App() {
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [devicesRefreshing, setDevicesRefreshing] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageStats, setStorageStats] = useState<StorageStats>(() => emptyStorageStats());
   const [models, setModels] = useState<ModelInfo[]>([]);
   const {
     authMode,
@@ -394,6 +409,10 @@ export function App() {
     stableSessionOrderRef.current = { order: [], activity: {} };
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, activeOpencodeProjectId]);
+
+  useEffect(() => {
+    if (settingsModalOpen) void refreshStorageStats();
+  }, [settingsModalOpen]);
 
   useEffect(() => {
     return () => {
@@ -988,6 +1007,33 @@ export function App() {
     }, 100);
   }
 
+  async function refreshStorageStats() {
+    const [estimate, messageCache] = await Promise.all([
+      navigator.storage?.estimate?.().catch(() => undefined) || Promise.resolve(undefined),
+      getSessionMessageCacheStats(),
+    ]);
+    setStorageStats({
+      indexedDbAvailable: canUseIndexedDB() && messageCache.available,
+      usageBytes: estimate?.usage || 0,
+      quotaBytes: estimate?.quota || 0,
+      messageCacheSessions: messageCache.sessionCount,
+      messageCacheMessages: messageCache.messageCount,
+      messageCacheUpdatedAt: messageCache.updatedAt,
+    });
+  }
+
+  async function clearMessageCache() {
+    setStorageBusy(true);
+    try {
+      await clearCachedSessionMessages();
+      useWebStore.setState({ messagesBySessionKey: {} });
+      await refreshStorageStats();
+      notifications.show({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
+    } finally {
+      setStorageBusy(false);
+    }
+  }
+
   async function submitLogout() {
     setError("");
     try {
@@ -1330,9 +1376,11 @@ export function App() {
       <SettingsModal
         desktopNotificationsEnabled={desktopNotificationsEnabled}
         notificationPermission={notificationPermission}
+        onClearMessageCache={() => { void clearMessageCache(); }}
         onClose={() => setSettingsModalOpen(false)}
         onDesktopNotificationsChange={setDesktopNotificationsEnabled}
         onRequestNotifications={requestNotifications}
+        onRefreshStorageStats={() => { void refreshStorageStats(); }}
         onSendShortcutChange={setSendShortcut}
         onSoundAlertVolumeChange={setSoundAlertVolume}
         onSoundAlertsChange={setSoundAlertsEnabled}
@@ -1353,6 +1401,8 @@ export function App() {
         sendShortcut={sendShortcut}
         soundAlertVolume={soundAlertVolume}
         soundAlertsEnabled={soundAlertsEnabled}
+        storageBusy={storageBusy}
+        storageStats={storageStats}
         toastNotificationsEnabled={toastNotificationsEnabled}
       />
       <DeviceRegisterModal

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
-import { getCachedSessionMessages, pruneCachedSessionMessages, setCachedSessionMessages } from "./messageCacheDb";
+import { clearCachedSessionMessages, getCachedSessionMessages, getSessionMessageCacheStats, pruneCachedSessionMessages, setCachedSessionMessages } from "./messageCacheDb";
 
 const DB_NAME = "code-mirror-web-state";
 
@@ -39,6 +39,17 @@ describe("messageCacheDb", () => {
 
     expect(await getCachedSessionMessages("dev_1:old")).toEqual([]);
     expect((await getCachedSessionMessages("dev_1:new")).map((item) => item.info.id)).toEqual(["msg_new"]);
+  });
+
+  it("reports stats and clears all session message caches", async () => {
+    await setCachedSessionMessages("dev_1:ses_1", [message("msg_1"), message("msg_2")]);
+    await setCachedSessionMessages("dev_1:ses_2", [message("msg_3")]);
+
+    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 2, messageCount: 3 });
+
+    await clearCachedSessionMessages();
+
+    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 0, messageCount: 0 });
   });
 });
 

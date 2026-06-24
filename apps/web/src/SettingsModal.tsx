@@ -7,7 +7,9 @@ export function SettingsModal({
   desktopNotificationsEnabled,
   notificationPermission,
   onClose,
+  onClearMessageCache,
   onRequestNotifications,
+  onRefreshStorageStats,
   onDesktopNotificationsChange,
   onSendShortcutChange,
   onSoundAlertVolumeChange,
@@ -29,12 +31,16 @@ export function SettingsModal({
   sendShortcut,
   soundAlertVolume,
   soundAlertsEnabled,
+  storageBusy,
+  storageStats,
   toastNotificationsEnabled,
 }: {
   desktopNotificationsEnabled: boolean;
   notificationPermission: BrowserNotificationPermission;
   onClose: () => void;
+  onClearMessageCache: () => void;
   onRequestNotifications: () => void;
+  onRefreshStorageStats: () => void;
   onDesktopNotificationsChange: (enabled: boolean) => void;
   onSendShortcutChange: (value: SendShortcut) => void;
   onSoundAlertVolumeChange: (volume: number) => void;
@@ -56,6 +62,8 @@ export function SettingsModal({
   sendShortcut: SendShortcut;
   soundAlertVolume: number;
   soundAlertsEnabled: boolean;
+  storageBusy: boolean;
+  storageStats: StorageStats;
   toastNotificationsEnabled: boolean;
 }) {
   return (
@@ -174,6 +182,26 @@ export function SettingsModal({
           </Group>
         </Stack>
         <Stack gap="xs">
+          <Title order={3} size="h5">Storage</Title>
+          <Group gap="xs">
+            <Text size="sm" c="dimmed">Backend</Text>
+            <Badge color={storageStats.indexedDbAvailable ? "green" : "yellow"} variant="light">{storageStats.indexedDbAvailable ? "IndexedDB" : "localStorage fallback"}</Badge>
+          </Group>
+          <Group gap="xs">
+            <Text size="sm" c="dimmed">Estimated usage</Text>
+            <Code>{formatBytes(storageStats.usageBytes)} / {formatBytes(storageStats.quotaBytes)}</Code>
+          </Group>
+          <Group gap="xs">
+            <Text size="sm" c="dimmed">Message cache</Text>
+            <Code>{storageStats.messageCacheSessions} sessions / {storageStats.messageCacheMessages} messages</Code>
+          </Group>
+          {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {new Date(storageStats.messageCacheUpdatedAt).toLocaleString()}</Text>}
+          <Group gap="xs">
+            <Button variant="light" loading={storageBusy} onClick={onRefreshStorageStats}>Refresh storage stats</Button>
+            <Button color="red" variant="light" loading={storageBusy} onClick={onClearMessageCache}>Clear message cache</Button>
+          </Group>
+        </Stack>
+        <Stack gap="xs">
           <Title order={3} size="h5">Build</Title>
           <Group gap="xs">
             <Text size="sm" c="dimmed">Commit</Text>
@@ -187,6 +215,27 @@ export function SettingsModal({
       </Stack>
     </Modal>
   );
+}
+
+export type StorageStats = {
+  indexedDbAvailable: boolean;
+  usageBytes: number;
+  quotaBytes: number;
+  messageCacheSessions: number;
+  messageCacheMessages: number;
+  messageCacheUpdatedAt: number;
+};
+
+function formatBytes(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let size = value;
+  let unitIndex = 0;
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024;
+    unitIndex += 1;
+  }
+  return `${size >= 10 || unitIndex === 0 ? Math.round(size) : size.toFixed(1)} ${units[unitIndex]}`;
 }
 
 function sendShortcutOptions() {
