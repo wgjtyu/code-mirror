@@ -516,3 +516,36 @@ func TestOpencodeProxyReturnsSanitizedModels(t *testing.T) {
 		t.Fatalf("unexpected model capabilities %#v", model)
 	}
 }
+
+func TestOpencodeProxyRestartsManagedServe(t *testing.T) {
+	if os.Getenv("CODE_MIRROR_HELPER_PROCESS") == "1" {
+		select {}
+	}
+
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{
+		OpencodePath:   os.Args[0],
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{workspace},
+	})
+	manager.healthy = func(context.Context, string) (bool, error) { return true, nil }
+	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
+	t.Cleanup(manager.StopAll)
+	proxy := OpencodeProxy{Manager: manager}
+
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/cm/restart", ProjectPath: workspace})
+	if err != nil {
+		t.Fatalf("restart handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response: %#v", response)
+	}
+	var result OpencodeRestartResult
+	if err := json.Unmarshal(response.Body, &result); err != nil {
+		t.Fatalf("decode restart result: %v", err)
+	}
+	if result.PID == 0 || result.ServeRoot != workspace || result.BaseURL == "" {
+		t.Fatalf("unexpected restart result: %#v", result)
+	}
+}

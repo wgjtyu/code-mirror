@@ -146,6 +146,77 @@ func TestEnsureRunningStartsAndReusesProcess(t *testing.T) {
 	}
 }
 
+func TestRestartKillsAndStartsServeProcess(t *testing.T) {
+	if os.Getenv("CODE_MIRROR_HELPER_PROCESS") == "1" {
+		select {}
+	}
+
+	manager := NewOpencodeManager(Config{
+		OpencodePath:   os.Args[0],
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"."},
+	})
+	manager.healthy = func(context.Context, string) (bool, error) { return true, nil }
+	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
+	t.Cleanup(manager.StopAll)
+
+	instance, err := manager.EnsureRunning(context.Background(), ".")
+	if err != nil {
+		t.Fatalf("ensure process: %v", err)
+	}
+	manager.mu.Lock()
+	first := manager.processes[instance.ServeRoot]
+	manager.mu.Unlock()
+	if first == nil || first.Process == nil {
+		t.Fatal("expected initial process")
+	}
+
+	result, err := manager.Restart(context.Background(), ".")
+	if err != nil {
+		t.Fatalf("restart process: %v", err)
+	}
+	manager.mu.Lock()
+	second := manager.processes[instance.ServeRoot]
+	manager.mu.Unlock()
+	if second == nil || second.Process == nil {
+		t.Fatal("expected restarted process")
+	}
+	if second.Process.Pid == first.Process.Pid {
+		t.Fatalf("expected new pid after restart, got %d", second.Process.Pid)
+	}
+	if !result.Restarted || result.PID != second.Process.Pid || result.BaseURL != instance.BaseURL() {
+		t.Fatalf("unexpected restart result: %#v", result)
+	}
+}
+
+func TestRestartStartsServeWhenNotRunning(t *testing.T) {
+	if os.Getenv("CODE_MIRROR_HELPER_PROCESS") == "1" {
+		select {}
+	}
+
+	manager := NewOpencodeManager(Config{
+		OpencodePath:   os.Args[0],
+		OpencodeHost:   "127.0.0.1",
+		PortBase:       4100,
+		WorkspaceRoots: []string{"."},
+	})
+	manager.healthy = func(context.Context, string) (bool, error) { return true, nil }
+	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
+	t.Cleanup(manager.StopAll)
+
+	result, err := manager.Restart(context.Background(), ".")
+	if err != nil {
+		t.Fatalf("restart missing process: %v", err)
+	}
+	if result.Restarted {
+		t.Fatalf("expected started result, got %#v", result)
+	}
+	if result.PID == 0 || result.BaseURL == "" {
+		t.Fatalf("unexpected restart result: %#v", result)
+	}
+}
+
 func TestInstanceForRequestRejectsOutsideWorkspace(t *testing.T) {
 	manager := NewOpencodeManager(Config{
 		OpencodePath:   "opencode",

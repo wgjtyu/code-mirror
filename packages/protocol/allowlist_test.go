@@ -11,6 +11,7 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"GET", "/session"},
 		{"GET", "/question"},
 		{"GET", "/session/ses_123/message"},
+		{"POST", "/cm/restart"},
 		{"POST", "/session/ses_123/message"},
 		{"POST", "/session/ses_123/prompt_async"},
 		{"POST", "/session/ses_123/abort"},

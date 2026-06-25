@@ -34,10 +34,30 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	if request.Path == "/cm/attachments/read" {
 		return p.handleAttachmentRead(ctx, request)
 	}
+	if request.Method == http.MethodPost && request.Path == "/cm/restart" {
+		return p.handleRestart(ctx, request)
+	}
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}
 	return p.handle(ctx, request, true)
+}
+
+func (p *OpencodeProxy) handleRestart(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if p.Manager == nil {
+		return protocol.Envelope{OK: false, Status: http.StatusServiceUnavailable, Error: "opencode manager is unavailable"}, nil
+	}
+	result, err := p.Manager.Restart(ctx, request.ProjectPath)
+	if err != nil {
+		zap.L().Warn("opencode restart failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	zap.L().Info("opencode restarted", zap.String("requestDirectory", request.ProjectPath), zap.String("baseURL", result.BaseURL), zap.Int("pid", result.PID))
+	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
 }
 
 func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, retryRestored bool) (protocol.Envelope, error) {

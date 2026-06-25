@@ -1040,6 +1040,31 @@ export function App() {
     }
   }
 
+  async function restartCurrentServe() {
+    const requestDirectory = activeDirectory || projectPathInput.trim();
+    if (!selectedDeviceId || !requestDirectory || busyAction === "restartServe") return;
+    setBusyAction("restartServe");
+    setError("");
+    try {
+      await opencode(selectedDeviceId, {
+        method: "POST",
+        path: "/cm/restart",
+        projectPath: requestDirectory,
+      });
+      notifications.show({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
+      await Promise.all([
+        refreshProjectsAndResources(),
+        loadSessions(requestDirectory, { force: true }),
+        refreshModelLimits(requestDirectory),
+      ]);
+    } catch (err) {
+      setError(errorMessage(err));
+      void logFrontend("warn", "opencode serve restart failed", { deviceID: selectedDeviceId, requestDirectory, error: errorMessage(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   function canPrintMessage(message: MessageBundle) {
     return Boolean(printableMessageMarkdown(message));
   }
@@ -1567,6 +1592,7 @@ export function App() {
           onOpen={() => loadSessions()}
           onPathChange={setProjectPath}
           onRefreshProjects={refreshProjectsAndResources}
+          onRestartServe={() => void restartCurrentServe()}
           onSelectProject={handleOpenProject}
           onShareProject={openProjectShare}
           idleProjectPaths={recentIdleProjectPaths}
@@ -1575,6 +1601,7 @@ export function App() {
           refreshing={projectsRefreshing}
           projectResourcesByDirectory={projectResourcesByDirectory}
           selectedDeviceId={selectedDeviceId}
+          restartBusy={busyAction === "restartServe"}
         />
         </Box>
 

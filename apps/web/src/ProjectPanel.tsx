@@ -8,6 +8,7 @@ export function ProjectPanel({
   onOpen,
   onPathChange,
   onRefreshProjects,
+  onRestartServe,
   onSelectProject,
   onShareProject,
   idleProjectPaths,
@@ -16,6 +17,7 @@ export function ProjectPanel({
   projects,
   projectResourcesByDirectory,
   refreshing,
+  restartBusy,
   selectedDeviceId,
 }: {
   busy: boolean;
@@ -23,6 +25,7 @@ export function ProjectPanel({
   onOpen: () => void;
   onPathChange: (value: string) => void;
   onRefreshProjects: () => void;
+  onRestartServe: () => void;
   onSelectProject: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
   idleProjectPaths?: Set<string>;
@@ -31,13 +34,17 @@ export function ProjectPanel({
   projects: OpencodeProject[];
   projectResourcesByDirectory: Record<string, ProjectResource>;
   refreshing?: boolean;
+  restartBusy?: boolean;
   selectedDeviceId: string;
 }) {
   return (
     <Card className="console-panel project-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="md">
         <Title order={2} size="h4">Project</Title>
-        <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
+        <Group gap="xs" wrap="nowrap">
+          <Button size="xs" variant="light" onClick={onRestartServe} disabled={!selectedDeviceId || !currentPath.trim()} loading={restartBusy}>Restart serve</Button>
+          <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
+        </Group>
       </Group>
       {refreshing && <Progress aria-label="Refreshing projects" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <Stack className="project-content" gap="sm">

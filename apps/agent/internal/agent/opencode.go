@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,15 @@ type OpencodeServeStatus struct {
 	LastRequestAt    string `json:"lastRequestAt,omitempty"`
 	LastEventAt      string `json:"lastEventAt,omitempty"`
 	StatusError      string `json:"statusError,omitempty"`
+}
+
+type OpencodeRestartResult struct {
+	ServeRoot string `json:"serveRoot"`
+	BaseURL   string `json:"baseURL"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	PID       int    `json:"pid,omitempty"`
+	Restarted bool   `json:"restarted"`
 }
 
 func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager {
@@ -207,6 +217,23 @@ func portAvailable(host string, port int) bool {
 	return true
 }
 
+func waitPortAvailable(ctx context.Context, host string, port int, timeout time.Duration) error {
+	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if portAvailable(host, port) {
+			return nil
+		}
+		select {
+		case <-deadlineCtx.Done():
+			return fmt.Errorf("wait for opencode port %s to become available: %w", net.JoinHostPort(host, fmt.Sprintf("%d", port)), deadlineCtx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 func (m *OpencodeManager) isWorkspaceAllowed(requestDirectory string) bool {
 	if len(m.config.WorkspaceRoots) == 0 {
 		return false
@@ -256,7 +283,15 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory st
 	}
 	m.mu.Unlock()
 
-	cmd = m.BuildServeCommand(instance)
+	cmd, err = m.startInstance(ctx, instance)
+	if err != nil {
+		return nil, err
+	}
+	return instance, nil
+}
+
+func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInstance) (*exec.Cmd, error) {
+	cmd := m.BuildServeCommand(instance)
 	m.logger.Info("opencode serve starting",
 		zap.String("serveRoot", instance.ServeRoot),
 		zap.String("host", instance.Host),
@@ -308,7 +343,50 @@ func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory st
 		zap.String("baseURL", instance.BaseURL()),
 	)
 
-	return instance, nil
+	return cmd, nil
+}
+
+func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) (OpencodeRestartResult, error) {
+	instance, err := m.InstanceForRequest(requestDirectory)
+	if err != nil {
+		return OpencodeRestartResult{}, err
+	}
+
+	m.mu.Lock()
+	cmd := m.processes[instance.ServeRoot]
+	restoredPID, restored := m.restored[instance.ServeRoot]
+	wasRunning := cmd != nil && cmd.Process != nil && cmd.ProcessState == nil || restored
+	delete(m.processes, instance.ServeRoot)
+	delete(m.restored, instance.ServeRoot)
+	delete(m.runtime, instance.ServeRoot)
+	m.mu.Unlock()
+	m.deletePersisted(instance.ServeRoot)
+	m.notifyServeChange()
+
+	if cmd != nil && cmd.Process != nil && cmd.ProcessState == nil {
+		_ = cmd.Process.Kill()
+	}
+	if restored && restoredPID != 0 {
+		if process, err := os.FindProcess(restoredPID); err == nil {
+			_ = process.Kill()
+		}
+	}
+	if err := waitPortAvailable(ctx, instance.Host, instance.Port, 5*time.Second); err != nil {
+		return OpencodeRestartResult{}, err
+	}
+
+	cmd, err = m.startInstance(ctx, instance)
+	if err != nil {
+		return OpencodeRestartResult{}, err
+	}
+	return OpencodeRestartResult{
+		ServeRoot: instance.ServeRoot,
+		BaseURL:   instance.BaseURL(),
+		Host:      instance.Host,
+		Port:      instance.Port,
+		PID:       cmd.Process.Pid,
+		Restarted: wasRunning,
+	}, nil
 }
 
 func (m *OpencodeManager) Forget(requestDirectory string) {
