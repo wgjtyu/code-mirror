@@ -62,6 +62,9 @@ declare global {
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 const EMPTY_TODOS: [] = [];
 
+type SubAgentMessageListener = (event: OpencodeEvent) => void;
+type RegisterSubAgentMessageListener = (deviceId: string, sessionId: string, listener: SubAgentMessageListener) => () => void;
+
 function emptyStorageStats(): StorageStats {
   return {
     indexedDbAvailable: canUseIndexedDB(),
@@ -210,6 +213,7 @@ export function App() {
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
   const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
+  const subAgentMessageListenersRef = useRef<Map<string, Set<SubAgentMessageListener>>>(new Map());
   const contextLimitLogKeyRef = useRef("");
   const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
@@ -377,6 +381,20 @@ export function App() {
     upsertSession,
     removeMessagePart,
   });
+
+  const registerSubAgentMessageListener = useCallback<RegisterSubAgentMessageListener>((deviceId, sessionId, listener) => {
+    const key = subAgentMessageListenerKey(deviceId, sessionId);
+    if (!key) return () => undefined;
+    const listeners = subAgentMessageListenersRef.current.get(key) || new Set<SubAgentMessageListener>();
+    listeners.add(listener);
+    subAgentMessageListenersRef.current.set(key, listeners);
+    return () => {
+      const current = subAgentMessageListenersRef.current.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) subAgentMessageListenersRef.current.delete(key);
+    };
+  }, []);
 
   function setSessionStatus(status: SessionStatusType) {
     setSessionStatusValue(status);
@@ -646,6 +664,7 @@ export function App() {
         return;
       }
       applyOpencodeEvent(opencodeEvent);
+      dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceIdRef.current, opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         const pendingTask = useWebStore.getState().pendingTaskSessions[opencodeEvent.sessionID];
         void logFrontend("info", "task completed from sse", {
@@ -1639,7 +1658,7 @@ export function App() {
           disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly}
           eventState={eventState}
           handlePromptKeyDown={handlePromptKeyDown}
-          messageBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim())}
+          messageBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener)}
           messageViewport={messageViewport}
           canPrintMessage={canPrintMessage}
           hasOlderMessages={hasOlderMessages}
@@ -1798,8 +1817,8 @@ function normalizeModels(value: unknown): ModelInfo[] {
   }).filter((model) => model.key && model.providerID && model.modelID);
 }
 
-function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string) {
-  const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true)).filter(Boolean);
+function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener) {
+  const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true, registerSubAgentMessageListener)).filter(Boolean);
   return blocks;
 }
 
@@ -1887,7 +1906,7 @@ function sanitizePrintFontFamily(value: string) {
   return value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener?: RegisterSubAgentMessageListener) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
@@ -1897,7 +1916,7 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
     const tool = stringPartValue(part.tool);
     const subAgentSessionId = subAgentTaskSessionId(part);
     if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
-      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} part={part} projectPath={projectPath} />;
+      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} />;
     }
     return <ToolBlock key={partKey(part, index)} part={part} />;
   }
@@ -1956,7 +1975,7 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function SubAgentTaskBlock({ deviceId, part, projectPath }: { deviceId: string; part: MessageBundle["parts"][number]; projectPath: string }) {
+function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessageListener }: { deviceId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener }) {
   const state = isObject(part.state) ? part.state : {};
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
   const metadata = isObject(state.metadata) ? state.metadata : {};
@@ -1994,6 +2013,27 @@ function SubAgentTaskBlock({ deviceId, part, projectPath }: { deviceId: string; 
       setLoading(false);
     }
   }
+
+  useEffect(() => {
+    if (!opened || !deviceId || !sessionId || !registerSubAgentMessageListener) return;
+    return registerSubAgentMessageListener(deviceId, sessionId, (event) => {
+      if (event.type === "message.updated" && event.messageInfo) {
+        setSubMessages((current) => upsertMessageInfo(current, event.messageInfo!));
+        return;
+      }
+      if (event.type === "message.part.updated" && event.part) {
+        setSubMessages((current) => upsertMessagePart(current, normalizedSubAgentMessagePart(event), event.delta));
+        return;
+      }
+      if (event.type === "message.part.removed" && event.messageID && event.partID) {
+        setSubMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
+        return;
+      }
+      if (event.type === "message.removed" && event.messageID) {
+        setSubMessages((current) => current.filter((message) => message.info.id !== event.messageID));
+      }
+    });
+  }, [deviceId, opened, registerSubAgentMessageListener, sessionId]);
 
   return (
     <Card className="tool-card sub-agent-task-card" withBorder>
@@ -2579,6 +2619,26 @@ function upsertSession(sessions: Session[], session: Session) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "unknown error";
+}
+
+function subAgentMessageListenerKey(deviceId: string, sessionId: string) {
+  return deviceId && sessionId ? `${deviceId}:${sessionId}` : "";
+}
+
+function dispatchSubAgentMessageEvent(listeners: Map<string, Set<SubAgentMessageListener>>, deviceId: string, event: OpencodeEvent) {
+  if (!event.sessionID) return;
+  const key = subAgentMessageListenerKey(deviceId, event.sessionID);
+  const current = key ? listeners.get(key) : undefined;
+  if (!current) return;
+  for (const listener of current) listener(event);
+}
+
+function normalizedSubAgentMessagePart(event: OpencodeEvent) {
+  const part = { ...(event.part || {}) };
+  if (!stringPartValue(part.sessionID) && event.sessionID) part.sessionID = event.sessionID;
+  if (!stringPartValue(part.messageID) && event.messageID) part.messageID = event.messageID;
+  if (!stringPartValue(part.id) && event.partID) part.id = event.partID;
+  return part;
 }
 
 function shouldFocusPromptFromKey(event: KeyboardEvent) {

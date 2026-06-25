@@ -2,6 +2,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { useWebStore } from "./store";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -75,5 +76,79 @@ describe("App sub-agent task messages", () => {
     await userEvent.click(await screen.findByText("app"));
     expect(await screen.findByText("Task without child")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View sub-agent messages" })).not.toBeInTheDocument();
+  });
+
+  it("updates open sub-agent messages from realtime events", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/app", vcs: "git", lastActivityAt: "2026-06-24T00:00:00Z" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_parent", title: "Parent session", directory: "/workspace/app" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_parent/message", body: { ok: true, status: 200, body: [{
+        info: { id: "msg_parent", role: "assistant" },
+        parts: [{
+          id: "part_task",
+          type: "tool",
+          tool: "task",
+          state: {
+            status: "running",
+            input: { description: "Deploy iOS", subagent_type: "device-deployer" },
+            metadata: { sessionId: "ses_child", parentSessionId: "ses_parent" },
+          },
+        }],
+      }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_child/message", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("app"));
+    await userEvent.click(await screen.findByRole("button", { name: "View sub-agent messages" }));
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+      data: JSON.stringify({
+        projectPath: "/workspace/app",
+        body: {
+          payload: {
+            type: "message.updated",
+            properties: { sessionID: "ses_child", info: { id: "msg_live", role: "assistant" } },
+          },
+        },
+      }),
+    }));
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+      data: JSON.stringify({
+        projectPath: "/workspace/app",
+        body: {
+          payload: {
+            type: "message.part.updated",
+            properties: { sessionID: "ses_child", part: { id: "part_live", messageID: "msg_live", type: "text", text: "Live child update" } },
+          },
+        },
+      }),
+    }));
+
+    expect(await screen.findByText("Live child update")).toBeInTheDocument();
+    expect(JSON.stringify(useWebStore.getState().messages)).not.toContain("Live child update");
   });
 });
