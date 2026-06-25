@@ -173,6 +173,16 @@ export type MessageBundle = {
 
 export const unauthorizedEventName = "code-mirror:unauthorized";
 
+export class OpencodeError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "OpencodeError";
+    this.status = status;
+  }
+}
+
 type RequestOptions = RequestInit & {
   suppressUnauthorizedEvent?: boolean;
 };
@@ -352,7 +362,7 @@ export async function opencode<T>(deviceId: string, payload: {
   });
 
   if (!response.ok) {
-    throw new Error(response.error || `opencode returned ${response.status}`);
+    throw new OpencodeError(response.error || `opencode returned ${response.status}`, response.status);
   }
   return response.body;
 }

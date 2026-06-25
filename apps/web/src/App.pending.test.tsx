@@ -103,4 +103,35 @@ describe("App pending interactions", () => {
       });
     });
   });
+
+  it("removes stale permission requests when opencode returns 404", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [{
+        id: "per_stale",
+        deviceId: "dev_1",
+        projectPath: "/Users/alice/work/app",
+        sessionID: "ses_1",
+        title: "Approve write",
+        createdAt: 1,
+      }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/permissions/per_stale", body: { ok: false, status: 404 } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("Inbox(1)"));
+    await screen.findByText("Approve write");
+    await userEvent.click(screen.getByText("Reject"));
+
+    await waitFor(() => expect(useWebStore.getState().pendingPermissions).toEqual([]));
+    expect(screen.getByText("Inbox(0)")).toBeInTheDocument();
+  });
 });

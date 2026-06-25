@@ -21,7 +21,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, RecentIdleSession, SelectedModel, SendShortcut, SessionProjectInfo, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -1418,6 +1418,12 @@ export function App() {
       notifiedPermissionIdsRef.current.delete(permission.id);
       void logFrontend("info", "permission response sent", { permissionID: permission.id, sessionID: permission.sessionID, response });
     } catch (err) {
+      if (err instanceof OpencodeError && err.status === 404) {
+        removePendingPermission(permission.id);
+        notifiedPermissionIdsRef.current.delete(permission.id);
+        void logFrontend("warn", "stale permission request removed", { permissionID: permission.id, sessionID: permission.sessionID, response, error: errorMessage(err) });
+        return;
+      }
       setError(errorMessage(err));
       void logFrontend("warn", "permission response failed", { permissionID: permission.id, error: errorMessage(err) });
     } finally {
