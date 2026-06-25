@@ -646,8 +646,11 @@ export function App() {
     setEventState("connecting");
     let cancelled = false;
     const source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
-    const handleOpencodeEvent = (event: MessageEvent) => {
-      const opencodeEvent = parseOpencodeEvent(event.data);
+    const handleOpencodeEvent = async (event: MessageEvent) => {
+      const opencodeEvent = await parseOpencodeEvent(event.data).catch((err) => {
+        void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
+        return null;
+      });
       if (!opencodeEvent) return;
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         setEventState("reconnecting");

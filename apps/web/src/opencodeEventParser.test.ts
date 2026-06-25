@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 
 describe("opencodeEventParser", () => {
-  it("parses question events with wrapper project path", () => {
-    const event = parseOpencodeEvent(JSON.stringify({
+  it("parses question events with wrapper project path", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
       event: "question.asked",
       projectPath: "/repo",
       body: JSON.stringify({
@@ -27,8 +27,8 @@ describe("opencodeEventParser", () => {
     expect(event?.question?.questions[0]?.options[0]?.label).toBe("A");
   });
 
-  it("normalizes session status events", () => {
-    const event = parseOpencodeEvent(JSON.stringify({
+  it("normalizes session status events", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
       body: {
         payload: {
           type: "session.status",
@@ -40,8 +40,8 @@ describe("opencodeEventParser", () => {
     expect(event).toMatchObject({ type: "session.status", sessionID: "s1", status: "idle", completed: true });
   });
 
-  it("parses wrapper project id", () => {
-    const event = parseOpencodeEvent(JSON.stringify({
+  it("parses wrapper project id", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
       event: "message.updated",
       projectId: "proj_app",
       projectPath: "/repo",

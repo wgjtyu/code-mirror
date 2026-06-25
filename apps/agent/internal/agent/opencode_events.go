@@ -248,7 +248,15 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 				zap.Bool("hasPartMessageID", debug.HasPartMessageID),
 			)
 		}
-		err := emit(protocol.Envelope{Event: eventName, ProjectID: request.ProjectID, ProjectPath: requestDirectory, Body: body})
+		compressedBody, compressed, err := compressImportantFieldsInRawJSON(body)
+		if err != nil {
+			zap.L().Warn("opencode event compression failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
+			compressedBody = body
+		}
+		if compressed {
+			body = compressedBody
+		}
+		err = emit(protocol.Envelope{Event: eventName, ProjectID: request.ProjectID, ProjectPath: requestDirectory, Body: body})
 		dataLines = nil
 		eventName = "message"
 		if err != nil {

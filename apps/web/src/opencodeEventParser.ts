@@ -1,12 +1,13 @@
 import { MessageBundle, Session, Todo, TokenUsage } from "./api";
+import { decodeCompressedValues } from "./compressedValue";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, QuestionOption } from "./store";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 
-export function parseOpencodeEvent(data: string): OpencodeEvent | null {
+export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | null> {
   const wrapper = parseJSON(data);
   if (!isObject(wrapper)) return null;
 
-  const rawBody = parseEventBody(wrapper.body);
+  const rawBody = await decodeCompressedValues(parseEventBody(wrapper.body));
   const payload = isObject(rawBody) && isObject(rawBody.payload) ? rawBody.payload : rawBody;
 	const wrapperProjectPath = stringPartValue(wrapper.projectPath);
 	const wrapperProjectID = stringPartValue(wrapper.projectId) || stringPartValue(wrapper.projectID);

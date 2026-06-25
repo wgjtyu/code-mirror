@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -214,6 +217,65 @@ func TestOpencodeProxyTailsLargeMessageResponse(t *testing.T) {
 	}
 	if messages[0].Info.ID != "msg_69995" || messages[4].Info.ID != "msg_69999" {
 		t.Fatalf("unexpected tail messages %#v", messages)
+	}
+}
+
+func TestOpencodeProxyCompressesImportantMessageFields(t *testing.T) {
+	largePatch := strings.Repeat("Index: binary\n", 6000)
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		message, _ := json.Marshal(map[string]any{
+			"info": map[string]any{"id": "msg_1", "role": "assistant"},
+			"parts": []map[string]any{{
+				"id":   "part_1",
+				"type": "tool",
+				"tool": "apply_patch",
+				"state": map[string]any{
+					"status": "completed",
+					"metadata": map[string]any{
+						"files": []map[string]any{{"filePath": "/repo/app.bin", "patch": largePatch}},
+					},
+				},
+			}},
+		})
+		_, _ = w.Write([]byte("["))
+		_, _ = w.Write(message)
+		_, _ = w.Write([]byte("]"))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session/ses_123/message", Query: "cmTail=30"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
+		t.Fatalf("unexpected response %#v", response)
+	}
+
+	var messages []map[string]any
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	patch := messages[0]["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)["metadata"].(map[string]any)["files"].([]any)[0].(map[string]any)["patch"].(map[string]any)
+	if patch[compressedFieldMarker] != true || patch["encoding"] != "gzip+base64" {
+		t.Fatalf("expected compressed patch wrapper, got %#v", patch)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(patch["data"].(string))
+	if err != nil {
+		t.Fatalf("decode compressed data: %v", err)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(decoded))
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	restored, err := io.ReadAll(reader)
+	_ = reader.Close()
+	if err != nil {
+		t.Fatalf("read gzip: %v", err)
+	}
+	if string(restored) != largePatch {
+		t.Fatalf("expected restored patch to match")
 	}
 }
 

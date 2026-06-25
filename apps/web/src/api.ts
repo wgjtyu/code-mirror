@@ -1,3 +1,5 @@
+import { decodeCompressedValues } from "./compressedValue";
+
 export type Device = {
   id: string;
   name: string;
@@ -364,7 +366,7 @@ export async function opencode<T>(deviceId: string, payload: {
   if (!response.ok) {
     throw new OpencodeError(response.error || `opencode returned ${response.status}`, response.status);
   }
-  return response.body;
+  return decodeCompressedValues(response.body);
 }
 
 export async function uploadAttachments(deviceId: string, payload: { sessionId: string; projectPath?: string; files: File[] }) {
