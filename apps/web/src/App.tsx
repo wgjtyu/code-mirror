@@ -1993,9 +1993,26 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [subMessages, setSubMessages] = useState<MessageBundle[]>([]);
+  const subAgentViewportRef = useRef<HTMLDivElement | null>(null);
+  const subAgentStickToBottomRef = useRef(true);
+  const subAgentScrollFrameRef = useRef<number | null>(null);
+
+  function markSubAgentStickToBottom() {
+    subAgentStickToBottomRef.current = isElementNearBottom(subAgentViewportRef.current, 80);
+  }
+
+  function scrollSubAgentToBottom() {
+    if (subAgentScrollFrameRef.current !== null) window.cancelAnimationFrame(subAgentScrollFrameRef.current);
+    subAgentScrollFrameRef.current = window.requestAnimationFrame(() => {
+      subAgentScrollFrameRef.current = null;
+      const viewport = subAgentViewportRef.current;
+      if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    });
+  }
 
   async function openMessages() {
     setOpened(true);
+    subAgentStickToBottomRef.current = true;
     const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
     if (!requestDeviceId || !sessionId || loading) return;
     const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
@@ -2015,6 +2032,7 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
         projectPath,
       });
       const fetchedMessages = normalizeSubAgentMessages(data);
+      markSubAgentStickToBottom();
       setSubMessages((current) => {
         const nextMessages = mergeMessageBundles(current, fetchedMessages);
         if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
@@ -2032,6 +2050,7 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
     if (!opened || !requestDeviceId || !sessionId || !registerSubAgentMessageListener) return;
     const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
     const updateSubMessages = (updater: (messages: MessageBundle[]) => MessageBundle[]) => {
+      markSubAgentStickToBottom();
       setSubMessages((current) => {
         const nextMessages = updater(current);
         if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
@@ -2056,6 +2075,14 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
       }
     });
   }, [deviceId, opened, registerSubAgentMessageListener, sessionId]);
+
+  useEffect(() => {
+    if (opened && subAgentStickToBottomRef.current) scrollSubAgentToBottom();
+  }, [opened, subMessages]);
+
+  useEffect(() => () => {
+    if (subAgentScrollFrameRef.current !== null) window.cancelAnimationFrame(subAgentScrollFrameRef.current);
+  }, []);
 
   return (
     <Card className="tool-card sub-agent-task-card" withBorder>
@@ -2102,7 +2129,8 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
           {error && <Alert color="red" title="Failed to load sub-agent messages">{error}</Alert>}
           {!loading && !error && subMessages.length === 0 && <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>}
           {!error && subMessages.length > 0 && (
-            <Stack gap="sm">
+            <Box ref={subAgentViewportRef} className="sub-agent-message-viewport">
+              <Stack gap="sm">
               {subMessages.map((message) => {
                 const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectPath, false)).filter(Boolean);
                 if (blocks.length === 0) return null;
@@ -2113,7 +2141,8 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
                   </Card>
                 );
               })}
-            </Stack>
+              </Stack>
+            </Box>
           )}
         </Stack>
       </Modal>
@@ -2642,6 +2671,11 @@ function upsertSession(sessions: Session[], session: Session) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "unknown error";
+}
+
+function isElementNearBottom(element: HTMLElement | null, threshold = 120) {
+  if (!element) return true;
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
 }
 
 function subAgentMessageListenerKey(deviceId: string, sessionId: string) {

@@ -1494,6 +1494,13 @@ body {
   letter-spacing: 0.06em;
 }
 
+.sub-agent-message-viewport {
+  max-height: min(62vh, 680px);
+  overflow-y: auto;
+  padding-right: 6px;
+  overscroll-behavior: contain;
+}
+
 .question-option {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
