@@ -28,9 +28,9 @@ import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
-import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { canUseIndexedDB } from "./indexedDbStorage";
-import { clearCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
+import { clearCachedSessionMessages, getCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
 import { PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { isSubAgentSession } from "./sessionFilters";
@@ -1996,17 +1996,30 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
 
   async function openMessages() {
     setOpened(true);
-    if (!deviceId || !sessionId || loading || subMessages.length > 0) return;
+    const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
+    if (!requestDeviceId || !sessionId || loading) return;
+    const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
+    const runtimeCachedMessages = cacheKey ? useWebStore.getState().messagesBySessionKey[cacheKey] || [] : [];
+    if (runtimeCachedMessages.length > 0) setSubMessages(runtimeCachedMessages);
     setLoading(true);
     setError("");
     try {
-      const data = await opencode<MessageBundle[]>(deviceId, {
+      if (runtimeCachedMessages.length === 0 && cacheKey) {
+        const cachedMessages = await getCachedSessionMessages(cacheKey);
+        if (cachedMessages.length > 0) setSubMessages(cachedMessages);
+      }
+      const data = await opencode<MessageBundle[]>(requestDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
         query: "cmTail=30",
         projectPath,
       });
-      setSubMessages(normalizeSubAgentMessages(data));
+      const fetchedMessages = normalizeSubAgentMessages(data);
+      setSubMessages((current) => {
+        const nextMessages = mergeMessageBundles(current, fetchedMessages);
+        if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
+        return nextMessages;
+      });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -2015,22 +2028,31 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
   }
 
   useEffect(() => {
-    if (!opened || !deviceId || !sessionId || !registerSubAgentMessageListener) return;
-    return registerSubAgentMessageListener(deviceId, sessionId, (event) => {
+    const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
+    if (!opened || !requestDeviceId || !sessionId || !registerSubAgentMessageListener) return;
+    const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
+    const updateSubMessages = (updater: (messages: MessageBundle[]) => MessageBundle[]) => {
+      setSubMessages((current) => {
+        const nextMessages = updater(current);
+        if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
+        return nextMessages;
+      });
+    };
+    return registerSubAgentMessageListener(requestDeviceId, sessionId, (event) => {
       if (event.type === "message.updated" && event.messageInfo) {
-        setSubMessages((current) => upsertMessageInfo(current, event.messageInfo!));
+        updateSubMessages((current) => upsertMessageInfo(current, event.messageInfo!));
         return;
       }
       if (event.type === "message.part.updated" && event.part) {
-        setSubMessages((current) => upsertMessagePart(current, normalizedSubAgentMessagePart(event), event.delta));
+        updateSubMessages((current) => upsertMessagePart(current, normalizedSubAgentMessagePart(event), event.delta));
         return;
       }
       if (event.type === "message.part.removed" && event.messageID && event.partID) {
-        setSubMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
+        updateSubMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
         return;
       }
       if (event.type === "message.removed" && event.messageID) {
-        setSubMessages((current) => current.filter((message) => message.info.id !== event.messageID));
+        updateSubMessages((current) => current.filter((message) => message.info.id !== event.messageID));
       }
     });
   }, [deviceId, opened, registerSubAgentMessageListener, sessionId]);
@@ -2070,15 +2092,16 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
             <Text size="xs" c="dimmed">Sub-agent session {shortSessionID(sessionId)}</Text>
             <Badge color={failed ? "red" : completed ? "green" : "blue"} variant="light">{status}</Badge>
           </Group>
-          {loading && (
+          {loading && subMessages.length === 0 && (
             <div className="empty-state">
               <Loader color="blue" size="sm" />
               <Text size="sm" c="dimmed">Loading sub-agent messages...</Text>
             </div>
           )}
+          {loading && subMessages.length > 0 && <Text size="xs" c="dimmed">Refreshing sub-agent messages...</Text>}
           {error && <Alert color="red" title="Failed to load sub-agent messages">{error}</Alert>}
           {!loading && !error && subMessages.length === 0 && <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>}
-          {!loading && !error && subMessages.length > 0 && (
+          {!error && subMessages.length > 0 && (
             <Stack gap="sm">
               {subMessages.map((message) => {
                 const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectPath, false)).filter(Boolean);
