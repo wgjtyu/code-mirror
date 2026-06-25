@@ -11,6 +11,7 @@ export function MessageList({
   olderMessagesLoading = false,
   onLoadOlderMessages,
   onPrintMessage,
+  onViewportScroll,
   viewportRef,
   renderBlocks,
 }: {
@@ -21,20 +22,22 @@ export function MessageList({
   olderMessagesLoading?: boolean;
   onLoadOlderMessages?: () => void;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
+  onViewportScroll?: () => void;
   viewportRef: RefObject<HTMLDivElement | null>;
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
   useEffect(() => {
     const viewport = viewportRef.current;
-    if (!viewport || !onLoadOlderMessages) return;
+    if (!viewport || (!onLoadOlderMessages && !onViewportScroll)) return;
     const handleScroll = () => {
+      onViewportScroll?.();
       if (loading || olderMessagesLoading || !hasOlderMessages || safeMessages.length === 0) return;
-      if (viewport.scrollTop <= 80) onLoadOlderMessages();
+      if (viewport.scrollTop <= 80) onLoadOlderMessages?.();
     };
     viewport.addEventListener("scroll", handleScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", handleScroll);
-  }, [hasOlderMessages, loading, olderMessagesLoading, onLoadOlderMessages, safeMessages.length, viewportRef]);
+  }, [hasOlderMessages, loading, olderMessagesLoading, onLoadOlderMessages, onViewportScroll, safeMessages.length, viewportRef]);
 
   return (
     <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={viewportRef}>

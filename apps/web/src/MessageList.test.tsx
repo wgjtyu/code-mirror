@@ -62,4 +62,24 @@ describe("MessageList", () => {
     expect(onLoadOlderMessages).not.toHaveBeenCalled();
   });
 
+  it("notifies when the message viewport is scrolled", () => {
+    const viewportRef = createRef<HTMLDivElement>();
+    const onViewportScroll = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          onViewportScroll={onViewportScroll}
+          viewportRef={viewportRef}
+          renderBlocks={() => [<span key="text">Hello</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.scroll(viewportRef.current!);
+
+    expect(onViewportScroll).toHaveBeenCalledTimes(1);
+  });
+
 });

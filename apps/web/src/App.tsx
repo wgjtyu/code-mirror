@@ -1250,6 +1250,13 @@ export function App() {
     void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
   }
 
+  function clearViewedSessionIdleNotice(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
+    const sessionID = selectedSessionIdRef.current;
+    if (!sessionID || !useWebStore.getState().recentIdleSessions[sessionID]) return;
+    clearSessionIdleNotice(sessionID);
+    void logFrontend("info", "session idle notice cleared from view", { sessionID, reason });
+  }
+
   function handleOpenProject(projectPath: string) {
     openProject(projectPath);
   }
@@ -1674,6 +1681,7 @@ export function App() {
           onModelChange={changeSessionModel}
           onPrintMessage={printMessage}
           onPromptChange={setPrompt}
+          onViewedSelectedSession={clearViewedSessionIdleNotice}
           onStopSession={() => void abortSelectedSession()}
           onSubmit={sendPrompt}
           prompt={prompt}

@@ -80,6 +80,34 @@ describe("App project interactions", () => {
     expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
   });
 
+  it("keeps selected session idle dot until prompt interaction", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/app", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      sessions: [{ id: "ses_1", title: "Idle session", directory: "/workspace/app" }],
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded message" }] }],
+      recentIdleSessions: { ses_1: { sessionID: "ses_1", projectPath: "/workspace/app", title: "Idle session", createdAt: 1 } },
+      sessionProjectIndex: { ses_1: { projectPath: "/workspace/app", title: "Idle session" } },
+    });
+
+    renderApp();
+
+    await screen.findByPlaceholderText("Ask opencode to work in the selected project...");
+    expect(useWebStore.getState().recentIdleSessions.ses_1).toBeDefined();
+    await userEvent.click(screen.getByPlaceholderText("Ask opencode to work in the selected project..."));
+    await waitFor(() => expect(useWebStore.getState().recentIdleSessions.ses_1).toBeUndefined());
+  });
+
   it("keeps full project and session refreshes in activity order", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },

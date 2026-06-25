@@ -8,7 +8,9 @@ export function Composer({
   disabled,
   onAgentChange,
   onAttachmentsChange,
+  onPromptBlur,
   onKeyDown,
+  onPromptFocus,
   onPromptChange,
   onSubmit,
   prompt,
@@ -23,6 +25,8 @@ export function Composer({
   disabled: boolean;
   onAgentChange: (value: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
+  onPromptBlur?: () => void;
+  onPromptFocus?: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   onPromptChange: (value: string) => void;
   onSubmit: (event: FormEvent) => void;
@@ -58,7 +62,19 @@ export function Composer({
   return (
     <form onSubmit={onSubmit} className="composer">
       <Box className="composer-main">
-        <Textarea ref={promptInputRef} minRows={4} value={prompt} onChange={(event) => onPromptChange(event.currentTarget.value)} onKeyDown={onKeyDown} onPaste={handlePaste} placeholder="Ask opencode to work in the selected project..." />
+        <Textarea
+          ref={promptInputRef}
+          minRows={4}
+          value={prompt}
+          onBlur={onPromptBlur}
+          onChange={(event) => {
+            onPromptChange(event.currentTarget.value);
+          }}
+          onFocus={onPromptFocus}
+          onKeyDown={onKeyDown}
+          onPaste={handlePaste}
+          placeholder="Ask opencode to work in the selected project..."
+        />
         {promptAttachments.length > 0 && (
           <Group gap="xs" mt="xs">
             {promptAttachments.map((file, index) => (

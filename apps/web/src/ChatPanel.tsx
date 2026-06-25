@@ -34,6 +34,7 @@ export function ChatPanel({
   onModelChange,
   onPrintMessage,
   onPromptChange,
+  onViewedSelectedSession,
   onStopSession,
   onSubmit,
   prompt,
@@ -76,6 +77,7 @@ export function ChatPanel({
   onModelChange: (modelKey: string | null) => void;
   onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
   onPromptChange: (prompt: string) => void;
+  onViewedSelectedSession?: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
   onStopSession: () => void;
   onSubmit: (event: React.FormEvent) => void;
   prompt: string;
@@ -166,6 +168,7 @@ export function ChatPanel({
         olderMessagesLoading={olderMessagesLoading}
         onLoadOlderMessages={onLoadOlderMessages}
         onPrintMessage={onPrintMessage}
+        onViewportScroll={() => onViewedSelectedSession?.("message-scroll")}
         viewportRef={messageViewport}
         renderBlocks={messageBlocks}
       />
@@ -176,8 +179,13 @@ export function ChatPanel({
         disabled={disabled}
         onAgentChange={onAgentChange}
         onAttachmentsChange={onAttachmentsChange}
+        onPromptBlur={() => onViewedSelectedSession?.("prompt-blur")}
+        onPromptFocus={() => onViewedSelectedSession?.("prompt-focus")}
         onKeyDown={handlePromptKeyDown}
-        onPromptChange={onPromptChange}
+        onPromptChange={(value) => {
+          onPromptChange(value);
+          onViewedSelectedSession?.("prompt-change");
+        }}
         onSubmit={onSubmit}
         prompt={prompt}
         promptAttachments={promptAttachments}
