@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-const compressedFieldMarker = "__cmCompressed"
+const (
+	compressedFieldMarker   = "__cmCompressed"
+	minCompressedFieldBytes = 1024
+)
 
 type compressionStats struct {
 	Fields          int
@@ -63,7 +66,7 @@ func compressImportantFields(value any) (compressionStats, error) {
 		for key, item := range typed {
 			if shouldCompressField(key) {
 				text, ok := item.(string)
-				if ok {
+				if ok && len([]byte(text)) >= minCompressedFieldBytes {
 					wrapped, fieldStats, err := compressedStringValue(text)
 					if err != nil {
 						return compressionStats{}, err

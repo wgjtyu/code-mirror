@@ -279,6 +279,49 @@ func TestOpencodeProxyCompressesImportantMessageFields(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxySkipsSmallImportantMessageFields(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		message, _ := json.Marshal(map[string]any{
+			"info": map[string]any{"id": "msg_1", "role": "assistant"},
+			"parts": []map[string]any{{
+				"id":   "part_1",
+				"type": "tool",
+				"tool": "apply_patch",
+				"state": map[string]any{
+					"status": "completed",
+					"output": "",
+					"metadata": map[string]any{
+						"files": []map[string]any{{"filePath": "/repo/app.txt", "patch": "small patch"}},
+					},
+				},
+			}},
+		})
+		_, _ = w.Write([]byte("["))
+		_, _ = w.Write(message)
+		_, _ = w.Write([]byte("]"))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session/ses_123/message", Query: "cmTail=30"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var messages []map[string]any
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	state := messages[0]["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)
+	if state["output"] != "" {
+		t.Fatalf("expected empty output to stay uncompressed, got %#v", state["output"])
+	}
+	patch := state["metadata"].(map[string]any)["files"].([]any)[0].(map[string]any)["patch"]
+	if patch != "small patch" {
+		t.Fatalf("expected small patch to stay uncompressed, got %#v", patch)
+	}
+}
+
 func TestOpencodeProxyReturnsMessagesBeforeAnchor(t *testing.T) {
 	var upstreamQuery string
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

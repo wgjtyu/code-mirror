@@ -277,10 +277,20 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
   return { applyOpencodeEvent };
 }
 
+type EventSummaryKind = "message" | "session";
+type EventSummaryAction = "received" | "applied" | "cached" | "dropped" | "applying" | "cache_updated" | "cache_skipped";
+
+const eventSummary: Record<EventSummaryKind, Record<string, number>> = { message: {}, session: {} };
+let eventSummaryTimer: ReturnType<typeof setTimeout> | undefined;
+
 function logMessageEvent(action: "received" | "applied" | "cached" | "dropped", event: OpencodeEvent, selectedSessionId: string, activeProjectPath: string, stringPartValue: (value: unknown) => string, reason = "") {
   const partSessionID = stringPartValue(event.part?.sessionID) || stringPartValue(event.part?.sessionId);
   const partMessageID = stringPartValue(event.part?.messageID) || stringPartValue(event.part?.messageId);
   const partID = stringPartValue(event.part?.id) || event.partID || "";
+  if (action !== "dropped" && import.meta.env.MODE !== "test") {
+    summarizeEvent("message", action, event.type, event.sessionID || partSessionID || "", selectedSessionId);
+    return;
+  }
   void logFrontend(action === "dropped" ? "warn" : "info", `frontend message event ${action}`, {
     activeProjectPath,
     eventProjectPath: event.projectPath,
@@ -301,6 +311,10 @@ function logSessionEvent(action: "received" | "applying" | "applied" | "cache_up
   const beforeSessionIDs = beforeSessions.map((item) => item.id).filter(Boolean);
   const afterSessionIDs = afterSessions.map((item) => item.id).filter(Boolean);
   const eventSessionID = event.sessionID || session?.id || "";
+  if (action !== "dropped" && action !== "cache_skipped" && import.meta.env.MODE !== "test") {
+    summarizeEvent("session", action, event.type, eventSessionID, selectedSessionId);
+    return;
+  }
   void logFrontend(action === "dropped" || action === "cache_skipped" ? "warn" : "info", `frontend session event ${action}`, {
     activeProjectID,
     activeProjectPath,
@@ -321,6 +335,25 @@ function logSessionEvent(action: "received" | "applying" | "applied" | "cache_up
     sessionDirectory: session?.directory,
     sessionProjectID: session?.projectID,
   });
+}
+
+function summarizeEvent(kind: EventSummaryKind, action: EventSummaryAction, eventType: string, sessionID: string, selectedSessionID: string) {
+  const key = `${eventType || "unknown"}:${action}:${sessionID === selectedSessionID ? "selected" : "other"}`;
+  eventSummary[kind][key] = (eventSummary[kind][key] || 0) + 1;
+  if (eventSummaryTimer) return;
+  eventSummaryTimer = setTimeout(() => {
+    eventSummaryTimer = undefined;
+    flushEventSummary();
+  }, 10_000);
+}
+
+function flushEventSummary() {
+  const message = eventSummary.message;
+  const session = eventSummary.session;
+  eventSummary.message = {};
+  eventSummary.session = {};
+  if (Object.keys(message).length === 0 && Object.keys(session).length === 0) return;
+  void logFrontend("info", "frontend event summary", { message, session });
 }
 
 function sessionEventProjectID(event: OpencodeEvent) {

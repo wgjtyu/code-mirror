@@ -401,11 +401,76 @@ export function opencodeEventsURL(deviceId: string, projectPath = "") {
   return `/api/devices/${deviceId}/opencode/events${queryString ? `?${queryString}` : ""}`;
 }
 
-export async function logFrontend(level: "debug" | "info" | "warn" | "error", message: string, extra?: Record<string, unknown>) {
-  return request<{ ok: boolean }>("/api/log/frontend", {
-    method: "POST",
-    body: JSON.stringify({ level, message, extra }),
-  }).catch(() => undefined);
+type FrontendLogLevel = "debug" | "info" | "warn" | "error";
+type FrontendLogEntry = { level: FrontendLogLevel; message: string; extra?: Record<string, unknown>; createdAt: number };
+
+const frontendLogQueue: FrontendLogEntry[] = [];
+let frontendLogFlushTimer: ReturnType<typeof setTimeout> | undefined;
+let frontendLogFlushInFlight = false;
+let frontendLogFlushPending = false;
+const frontendLogMaxBatch = 200;
+const frontendLogNormalDelay = 10_000;
+const frontendLogPriorityDelay = 2_000;
+
+export async function logFrontend(level: FrontendLogLevel, message: string, extra?: Record<string, unknown>) {
+  if (import.meta.env.MODE === "test") {
+    return request<{ ok: boolean }>("/api/log/frontend", {
+      method: "POST",
+      body: JSON.stringify({ level, message, extra }),
+    }).catch(() => undefined);
+  }
+  frontendLogQueue.push({ level, message, extra, createdAt: Date.now() });
+  scheduleFrontendLogFlush(level === "error" || level === "warn" ? frontendLogPriorityDelay : frontendLogNormalDelay);
+  if (frontendLogQueue.length >= frontendLogMaxBatch) void flushFrontendLogs();
+}
+
+function scheduleFrontendLogFlush(delay: number) {
+  if (frontendLogFlushTimer) return;
+  frontendLogFlushTimer = setTimeout(() => {
+    frontendLogFlushTimer = undefined;
+    void flushFrontendLogs();
+  }, delay);
+}
+
+async function flushFrontendLogs() {
+  if (frontendLogFlushInFlight) {
+    frontendLogFlushPending = true;
+    return;
+  }
+  if (frontendLogFlushTimer) {
+    clearTimeout(frontendLogFlushTimer);
+    frontendLogFlushTimer = undefined;
+  }
+  const entries = frontendLogQueue.splice(0, frontendLogMaxBatch);
+  if (entries.length === 0) return;
+  frontendLogFlushInFlight = true;
+  try {
+    await request<{ ok: boolean }>("/api/log/frontend", {
+      method: "POST",
+      body: JSON.stringify({
+        level: highestLogLevel(entries),
+        message: "frontend logs batch",
+        extra: { entries, count: entries.length, remaining: frontendLogQueue.length },
+      }),
+    });
+  } catch {
+    frontendLogQueue.unshift(...entries);
+  } finally {
+    frontendLogFlushInFlight = false;
+  }
+  if (frontendLogFlushPending || frontendLogQueue.length >= frontendLogMaxBatch) {
+    frontendLogFlushPending = false;
+    void flushFrontendLogs();
+  } else if (frontendLogQueue.length > 0) {
+    scheduleFrontendLogFlush(frontendLogNormalDelay);
+  }
+}
+
+function highestLogLevel(entries: FrontendLogEntry[]): FrontendLogLevel {
+  if (entries.some((entry) => entry.level === "error")) return "error";
+  if (entries.some((entry) => entry.level === "warn")) return "warn";
+  if (entries.some((entry) => entry.level === "info")) return "info";
+  return "debug";
 }
 
 async function request<T = unknown>(path: string, init: RequestOptions = {}): Promise<T> {
