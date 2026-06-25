@@ -71,7 +71,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), opencodeRPCTimeout(request))
 	defer cancel()
 
 	response, err := tunnel.request(ctx, request)
@@ -111,6 +111,13 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func opencodeRPCTimeout(request protocol.Envelope) time.Duration {
+	if request.Method == http.MethodGet && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") {
+		return 90 * time.Second
+	}
+	return 30 * time.Second
 }
 
 func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request) {

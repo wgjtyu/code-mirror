@@ -180,6 +180,10 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("rawProjectCount", stats.rawProjectCount),
 		zap.Int("sortedProjectCount", stats.sortedProjectCount),
 		zap.Bool("truncated", stats.truncated),
+		zap.Int("compressionFields", stats.compression.Fields),
+		zap.Int("compressionInputBytes", stats.compression.InputBytes),
+		zap.Int("compressionOutputBytes", stats.compression.CompressedBytes),
+		zap.Duration("compressionDuration", stats.compression.Duration),
 		zap.Duration("upstreamDuration", upstreamDuration),
 		zap.Duration("readDuration", readDuration),
 		zap.Duration("duration", time.Since(started)),
@@ -395,6 +399,7 @@ type opencodeResponseStats struct {
 	rawProjectCount      int
 	sortedProjectCount   int
 	truncated            bool
+	compression          compressionStats
 }
 
 func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Client, baseURL string, envelope protocol.Envelope, stats opencodeResponseStats) (protocol.Envelope, opencodeResponseStats) {
@@ -653,11 +658,12 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 		messages = orderedRingMessages(ring, count, windowSize)
 	}
 	for index, message := range messages {
-		compressed, changed, err := compressImportantFieldsInRawJSON(message)
+		compressed, compression, err := compressImportantFieldsInRawJSON(message)
 		if err != nil {
 			return protocol.Envelope{}, stats, err
 		}
-		if changed {
+		stats.compression = stats.compression.add(compression)
+		if compression.Fields > 0 {
 			messages[index] = compressed
 		}
 	}

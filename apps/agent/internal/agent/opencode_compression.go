@@ -5,65 +5,83 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"time"
 )
 
 const compressedFieldMarker = "__cmCompressed"
 
-func compressImportantFieldsInRawJSON(body json.RawMessage) (json.RawMessage, bool, error) {
+type compressionStats struct {
+	Fields          int
+	InputBytes      int
+	CompressedBytes int
+	Duration        time.Duration
+}
+
+func (s compressionStats) add(other compressionStats) compressionStats {
+	s.Fields += other.Fields
+	s.InputBytes += other.InputBytes
+	s.CompressedBytes += other.CompressedBytes
+	s.Duration += other.Duration
+	return s
+}
+
+func compressImportantFieldsInRawJSON(body json.RawMessage) (json.RawMessage, compressionStats, error) {
+	startedAt := time.Now()
 	var value any
 	if err := json.Unmarshal(body, &value); err != nil {
-		return body, false, err
+		return body, compressionStats{}, err
 	}
-	changed, err := compressImportantFields(value)
-	if err != nil || !changed {
-		return body, changed, err
+	stats, err := compressImportantFields(value)
+	stats.Duration = time.Since(startedAt)
+	if err != nil || stats.Fields == 0 {
+		return body, stats, err
 	}
 	nextBody, err := json.Marshal(value)
 	if err != nil {
-		return body, false, err
+		return body, compressionStats{}, err
 	}
-	return nextBody, true, nil
+	return nextBody, stats, nil
 }
 
-func compressImportantFields(value any) (bool, error) {
+func compressImportantFields(value any) (compressionStats, error) {
 	switch typed := value.(type) {
 	case []any:
-		changed := false
+		stats := compressionStats{}
 		for _, item := range typed {
-			itemChanged, err := compressImportantFields(item)
+			itemStats, err := compressImportantFields(item)
 			if err != nil {
-				return false, err
+				return compressionStats{}, err
 			}
-			changed = changed || itemChanged
+			stats = stats.add(itemStats)
 		}
-		return changed, nil
+		return stats, nil
 	case map[string]any:
 		if typed[compressedFieldMarker] == true {
-			return false, nil
+			return compressionStats{}, nil
 		}
-		changed := false
+		stats := compressionStats{}
 		for key, item := range typed {
 			if shouldCompressField(key) {
 				text, ok := item.(string)
 				if ok {
-					wrapped, err := compressedStringValue(text)
+					wrapped, fieldStats, err := compressedStringValue(text)
 					if err != nil {
-						return false, err
+						return compressionStats{}, err
 					}
 					typed[key] = wrapped
-					changed = true
+					stats = stats.add(fieldStats)
 					continue
 				}
 			}
-			itemChanged, err := compressImportantFields(item)
+			itemStats, err := compressImportantFields(item)
 			if err != nil {
-				return false, err
+				return compressionStats{}, err
 			}
-			changed = changed || itemChanged
+			stats = stats.add(itemStats)
 		}
-		return changed, nil
+		return stats, nil
 	default:
-		return false, nil
+		return compressionStats{}, nil
 	}
 }
 
@@ -76,15 +94,18 @@ func shouldCompressField(key string) bool {
 	}
 }
 
-func compressedStringValue(text string) (map[string]any, error) {
+func compressedStringValue(text string) (map[string]any, compressionStats, error) {
 	var buffer bytes.Buffer
-	writer := gzip.NewWriter(&buffer)
+	writer, err := gzip.NewWriterLevel(&buffer, gzip.BestSpeed)
+	if err != nil {
+		return nil, compressionStats{}, err
+	}
 	if _, err := writer.Write([]byte(text)); err != nil {
 		_ = writer.Close()
-		return nil, err
+		return nil, compressionStats{}, err
 	}
 	if err := writer.Close(); err != nil {
-		return nil, err
+		return nil, compressionStats{}, err
 	}
 	compressed := buffer.Bytes()
 	return map[string]any{
@@ -93,5 +114,5 @@ func compressedStringValue(text string) (map[string]any, error) {
 		"originalBytes":       len([]byte(text)),
 		"compressedBytes":     len(compressed),
 		"data":                base64.StdEncoding.EncodeToString(compressed),
-	}, nil
+	}, compressionStats{Fields: 1, InputBytes: len([]byte(text)), CompressedBytes: len(compressed)}, nil
 }
