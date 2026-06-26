@@ -223,6 +223,13 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Duration("readDuration", readDuration),
 		zap.Duration("duration", time.Since(started)),
 	}
+	if paging.enabled() && paging.kind == "message" {
+		fields = append(fields,
+			zap.String("nextCursor", envelope.Headers["X-Next-Cursor"]),
+			zap.Bool("hasNextCursor", envelope.Headers["X-Next-Cursor"] != ""),
+			zap.Bool("hasLinkHeader", envelope.Headers["Link"] != ""),
+		)
+	}
 	if err != nil {
 		zap.L().Error("opencode proxy response failed", append(fields, zap.Error(err))...)
 		return protocol.Envelope{}, err

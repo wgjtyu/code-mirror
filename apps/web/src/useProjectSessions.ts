@@ -386,6 +386,13 @@ export function useProjectSessions({
         sessionID: sessionId,
       });
       const nextCursor = nextMessageCursor(result.headers);
+      void logFrontend("info", "frontend session messages cursor saved", {
+        deviceID: requestDeviceId,
+        hasNextCursor: Boolean(nextCursor),
+        nextCursor,
+        requestDirectory,
+        sessionID: sessionId,
+      });
       setSessionMessageCache(key, mergedMessages);
       setSessionMessageNextCursor(key, nextCursor);
       if (currentState.selectedSessionId !== sessionId || (requestDirectory && currentState.activeProjectPath !== requestDirectory)) {
@@ -444,6 +451,15 @@ export function useProjectSessions({
           cmBefore: oldestMessageId,
           cmWindow: String(currentMessages.length + MESSAGE_PAGE_LIMIT),
         }).toString();
+      void logFrontend("info", "frontend older messages request prepared", {
+        currentCount: currentMessages.length,
+        deviceID: requestDeviceId,
+        hasCursor: Boolean(cursor),
+        oldestMessageID: oldestMessageId,
+        query,
+        sessionID: sessionId,
+        usedFallback: !cursor,
+      });
       const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
@@ -461,6 +477,14 @@ export function useProjectSessions({
       }
       const olderMessages = normalizeMessageBundles(data);
       const nextCursor = nextMessageCursor(result.headers);
+      void logFrontend("info", "frontend older messages cursor saved", {
+        deviceID: requestDeviceId,
+        hasNextCursor: Boolean(nextCursor),
+        nextCursor,
+        returnedCount: olderMessages.length,
+        sessionID: sessionId,
+        usedFallback: !cursor,
+      });
       preserveMessagesScrollPosition();
       setMessages((current) => prependUniqueMessages(olderMessages, current));
       setSessionMessageNextCursor(requestSessionKey, nextCursor);

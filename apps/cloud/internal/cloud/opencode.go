@@ -113,6 +113,20 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		s.cacheOpencodeMetadata(s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, request, response)
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
+	if request.Method == http.MethodGet && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") {
+		zap.L().Info("opencode message rpc returned",
+			zap.String("deviceID", deviceID),
+			zap.String("path", request.Path),
+			zap.String("query", request.Query),
+			zap.String("projectPath", request.ProjectPath),
+			zap.Bool("ok", response.OK),
+			zap.Int("status", response.Status),
+			zap.Int("bytes", len(response.Body)),
+			zap.String("nextCursor", response.Headers["X-Next-Cursor"]),
+			zap.Bool("hasNextCursor", response.Headers["X-Next-Cursor"] != ""),
+			zap.Bool("hasLinkHeader", response.Headers["Link"] != ""),
+		)
+	}
 	writeOpencodeRPCResponse(w, r, response)
 }
 
