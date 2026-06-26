@@ -1254,7 +1254,7 @@ export function App() {
     setStorageBusy(true);
     try {
       await clearCachedSessionMessages();
-      useWebStore.setState({ messagesBySessionKey: {} });
+      useWebStore.setState({ messagesBySessionKey: {}, messageNextCursorBySessionKey: {} });
       await refreshStorageStats();
       notifications.show({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
     } finally {

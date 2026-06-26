@@ -172,7 +172,7 @@ describe("App project interactions", () => {
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: initialMessages } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: initialMessages, headers: { "X-Next-Cursor": "cur_next" } } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_old", role: "assistant" }, parts: [{ id: "part_old", type: "text", text: "Older message" }] }] } },
@@ -187,13 +187,13 @@ describe("App project interactions", () => {
     expect(await screen.findByText("Older message")).toBeInTheDocument();
     const olderCall = fetchMock.mock.calls
       .map(([, init]) => JSON.parse(String(init?.body || "{}")))
-      .find((body) => body.path === "/session/ses_1/message" && String(body.query || "").includes("cmBefore=msg_0"));
+      .find((body) => body.path === "/session/ses_1/message" && String(body.query || "").includes("cmCursor=cur_next"));
     expect(olderCall).toMatchObject({
       path: "/session/ses_1/message",
       projectPath: "/Users/alice/work/code-mirror",
     });
     expect(olderCall.query).toContain("cmLimit=30");
-    expect(olderCall.query).toContain("cmWindow=60");
+    expect(olderCall.query).toContain("cmCursor=cur_next");
   });
 
   it("shows cached project sessions and messages before refreshing them", async () => {

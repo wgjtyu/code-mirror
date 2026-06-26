@@ -30,7 +30,7 @@ func TestWriteOpencodeRPCResponseUsesJSONByDefault(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/devices/dev_1/opencode", nil)
 
-	writeOpencodeRPCResponse(recorder, request, protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true}`)})
+	writeOpencodeRPCResponse(recorder, request, protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true}`), Headers: map[string]string{"X-Next-Cursor": "cur_next"}})
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
@@ -42,7 +42,7 @@ func TestWriteOpencodeRPCResponseUsesJSONByDefault(t *testing.T) {
 	if err := json.Unmarshal(recorder.Body.Bytes(), &envelope); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if !envelope.OK || string(envelope.Body) != `{"ok":true}` {
+	if !envelope.OK || string(envelope.Body) != `{"ok":true}` || envelope.Headers["X-Next-Cursor"] != "cur_next" {
 		t.Fatalf("unexpected envelope %#v", envelope)
 	}
 }
@@ -52,7 +52,7 @@ func TestWriteOpencodeRPCResponseUsesGzipBinaryWhenAccepted(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/devices/dev_1/opencode", nil)
 	request.Header.Set("Accept", opencodeGzipJSONContentType)
 
-	writeOpencodeRPCResponse(recorder, request, protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true}`)})
+	writeOpencodeRPCResponse(recorder, request, protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true}`), Headers: map[string]string{"X-Next-Cursor": "cur_next"}})
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
@@ -73,7 +73,7 @@ func TestWriteOpencodeRPCResponseUsesGzipBinaryWhenAccepted(t *testing.T) {
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if !envelope.OK || string(envelope.Body) != `{"ok":true}` {
+	if !envelope.OK || string(envelope.Body) != `{"ok":true}` || envelope.Headers["X-Next-Cursor"] != "cur_next" {
 		t.Fatalf("unexpected envelope %#v", envelope)
 	}
 }

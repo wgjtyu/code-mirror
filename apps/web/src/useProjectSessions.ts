@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MessageBundle, ModelLimits, OpencodeProject, Session, Todo, logFrontend, opencode } from "./api";
+import { MessageBundle, ModelLimits, OpencodeProject, Session, Todo, logFrontend, opencode, opencodeWithMeta } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { useWebStore } from "./store";
 import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
@@ -41,6 +41,7 @@ export function useProjectSessions({
   const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const setMessages = useWebStore((state) => state.setMessages);
   const setSessionMessageCache = useWebStore((state) => state.setSessionMessageCache);
+  const setSessionMessageNextCursor = useWebStore((state) => state.setSessionMessageNextCursor);
   const setSessionTodos = useWebStore((state) => state.setSessionTodos);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
   const setProjectPath = useWebStore((state) => state.setProjectPath);
@@ -56,9 +57,13 @@ export function useProjectSessions({
   const [sessionsRefreshing, setSessionsRefreshing] = useState(false);
   const [hasOlderSessions, setHasOlderSessions] = useState(false);
   const olderMessagesAvailableBySessionId = useWebStore((state) => state.olderMessagesAvailableBySessionId);
+  const messageNextCursorBySessionKey = useWebStore((state) => state.messageNextCursorBySessionKey);
   const currentMessages = useWebStore((state) => state.messages);
-  const hasOlderMessages = olderMessagesAvailableBySessionId[selectedSessionId]
-    ?? (currentMessages.length >= MESSAGE_TAIL_LIMIT && currentMessages[0]?.info?.id !== undefined);
+  const selectedSessionKey = sessionKey(selectedDeviceId, selectedSessionId);
+  const hasOlderMessages = Boolean(messageNextCursorBySessionKey[selectedSessionKey]) || (
+    olderMessagesAvailableBySessionId[selectedSessionId]
+      ?? (currentMessages.length >= MESSAGE_TAIL_LIMIT && currentMessages[0]?.info?.id !== undefined)
+  );
 
   const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
 
@@ -336,12 +341,13 @@ export function useProjectSessions({
       setError("");
     }
     try {
-      const data = await opencode<MessageBundle[]>(requestDeviceId, {
+      const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
         query: `cmTail=${MESSAGE_TAIL_LIMIT}`,
         projectPath: requestDirectory,
       });
+      const data = result.body;
       if (!Array.isArray(data)) {
         void logFrontend("warn", "message response was not an array", {
           deviceID: requestDeviceId,
@@ -379,7 +385,9 @@ export function useProjectSessions({
         returnedLastRole: lastMessageRole(nextMessages),
         sessionID: sessionId,
       });
+      const nextCursor = nextMessageCursor(result.headers);
       setSessionMessageCache(key, mergedMessages);
+      setSessionMessageNextCursor(key, nextCursor);
       if (currentState.selectedSessionId !== sessionId || (requestDirectory && currentState.activeProjectPath !== requestDirectory)) {
         void logFrontend("info", "frontend session messages load ignored", {
           currentActiveProjectPath: currentState.activeProjectPath,
@@ -392,7 +400,7 @@ export function useProjectSessions({
         return;
       }
       setMessages(mergedMessages);
-      setOlderMessagesAvailable(sessionId, nextMessages.length >= MESSAGE_TAIL_LIMIT);
+      setOlderMessagesAvailable(sessionId, Boolean(nextCursor) || nextMessages.length >= MESSAGE_TAIL_LIMIT);
       setSelectedSessionId(sessionId);
       setSessionStatus("unknown");
       void logFrontend("info", "frontend session messages applied", {
@@ -422,22 +430,27 @@ export function useProjectSessions({
   async function loadOlderMessages(sessionId = selectedSessionId, options: { deviceId?: string; requestDirectory?: string } = {}) {
     const requestDeviceId = options.deviceId || selectedDeviceId;
     const currentMessages = useWebStore.getState().messages;
+    const requestSessionKey = sessionKey(requestDeviceId, sessionId);
+    const cursor = useWebStore.getState().messageNextCursorBySessionKey[requestSessionKey] || "";
     const oldestMessageId = currentMessages[0]?.info?.id || "";
     if (!requestDeviceId || !sessionId || !oldestMessageId || olderMessagesLoading || !hasOlderMessages) return;
     setOlderMessagesLoading(true);
     setError("");
     try {
-      const query = new URLSearchParams({
-        cmLimit: String(MESSAGE_PAGE_LIMIT),
-        cmBefore: oldestMessageId,
-        cmWindow: String(currentMessages.length + MESSAGE_PAGE_LIMIT),
-      }).toString();
-      const data = await opencode<MessageBundle[]>(requestDeviceId, {
+      const query = cursor
+        ? new URLSearchParams({ cmLimit: String(MESSAGE_PAGE_LIMIT), cmCursor: cursor }).toString()
+        : new URLSearchParams({
+          cmLimit: String(MESSAGE_PAGE_LIMIT),
+          cmBefore: oldestMessageId,
+          cmWindow: String(currentMessages.length + MESSAGE_PAGE_LIMIT),
+        }).toString();
+      const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
         query,
         projectPath: options.requestDirectory || activeDirectory || projectPathInput.trim(),
       });
+      const data = result.body;
       if (!Array.isArray(data)) {
         void logFrontend("warn", "older message response was not an array", {
           deviceID: requestDeviceId,
@@ -447,9 +460,11 @@ export function useProjectSessions({
         });
       }
       const olderMessages = normalizeMessageBundles(data);
+      const nextCursor = nextMessageCursor(result.headers);
       preserveMessagesScrollPosition();
       setMessages((current) => prependUniqueMessages(olderMessages, current));
-      setOlderMessagesAvailable(sessionId, olderMessages.length >= MESSAGE_PAGE_LIMIT);
+      setSessionMessageNextCursor(requestSessionKey, nextCursor);
+      setOlderMessagesAvailable(sessionId, Boolean(nextCursor) || (!cursor && olderMessages.length >= MESSAGE_PAGE_LIMIT));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -526,6 +541,10 @@ function rememberSelectedSessionForProject(deviceId: string, projectPath: string
 function prependUniqueMessages(olderMessages: MessageBundle[], currentMessages: MessageBundle[]) {
   const seen = new Set(currentMessages.map((message) => message.info.id));
   return [...olderMessages.filter((message) => !seen.has(message.info.id)), ...currentMessages];
+}
+
+function nextMessageCursor(headers: Record<string, string>) {
+  return headers["X-Next-Cursor"] || headers["x-next-cursor"] || "";
 }
 
 function normalizeSessions(value: unknown): Session[] {

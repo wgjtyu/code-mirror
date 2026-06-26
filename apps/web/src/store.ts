@@ -86,6 +86,7 @@ type WebState = {
   selectedSessionId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
+  messageNextCursorBySessionKey: Record<string, string>;
   todosBySessionKey: Record<string, Todo[]>;
   olderMessagesAvailableBySessionId: Record<string, boolean>;
   modelLimits: ModelLimits;
@@ -117,6 +118,7 @@ type WebState = {
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
+  setSessionMessageNextCursor: (sessionKey: string, cursor: string) => void;
   setSessionTodos: (sessionKey: string, todos: Todo[]) => void;
   setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
   setModelLimits: (value: ModelLimits) => void;
@@ -164,6 +166,7 @@ export const useWebStore = create<WebState>()(
       selectedSessionId: "",
       messages: [],
       messagesBySessionKey: {},
+      messageNextCursorBySessionKey: {},
       todosBySessionKey: {},
       olderMessagesAvailableBySessionId: {},
       modelLimits: {},
@@ -222,6 +225,13 @@ export const useWebStore = create<WebState>()(
         const nextMessages = safeArray(messages).slice(-PERSISTED_MESSAGE_LIMIT);
         void setCachedSessionMessages(sessionKey, nextMessages);
         return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: nextMessages }, SESSION_MESSAGE_CACHE_LIMIT) };
+      }),
+      setSessionMessageNextCursor: (sessionKey, cursor) => set((state) => {
+        if (!sessionKey) return {};
+        const messageNextCursorBySessionKey = { ...state.messageNextCursorBySessionKey };
+        if (cursor) messageNextCursorBySessionKey[sessionKey] = cursor;
+        else delete messageNextCursorBySessionKey[sessionKey];
+        return { messageNextCursorBySessionKey: pruneRecord(messageNextCursorBySessionKey, SESSION_MESSAGE_CACHE_LIMIT) };
       }),
       setSessionTodos: (sessionKey, todos) => set((state) => {
         if (!sessionKey) return {};
@@ -313,6 +323,7 @@ export const useWebStore = create<WebState>()(
         selectedSessionId: "",
         messages: [],
         messagesBySessionKey: {},
+        messageNextCursorBySessionKey: {},
         todosBySessionKey: {},
         olderMessagesAvailableBySessionId: {},
         modelLimits: {},
@@ -343,6 +354,7 @@ export const useWebStore = create<WebState>()(
         selectedSessionId: state.selectedSessionId,
         messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
         messagesBySessionKey: {},
+        messageNextCursorBySessionKey: normalizeStringRecord(state.messageNextCursorBySessionKey),
         todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
         olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
@@ -397,6 +409,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
     messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
     messagesBySessionKey: {},
+    messageNextCursorBySessionKey: normalizeStringRecord(state.messageNextCursorBySessionKey),
     todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
     olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},

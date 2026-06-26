@@ -217,6 +217,28 @@ func TestOpencodeProxyTailsLargeMessageResponse(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyPreservesMessageCursorHeaders(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Next-Cursor", "cur_next")
+		w.Header().Set("Link", `<http://127.0.0.1/session/ses_123/message?limit=2&before=cur_next>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"info":{"id":"msg_1"},"parts":[]}]`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session/ses_123/message", Query: "cmTail=2"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.Headers["X-Next-Cursor"] != "cur_next" {
+		t.Fatalf("expected cursor header, got %#v", response.Headers)
+	}
+	if response.Headers["Link"] == "" {
+		t.Fatalf("expected link header, got %#v", response.Headers)
+	}
+}
+
 func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -259,6 +281,12 @@ func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 			query:     "cmLimit=30&cmBefore=msg_7&cmWindow=90&foo=bar",
 			wantQuery: "foo=bar&limit=90",
 			want:      messagePaging{kind: "message", limit: 30, before: "msg_7", upstreamLimit: 90, fallbackQuery: "foo=bar"},
+		},
+		{
+			name:      "cursor maps to upstream before",
+			query:     "cmLimit=30&cmCursor=cur_123&foo=bar",
+			wantQuery: "before=cur_123&foo=bar&limit=30",
+			want:      messagePaging{kind: "message", limit: 30, cursor: "cur_123", upstreamLimit: 30, fallbackQuery: "foo=bar"},
 		},
 	}
 

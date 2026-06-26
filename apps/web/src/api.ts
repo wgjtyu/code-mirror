@@ -186,7 +186,8 @@ export class OpencodeError extends Error {
   }
 }
 
-type OpencodeEnvelope<T> = { ok: boolean; status: number; body: T; error?: string };
+type OpencodeEnvelope<T> = { ok: boolean; status: number; body: T; headers?: Record<string, string>; error?: string };
+export type OpencodeResult<T> = { body: T; headers: Record<string, string>; status: number };
 
 type RequestOptions = RequestInit & {
   suppressUnauthorizedEvent?: boolean;
@@ -358,6 +359,16 @@ export async function opencode<T>(deviceId: string, payload: {
   projectPath?: string;
   body?: unknown;
 }): Promise<T> {
+  return (await opencodeWithMeta<T>(deviceId, payload)).body;
+}
+
+export async function opencodeWithMeta<T>(deviceId: string, payload: {
+  method: string;
+  path: string;
+  query?: string;
+  projectPath?: string;
+  body?: unknown;
+}): Promise<OpencodeResult<T>> {
   const response = await fetch(`/api/devices/${deviceId}/opencode`, {
     method: "POST",
     credentials: "include",
@@ -381,7 +392,16 @@ export async function opencode<T>(deviceId: string, payload: {
   if (!envelope.ok) {
     throw new OpencodeError(envelope.error || `opencode returned ${envelope.status}`, envelope.status);
   }
-  return decodeCompressedValues(envelope.body);
+  return {
+    body: await decodeCompressedValues(envelope.body),
+    headers: normalizeEnvelopeHeaders(envelope.headers),
+    status: envelope.status,
+  };
+}
+
+function normalizeEnvelopeHeaders(headers: Record<string, string> | undefined) {
+  if (!headers) return {};
+  return Object.fromEntries(Object.entries(headers).filter(([, value]) => typeof value === "string"));
 }
 
 async function readOpencodeEnvelope<T>(response: Response): Promise<OpencodeEnvelope<T>> {

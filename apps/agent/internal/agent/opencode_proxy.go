@@ -108,6 +108,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("cmTail", paging.tail),
 		zap.Int("cmLimit", paging.limit),
 		zap.String("cmBefore", paging.before),
+		zap.String("cmCursor", paging.cursor),
 		zap.Int("cmWindow", paging.upstreamLimit),
 		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
@@ -124,6 +125,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.Int("cmTail", paging.tail),
 			zap.Int("cmLimit", paging.limit),
 			zap.String("cmBefore", paging.before),
+			zap.String("cmCursor", paging.cursor),
 			zap.Int("cmWindow", paging.upstreamLimit),
 			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("targetURL", targetURL),
@@ -194,6 +196,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("cmTail", paging.tail),
 		zap.Int("cmLimit", paging.limit),
 		zap.String("cmBefore", paging.before),
+		zap.String("cmCursor", paging.cursor),
 		zap.Int("cmWindow", paging.upstreamLimit),
 		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
@@ -412,6 +415,7 @@ type messagePaging struct {
 	tail          int
 	limit         int
 	before        string
+	cursor        string
 	upstreamLimit int
 	fallbackQuery string
 }
@@ -420,7 +424,7 @@ func (p messagePaging) enabled() bool {
 	if p.kind == "session" {
 		return p.limit > 0
 	}
-	return p.tail > 0 || (p.limit > 0 && p.before != "")
+	return p.tail > 0 || (p.limit > 0 && (p.before != "" || p.cursor != ""))
 }
 
 type opencodeResponseStats struct {
@@ -555,6 +559,7 @@ func extractPaging(method string, path string, rawQuery string) (string, message
 	query.Del("cmTail")
 	query.Del("cmLimit")
 	query.Del("cmBefore")
+	query.Del("cmCursor")
 	query.Del("cmWindow")
 	paging = sanitizePaging(path, paging)
 	paging.fallbackQuery = query.Encode()
@@ -566,7 +571,7 @@ func parsePrivatePaging(query url.Values) messagePaging {
 	tail, _ := strconv.Atoi(query.Get("cmTail"))
 	limit, _ := strconv.Atoi(query.Get("cmLimit"))
 	window, _ := strconv.Atoi(query.Get("cmWindow"))
-	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore"), upstreamLimit: window}
+	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore"), cursor: query.Get("cmCursor"), upstreamLimit: window}
 }
 
 func sanitizePaging(path string, paging messagePaging) messagePaging {
@@ -583,7 +588,12 @@ func sanitizePaging(path string, paging messagePaging) messagePaging {
 	if paging.tail > 0 {
 		paging.limit = 0
 		paging.before = ""
+		paging.cursor = ""
 		paging.upstreamLimit = 0
+	}
+	if paging.cursor != "" {
+		paging.before = ""
+		paging.upstreamLimit = paging.limit
 	}
 	if paging.kind == "message" && paging.before != "" && paging.limit > 0 && paging.upstreamLimit < paging.limit {
 		paging.upstreamLimit = 0
@@ -611,6 +621,10 @@ func applyUpstreamPaging(query url.Values, path string, paging messagePaging) {
 	if paging.kind == "message" && paging.before != "" && paging.upstreamLimit > 0 {
 		query.Set("limit", strconv.Itoa(paging.upstreamLimit))
 	}
+	if paging.kind == "message" && paging.cursor != "" && paging.limit > 0 {
+		query.Set("limit", strconv.Itoa(paging.limit))
+		query.Set("before", paging.cursor)
+	}
 }
 
 func readPagedSessionResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {
@@ -618,6 +632,7 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 		return readLimitedResponse(response)
 	}
 	stats := opencodeResponseStats{}
+	headers := opencodeResponseHeaders(response)
 	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
 	var sessions []json.RawMessage
 	if err := decoder.Decode(&sessions); err != nil {
@@ -662,9 +677,9 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	stats.returnedTail = len(sessions)
 	stats.returnedSessionCount = len(sessions)
 	if len(body) > protocol.TunnelReadLimit {
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, stats, nil
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit), Headers: headers}, stats, nil
 	}
-	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body}, stats, nil
+	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
 }
 
 func readPagedMessageResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {
@@ -673,6 +688,7 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	}
 
 	stats := opencodeResponseStats{returnedTail: paging.tail}
+	headers := opencodeResponseHeaders(response)
 	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
 	token, err := decoder.Token()
 	if err != nil {
@@ -688,10 +704,11 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 		windowSize = paging.limit
 	}
 	if windowSize <= 0 {
-		return protocol.Envelope{OK: true, Status: response.StatusCode, Body: []byte("[]")}, stats, nil
+		return protocol.Envelope{OK: true, Status: response.StatusCode, Body: []byte("[]"), Headers: headers}, stats, nil
 	}
 
 	ring := make([]json.RawMessage, windowSize)
+	messages := make([]json.RawMessage, 0, windowSize)
 	var beforeMessages []json.RawMessage
 	foundBefore := false
 	count := 0
@@ -700,11 +717,15 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 		if err := decoder.Decode(&message); err != nil {
 			return protocol.Envelope{}, stats, err
 		}
-		if paging.before != "" && messageID(message) == paging.before {
+		if paging.cursor != "" {
+			messages = append(messages, message)
+		} else if paging.before != "" && messageID(message) == paging.before {
 			beforeMessages = orderedRingMessages(ring, count, windowSize)
 			foundBefore = true
 		}
-		ring[count%windowSize] = message
+		if paging.cursor == "" {
+			ring[count%windowSize] = message
+		}
 		count++
 	}
 	if _, err := decoder.Token(); err != nil {
@@ -712,12 +733,14 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	}
 	stats.messageCount = count
 
-	messages := beforeMessages
-	if paging.before != "" && !foundBefore {
+	if paging.cursor == "" {
+		messages = beforeMessages
+	}
+	if paging.cursor == "" && paging.before != "" && !foundBefore {
 		stats.anchorMissing = true
 		messages = []json.RawMessage{}
 	}
-	if paging.before == "" {
+	if paging.cursor == "" && paging.before == "" {
 		messages = orderedRingMessages(ring, count, windowSize)
 	}
 	for index, message := range messages {
@@ -738,9 +761,9 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	stats.returnedTail = len(messages)
 	stats.truncated = count > len(messages)
 	if len(body) > protocol.TunnelReadLimit {
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit)}, stats, nil
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit), Headers: headers}, stats, nil
 	}
-	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body}, stats, nil
+	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
 }
 
 func orderedRingMessages(ring []json.RawMessage, count int, limit int) []json.RawMessage {
@@ -899,6 +922,7 @@ func sessionActivityTime(session json.RawMessage) int64 {
 
 func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeResponseStats, error) {
 	stats := opencodeResponseStats{}
+	headers := opencodeResponseHeaders(response)
 	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit+1))
 	if err != nil {
 		return protocol.Envelope{}, stats, err
@@ -907,9 +931,10 @@ func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeRe
 	if len(body) > protocol.TunnelReadLimit {
 		stats.truncated = true
 		return protocol.Envelope{
-			OK:     false,
-			Status: http.StatusBadGateway,
-			Error:  fmt.Sprintf("opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit),
+			OK:      false,
+			Status:  http.StatusBadGateway,
+			Error:   fmt.Sprintf("opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit),
+			Headers: headers,
 		}, stats, nil
 	}
 	if len(body) == 0 {
@@ -919,7 +944,20 @@ func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeRe
 		body, _ = json.Marshal(string(body))
 	}
 	stats.bodyBytes = len(body)
-	return protocol.Envelope{OK: response.StatusCode >= 200 && response.StatusCode < 300, Status: response.StatusCode, Body: json.RawMessage(body)}, stats, nil
+	return protocol.Envelope{OK: response.StatusCode >= 200 && response.StatusCode < 300, Status: response.StatusCode, Body: json.RawMessage(body), Headers: headers}, stats, nil
+}
+
+func opencodeResponseHeaders(response *http.Response) map[string]string {
+	headers := map[string]string{}
+	for _, name := range []string{"X-Next-Cursor", "Link"} {
+		if value := response.Header.Get(name); value != "" {
+			headers[name] = value
+		}
+	}
+	if len(headers) == 0 {
+		return nil
+	}
+	return headers
 }
 
 func (p *OpencodeProxy) baseURL(ctx context.Context, requestDirectory string) (string, error) {

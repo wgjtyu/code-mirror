@@ -95,6 +95,7 @@ export function resetStore() {
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
+    messageNextCursorBySessionKey: {},
     todosBySessionKey: {},
     olderMessagesAvailableBySessionId: {},
     modelLimits: {},

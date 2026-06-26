@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OpencodeError, opencode } from "./api";
+import { OpencodeError, opencode, opencodeWithMeta } from "./api";
 
 const gzipJSONContentType = "application/x-code-mirror-gzip-json";
 
@@ -16,6 +16,16 @@ describe("opencode api", () => {
 
     expect(result).toEqual({ ready: true });
     expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Accept: gzipJSONContentType });
+  });
+
+  it("returns envelope headers from gzip binary envelopes", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => gzipJSONResponse({ ok: true, status: 200, body: ["message"], headers: { "X-Next-Cursor": "cur_next" } })));
+
+    await expect(opencodeWithMeta<string[]>("dev_1", { method: "GET", path: "/session/ses_1/message" })).resolves.toEqual({
+      body: ["message"],
+      headers: { "X-Next-Cursor": "cur_next" },
+      status: 200,
+    });
   });
 
   it("falls back to JSON envelopes", async () => {
