@@ -538,6 +538,9 @@ func extractPaging(method string, path string, rawQuery string) (string, message
 		tail = 0
 	}
 	if tail > 0 {
+		if strings.HasPrefix(path, "/session/") && strings.HasSuffix(path, "/message") {
+			query.Set("limit", strconv.Itoa(tail))
+		}
 		limit = 0
 		before = ""
 	}

@@ -200,8 +200,8 @@ func TestOpencodeProxyTailsLargeMessageResponse(t *testing.T) {
 	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
 		t.Fatalf("unexpected response %#v", response)
 	}
-	if upstreamQuery != "foo=bar" {
-		t.Fatalf("expected private query to be stripped, got %q", upstreamQuery)
+	if upstreamQuery != "foo=bar&limit=5" {
+		t.Fatalf("expected cmTail to be translated to upstream limit, got %q", upstreamQuery)
 	}
 
 	var messages []struct {
