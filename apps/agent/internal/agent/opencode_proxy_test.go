@@ -228,13 +228,13 @@ func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 			name:      "tail",
 			query:     "cmTail=30&foo=bar",
 			wantQuery: "foo=bar&limit=30",
-			want:      messagePaging{kind: "message", tail: 30},
+			want:      messagePaging{kind: "message", tail: 30, fallbackQuery: "foo=bar"},
 		},
 		{
 			name:      "tail overrides upstream limit",
 			query:     "cmTail=30&limit=10",
 			wantQuery: "limit=30",
-			want:      messagePaging{kind: "message", tail: 30},
+			want:      messagePaging{kind: "message", tail: 30, fallbackQuery: "limit=10"},
 		},
 		{
 			name:      "tail clamps high values",
@@ -246,13 +246,19 @@ func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 			name:      "negative tail is stripped",
 			query:     "cmTail=-1&foo=bar",
 			wantQuery: "foo=bar",
-			want:      messagePaging{kind: "message"},
+			want:      messagePaging{kind: "message", fallbackQuery: "foo=bar"},
 		},
 		{
 			name:      "before window stays private",
 			query:     "cmLimit=30&cmBefore=msg_7&foo=bar",
 			wantQuery: "foo=bar",
-			want:      messagePaging{kind: "message", limit: 30, before: "msg_7"},
+			want:      messagePaging{kind: "message", limit: 30, before: "msg_7", fallbackQuery: "foo=bar"},
+		},
+		{
+			name:      "before window uses bounded upstream limit",
+			query:     "cmLimit=30&cmBefore=msg_7&cmWindow=90&foo=bar",
+			wantQuery: "foo=bar&limit=90",
+			want:      messagePaging{kind: "message", limit: 30, before: "msg_7", upstreamLimit: 90, fallbackQuery: "foo=bar"},
 		},
 	}
 
@@ -464,6 +470,100 @@ func TestOpencodeProxyReturnsMessagesBeforeAnchor(t *testing.T) {
 	}
 	if messages[0].Info.ID != "msg_4" || messages[2].Info.ID != "msg_6" {
 		t.Fatalf("unexpected window messages %#v", messages)
+	}
+}
+
+func TestOpencodeProxyUsesBoundedUpstreamLimitForMessagesBeforeAnchor(t *testing.T) {
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("["))
+		for i := 4; i < 10; i++ {
+			if i > 4 {
+				_, _ = w.Write([]byte(","))
+			}
+			message, _ := json.Marshal(map[string]any{
+				"info":  map[string]any{"id": "msg_" + strconv.Itoa(i)},
+				"parts": []map[string]any{{"type": "text", "text": "message"}},
+			})
+			_, _ = w.Write(message)
+		}
+		_, _ = w.Write([]byte("]"))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session/ses_123/message", Query: "cmLimit=3&cmBefore=msg_7&cmWindow=6&foo=bar"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	if upstreamQuery != "foo=bar&limit=6" {
+		t.Fatalf("expected bounded upstream limit, got %q", upstreamQuery)
+	}
+
+	var messages []struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(messages) != 3 || messages[0].Info.ID != "msg_4" || messages[2].Info.ID != "msg_6" {
+		t.Fatalf("unexpected bounded window messages %#v", messages)
+	}
+}
+
+func TestOpencodeProxyFallsBackWhenBoundedMessagesMissAnchor(t *testing.T) {
+	var upstreamQueries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQueries = append(upstreamQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		start := 0
+		if r.URL.Query().Get("limit") == "3" {
+			start = 7
+		}
+		_, _ = w.Write([]byte("["))
+		for i := start; i < 10; i++ {
+			if i > start {
+				_, _ = w.Write([]byte(","))
+			}
+			message, _ := json.Marshal(map[string]any{
+				"info":  map[string]any{"id": "msg_" + strconv.Itoa(i)},
+				"parts": []map[string]any{{"type": "text", "text": "message"}},
+			})
+			_, _ = w.Write(message)
+		}
+		_, _ = w.Write([]byte("]"))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session/ses_123/message", Query: "cmLimit=3&cmBefore=msg_4&cmWindow=3&foo=bar"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK || !json.Valid(response.Body) {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	if len(upstreamQueries) != 2 || upstreamQueries[0] != "foo=bar&limit=3" || upstreamQueries[1] != "foo=bar" {
+		t.Fatalf("expected bounded request then fallback, got %#v", upstreamQueries)
+	}
+
+	var messages []struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(messages) != 3 || messages[0].Info.ID != "msg_1" || messages[2].Info.ID != "msg_3" {
+		t.Fatalf("unexpected fallback window messages %#v", messages)
 	}
 }
 

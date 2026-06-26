@@ -108,6 +108,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("cmTail", paging.tail),
 		zap.Int("cmLimit", paging.limit),
 		zap.String("cmBefore", paging.before),
+		zap.Int("cmWindow", paging.upstreamLimit),
 		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
 		zap.Int("requestBytes", len(request.Body)),
@@ -123,6 +124,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.Int("cmTail", paging.tail),
 			zap.Int("cmLimit", paging.limit),
 			zap.String("cmBefore", paging.before),
+			zap.Int("cmWindow", paging.upstreamLimit),
 			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("targetURL", targetURL),
 			zap.Duration("duration", upstreamDuration),
@@ -148,6 +150,32 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	} else {
 		envelope, stats, err = readLimitedResponse(response)
 	}
+	if err == nil && stats.anchorMissing && paging.upstreamLimit > 0 {
+		fallbackURL, fallbackErr := joinURL(baseURL, request.Path, paging.fallbackQuery)
+		if fallbackErr != nil {
+			return protocol.Envelope{}, fallbackErr
+		}
+		zap.L().Info("opencode proxy retrying unbounded message page",
+			zap.String("method", request.Method),
+			zap.String("path", request.Path),
+			zap.String("query", request.Query),
+			zap.String("proxyQuery", proxyQuery),
+			zap.String("fallbackQuery", paging.fallbackQuery),
+			zap.String("requestDirectory", request.ProjectPath),
+			zap.String("targetURL", fallbackURL),
+			zap.String("anchor", paging.before),
+		)
+		fallbackRequest, fallbackReqErr := http.NewRequestWithContext(ctx, request.Method, fallbackURL, bytes.NewReader(request.Body))
+		if fallbackReqErr != nil {
+			return protocol.Envelope{}, fallbackReqErr
+		}
+		fallbackResponse, fallbackReqErr := client.Do(fallbackRequest)
+		if fallbackReqErr != nil {
+			return protocol.Envelope{}, fallbackReqErr
+		}
+		defer fallbackResponse.Body.Close()
+		envelope, stats, err = readPagedMessageResponse(fallbackResponse, paging)
+	}
 	if err == nil && envelope.OK && p.Manager != nil && strings.HasPrefix(request.Path, "/session") {
 		p.Manager.RememberSessions(request.ProjectPath, envelope.Body)
 	}
@@ -166,6 +194,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("cmTail", paging.tail),
 		zap.Int("cmLimit", paging.limit),
 		zap.String("cmBefore", paging.before),
+		zap.Int("cmWindow", paging.upstreamLimit),
 		zap.String("requestDirectory", request.ProjectPath),
 		zap.String("targetURL", targetURL),
 		zap.Int("upstreamStatus", response.StatusCode),
@@ -180,6 +209,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("rawProjectCount", stats.rawProjectCount),
 		zap.Int("sortedProjectCount", stats.sortedProjectCount),
 		zap.Bool("truncated", stats.truncated),
+		zap.Bool("anchorMissing", stats.anchorMissing),
 		zap.Int("compressionFields", stats.compression.Fields),
 		zap.Int("compressionInputBytes", stats.compression.InputBytes),
 		zap.Int("compressionOutputBytes", stats.compression.CompressedBytes),
@@ -378,10 +408,12 @@ func sanitizeModels(body []byte) (any, error) {
 }
 
 type messagePaging struct {
-	kind   string
-	tail   int
-	limit  int
-	before string
+	kind          string
+	tail          int
+	limit         int
+	before        string
+	upstreamLimit int
+	fallbackQuery string
 }
 
 func (p messagePaging) enabled() bool {
@@ -401,6 +433,7 @@ type opencodeResponseStats struct {
 	rawProjectCount      int
 	sortedProjectCount   int
 	truncated            bool
+	anchorMissing        bool
 	compression          compressionStats
 }
 
@@ -522,7 +555,9 @@ func extractPaging(method string, path string, rawQuery string) (string, message
 	query.Del("cmTail")
 	query.Del("cmLimit")
 	query.Del("cmBefore")
+	query.Del("cmWindow")
 	paging = sanitizePaging(path, paging)
+	paging.fallbackQuery = query.Encode()
 	applyUpstreamPaging(query, path, paging)
 	return query.Encode(), paging
 }
@@ -530,21 +565,28 @@ func extractPaging(method string, path string, rawQuery string) (string, message
 func parsePrivatePaging(query url.Values) messagePaging {
 	tail, _ := strconv.Atoi(query.Get("cmTail"))
 	limit, _ := strconv.Atoi(query.Get("cmLimit"))
-	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore")}
+	window, _ := strconv.Atoi(query.Get("cmWindow"))
+	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore"), upstreamLimit: window}
 }
 
 func sanitizePaging(path string, paging messagePaging) messagePaging {
 	paging.tail = clampPagingLimit(paging.tail)
 	paging.limit = clampPagingLimit(paging.limit)
+	paging.upstreamLimit = clampPagingLimit(paging.upstreamLimit)
 	if path == "/session" {
 		paging.kind = "session"
 		paging.tail = 0
+		paging.upstreamLimit = 0
 	} else {
 		paging.kind = "message"
 	}
 	if paging.tail > 0 {
 		paging.limit = 0
 		paging.before = ""
+		paging.upstreamLimit = 0
+	}
+	if paging.kind == "message" && paging.before != "" && paging.limit > 0 && paging.upstreamLimit < paging.limit {
+		paging.upstreamLimit = 0
 	}
 	if paging.kind == "session" && paging.limit == 0 {
 		return messagePaging{}
@@ -565,6 +607,9 @@ func clampPagingLimit(limit int) int {
 func applyUpstreamPaging(query url.Values, path string, paging messagePaging) {
 	if paging.kind == "message" && paging.tail > 0 {
 		query.Set("limit", strconv.Itoa(paging.tail))
+	}
+	if paging.kind == "message" && paging.before != "" && paging.upstreamLimit > 0 {
+		query.Set("limit", strconv.Itoa(paging.upstreamLimit))
 	}
 }
 
@@ -669,6 +714,7 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 
 	messages := beforeMessages
 	if paging.before != "" && !foundBefore {
+		stats.anchorMissing = true
 		messages = []json.RawMessage{}
 	}
 	if paging.before == "" {

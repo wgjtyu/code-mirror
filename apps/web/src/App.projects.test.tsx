@@ -193,6 +193,7 @@ describe("App project interactions", () => {
       projectPath: "/Users/alice/work/code-mirror",
     });
     expect(olderCall.query).toContain("cmLimit=30");
+    expect(olderCall.query).toContain("cmWindow=60");
   });
 
   it("shows cached project sessions and messages before refreshing them", async () => {

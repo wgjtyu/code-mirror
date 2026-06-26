@@ -427,7 +427,11 @@ export function useProjectSessions({
     setOlderMessagesLoading(true);
     setError("");
     try {
-      const query = new URLSearchParams({ cmLimit: String(MESSAGE_PAGE_LIMIT), cmBefore: oldestMessageId }).toString();
+      const query = new URLSearchParams({
+        cmLimit: String(MESSAGE_PAGE_LIMIT),
+        cmBefore: oldestMessageId,
+        cmWindow: String(currentMessages.length + MESSAGE_PAGE_LIMIT),
+      }).toString();
       const data = await opencode<MessageBundle[]>(requestDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
