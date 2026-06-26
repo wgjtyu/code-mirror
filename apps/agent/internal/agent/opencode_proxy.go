@@ -516,42 +516,54 @@ func extractPaging(method string, path string, rawQuery string) (string, message
 	if err != nil {
 		return rawQuery, messagePaging{}
 	}
-	tail, _ := strconv.Atoi(query.Get("cmTail"))
-	limit, _ := strconv.Atoi(query.Get("cmLimit"))
-	before := query.Get("cmBefore")
+	paging := parsePrivatePaging(query)
 	query.Del("cmTail")
 	query.Del("cmLimit")
 	query.Del("cmBefore")
-	if tail < 0 {
-		tail = 0
+	paging = sanitizePaging(path, paging)
+	applyUpstreamPaging(query, path, paging)
+	return query.Encode(), paging
+}
+
+func parsePrivatePaging(query url.Values) messagePaging {
+	tail, _ := strconv.Atoi(query.Get("cmTail"))
+	limit, _ := strconv.Atoi(query.Get("cmLimit"))
+	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore")}
+}
+
+func sanitizePaging(path string, paging messagePaging) messagePaging {
+	paging.tail = clampPagingLimit(paging.tail)
+	paging.limit = clampPagingLimit(paging.limit)
+	if path == "/session" {
+		paging.kind = "session"
+		paging.tail = 0
+	} else {
+		paging.kind = "message"
 	}
-	if tail > 500 {
-		tail = 500
+	if paging.tail > 0 {
+		paging.limit = 0
+		paging.before = ""
 	}
+	if paging.kind == "session" && paging.limit == 0 {
+		return messagePaging{}
+	}
+	return paging
+}
+
+func clampPagingLimit(limit int) int {
 	if limit < 0 {
-		limit = 0
+		return 0
 	}
 	if limit > 500 {
-		limit = 500
+		return 500
 	}
-	if path == "/session" {
-		tail = 0
+	return limit
+}
+
+func applyUpstreamPaging(query url.Values, path string, paging messagePaging) {
+	if paging.kind == "message" && paging.tail > 0 {
+		query.Set("limit", strconv.Itoa(paging.tail))
 	}
-	if tail > 0 {
-		if strings.HasPrefix(path, "/session/") && strings.HasSuffix(path, "/message") {
-			query.Set("limit", strconv.Itoa(tail))
-		}
-		limit = 0
-		before = ""
-	}
-	if path == "/session" && limit == 0 {
-		return query.Encode(), messagePaging{}
-	}
-	kind := "message"
-	if path == "/session" {
-		kind = "session"
-	}
-	return query.Encode(), messagePaging{kind: kind, tail: tail, limit: limit, before: before}
 }
 
 func readPagedSessionResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {

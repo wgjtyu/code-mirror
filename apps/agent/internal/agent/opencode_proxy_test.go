@@ -220,6 +220,58 @@ func TestOpencodeProxyTailsLargeMessageResponse(t *testing.T) {
 	}
 }
 
+func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		query     string
+		wantQuery string
+		want      messagePaging
+	}{
+		{
+			name:      "tail",
+			query:     "cmTail=30&foo=bar",
+			wantQuery: "foo=bar&limit=30",
+			want:      messagePaging{kind: "message", tail: 30},
+		},
+		{
+			name:      "tail overrides upstream limit",
+			query:     "cmTail=30&limit=10",
+			wantQuery: "limit=30",
+			want:      messagePaging{kind: "message", tail: 30},
+		},
+		{
+			name:      "tail clamps high values",
+			query:     "cmTail=999",
+			wantQuery: "limit=500",
+			want:      messagePaging{kind: "message", tail: 500},
+		},
+		{
+			name:      "negative tail is stripped",
+			query:     "cmTail=-1&foo=bar",
+			wantQuery: "foo=bar",
+			want:      messagePaging{kind: "message"},
+		},
+		{
+			name:      "before window stays private",
+			query:     "cmLimit=30&cmBefore=msg_7&foo=bar",
+			wantQuery: "foo=bar",
+			want:      messagePaging{kind: "message", limit: 30, before: "msg_7"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotQuery, got := extractPaging(http.MethodGet, "/session/ses_123/message", test.query)
+			if gotQuery != test.wantQuery {
+				t.Fatalf("query = %q, want %q", gotQuery, test.wantQuery)
+			}
+			if got != test.want {
+				t.Fatalf("paging = %#v, want %#v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestOpencodeProxyCompressesImportantMessageFields(t *testing.T) {
 	largePatch := strings.Repeat("Index: binary\n", 6000)
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,10 +1,11 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   localStorage.clear();
   resetStore();
@@ -298,6 +299,61 @@ describe("App event subscriptions", () => {
 
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/status"'))).toBe(true));
     expect(await screen.findByLabelText("Idle")).toBeInTheDocument();
+  });
+
+  it("refreshes selected session messages after idle SSE", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Idle session", directory: "/workspace/project" }],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "busy" } } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_1", sessionID: "ses_1" }, parts: [{ type: "text", text: "done" }] }] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    vi.useFakeTimers();
+    const idleEvent = new MessageEvent("opencode", {
+      data: JSON.stringify({
+        event: "session.idle",
+        body: { type: "session.idle", properties: { sessionID: "ses_1" } },
+      }),
+    });
+
+    act(() => {
+      eventSources[0].dispatchEvent(idleEvent);
+      eventSources[0].dispatchEvent(idleEvent);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    vi.useRealTimers();
+
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toHaveLength(1));
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"query":"cmTail=30"'))).toBe(true);
   });
 
   it("aborts busy or retry sessions from the status control", async () => {

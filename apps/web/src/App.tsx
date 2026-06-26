@@ -76,6 +76,10 @@ function emptyStorageStats(): StorageStats {
   };
 }
 
+function isIdleRefreshEvent(event: OpencodeEvent) {
+  return event.type === "session.idle" || (event.type === "session.status" && event.status === "idle");
+}
+
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -219,6 +223,8 @@ export function App() {
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
   const terminalErrorLogKeyRef = useRef("");
   const sseAuthCheckInFlightRef = useRef(false);
+  const idleRefreshTimersRef = useRef<Map<string, number>>(new Map());
+  const idleRefreshLastScheduledAtRef = useRef<Map<string, number>>(new Map());
   const {
     notificationPermission,
     notifyPermissionRequested,
@@ -295,6 +301,7 @@ export function App() {
     setMessagesLoading,
     setSessionStatus,
   });
+  const loadMessagesRef = useRef(loadMessages);
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const visibleProjects = mergedProjects;
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
@@ -410,12 +417,46 @@ export function App() {
     visibleSessionKeysRef.current = new Set(keys);
   }, []);
 
+  function scheduleIdleMessageRefresh(event: OpencodeEvent) {
+    if (!isIdleRefreshEvent(event)) return;
+    const sessionID = event.sessionID || "";
+    const deviceID = selectedDeviceIdRef.current;
+    if (!deviceID || !sessionID || sessionID !== selectedSessionIdRef.current) return;
+    const key = `${deviceID}:${sessionID}`;
+    const now = Date.now();
+    const lastScheduledAt = idleRefreshLastScheduledAtRef.current.get(key) || 0;
+    if (idleRefreshTimersRef.current.has(key) || (lastScheduledAt > 0 && now - lastScheduledAt < 3000)) {
+      void logFrontend("info", "frontend session idle refresh messages skipped", {
+        deviceID,
+        reason: idleRefreshTimersRef.current.has(key) ? "pending" : "debounced",
+        sessionID,
+        type: event.type,
+      });
+      return;
+    }
+    idleRefreshLastScheduledAtRef.current.set(key, now);
+    void logFrontend("info", "frontend session idle refresh messages scheduled", { deviceID, sessionID, type: event.type });
+    const timeoutID = window.setTimeout(() => {
+      idleRefreshTimersRef.current.delete(key);
+      if (selectedDeviceIdRef.current !== deviceID || selectedSessionIdRef.current !== sessionID) return;
+      const session = sessionsRef.current.find((item) => item.id === sessionID);
+      const requestDirectory = session?.directory || activeDirectoryRef.current || useWebStore.getState().projectPath.trim();
+      void logFrontend("info", "frontend session idle refresh messages requested", { deviceID, requestDirectory, sessionID, type: event.type });
+      void loadMessagesRef.current(sessionID, { deviceId: deviceID, requestDirectory, silent: true, force: true, scrollToEnd: false });
+    }, 500);
+    idleRefreshTimersRef.current.set(key, timeoutID);
+  }
+
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
     activeDirectoryRef.current = activeDirectory;
     activeOpencodeProjectIdRef.current = activeOpencodeProjectId;
     selectedSessionIdRef.current = selectedSessionId;
   }, [selectedDeviceId, activeDirectory, activeOpencodeProjectId, selectedSessionId]);
+
+  useEffect(() => {
+    loadMessagesRef.current = loadMessages;
+  }, [loadMessages]);
 
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
@@ -428,6 +469,8 @@ export function App() {
   useEffect(() => {
     return () => {
       if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
+      for (const timeoutID of idleRefreshTimersRef.current.values()) window.clearTimeout(timeoutID);
+      idleRefreshTimersRef.current.clear();
     };
   }, []);
 
@@ -667,6 +710,7 @@ export function App() {
         return;
       }
       applyOpencodeEvent(opencodeEvent);
+      scheduleIdleMessageRefresh(opencodeEvent);
       dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceIdRef.current, opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         const pendingTask = useWebStore.getState().pendingTaskSessions[opencodeEvent.sessionID];
