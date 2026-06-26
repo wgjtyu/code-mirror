@@ -331,6 +331,70 @@ func TestOpencodeProxyCompressesImportantMessageFields(t *testing.T) {
 	}
 }
 
+func TestCompressImportantMessageFieldsTruncatesHugeFields(t *testing.T) {
+	hugePatch := strings.Repeat("Index: binary\n", 30000)
+	body, err := json.Marshal(map[string]any{
+		"info": map[string]any{"id": "msg_1", "role": "assistant"},
+		"parts": []map[string]any{{
+			"id":   "part_1",
+			"type": "tool",
+			"tool": "apply_patch",
+			"state": map[string]any{
+				"metadata": map[string]any{"patch": hugePatch},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal message: %v", err)
+	}
+
+	compressed, stats, err := compressImportantFieldsInRawJSON(body)
+	if err != nil {
+		t.Fatalf("compress message: %v", err)
+	}
+	if stats.TruncatedFields != 1 || stats.TruncatedInputBytes != len([]byte(hugePatch)) {
+		t.Fatalf("unexpected truncation stats %#v", stats)
+	}
+
+	var message map[string]any
+	if err := json.Unmarshal(compressed, &message); err != nil {
+		t.Fatalf("decode compressed message: %v", err)
+	}
+	patch := message["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)["metadata"].(map[string]any)["patch"]
+	patchText, ok := patch.(string)
+	if !ok {
+		t.Fatalf("expected truncated patch string, got %#v", patch)
+	}
+	if !strings.Contains(patchText, "Code Mirror truncated patch field") {
+		t.Fatalf("expected truncation notice, got %q", patchText)
+	}
+	if len([]byte(patchText)) >= len([]byte(hugePatch)) {
+		t.Fatalf("expected patch to shrink from %d bytes, got %d", len([]byte(hugePatch)), len([]byte(patchText)))
+	}
+}
+
+func TestTruncateImportantFieldsDoesNotBase64Encode(t *testing.T) {
+	hugeOutput := strings.Repeat("output line\n", 30000)
+	body, err := json.Marshal(map[string]any{"type": "message.part.updated", "properties": map[string]any{"part": map[string]any{"state": map[string]any{"output": hugeOutput}}}})
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+
+	nextBody, stats, err := truncateImportantFieldsInRawJSON(body)
+	if err != nil {
+		t.Fatalf("truncate event: %v", err)
+	}
+	if stats.TruncatedFields != 1 {
+		t.Fatalf("expected one truncated field, got %#v", stats)
+	}
+	if strings.Contains(string(nextBody), "gzip+base64") || strings.Contains(string(nextBody), compressedFieldMarker) {
+		t.Fatalf("expected no base64 compression wrapper in event body: %s", string(nextBody))
+	}
+	if !strings.Contains(string(nextBody), "Code Mirror truncated output field") {
+		t.Fatalf("expected truncation notice in event body: %s", string(nextBody))
+	}
+}
+
 func TestOpencodeProxySkipsSmallImportantMessageFields(t *testing.T) {
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

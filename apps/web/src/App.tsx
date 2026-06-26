@@ -21,7 +21,7 @@ import {
   Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, RecentIdleSession, SelectedModel, SendShortcut, SessionProjectInfo, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -78,6 +78,20 @@ function emptyStorageStats(): StorageStats {
 
 function isIdleRefreshEvent(event: OpencodeEvent) {
   return event.type === "session.idle" || (event.type === "session.status" && event.status === "idle");
+}
+
+async function decodeOpencodeWSMessage(data: unknown) {
+  if (typeof data === "string") return data;
+  if (data instanceof ArrayBuffer) return decodeGzipBuffer(data);
+  if (data instanceof Blob) return decodeGzipBuffer(await data.arrayBuffer());
+  return "";
+}
+
+async function decodeGzipBuffer(data: ArrayBuffer) {
+  if (typeof DecompressionStream === "undefined") return new TextDecoder().decode(data);
+  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const buffer = await new Response(stream).arrayBuffer();
+  return new TextDecoder().decode(buffer);
 }
 
 export function App() {
@@ -688,9 +702,12 @@ export function App() {
     }
     setEventState("connecting");
     let cancelled = false;
-    const source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
-    const handleOpencodeEvent = async (event: MessageEvent) => {
-      const opencodeEvent = await parseOpencodeEvent(event.data).catch((err) => {
+    let source: EventSource | undefined;
+    let socket: WebSocket | undefined;
+    let fallbackStarted = false;
+    const handleOpencodeEventData = async (data: string) => {
+      if (!data) return;
+      const opencodeEvent = await parseOpencodeEvent(data).catch((err) => {
         void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
         return null;
       });
@@ -702,7 +719,7 @@ export function App() {
       }
       setEventState("live");
       if (opencodeEvent.type === "resource_grants_changed") {
-        void logFrontend("info", "resource grants changed from sse", { deviceId: selectedDeviceIdRef.current });
+        void logFrontend("info", "resource grants changed from realtime", { deviceId: selectedDeviceIdRef.current });
         void refreshDevices({ silent: true });
         void refreshProjectResources();
         void refreshSessionResources();
@@ -714,7 +731,7 @@ export function App() {
       dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceIdRef.current, opencodeEvent);
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         const pendingTask = useWebStore.getState().pendingTaskSessions[opencodeEvent.sessionID];
-        void logFrontend("info", "task completed from sse", {
+        void logFrontend("info", "task completed from realtime", {
           activeProjectPath: activeDirectoryRef.current,
           pendingTaskProjectPath: pendingTask?.projectPath || "",
           pendingTaskTitle: pendingTask?.title || "",
@@ -725,25 +742,64 @@ export function App() {
         scrollMessagesToEndIfNearBottom();
       }
     };
-    source.onopen = () => {
-      setEventState("live");
-      void refreshSelectedSessionStatus("event-open");
+    const startSSE = () => {
+      if (cancelled || source) return;
+      source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
+      source.onopen = () => {
+        setEventState("live");
+        void refreshSelectedSessionStatus("event-open");
+      };
+      source.onerror = () => {
+        setEventState("reconnecting");
+        if (sseAuthCheckInFlightRef.current) return;
+        sseAuthCheckInFlightRef.current = true;
+        void me()
+          .catch(() => undefined)
+          .finally(() => {
+            if (!cancelled) sseAuthCheckInFlightRef.current = false;
+          });
+      };
+      source.addEventListener("opencode", (event) => void handleOpencodeEventData(event.data));
     };
-    source.onerror = () => {
-      setEventState("reconnecting");
-      if (sseAuthCheckInFlightRef.current) return;
-      sseAuthCheckInFlightRef.current = true;
-      void me()
-        .catch(() => undefined)
-        .finally(() => {
-          if (!cancelled) sseAuthCheckInFlightRef.current = false;
-        });
+    const startSSEFallback = () => {
+      if (fallbackStarted || cancelled) return;
+      fallbackStarted = true;
+      void logFrontend("warn", "opencode events websocket fallback to sse", { deviceId: selectedDeviceIdRef.current });
+      startSSE();
     };
-    source.addEventListener("opencode", handleOpencodeEvent);
+    if (import.meta.env.MODE !== "test" && typeof WebSocket !== "undefined" && typeof DecompressionStream !== "undefined") {
+      socket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => {
+        setEventState("live");
+        void refreshSelectedSessionStatus("event-open");
+      };
+      socket.onmessage = (event) => {
+        void decodeOpencodeWSMessage(event.data)
+          .then(handleOpencodeEventData)
+          .catch((err) => {
+            void logFrontend("warn", "opencode websocket event decode failed", { message: errorMessage(err) });
+            startSSEFallback();
+          });
+      };
+      socket.onerror = () => {
+        setEventState("reconnecting");
+        startSSEFallback();
+      };
+      socket.onclose = () => {
+        if (!cancelled) {
+          setEventState("reconnecting");
+          startSSEFallback();
+        }
+      };
+    } else {
+      startSSE();
+    }
     return () => {
       cancelled = true;
       sseAuthCheckInFlightRef.current = false;
-      source.close();
+      socket?.close();
+      source?.close();
       setEventState("offline");
     };
   }, [auth, selectedDeviceId]);

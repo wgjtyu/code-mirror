@@ -183,6 +183,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("compressionFields", stats.compression.Fields),
 		zap.Int("compressionInputBytes", stats.compression.InputBytes),
 		zap.Int("compressionOutputBytes", stats.compression.CompressedBytes),
+		zap.Int("truncatedFields", stats.compression.TruncatedFields),
+		zap.Int("truncatedInputBytes", stats.compression.TruncatedInputBytes),
 		zap.Duration("compressionDuration", stats.compression.Duration),
 		zap.Duration("upstreamDuration", upstreamDuration),
 		zap.Duration("readDuration", readDuration),

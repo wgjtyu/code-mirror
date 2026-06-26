@@ -401,6 +401,15 @@ export function opencodeEventsURL(deviceId: string, projectPath = "") {
   return `/api/devices/${deviceId}/opencode/events${queryString ? `?${queryString}` : ""}`;
 }
 
+export function opencodeEventsWSURL(deviceId: string, projectPath = "") {
+  const query = new URLSearchParams();
+  if (projectPath) query.set("projectPath", projectPath);
+  const queryString = query.toString();
+  const path = `/api/devices/${deviceId}/opencode/events/ws${queryString ? `?${queryString}` : ""}`;
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}${path}`;
+}
+
 type FrontendLogLevel = "debug" | "info" | "warn" | "error";
 type FrontendLogEntry = { level: FrontendLogLevel; message: string; extra?: Record<string, unknown>; createdAt: number };
 

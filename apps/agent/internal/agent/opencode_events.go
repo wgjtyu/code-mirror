@@ -248,22 +248,19 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 				zap.Bool("hasPartMessageID", debug.HasPartMessageID),
 			)
 		}
-		compressedBody, compression, err := compressImportantFieldsInRawJSON(body)
+		sanitizedBody, truncation, err := truncateImportantFieldsInRawJSON(body)
 		if err != nil {
-			zap.L().Warn("opencode event compression failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
-			compressedBody = body
-		}
-		if compression.Fields > 0 {
-			body = compressedBody
-			zap.L().Info("opencode event compressed",
+			zap.L().Warn("opencode event truncation failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
+		} else if truncation.TruncatedFields > 0 {
+			body = sanitizedBody
+			zap.L().Info("opencode event truncated",
 				zap.String("eventType", debug.EventType),
 				zap.String("sessionID", debug.SessionID),
 				zap.String("messageID", debug.MessageID),
 				zap.String("partID", debug.PartID),
-				zap.Int("compressionFields", compression.Fields),
-				zap.Int("compressionInputBytes", compression.InputBytes),
-				zap.Int("compressionOutputBytes", compression.CompressedBytes),
-				zap.Duration("compressionDuration", compression.Duration),
+				zap.Int("truncatedFields", truncation.TruncatedFields),
+				zap.Int("truncatedInputBytes", truncation.TruncatedInputBytes),
+				zap.Duration("truncationDuration", truncation.Duration),
 			)
 		}
 		err = emit(protocol.Envelope{Event: eventName, ProjectID: request.ProjectID, ProjectPath: requestDirectory, Body: body})

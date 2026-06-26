@@ -1,6 +1,8 @@
 package cloud
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +13,7 @@ import (
 
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
+	"nhooyr.io/websocket"
 )
 
 type eventHub struct {
@@ -439,6 +442,160 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		zap.L().Warn("opencode events websocket auth failed", append(requestLogFields(r), zap.String("deviceID", deviceID))...)
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	scope := s.opencodeEventScope(user, deviceID, resourceRoleViewer)
+	if !scope.Allowed() {
+		zap.L().Warn("opencode events websocket device access denied", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	startedAt := time.Now()
+	eventsSent := 0
+	var release func()
+	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
+	defer func() {
+		if release != nil {
+			release()
+		}
+		releaseGrantEvents()
+		zap.L().Info("opencode events websocket closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
+	}()
+
+	if err := writeOpencodeWS(r.Context(), conn, "connected", "", "", map[string]string{"deviceId": deviceID}); err != nil {
+		return
+	}
+	zap.L().Info("opencode events websocket connected", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
+
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+	retrySubscribe := time.NewTicker(2 * time.Second)
+	defer retrySubscribe.Stop()
+	refreshScope := time.NewTicker(30 * time.Second)
+	defer refreshScope.Stop()
+
+	var events chan protocol.Envelope
+	lastAgentOffline := false
+	trySubscribe := func() bool {
+		if events != nil {
+			return true
+		}
+		tunnel := s.tunnels.get(deviceID)
+		if tunnel == nil {
+			if !lastAgentOffline {
+				zap.L().Warn("opencode events websocket agent offline", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
+				eventsSent++
+				if err := writeOpencodeWS(r.Context(), conn, "agent_offline", "", "", map[string]string{"message": "device agent is offline"}); err != nil {
+					return false
+				}
+				lastAgentOffline = true
+			}
+			return true
+		}
+		nextEvents, nextRelease, err := s.eventBridges.subscribe(r.Context(), deviceID, tunnel, s.events)
+		if err != nil {
+			zap.L().Warn("opencode events websocket subscribe failed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Error(err))...)
+			eventsSent++
+			if err := writeOpencodeWS(r.Context(), conn, "event_subscribe_failed", "", "", map[string]string{"message": fmt.Sprintf("event subscribe failed: %v", err)}); err != nil {
+				return false
+			}
+			return true
+		}
+		events = nextEvents
+		release = nextRelease
+		lastAgentOffline = false
+		return true
+	}
+	if !trySubscribe() {
+		return
+	}
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepalive.C:
+			if err := writeOpencodeWS(r.Context(), conn, "keepalive", "", "", map[string]string{"deviceId": deviceID}); err != nil {
+				return
+			}
+		case <-retrySubscribe.C:
+			if !trySubscribe() {
+				return
+			}
+		case <-refreshScope.C:
+			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
+		case grantEvent, ok := <-grantEvents:
+			if !ok {
+				grantEvents = nil
+				continue
+			}
+			if grantEvent.DeviceID != "" && grantEvent.DeviceID != deviceID {
+				continue
+			}
+			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
+			eventsSent++
+			if err := writeOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", grantEvent); err != nil {
+				return
+			}
+		case event, ok := <-events:
+			if !ok {
+				events = nil
+				if release != nil {
+					release()
+					release = nil
+				}
+				lastAgentOffline = false
+				if !trySubscribe() {
+					return
+				}
+				continue
+			}
+			name := event.Event
+			if name == "" {
+				name = "message"
+			}
+			allowed := s.canSendOpencodeEvent(scope, event)
+			debug := opencodeEventDebug(event)
+			if shouldLogOpencodeEventDebug(debug.EventType) {
+				zap.L().Info("opencode event routing decision", append(requestLogFields(r),
+					zap.String("deviceID", deviceID),
+					zap.String("userID", user.ID),
+					zap.String("username", user.Username),
+					zap.String("eventType", debug.EventType),
+					zap.String("sessionID", debug.SessionID),
+					zap.String("messageID", debug.MessageID),
+					zap.String("partID", debug.PartID),
+					zap.String("projectPath", event.ProjectPath),
+					zap.String("projectID", event.ProjectID),
+					zap.Bool("hasPartSessionID", debug.HasPartSessionID),
+					zap.Bool("hasPartMessageID", debug.HasPartMessageID),
+					zap.Bool("scopeFullDevice", scope.FullDevice),
+					zap.Bool("forwarded", allowed),
+					zap.String("dropReason", s.opencodeEventDropReason(scope, event)),
+				)...)
+			}
+			if !allowed {
+				continue
+			}
+			eventsSent++
+			if err := writeOpencodeWS(r.Context(), conn, name, event.ProjectID, event.ProjectPath, json.RawMessage(event.Body)); err != nil {
+				return
+			}
+		}
+	}
+}
+
 type opencodeEventScope struct {
 	FullDevice         bool
 	ProjectIDs         map[string]bool
@@ -632,6 +789,23 @@ func writeOpencodeSSE(w http.ResponseWriter, name string, projectID string, proj
 	payload := mustJSON(map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body})
 	_, _ = fmt.Fprint(w, "event: opencode\n")
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+}
+
+func writeOpencodeWS(ctx context.Context, conn *websocket.Conn, name string, projectID string, projectPath string, body any) error {
+	payload, err := json.Marshal(map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body})
+	if err != nil {
+		return err
+	}
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write(payload); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	return conn.Write(ctx, websocket.MessageBinary, buffer.Bytes())
 }
 
 func mustJSON(value any) string {
