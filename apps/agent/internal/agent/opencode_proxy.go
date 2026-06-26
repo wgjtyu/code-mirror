@@ -675,13 +675,13 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 		messages = orderedRingMessages(ring, count, windowSize)
 	}
 	for index, message := range messages {
-		compressed, compression, err := compressImportantFieldsInRawJSON(message)
+		sanitized, compression, err := truncateImportantFieldsInRawJSON(message)
 		if err != nil {
 			return protocol.Envelope{}, stats, err
 		}
 		stats.compression = stats.compression.add(compression)
-		if compression.Fields > 0 {
-			messages[index] = compressed
+		if compression.TruncatedFields > 0 {
+			messages[index] = sanitized
 		}
 	}
 	body, err := json.Marshal(messages)

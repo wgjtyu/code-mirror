@@ -89,7 +89,12 @@ async function decodeOpencodeWSMessage(data: unknown) {
 
 async function decodeGzipBuffer(data: ArrayBuffer) {
   if (typeof DecompressionStream === "undefined") return new TextDecoder().decode(data);
-  const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const stream = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(data);
+      controller.close();
+    },
+  }).pipeThrough(new DecompressionStream("gzip"));
   const buffer = await new Response(stream).arrayBuffer();
   return new TextDecoder().decode(buffer);
 }

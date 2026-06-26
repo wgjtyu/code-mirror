@@ -174,6 +174,7 @@ export type MessageBundle = {
 };
 
 export const unauthorizedEventName = "code-mirror:unauthorized";
+const opencodeGzipJSONContentType = "application/x-code-mirror-gzip-json";
 
 export class OpencodeError extends Error {
   status: number;
@@ -184,6 +185,8 @@ export class OpencodeError extends Error {
     this.status = status;
   }
 }
+
+type OpencodeEnvelope<T> = { ok: boolean; status: number; body: T; error?: string };
 
 type RequestOptions = RequestInit & {
   suppressUnauthorizedEvent?: boolean;
@@ -354,19 +357,62 @@ export async function opencode<T>(deviceId: string, payload: {
   query?: string;
   projectPath?: string;
   body?: unknown;
-}) {
-  const response = await request<{ ok: boolean; status: number; body: T; error?: string }>(`/api/devices/${deviceId}/opencode`, {
+}): Promise<T> {
+  const response = await fetch(`/api/devices/${deviceId}/opencode`, {
     method: "POST",
+    credentials: "include",
+    headers: {
+      Accept: opencodeGzipJSONContentType,
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify({
       ...payload,
       body: payload.body === undefined ? undefined : payload.body,
     }),
   });
 
+  const envelope = await readOpencodeEnvelope<T>(response);
+
   if (!response.ok) {
-    throw new OpencodeError(response.error || `opencode returned ${response.status}`, response.status);
+    if (response.status === 401) window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+    throw new Error(opencodeEnvelopeError(envelope) || `request failed: ${response.status}`);
   }
-  return decodeCompressedValues(response.body);
+
+  if (!envelope.ok) {
+    throw new OpencodeError(envelope.error || `opencode returned ${envelope.status}`, envelope.status);
+  }
+  return decodeCompressedValues(envelope.body);
+}
+
+async function readOpencodeEnvelope<T>(response: Response): Promise<OpencodeEnvelope<T>> {
+  const contentType = response.headers.get("Content-Type") || "";
+  if (contentType.includes(opencodeGzipJSONContentType)) {
+    const text = await decodeGzipBuffer(await response.arrayBuffer());
+    return JSON.parse(text) as OpencodeEnvelope<T>;
+  }
+  return response.json().catch(() => ({ ok: false, status: response.status, body: undefined as T })) as Promise<OpencodeEnvelope<T>>;
+}
+
+async function decodeGzipBuffer(data: ArrayBuffer) {
+  if (typeof DecompressionStream === "undefined") return new TextDecoder().decode(data);
+  const stream = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(data);
+      controller.close();
+    },
+  }).pipeThrough(new DecompressionStream("gzip"));
+  const buffer = await new Response(stream).arrayBuffer();
+  return new TextDecoder().decode(buffer);
+}
+
+function opencodeEnvelopeError(envelope: OpencodeEnvelope<unknown>) {
+  const error = envelope.error;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const message = (error as Record<string, unknown>).message;
+    if (typeof message === "string") return message;
+  }
+  return "";
 }
 
 export async function uploadAttachments(deviceId: string, payload: { sessionId: string; projectPath?: string; files: File[] }) {

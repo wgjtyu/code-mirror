@@ -1,6 +1,8 @@
 package cloud
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,6 +20,7 @@ import (
 
 const maxAttachmentUploadBytes = 24 << 20
 const maxSingleAttachmentBytes = 8 << 20
+const opencodeGzipJSONContentType = "application/x-code-mirror-gzip-json"
 
 func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
@@ -110,7 +113,34 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		s.cacheOpencodeMetadata(s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, request, response)
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
-	writeJSON(w, http.StatusOK, response)
+	writeOpencodeRPCResponse(w, r, response)
+}
+
+func writeOpencodeRPCResponse(w http.ResponseWriter, r *http.Request, response protocol.Envelope) {
+	if !strings.Contains(r.Header.Get("Accept"), opencodeGzipJSONContentType) {
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	body, err := json.Marshal(response)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "opencode_response_encode_failed", "could not encode opencode response")
+		return
+	}
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write(body); err != nil {
+		_ = writer.Close()
+		writeError(w, http.StatusInternalServerError, "opencode_response_encode_failed", "could not compress opencode response")
+		return
+	}
+	if err := writer.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "opencode_response_encode_failed", "could not compress opencode response")
+		return
+	}
+	w.Header().Set("Content-Type", opencodeGzipJSONContentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buffer.Bytes())
 }
 
 func opencodeRPCTimeout(request protocol.Envelope) time.Duration {

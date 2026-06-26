@@ -1,12 +1,9 @@
 package agent
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -272,7 +269,7 @@ func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 	}
 }
 
-func TestOpencodeProxyCompressesImportantMessageFields(t *testing.T) {
+func TestOpencodeProxyKeepsInlineImportantMessageFields(t *testing.T) {
 	largePatch := strings.Repeat("Index: binary\n", 6000)
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -309,29 +306,13 @@ func TestOpencodeProxyCompressesImportantMessageFields(t *testing.T) {
 	if err := json.Unmarshal(response.Body, &messages); err != nil {
 		t.Fatalf("decode response body: %v", err)
 	}
-	patch := messages[0]["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)["metadata"].(map[string]any)["files"].([]any)[0].(map[string]any)["patch"].(map[string]any)
-	if patch[compressedFieldMarker] != true || patch["encoding"] != "gzip+base64" {
-		t.Fatalf("expected compressed patch wrapper, got %#v", patch)
-	}
-	decoded, err := base64.StdEncoding.DecodeString(patch["data"].(string))
-	if err != nil {
-		t.Fatalf("decode compressed data: %v", err)
-	}
-	reader, err := gzip.NewReader(bytes.NewReader(decoded))
-	if err != nil {
-		t.Fatalf("gzip reader: %v", err)
-	}
-	restored, err := io.ReadAll(reader)
-	_ = reader.Close()
-	if err != nil {
-		t.Fatalf("read gzip: %v", err)
-	}
-	if string(restored) != largePatch {
-		t.Fatalf("expected restored patch to match")
+	patch := messages[0]["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)["metadata"].(map[string]any)["files"].([]any)[0].(map[string]any)["patch"]
+	if patch != largePatch {
+		t.Fatalf("expected inline patch string to match")
 	}
 }
 
-func TestCompressImportantMessageFieldsTruncatesHugeFields(t *testing.T) {
+func TestTruncateImportantMessageFieldsTruncatesHugeFields(t *testing.T) {
 	hugePatch := strings.Repeat("Index: binary\n", 30000)
 	body, err := json.Marshal(map[string]any{
 		"info": map[string]any{"id": "msg_1", "role": "assistant"},
@@ -348,17 +329,17 @@ func TestCompressImportantMessageFieldsTruncatesHugeFields(t *testing.T) {
 		t.Fatalf("marshal message: %v", err)
 	}
 
-	compressed, stats, err := compressImportantFieldsInRawJSON(body)
+	truncated, stats, err := truncateImportantFieldsInRawJSON(body)
 	if err != nil {
-		t.Fatalf("compress message: %v", err)
+		t.Fatalf("truncate message: %v", err)
 	}
 	if stats.TruncatedFields != 1 || stats.TruncatedInputBytes != len([]byte(hugePatch)) {
 		t.Fatalf("unexpected truncation stats %#v", stats)
 	}
 
 	var message map[string]any
-	if err := json.Unmarshal(compressed, &message); err != nil {
-		t.Fatalf("decode compressed message: %v", err)
+	if err := json.Unmarshal(truncated, &message); err != nil {
+		t.Fatalf("decode truncated message: %v", err)
 	}
 	patch := message["parts"].([]any)[0].(map[string]any)["state"].(map[string]any)["metadata"].(map[string]any)["patch"]
 	patchText, ok := patch.(string)
@@ -387,7 +368,7 @@ func TestTruncateImportantFieldsDoesNotBase64Encode(t *testing.T) {
 	if stats.TruncatedFields != 1 {
 		t.Fatalf("expected one truncated field, got %#v", stats)
 	}
-	if strings.Contains(string(nextBody), "gzip+base64") || strings.Contains(string(nextBody), compressedFieldMarker) {
+	if strings.Contains(string(nextBody), "gzip+base64") || strings.Contains(string(nextBody), "__cmCompressed") {
 		t.Fatalf("expected no base64 compression wrapper in event body: %s", string(nextBody))
 	}
 	if !strings.Contains(string(nextBody), "Code Mirror truncated output field") {
