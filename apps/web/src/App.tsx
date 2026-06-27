@@ -1,4 +1,4 @@
-import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserRouter, Route, Routes } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -230,6 +230,7 @@ export function App() {
   const messageViewport = useRef<HTMLDivElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
+  const messagePinnedToBottomRef = useRef(true);
   const suppressNextMessageLengthAutoScrollRef = useRef(false);
   const lastMessageAutoScrollSessionIdRef = useRef("");
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
@@ -595,6 +596,23 @@ export function App() {
     scrollMessagesToEndIfNearBottom();
   }, [messages.length, selectedSessionId]);
 
+  useLayoutEffect(() => {
+    if (messages.length === 0 || !messagePinnedToBottomRef.current) return;
+    scrollMessagesToEndNow();
+  }, [messages, selectedSessionId]);
+
+  useLayoutEffect(() => {
+    const viewport = messageViewport.current;
+    if (!viewport || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver(() => {
+      if (messagePinnedToBottomRef.current) scrollMessagesToEndNow();
+    });
+    observer.observe(viewport);
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+    return () => observer.disconnect();
+  }, [messages.length, selectedSessionId]);
+
   useEffect(() => {
     if (!selectedSessionId || messages.length === 0) return;
     for (const message of messages) {
@@ -925,6 +943,7 @@ export function App() {
   }
 
   function scrollMessagesToEnd() {
+    messagePinnedToBottomRef.current = true;
     if (scrollFrameRef.current !== null) {
       window.cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
@@ -947,7 +966,7 @@ export function App() {
         return;
       }
 
-      viewport.scrollTop = viewport.scrollHeight;
+      scrollMessagesToEndNow(viewport);
 
       const isHeightStable = viewport.scrollHeight === lastScrollHeight;
       const isAtBottom = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
@@ -976,6 +995,11 @@ export function App() {
     scrollFrameRef.current = window.requestAnimationFrame(tick);
   }
 
+  function scrollMessagesToEndNow(targetViewport = messageViewport.current) {
+    if (!targetViewport) return;
+    targetViewport.scrollTop = targetViewport.scrollHeight;
+  }
+
   function isMessagesNearBottom(threshold = 120) {
     const viewport = messageViewport.current;
     if (!viewport) return true;
@@ -983,12 +1007,16 @@ export function App() {
   }
 
   function scrollMessagesToEndIfNearBottom() {
-    if (isMessagesNearBottom()) scrollMessagesToEnd();
+    if (isMessagesNearBottom()) {
+      messagePinnedToBottomRef.current = true;
+      scrollMessagesToEnd();
+    }
   }
 
   function preserveMessagesScrollPosition() {
     const viewport = messageViewport.current;
     if (!viewport) return;
+    messagePinnedToBottomRef.current = false;
     suppressNextMessageLengthAutoScrollRef.current = true;
     if (scrollFrameRef.current !== null) {
       window.cancelAnimationFrame(scrollFrameRef.current);
@@ -1363,6 +1391,11 @@ export function App() {
     if (!sessionID || !useWebStore.getState().recentIdleSessions[sessionID]) return;
     clearSessionIdleNotice(sessionID);
     void logFrontend("info", "session idle notice cleared from view", { sessionID, reason });
+  }
+
+  function handleViewedSelectedSession(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
+    if (reason === "message-scroll") messagePinnedToBottomRef.current = isMessagesNearBottom();
+    clearViewedSessionIdleNotice(reason);
   }
 
   function handleOpenProject(projectPath: string) {
@@ -1789,7 +1822,7 @@ export function App() {
           onModelChange={changeSessionModel}
           onPrintMessage={printMessage}
           onPromptChange={setPrompt}
-          onViewedSelectedSession={clearViewedSessionIdleNotice}
+          onViewedSelectedSession={handleViewedSelectedSession}
           onStopSession={() => void abortSelectedSession()}
           onSubmit={sendPrompt}
           prompt={prompt}
