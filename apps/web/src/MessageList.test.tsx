@@ -62,6 +62,30 @@ describe("MessageList", () => {
     expect(onLoadOlderMessages).not.toHaveBeenCalled();
   });
 
+  it("does not auto-load older messages when disabled", () => {
+    const viewportRef = createRef<HTMLDivElement>();
+    const onLoadOlderMessages = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          autoLoadOlderDisabled
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          hasOlderMessages
+          olderMessagesLoading={false}
+          onLoadOlderMessages={onLoadOlderMessages}
+          viewportRef={viewportRef}
+          renderBlocks={() => [<span key="text">Hello</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    Object.defineProperty(viewportRef.current, "scrollTop", { configurable: true, value: 40 });
+    fireEvent.scroll(viewportRef.current!);
+
+    expect(onLoadOlderMessages).not.toHaveBeenCalled();
+  });
+
   it("notifies when the message viewport is scrolled", () => {
     const viewportRef = createRef<HTMLDivElement>();
     const onViewportScroll = vi.fn();

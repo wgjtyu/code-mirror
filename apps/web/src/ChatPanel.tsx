@@ -161,6 +161,7 @@ export function ChatPanel({
       </Group>
       {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <MessageList
+        autoLoadOlderDisabled={Boolean(messagesRefreshing)}
         canPrintMessage={canPrintMessage}
         loading={messagesLoading}
         messages={safeMessages}

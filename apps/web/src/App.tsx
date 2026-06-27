@@ -1355,7 +1355,7 @@ export function App() {
       requestDirectory: session.directory || activeDirectory || projectPathInput.trim(),
       knownAccessRole: sessionAccessRoles[session.id],
     });
-    void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
+    void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
   }
 
   function clearViewedSessionIdleNotice(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
@@ -1387,7 +1387,7 @@ export function App() {
       setActiveProjectPath(session.directory);
     }
     clearSessionIdleNotice(session.id);
-    void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim() });
+    void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
   }
 
   async function openResourceShare(target: ShareTarget) {

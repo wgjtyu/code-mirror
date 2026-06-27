@@ -8,6 +8,7 @@ export function MessageList({
   loading,
   messages,
   hasOlderMessages = false,
+  autoLoadOlderDisabled = false,
   olderMessagesLoading = false,
   onLoadOlderMessages,
   onPrintMessage,
@@ -19,6 +20,7 @@ export function MessageList({
   loading: boolean;
   messages: MessageBundle[];
   hasOlderMessages?: boolean;
+  autoLoadOlderDisabled?: boolean;
   olderMessagesLoading?: boolean;
   onLoadOlderMessages?: () => void;
   onPrintMessage?: (message: MessageBundle, contentHTML: string) => void;
@@ -32,12 +34,12 @@ export function MessageList({
     if (!viewport || (!onLoadOlderMessages && !onViewportScroll)) return;
     const handleScroll = () => {
       onViewportScroll?.();
-      if (loading || olderMessagesLoading || !hasOlderMessages || safeMessages.length === 0) return;
+      if (loading || autoLoadOlderDisabled || olderMessagesLoading || !hasOlderMessages || safeMessages.length === 0) return;
       if (viewport.scrollTop <= 80) onLoadOlderMessages?.();
     };
     viewport.addEventListener("scroll", handleScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", handleScroll);
-  }, [hasOlderMessages, loading, olderMessagesLoading, onLoadOlderMessages, onViewportScroll, safeMessages.length, viewportRef]);
+  }, [autoLoadOlderDisabled, hasOlderMessages, loading, olderMessagesLoading, onLoadOlderMessages, onViewportScroll, safeMessages.length, viewportRef]);
 
   return (
     <ScrollArea h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={viewportRef}>
