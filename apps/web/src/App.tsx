@@ -1040,6 +1040,7 @@ export function App() {
   function logPermissionRequested(permission: PendingPermission) {
     if (loggedPermissionIdsRef.current.has(permission.id)) return;
     loggedPermissionIdsRef.current.add(permission.id);
+    const metadataKeys = permission.metadata ? Object.keys(permission.metadata) : [];
     void logFrontend("warn", "permission requested", {
       permissionID: permission.id,
       sessionID: permission.sessionID,
@@ -1048,7 +1049,9 @@ export function App() {
       type: permission.type,
       title: permission.title,
       pattern: permission.pattern,
-      metadataKeys: permission.metadata ? Object.keys(permission.metadata) : [],
+      metadataKeys,
+      hasMetadata: metadataKeys.length > 0,
+      detailReason: metadataKeys.length > 0 ? "metadata_present" : "metadata_missing_permission_details_unavailable",
       preview: permission.metadata ? truncateText(formatJSON(redactMessagePart(permission.metadata)), 3000) : undefined,
     });
   }

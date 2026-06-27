@@ -1,4 +1,4 @@
-import { MessageBundle, Session, Todo, TokenUsage } from "./api";
+import { MessageBundle, Session, Todo, TokenUsage, logFrontend } from "./api";
 import { decodeCompressedValues } from "./compressedValue";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, QuestionOption } from "./store";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
@@ -140,7 +140,16 @@ function normalizePermission(properties: Record<string, unknown>, context: Recor
   const source = isObject(properties.permission) ? properties.permission : properties;
   const id = stringPartValue(source.id) || stringPartValue(source.permissionID) || stringPartValue(source.requestID);
   const sessionID = stringPartValue(source.sessionID) || stringPartValue(source.sessionId);
-  if (!id || !sessionID) return null;
+  if (!id || !sessionID) {
+    void logFrontend("warn", "permission event dropped during parse", {
+      eventType,
+      dropReason: !id ? "missing_id" : "missing_session_id",
+      propertiesKeys: Object.keys(properties),
+      sourceKeys: Object.keys(source),
+      contextKeys: Object.keys(context),
+    });
+    return null;
+  }
 
   const rawPattern = source.pattern;
   const pattern = typeof rawPattern === "string"
@@ -148,6 +157,22 @@ function normalizePermission(properties: Record<string, unknown>, context: Recor
     : Array.isArray(rawPattern)
       ? rawPattern.map(stringPartValue).filter(Boolean)
       : undefined;
+
+  const metadataInfo = permissionMetadata(source, properties);
+  void logFrontend("warn", "permission event parsed", {
+    eventType,
+    permissionID: id,
+    sessionID,
+    type: stringPartValue(source.type) || eventType,
+    title: stringPartValue(source.title) || "opencode requests permission",
+    propertiesKeys: Object.keys(properties),
+    sourceKeys: Object.keys(source),
+    contextKeys: Object.keys(context),
+    metadataKeys: Object.keys(metadataInfo.metadata),
+    detailSource: metadataInfo.source,
+    detailReason: metadataInfo.reason,
+    hasPattern: Boolean(pattern && (Array.isArray(pattern) ? pattern.length > 0 : pattern)),
+  });
 
   return {
     id,
@@ -159,9 +184,44 @@ function normalizePermission(properties: Record<string, unknown>, context: Recor
     type: stringPartValue(source.type) || eventType,
     title: stringPartValue(source.title) || "opencode requests permission",
     pattern,
-    metadata: isObject(source.metadata) ? source.metadata : undefined,
+    metadata: Object.keys(metadataInfo.metadata).length > 0 ? metadataInfo.metadata : undefined,
     createdAt: numberValue(isObject(source.time) ? source.time.created : undefined) || Date.now(),
   };
+}
+
+function permissionMetadata(source: Record<string, unknown>, properties: Record<string, unknown>) {
+  const candidates: Array<[string, unknown]> = [
+    ["source.metadata", source.metadata],
+    ["properties.metadata", properties.metadata],
+    ["source.input", source.input],
+    ["properties.input", properties.input],
+    ["source.params", source.params],
+    ["properties.params", properties.params],
+    ["source.arguments", source.arguments],
+    ["properties.arguments", properties.arguments],
+    ["source.call", source.call],
+    ["properties.call", properties.call],
+    ["source.tool", source.tool],
+    ["properties.tool", properties.tool],
+  ];
+  const metadata: Record<string, unknown> = {};
+  const sources: string[] = [];
+  for (const [name, value] of candidates) {
+    if (!isObject(value)) continue;
+    sources.push(name);
+    const parts = name.split(".");
+    metadata[parts[parts.length - 1] || name] = value;
+    for (const [key, entry] of Object.entries(value)) {
+      if (metadata[key] === undefined) metadata[key] = entry;
+    }
+  }
+  for (const key of ["command", "cmd", "description", "summary", "message", "path", "filePath", "filename", "url", "tool", "toolName", "action", "name"]) {
+    if (source[key] !== undefined && metadata[key] === undefined) metadata[key] = source[key];
+    if (properties[key] !== undefined && metadata[key] === undefined) metadata[key] = properties[key];
+  }
+  const sourceName = sources.join(",") || "none";
+  const reason = Object.keys(metadata).length === 0 ? "metadata_empty" : sourceName === "source.metadata" ? "source_metadata" : "derived_from_detail_fields";
+  return { metadata, source: sourceName, reason };
 }
 
 function normalizeQuestion(properties: Record<string, unknown>, context: Record<string, unknown>): PendingQuestion | null {

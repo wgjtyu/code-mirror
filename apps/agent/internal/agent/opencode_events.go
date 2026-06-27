@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 
@@ -248,6 +249,28 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 				zap.Bool("hasPartMessageID", debug.HasPartMessageID),
 			)
 		}
+		if debug.EventType == "permission.asked" || debug.EventType == "permission.updated" {
+			permissionDebug := opencodePermissionEventDebug(body)
+			zap.L().Warn("opencode permission event received",
+				zap.String("eventType", debug.EventType),
+				zap.String("sessionID", debug.SessionID),
+				zap.String("projectPath", requestDirectory),
+				zap.String("projectID", request.ProjectID),
+				zap.Strings("payloadKeys", permissionDebug.PayloadKeys),
+				zap.Strings("propertiesKeys", permissionDebug.PropertiesKeys),
+				zap.Strings("permissionKeys", permissionDebug.PermissionKeys),
+				zap.Strings("metadataKeys", permissionDebug.MetadataKeys),
+				zap.Bool("hasPermissionObject", permissionDebug.HasPermissionObject),
+				zap.Bool("hasMetadata", permissionDebug.HasMetadata),
+				zap.Bool("hasInput", permissionDebug.HasInput),
+				zap.Bool("hasTool", permissionDebug.HasTool),
+				zap.Bool("hasCall", permissionDebug.HasCall),
+				zap.Bool("hasPattern", permissionDebug.HasPattern),
+				zap.Bool("hasCommand", permissionDebug.HasCommand),
+				zap.String("detailReason", permissionDebug.DetailReason),
+				zap.String("payloadPreview", permissionDebug.PayloadPreview),
+			)
+		}
 		sanitizedBody, truncation, err := truncateImportantFieldsInRawJSON(body)
 		if err != nil {
 			zap.L().Warn("opencode event truncation failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
@@ -316,6 +339,22 @@ type opencodeEventDebugInfo struct {
 	HasPartMessageID bool
 }
 
+type opencodePermissionEventDebugInfo struct {
+	PayloadKeys         []string
+	PropertiesKeys      []string
+	PermissionKeys      []string
+	MetadataKeys        []string
+	HasPermissionObject bool
+	HasMetadata         bool
+	HasInput            bool
+	HasTool             bool
+	HasCall             bool
+	HasPattern          bool
+	HasCommand          bool
+	DetailReason        string
+	PayloadPreview      string
+}
+
 func opencodeEventDebug(body json.RawMessage) opencodeEventDebugInfo {
 	var value any
 	if len(body) == 0 || json.Unmarshal(body, &value) != nil {
@@ -333,11 +372,50 @@ func opencodeEventDebug(body json.RawMessage) opencodeEventDebugInfo {
 
 func shouldLogOpencodeEventDebug(eventType string) bool {
 	switch eventType {
-	case "message.updated", "message.part.updated", "message.part.removed", "session.idle", "session.status":
+	case "message.updated", "message.part.updated", "message.part.removed", "permission.asked", "permission.updated", "session.idle", "session.status":
 		return true
 	default:
 		return false
 	}
+}
+
+func opencodePermissionEventDebug(body json.RawMessage) opencodePermissionEventDebugInfo {
+	var value any
+	if len(body) == 0 || json.Unmarshal(body, &value) != nil {
+		return opencodePermissionEventDebugInfo{DetailReason: "invalid_json"}
+	}
+	payload := objectFromAny(value)
+	properties := objectAtAny(value, "properties")
+	permission := objectAtAny(value, "properties", "permission")
+	source := properties
+	if permission != nil {
+		source = permission
+	}
+	metadata := objectFromAny(source["metadata"])
+	info := opencodePermissionEventDebugInfo{
+		PayloadKeys:         keysOfMap(payload),
+		PropertiesKeys:      keysOfMap(properties),
+		PermissionKeys:      keysOfMap(permission),
+		MetadataKeys:        keysOfMap(metadata),
+		HasPermissionObject: permission != nil,
+		HasMetadata:         metadata != nil,
+		HasInput:            hasAnyKey(source, "input", "params", "arguments", "arg") || hasAnyKey(properties, "input", "params", "arguments", "arg"),
+		HasTool:             hasAnyKey(source, "tool", "toolName", "name") || hasAnyKey(properties, "tool", "toolName", "name"),
+		HasCall:             hasAnyKey(source, "call", "callID", "callId") || hasAnyKey(properties, "call", "callID", "callId"),
+		HasPattern:          hasAnyKey(source, "pattern") || hasAnyKey(properties, "pattern"),
+		HasCommand:          hasAnyKey(source, "command", "cmd") || hasAnyKey(properties, "command", "cmd") || hasAnyKey(metadata, "command", "cmd"),
+		PayloadPreview:      sanitizedJSONPreview(value, 2000),
+	}
+	if len(source) == 0 {
+		info.DetailReason = "permission_source_missing"
+	} else if !info.HasMetadata && !info.HasInput && !info.HasTool && !info.HasCall && !info.HasPattern && !info.HasCommand {
+		info.DetailReason = "permission_event_has_no_detail_fields"
+	} else if !info.HasMetadata {
+		info.DetailReason = "metadata_missing_but_detail_fields_present"
+	} else {
+		info.DetailReason = "detail_fields_present"
+	}
+	return info
 }
 
 func firstStringFromAny(value any, paths ...[]string) string {
@@ -362,6 +440,91 @@ func stringFromAny(value any, path ...string) string {
 		return text
 	}
 	return ""
+}
+
+func objectAtAny(value any, path ...string) map[string]any {
+	current := value
+	for _, key := range path {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return nil
+		}
+		current = object[key]
+	}
+	return objectFromAny(current)
+}
+
+func objectFromAny(value any) map[string]any {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return object
+}
+
+func keysOfMap(value map[string]any) []string {
+	if len(value) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(value))
+	for key := range value {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func hasAnyKey(value map[string]any, keys ...string) bool {
+	if len(value) == 0 {
+		return false
+	}
+	for _, key := range keys {
+		if _, ok := value[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizedJSONPreview(value any, limit int) string {
+	encoded, err := json.Marshal(sanitizePermissionPreview(value))
+	if err != nil {
+		return ""
+	}
+	preview := string(encoded)
+	if len(preview) <= limit {
+		return preview
+	}
+	return preview[:limit] + "..."
+}
+
+func sanitizePermissionPreview(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		result := make(map[string]any, len(typed))
+		for key, entry := range typed {
+			lower := strings.ToLower(key)
+			if strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "password") || strings.Contains(lower, "authorization") || strings.Contains(lower, "cookie") {
+				result[key] = "[redacted]"
+				continue
+			}
+			result[key] = sanitizePermissionPreview(entry)
+		}
+		return result
+	case []any:
+		result := make([]any, len(typed))
+		for index, entry := range typed {
+			result[index] = sanitizePermissionPreview(entry)
+		}
+		return result
+	case string:
+		if len(typed) > 500 {
+			return typed[:500] + "..."
+		}
+		return typed
+	default:
+		return typed
+	}
 }
 
 func (p *OpencodeProxy) markEventStreamStopped(key string) {

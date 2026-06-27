@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
+import { logFrontend } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo } from "./store";
 
 export type PermissionResponse = "once" | "always" | "reject";
@@ -215,6 +216,21 @@ function PermissionInbox({
 
 function PermissionRequestSummary({ permission }: { permission: PendingPermission }) {
   const summary = permissionSummary(permission);
+  useEffect(() => {
+    if (summary.hasContent) return;
+    const metadata = permission.metadata || {};
+    void logFrontend("warn", "permission summary empty", {
+      permissionID: permission.id,
+      sessionID: permission.sessionID,
+      type: permission.type,
+      title: permission.title,
+      hasPattern: Boolean(permission.pattern && (Array.isArray(permission.pattern) ? permission.pattern.length > 0 : permission.pattern)),
+      metadataKeys: Object.keys(metadata),
+      hasInput: isObject(metadata.input) || isObject(metadata.params) || isObject(metadata.arguments) || isObject(metadata.call),
+      hasCommand: Boolean(stringPartValue(metadata.command) || stringPartValue(metadata.cmd)),
+      reason: "permission summary empty",
+    });
+  }, [permission.id, permission.metadata, permission.pattern, permission.sessionID, permission.title, permission.type, summary.hasContent]);
   if (!summary.hasContent) return null;
 
   return (
