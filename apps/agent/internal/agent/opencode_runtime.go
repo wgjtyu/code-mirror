@@ -16,6 +16,10 @@ type opencodeRuntimeState struct {
 	StatusError  string
 }
 
+type opencodeSessionRuntimeStatus struct {
+	Type string `json:"type"`
+}
+
 type opencodeEventPayload struct {
 	Type      string                `json:"type"`
 	SessionID string                `json:"sessionID"`
@@ -115,6 +119,37 @@ func (m *OpencodeManager) MarkRuntimeError(requestDirectory string, err error) {
 	m.runtime[absolutePath] = state
 	m.mu.Unlock()
 	m.notifyStatusChange()
+}
+
+func (m *OpencodeManager) SessionRuntimeStatuses(requestDirectory string, sessionIDs []string) map[string]opencodeSessionRuntimeStatus {
+	statuses := map[string]opencodeSessionRuntimeStatus{}
+	if len(sessionIDs) == 0 {
+		return statuses
+	}
+	absolutePath, err := filepath.Abs(requestDirectory)
+	if err != nil {
+		absolutePath = requestDirectory
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, sessionID := range sessionIDs {
+		if sessionID == "" {
+			continue
+		}
+		statusPath := absolutePath
+		if mappedPath := m.sessionProjects[sessionID]; mappedPath != "" {
+			statusPath = mappedPath
+		}
+		state := m.runtimeStateLocked(statusPath)
+		if state.BusySessions[sessionID] {
+			statuses[sessionID] = opencodeSessionRuntimeStatus{Type: "busy"}
+			continue
+		}
+		if state.Status == "idle" || state.Status == "retry" || state.Status == "error" {
+			statuses[sessionID] = opencodeSessionRuntimeStatus{Type: state.Status}
+		}
+	}
+	return statuses
 }
 
 func (m *OpencodeManager) runtimeStateLocked(requestDirectory string) opencodeRuntimeState {

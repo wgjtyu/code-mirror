@@ -356,6 +356,55 @@ describe("App event subscriptions", () => {
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"query":"cmTail=30"'))).toBe(true);
   });
 
+  it("notifies completed pending sessions from other realtime sessions", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      selectedSessionId: "ses_current",
+      soundAlertsEnabled: false,
+      sessions: [{ id: "ses_current", title: "Current session", directory: "/workspace/project" }],
+    });
+    useWebStore.getState().addPendingTaskSession("ses_other", { title: "Other task", projectPath: "/workspace/project" });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_current: { type: "busy" } } } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+
+    act(() => {
+      eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+        data: JSON.stringify({
+          event: "session.idle",
+          body: { type: "session.idle", properties: { sessionID: "ses_other" } },
+        }),
+      }));
+    });
+
+    await waitFor(() => expect(useWebStore.getState().pendingTaskSessionIds).not.toContain("ses_other"));
+    expect(useWebStore.getState().recentIdleSessions.ses_other).toMatchObject({ title: "Other task", projectPath: "/workspace/project" });
+  });
+
   it("aborts busy or retry sessions from the status control", async () => {
     class CapturingEventSource extends EventTarget {
       onopen: ((event: Event) => void) | null = null;

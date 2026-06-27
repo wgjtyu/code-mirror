@@ -36,6 +36,44 @@ func TestOpencodeProxyAllowsAndForwardsRequest(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyMergesSessionStatusRuntimeFallback(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.MarkRequest(workspace, http.MethodPost, "/session/ses_missing/prompt_async")
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/session/status" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		if r.URL.Query().Get("cmSessionIds") != "" {
+			t.Fatalf("expected private status query to be stripped, got %q", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ses_existing":{"type":"idle"}}`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/status", ProjectPath: workspace, Query: "cmSessionIds=ses_existing,ses_missing"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	var statuses map[string]struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(response.Body, &statuses); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if statuses["ses_existing"].Type != "idle" {
+		t.Fatalf("expected upstream status to be preserved, got %#v", statuses)
+	}
+	if statuses["ses_missing"].Type != "busy" {
+		t.Fatalf("expected runtime fallback status, got %#v", statuses)
+	}
+}
+
 func TestOpencodeProxySavesAttachmentAndReturnsFilePart(t *testing.T) {
 	body, err := json.Marshal(protocol.AttachmentUploadRequest{
 		ProjectPath: t.TempDir(),
@@ -292,7 +330,7 @@ func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			gotQuery, got := extractPaging(http.MethodGet, "/session/ses_123/message", test.query)
+			gotQuery, got, _ := extractPrivateQuery(http.MethodGet, "/session/ses_123/message", test.query)
 			if gotQuery != test.wantQuery {
 				t.Fatalf("query = %q, want %q", gotQuery, test.wantQuery)
 			}

@@ -82,7 +82,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if p.Manager != nil {
 		p.Manager.MarkRequest(request.ProjectPath, request.Method, request.Path)
 	}
-	proxyQuery, paging := extractPaging(request.Method, request.Path, request.Query)
+	proxyQuery, paging, statusSessionIDs := extractPrivateQuery(request.Method, request.Path, request.Query)
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -177,6 +177,9 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		}
 		defer fallbackResponse.Body.Close()
 		envelope, stats, err = readPagedMessageResponse(fallbackResponse, paging)
+	}
+	if err == nil && envelope.OK && p.Manager != nil && request.Method == http.MethodGet && request.Path == "/session/status" {
+		envelope, stats = p.mergeSessionStatusResponse(request.ProjectPath, statusSessionIDs, envelope, stats)
 	}
 	if err == nil && envelope.OK && p.Manager != nil && strings.HasPrefix(request.Path, "/session") {
 		p.Manager.RememberSessions(request.ProjectPath, envelope.Body)
@@ -554,13 +557,61 @@ func decodeProjectMetadata(body json.RawMessage) ([]projectMetadata, bool) {
 	return projects, true
 }
 
-func extractPaging(method string, path string, rawQuery string) (string, messagePaging) {
-	if method != http.MethodGet || !(path == "/session" || (strings.HasPrefix(path, "/session/") && strings.HasSuffix(path, "/message"))) {
-		return rawQuery, messagePaging{}
+func (p *OpencodeProxy) mergeSessionStatusResponse(requestDirectory string, sessionIDs []string, envelope protocol.Envelope, stats opencodeResponseStats) (protocol.Envelope, opencodeResponseStats) {
+	if len(sessionIDs) == 0 || p.Manager == nil {
+		return envelope, stats
+	}
+	var statuses map[string]json.RawMessage
+	if err := json.Unmarshal(envelope.Body, &statuses); err != nil || statuses == nil {
+		return envelope, stats
+	}
+	fallbacks := p.Manager.SessionRuntimeStatuses(requestDirectory, sessionIDs)
+	added := make([]string, 0, len(fallbacks))
+	for _, sessionID := range sessionIDs {
+		if sessionID == "" || statuses[sessionID] != nil {
+			continue
+		}
+		fallback, ok := fallbacks[sessionID]
+		if !ok || fallback.Type == "" || fallback.Type == "unknown" {
+			continue
+		}
+		body, err := json.Marshal(fallback)
+		if err != nil {
+			continue
+		}
+		statuses[sessionID] = body
+		added = append(added, sessionID)
+	}
+	if len(added) == 0 {
+		return envelope, stats
+	}
+	body, err := json.Marshal(statuses)
+	if err != nil || len(body) > protocol.TunnelReadLimit {
+		return envelope, stats
+	}
+	stats.bodyBytes = len(body)
+	envelope.Body = body
+	zap.L().Info("opencode session status merged runtime fallback",
+		zap.String("requestDirectory", requestDirectory),
+		zap.Strings("requestedSessionIDs", sessionIDs),
+		zap.Strings("addedSessionIDs", added),
+		zap.Int("statusCount", len(statuses)),
+	)
+	return envelope, stats
+}
+
+func extractPrivateQuery(method string, path string, rawQuery string) (string, messagePaging, []string) {
+	if method != http.MethodGet {
+		return rawQuery, messagePaging{}, nil
 	}
 	query, err := url.ParseQuery(rawQuery)
 	if err != nil {
-		return rawQuery, messagePaging{}
+		return rawQuery, messagePaging{}, nil
+	}
+	statusSessionIDs := parseStatusSessionIDs(query.Get("cmSessionIds"))
+	query.Del("cmSessionIds")
+	if !(path == "/session" || (strings.HasPrefix(path, "/session/") && strings.HasSuffix(path, "/message"))) {
+		return query.Encode(), messagePaging{}, statusSessionIDs
 	}
 	paging := parsePrivatePaging(query)
 	query.Del("cmTail")
@@ -571,7 +622,25 @@ func extractPaging(method string, path string, rawQuery string) (string, message
 	paging = sanitizePaging(path, paging)
 	paging.fallbackQuery = query.Encode()
 	applyUpstreamPaging(query, path, paging)
-	return query.Encode(), paging
+	return query.Encode(), paging, statusSessionIDs
+}
+
+func parseStatusSessionIDs(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	ids := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func parsePrivatePaging(query url.Values) messagePaging {

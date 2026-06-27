@@ -790,17 +790,22 @@ export function App() {
           });
         }
       }
-      if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
-        const pendingTask = useWebStore.getState().pendingTaskSessions[opencodeEvent.sessionID];
+      if (opencodeEvent.completed) {
+        const sessionID = opencodeEvent.sessionID || "";
+        const store = useWebStore.getState();
+        const pendingTask = sessionID ? store.pendingTaskSessions[sessionID] : undefined;
+        const isPendingTaskSession = Boolean(sessionID && (pendingTask || store.pendingTaskSessionIds.includes(sessionID)));
+        if (!isPendingTaskSession) return;
         void logFrontend("info", "task completed from realtime", {
           activeProjectPath: activeDirectoryRef.current,
           pendingTaskProjectPath: pendingTask?.projectPath || "",
           pendingTaskTitle: pendingTask?.title || "",
-          sessionID: opencodeEvent.sessionID,
+          selectedSessionID: selectedSessionIdRef.current,
+          sessionID,
           type: opencodeEvent.type,
         });
-        notifyTaskCompleted(opencodeEvent.sessionID);
-        scrollMessagesToEndIfNearBottom();
+        notifyTaskCompleted(sessionID);
+        if (sessionID === selectedSessionIdRef.current) scrollMessagesToEndIfNearBottom();
       }
     };
     const startSSE = () => {
@@ -1148,6 +1153,7 @@ export function App() {
       const statuses = await opencode<Record<string, unknown>>(deviceID, {
         method: "GET",
         path: "/session/status",
+        query: statusQuery(sessionIDs),
         projectPath: requestProjectPath,
       });
       const returnedSessionIDs = isObject(statuses) ? Object.keys(statuses) : [];
@@ -1229,6 +1235,12 @@ export function App() {
       groups.set(key, [...(groups.get(key) || []), sessionID]);
     }
     return Array.from(groups.entries()).map(([projectPath, groupedSessionIDs]) => ({ projectPath, sessionIDs: groupedSessionIDs }));
+  }
+
+  function statusQuery(sessionIDs: string[]) {
+    const ids = Array.from(new Set(sessionIDs.filter(Boolean)));
+    if (ids.length === 0) return "";
+    return new URLSearchParams({ cmSessionIds: ids.join(",") }).toString();
   }
 
   async function abortSelectedSession() {
