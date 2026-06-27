@@ -46,8 +46,21 @@ export function useNotifications({
   function notifyTaskCompleted(sessionID: string) {
     const store = useWebStore.getState();
     const pendingTask = store.pendingTaskSessions[sessionID];
+    const hasPendingTask = Boolean(pendingTask || store.pendingTaskSessionIds.includes(sessionID));
+    const pageFocused = document.hasFocus();
+    const notificationPermission = notificationPermissionRef.current;
     if (!pendingTask && !store.pendingTaskSessionIds.includes(sessionID)) {
-      void logFrontend("info", "task notification skipped: session is not pending", { sessionID });
+      void logFrontend("info", "task notification skipped: session is not pending", {
+        desktopNotificationsEnabled,
+        hasPendingTask,
+        notificationPermission,
+        pageFocused,
+        pendingTaskSessionIDs: store.pendingTaskSessionIds,
+        sessionID,
+        soundAlertsEnabled,
+        toastNotificationsEnabled,
+        visibilityState: document.visibilityState,
+      });
       return;
     }
     store.removePendingTaskSession(sessionID);
@@ -59,27 +72,34 @@ export function useNotifications({
     const message = `${title} is idle.`;
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
     void logFrontend("info", "task completion notification resolved", {
+      desktopNotificationsEnabled,
+      hasPendingTask,
+      notificationPermission,
+      pageFocused,
       pendingTaskAgeMs: pendingTask?.createdAt ? Date.now() - pendingTask.createdAt : undefined,
       pendingTaskProjectPath: pendingTask?.projectPath || "",
+      pendingTaskSessionIDs: store.pendingTaskSessionIds,
       sessionID,
+      soundAlertsEnabled,
       title,
       titleSource,
+      toastNotificationsEnabled,
+      visibilityState: document.visibilityState,
     });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode task completed", message, color: "green" });
     }
     playAlertSound("done");
     if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { sessionID });
+      void logFrontend("info", "desktop notification skipped: disabled by user", { notificationPermission, pageFocused, sessionID, visibilityState: document.visibilityState });
       return;
     }
-    const pageFocused = document.hasFocus();
     if (pageFocused) {
       void logFrontend("info", "desktop notification skipped: page focused", { sessionID, visibilityState: document.visibilityState, pageFocused });
       return;
     }
-    if (notificationPermissionRef.current !== "granted") {
-      void logFrontend("info", "desktop notification skipped: permission not granted", { sessionID, permission: notificationPermissionRef.current, visibilityState: document.visibilityState, pageFocused });
+    if (notificationPermission !== "granted") {
+      void logFrontend("info", "desktop notification skipped: permission not granted", { sessionID, permission: notificationPermission, visibilityState: document.visibilityState, pageFocused });
       return;
     }
     if (!("Notification" in window)) {

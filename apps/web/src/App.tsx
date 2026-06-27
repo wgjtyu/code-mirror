@@ -752,6 +752,44 @@ export function App() {
       applyOpencodeEvent(opencodeEvent);
       scheduleIdleMessageRefresh(opencodeEvent);
       dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceIdRef.current, opencodeEvent);
+      if (opencodeEvent.completed) {
+        const sessionID = opencodeEvent.sessionID || "";
+        const store = useWebStore.getState();
+        const pendingTask = sessionID ? store.pendingTaskSessions[sessionID] : undefined;
+        const isPendingTaskSession = Boolean(sessionID && (pendingTask || store.pendingTaskSessionIds.includes(sessionID)));
+        const isSelectedSession = Boolean(sessionID && sessionID === selectedSessionIdRef.current);
+        void logFrontend("info", "task completion event observed", {
+          activeProjectPath: activeDirectoryRef.current,
+          eventProjectPath: opencodeEvent.projectPath || "",
+          eventType: opencodeEvent.type,
+          isPendingTaskSession,
+          isSelectedSession,
+          pendingTaskProjectPath: pendingTask?.projectPath || "",
+          pendingTaskTitle: pendingTask?.title || "",
+          selectedSessionID: selectedSessionIdRef.current,
+          sessionID,
+        });
+        if (!sessionID) {
+          void logFrontend("warn", "task realtime notification skipped", { eventType: opencodeEvent.type, reason: "missing_session_id" });
+        } else if (!isSelectedSession) {
+          void logFrontend("info", "task realtime notification skipped", {
+            eventType: opencodeEvent.type,
+            isPendingTaskSession,
+            pendingTaskProjectPath: pendingTask?.projectPath || "",
+            pendingTaskTitle: pendingTask?.title || "",
+            reason: "not_selected_session",
+            selectedSessionID: selectedSessionIdRef.current,
+            sessionID,
+          });
+        } else if (!isPendingTaskSession) {
+          void logFrontend("info", "task realtime notification skipped", {
+            eventType: opencodeEvent.type,
+            reason: "not_pending_task",
+            selectedSessionID: selectedSessionIdRef.current,
+            sessionID,
+          });
+        }
+      }
       if (opencodeEvent.sessionID === selectedSessionIdRef.current && opencodeEvent.completed) {
         const pendingTask = useWebStore.getState().pendingTaskSessions[opencodeEvent.sessionID];
         void logFrontend("info", "task completed from realtime", {
@@ -1159,6 +1197,19 @@ export function App() {
             statusDetail: detail,
           });
           notifyTaskCompleted(sessionID);
+        } else if (isPendingTaskSession) {
+          void logFrontend("info", "pending task status refresh not idle", {
+            activeProjectPath: activeDirectoryRef.current,
+            pendingTaskProjectPath,
+            pendingTaskTitle: pendingTask?.title || "",
+            projectPathMismatch,
+            reason,
+            requestProjectPath,
+            selectedSessionID: selectedSessionIdRef.current,
+            sessionID,
+            statusDetail: detail,
+            statusEntry,
+          });
         }
       }
     } catch (err) {
