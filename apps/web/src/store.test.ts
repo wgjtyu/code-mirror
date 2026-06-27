@@ -196,7 +196,7 @@ describe("web store", () => {
     expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_1004");
   });
 
-  it("persists only the latest 500 messages", () => {
+  it("does not persist messages to localStorage when IndexedDB is unavailable", () => {
     const messages = Array.from({ length: 505 }, (_, index) => ({
       info: { id: `msg_${index}` },
       parts: [{ type: "text", text: `Message ${index}` }],
@@ -204,10 +204,7 @@ describe("web store", () => {
 
     useWebStore.getState().setMessages(messages);
 
-    const persisted = JSON.parse(localStorage.getItem("code-mirror-web-state-v1") || "{}");
-    expect(persisted.state.messages).toHaveLength(500);
-    expect(persisted.state.messages[0].info.id).toBe("msg_5");
-    expect(persisted.state.messages.at(-1).info.id).toBe("msg_504");
+    expect(localStorage.getItem("code-mirror-web-state-v1")).toBeNull();
   });
 
   it("caps cached project sessions and session messages", () => {

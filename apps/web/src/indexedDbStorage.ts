@@ -23,15 +23,12 @@ export function createIndexedDbStorage(): StateStorage {
       }
     },
     setItem: async (name, value) => {
-      if (!hasIndexedDB()) {
-        localStorage.setItem(name, value);
-        return;
-      }
+      if (!hasIndexedDB()) return;
       try {
         await idbSet(name, value);
         localStorage.removeItem(name);
       } catch {
-        localStorage.setItem(name, value);
+        // Persist writes are best-effort; never fall back to synchronous localStorage.
       }
     },
     removeItem: async (name) => {
