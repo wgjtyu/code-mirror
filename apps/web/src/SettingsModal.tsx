@@ -1,4 +1,4 @@
-import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Text, TextInput, Title } from "@mantine/core";
+import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Tabs, Text, TextInput, Title } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
@@ -67,152 +67,176 @@ export function SettingsModal({
   toastNotificationsEnabled: boolean;
 }) {
   return (
-    <Modal opened={opened} onClose={onClose} title="Settings" centered>
-      <Stack gap="lg">
-        <Stack gap="xs">
-          <Title order={3} size="h5">Composer</Title>
-          <Select
-            label="Send shortcut"
-            value={sendShortcut}
-            onChange={(value) => onSendShortcutChange((value || "shift-enter") as SendShortcut)}
-            data={sendShortcutOptions()}
-            allowDeselect={false}
-          />
-          <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
-        </Stack>
-        <Stack gap="xs">
-          <Title order={3} size="h5">Notifications</Title>
-          <Switch
-            label="In-app toast notifications"
-            checked={toastNotificationsEnabled}
-            onChange={(event) => onToastNotificationsChange(event.currentTarget.checked)}
-          />
-          <Switch
-            label="Desktop notifications"
-            description={notificationPermission === "denied" ? "Browser permission is denied. Enable notifications in browser settings." : "Only shown when this page is not focused."}
-            checked={desktopNotificationsEnabled}
-            onChange={(event) => onDesktopNotificationsChange(event.currentTarget.checked)}
-          />
-          {notificationPermission === "default" && desktopNotificationsEnabled && (
-            <Button variant="light" onClick={onRequestNotifications}>Enable browser notifications</Button>
-          )}
-          {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
-        </Stack>
-        <Stack gap="xs">
-          <Title order={3} size="h5">Print</Title>
-          <Select
-            label="Font"
-            value={printFontPreset}
-            onChange={(value) => onPrintFontPresetChange((value || "system") as PrintFontPreset)}
-            data={printFontOptions()}
-            allowDeselect={false}
-          />
-          {printFontPreset === "custom" && (
-            <TextInput
-              label="Custom font family"
-              placeholder={'Inter, "PingFang SC", sans-serif'}
-              value={printCustomFontFamily}
-              onChange={(event) => onPrintCustomFontFamilyChange(event.currentTarget.value)}
+    <Modal opened={opened} onClose={onClose} title="Settings" centered size="lg">
+      <Tabs defaultValue="general" keepMounted={false}>
+        <Tabs.List mb="md">
+          <Tabs.Tab value="general">General</Tabs.Tab>
+          <Tabs.Tab value="notifications">Notifications</Tabs.Tab>
+          <Tabs.Tab value="print">Print</Tabs.Tab>
+          <Tabs.Tab value="storage">Storage</Tabs.Tab>
+          <Tabs.Tab value="about">About</Tabs.Tab>
+        </Tabs.List>
+
+        <Tabs.Panel value="general">
+          <Stack gap="xs">
+            <Title order={3} size="h5">Composer</Title>
+            <Select
+              label="Send shortcut"
+              value={sendShortcut}
+              onChange={(value) => onSendShortcutChange((value || "shift-enter") as SendShortcut)}
+              data={sendShortcutOptions()}
+              allowDeselect={false}
             />
-          )}
-          <Stack gap={6}>
-            <Group justify="space-between" gap="xs">
-              <Text size="sm" fw={600}>Font size</Text>
-              <Text size="sm" c="dimmed">{printFontSizePt}pt</Text>
-            </Group>
-            <Slider
-              aria-label="Print font size"
-              label={(value) => `${value}pt`}
-              max={18}
-              min={8}
-              onChange={onPrintFontSizeChange}
-              step={1}
-              value={printFontSizePt}
+            <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="notifications">
+          <Stack gap="lg">
+            <Stack gap="xs">
+              <Title order={3} size="h5">Notifications</Title>
+              <Switch
+                label="In-app toast notifications"
+                checked={toastNotificationsEnabled}
+                onChange={(event) => onToastNotificationsChange(event.currentTarget.checked)}
+              />
+              <Switch
+                label="Desktop notifications"
+                description={notificationPermission === "denied" ? "Browser permission is denied. Enable notifications in browser settings." : "Only shown when this page is not focused."}
+                checked={desktopNotificationsEnabled}
+                onChange={(event) => onDesktopNotificationsChange(event.currentTarget.checked)}
+              />
+              {notificationPermission === "default" && desktopNotificationsEnabled && (
+                <Button variant="light" onClick={onRequestNotifications}>Enable browser notifications</Button>
+              )}
+              {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
+            </Stack>
+            <Stack gap="xs">
+              <Title order={3} size="h5">Sound alerts</Title>
+              <Switch
+                label="Play sounds for completions and input requests"
+                checked={soundAlertsEnabled}
+                onChange={(event) => onSoundAlertsChange(event.currentTarget.checked)}
+              />
+              <Stack gap={6}>
+                <Group justify="space-between" gap="xs">
+                  <Text size="sm" fw={600}>Volume</Text>
+                  <Text size="sm" c="dimmed">{Math.round(soundAlertVolume * 100)}%</Text>
+                </Group>
+                <Slider
+                  aria-label="Sound alert volume"
+                  disabled={!soundAlertsEnabled}
+                  label={(value) => `${value}%`}
+                  max={100}
+                  min={0}
+                  onChange={(value) => onSoundAlertVolumeChange(value / 100)}
+                  step={5}
+                  value={Math.round(soundAlertVolume * 100)}
+                />
+              </Stack>
+              <Group gap="xs">
+                <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewInputSound}>Preview input</Button>
+                <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewDoneSound}>Preview done</Button>
+              </Group>
+            </Stack>
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="print">
+          <Stack gap="xs">
+            <Title order={3} size="h5">Print</Title>
+            <Select
+              label="Font"
+              value={printFontPreset}
+              onChange={(value) => onPrintFontPresetChange((value || "system") as PrintFontPreset)}
+              data={printFontOptions()}
+              allowDeselect={false}
+            />
+            {printFontPreset === "custom" && (
+              <TextInput
+                label="Custom font family"
+                placeholder={'Inter, "PingFang SC", sans-serif'}
+                value={printCustomFontFamily}
+                onChange={(event) => onPrintCustomFontFamilyChange(event.currentTarget.value)}
+              />
+            )}
+            <Stack gap={6}>
+              <Group justify="space-between" gap="xs">
+                <Text size="sm" fw={600}>Font size</Text>
+                <Text size="sm" c="dimmed">{printFontSizePt}pt</Text>
+              </Group>
+              <Slider
+                aria-label="Print font size"
+                label={(value) => `${value}pt`}
+                max={18}
+                min={8}
+                onChange={onPrintFontSizeChange}
+                step={1}
+                value={printFontSizePt}
+              />
+            </Stack>
+            <Stack gap={6}>
+              <Group justify="space-between" gap="xs">
+                <Text size="sm" fw={600}>Page margin</Text>
+                <Text size="sm" c="dimmed">{printMarginMm}mm</Text>
+              </Group>
+              <Slider
+                aria-label="Print page margin"
+                label={(value) => `${value}mm`}
+                max={40}
+                min={0}
+                onChange={onPrintMarginChange}
+                step={1}
+                value={printMarginMm}
+              />
+              <Text size="xs" c="dimmed">Used when printing markdown messages.</Text>
+            </Stack>
+            <Switch
+              label="Debug print area"
+              description="Draws a border and light backgrounds around printable areas."
+              checked={printDebugEnabled}
+              onChange={(event) => onPrintDebugChange(event.currentTarget.checked)}
             />
           </Stack>
-          <Stack gap={6}>
-            <Group justify="space-between" gap="xs">
-              <Text size="sm" fw={600}>Page margin</Text>
-              <Text size="sm" c="dimmed">{printMarginMm}mm</Text>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="storage">
+          <Stack gap="xs">
+            <Title order={3} size="h5">Storage</Title>
+            <Group gap="xs">
+              <Text size="sm" c="dimmed">Backend</Text>
+              <Badge color={storageStats.indexedDbAvailable ? "green" : "yellow"} variant="light">{storageStats.indexedDbAvailable ? "IndexedDB" : "localStorage fallback"}</Badge>
             </Group>
-            <Slider
-              aria-label="Print page margin"
-              label={(value) => `${value}mm`}
-              max={40}
-              min={0}
-              onChange={onPrintMarginChange}
-              step={1}
-              value={printMarginMm}
-            />
-            <Text size="xs" c="dimmed">Used when printing markdown messages.</Text>
-          </Stack>
-          <Switch
-            label="Debug print area"
-            description="Draws a border and light backgrounds around printable areas."
-            checked={printDebugEnabled}
-            onChange={(event) => onPrintDebugChange(event.currentTarget.checked)}
-          />
-        </Stack>
-        <Stack gap="xs">
-          <Title order={3} size="h5">Sound alerts</Title>
-          <Switch
-            label="Play sounds for completions and input requests"
-            checked={soundAlertsEnabled}
-            onChange={(event) => onSoundAlertsChange(event.currentTarget.checked)}
-          />
-          <Stack gap={6}>
-            <Group justify="space-between" gap="xs">
-              <Text size="sm" fw={600}>Volume</Text>
-              <Text size="sm" c="dimmed">{Math.round(soundAlertVolume * 100)}%</Text>
+            <Group gap="xs">
+              <Text size="sm" c="dimmed">Estimated usage</Text>
+              <Code>{formatBytes(storageStats.usageBytes)} / {formatBytes(storageStats.quotaBytes)}</Code>
             </Group>
-            <Slider
-              aria-label="Sound alert volume"
-              disabled={!soundAlertsEnabled}
-              label={(value) => `${value}%`}
-              max={100}
-              min={0}
-              onChange={(value) => onSoundAlertVolumeChange(value / 100)}
-              step={5}
-              value={Math.round(soundAlertVolume * 100)}
-            />
+            <Group gap="xs">
+              <Text size="sm" c="dimmed">Message cache</Text>
+              <Code>{storageStats.messageCacheSessions} sessions / {storageStats.messageCacheMessages} messages</Code>
+            </Group>
+            {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {new Date(storageStats.messageCacheUpdatedAt).toLocaleString()}</Text>}
+            <Group gap="xs">
+              <Button variant="light" loading={storageBusy} onClick={onRefreshStorageStats}>Refresh storage stats</Button>
+              <Button color="red" variant="light" loading={storageBusy} onClick={onClearMessageCache}>Clear message cache</Button>
+            </Group>
           </Stack>
-          <Group gap="xs">
-            <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewInputSound}>Preview input</Button>
-            <Button variant="light" disabled={!soundAlertsEnabled} onClick={onPreviewDoneSound}>Preview done</Button>
-          </Group>
-        </Stack>
-        <Stack gap="xs">
-          <Title order={3} size="h5">Storage</Title>
-          <Group gap="xs">
-            <Text size="sm" c="dimmed">Backend</Text>
-            <Badge color={storageStats.indexedDbAvailable ? "green" : "yellow"} variant="light">{storageStats.indexedDbAvailable ? "IndexedDB" : "localStorage fallback"}</Badge>
-          </Group>
-          <Group gap="xs">
-            <Text size="sm" c="dimmed">Estimated usage</Text>
-            <Code>{formatBytes(storageStats.usageBytes)} / {formatBytes(storageStats.quotaBytes)}</Code>
-          </Group>
-          <Group gap="xs">
-            <Text size="sm" c="dimmed">Message cache</Text>
-            <Code>{storageStats.messageCacheSessions} sessions / {storageStats.messageCacheMessages} messages</Code>
-          </Group>
-          {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {new Date(storageStats.messageCacheUpdatedAt).toLocaleString()}</Text>}
-          <Group gap="xs">
-            <Button variant="light" loading={storageBusy} onClick={onRefreshStorageStats}>Refresh storage stats</Button>
-            <Button color="red" variant="light" loading={storageBusy} onClick={onClearMessageCache}>Clear message cache</Button>
-          </Group>
-        </Stack>
-        <Stack gap="xs">
-          <Title order={3} size="h5">Build</Title>
-          <Group gap="xs">
-            <Text size="sm" c="dimmed">Commit</Text>
-            <Code>{buildInfo.commit}</Code>
-          </Group>
-          <Group gap="xs">
-            <Text size="sm" c="dimmed">Built</Text>
-            <Code>{formatBuildTime(buildInfo.buildTime)}</Code>
-          </Group>
-        </Stack>
-      </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="about">
+          <Stack gap="xs">
+            <Title order={3} size="h5">Build</Title>
+            <Group gap="xs">
+              <Text size="sm" c="dimmed">Commit</Text>
+              <Code>{buildInfo.commit}</Code>
+            </Group>
+            <Group gap="xs">
+              <Text size="sm" c="dimmed">Built</Text>
+              <Code>{formatBuildTime(buildInfo.buildTime)}</Code>
+            </Group>
+          </Stack>
+        </Tabs.Panel>
+      </Tabs>
     </Modal>
   );
 }

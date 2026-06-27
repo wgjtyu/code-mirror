@@ -115,18 +115,33 @@ describe("App auth interactions", () => {
     await userEvent.click(await screen.findByText("Settings"));
 
     expect(await screen.findByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "General" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Notifications" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Print" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Storage" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "About" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("Shift + Enter")).toBeInTheDocument();
-    expect(screen.getByText("Notifications")).toBeInTheDocument();
-    expect(screen.getByText("Print")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByRole("heading", { name: "Notifications" })).toBeInTheDocument();
+    expect(screen.getByText("In-app toast notifications")).toBeInTheDocument();
+    expect(screen.getByText("Sound alerts")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Print" }));
+    expect(screen.getByRole("heading", { name: "Print" })).toBeInTheDocument();
     expect(screen.getByText("Font")).toBeInTheDocument();
     expect(screen.getByDisplayValue("System Sans")).toBeInTheDocument();
     expect(screen.getByText("Font size")).toBeInTheDocument();
     expect(screen.getByText("11pt")).toBeInTheDocument();
     expect(screen.getByText("18mm")).toBeInTheDocument();
     expect(screen.getByText("Debug print area")).toBeInTheDocument();
-    expect(screen.getByText("Sound alerts")).toBeInTheDocument();
-    expect(screen.getByText("Storage")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "Storage" }));
+    expect(screen.getByRole("heading", { name: "Storage" })).toBeInTheDocument();
     expect(screen.getByText("Message cache")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: "About" }));
+    expect(screen.getByRole("heading", { name: "Build" })).toBeInTheDocument();
   });
 
   it("opens the add device modal from the devices header", async () => {
