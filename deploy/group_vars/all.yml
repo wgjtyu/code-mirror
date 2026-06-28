@@ -31,7 +31,4 @@ code_mirror_tls_cert_path: "{{ code_mirror_tls_dir }}/code-mirror-origin.crt"
 code_mirror_tls_key_path: "{{ code_mirror_tls_dir }}/code-mirror-origin.key"
 
 code_mirror_log_enabled: true
-code_mirror_log_backend: ""
-code_mirror_log_project_id: 0
-code_mirror_log_key: ""
 code_mirror_log_level: debug
