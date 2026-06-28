@@ -114,6 +114,7 @@ type WebState = {
   pendingTaskSessions: Record<string, PendingTaskSession>;
   recentIdleSessions: Record<string, RecentIdleSession>;
   notificationHistory: NotificationHistoryItem[];
+  notificationUnreadCount: number;
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
   setDevices: (value: Updater<Device[]>) => void;
@@ -149,6 +150,7 @@ type WebState = {
   clearSessionIdleNotice: (sessionID: string) => void;
   addNotificationHistory: (item: { title: string; message: string; color?: string }) => void;
   clearNotificationHistory: () => void;
+  markNotificationsRead: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
@@ -198,6 +200,7 @@ export const useWebStore = create<WebState>()(
       pendingTaskSessions: {},
       recentIdleSessions: {},
       notificationHistory: [],
+      notificationUnreadCount: 0,
       pendingPermissions: [],
       pendingQuestions: [],
       setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
@@ -321,8 +324,10 @@ export const useWebStore = create<WebState>()(
           },
           ...state.notificationHistory,
         ].slice(0, NOTIFICATION_HISTORY_LIMIT),
+        notificationUnreadCount: Math.min(NOTIFICATION_HISTORY_LIMIT, state.notificationUnreadCount + 1),
       })),
-      clearNotificationHistory: () => set({ notificationHistory: [] }),
+      clearNotificationHistory: () => set({ notificationHistory: [], notificationUnreadCount: 0 }),
+      markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
       upsertPendingPermission: (permission) => set((state) => ({
         pendingPermissions: upsertById(state.pendingPermissions, permission),
       })),
@@ -358,6 +363,7 @@ export const useWebStore = create<WebState>()(
         pendingTaskSessions: {},
         recentIdleSessions: {},
         notificationHistory: [],
+        notificationUnreadCount: 0,
         pendingPermissions: [],
         pendingQuestions: [],
       }),
@@ -401,6 +407,7 @@ export const useWebStore = create<WebState>()(
         pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
         recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
         notificationHistory: normalizeNotificationHistory(state.notificationHistory),
+        notificationUnreadCount: normalizeNotificationUnreadCount(state.notificationUnreadCount, state.notificationHistory),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
       }),
@@ -452,6 +459,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
     recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
     notificationHistory: normalizeNotificationHistory(state.notificationHistory),
+    notificationUnreadCount: normalizeNotificationUnreadCount(state.notificationUnreadCount, state.notificationHistory),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
@@ -583,6 +591,12 @@ function normalizeNotificationHistory(value: unknown): NotificationHistoryItem[]
       createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
     }];
   }).slice(0, NOTIFICATION_HISTORY_LIMIT);
+}
+
+function normalizeNotificationUnreadCount(value: unknown, history: unknown) {
+  const historyCount = Array.isArray(history) ? Math.min(history.length, NOTIFICATION_HISTORY_LIMIT) : 0;
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.min(historyCount, Math.max(0, Math.round(value)));
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {

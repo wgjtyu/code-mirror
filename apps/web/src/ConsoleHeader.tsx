@@ -16,6 +16,7 @@ export function ConsoleHeader({
   onChangePassword,
   onClearNotifications,
   onLogout,
+  onOpenNotifications,
   onRejectQuestion,
   onRequestNotifications,
   onOpenSharedProject,
@@ -33,6 +34,7 @@ export function ConsoleHeader({
   sharedProjects,
   sharedSessions,
   notificationHistory,
+  notificationUnreadCount,
 }: {
   answeringQuestionId: string;
   approvingPermissionId: string;
@@ -42,6 +44,7 @@ export function ConsoleHeader({
   onChangePassword: () => void;
   onClearNotifications: () => void;
   onLogout: () => void;
+  onOpenNotifications: () => void;
   onManageSharedProject: (project: ProjectResource) => void;
   onManageSharedSession: (session: SessionResource) => void;
   onOpenSharedProject: (project: ProjectResource) => void;
@@ -55,6 +58,7 @@ export function ConsoleHeader({
   permissions: PendingPermission[];
   questions: PendingQuestion[];
   notificationHistory: NotificationHistoryItem[];
+  notificationUnreadCount: number;
   ownedProjects: ProjectResource[];
   ownedSessions: SessionResource[];
   sharedProjects: ProjectResource[];
@@ -92,7 +96,7 @@ export function ConsoleHeader({
           {desktopPermission === "default" && (
             <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>
           )}
-          {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} onClear={onClearNotifications} />}
+          {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} />}
           {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
           {currentUser && (
             <Menu position="bottom-end" shadow="md" width={200}>

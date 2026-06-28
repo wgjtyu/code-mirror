@@ -3,16 +3,21 @@ import { NotificationHistoryItem } from "./store";
 
 export function NavbarNotificationsPopover({
   notifications,
+  unreadCount,
   onClear,
+  onOpen,
 }: {
   notifications: NotificationHistoryItem[];
+  unreadCount: number;
   onClear: () => void;
+  onOpen: () => void;
 }) {
   const count = notifications.length;
+  const displayCount = unreadCount > 0 ? unreadCount : count;
   return (
-    <Popover width={420} position="bottom-end" shadow="xl" withArrow transitionProps={{ duration: 0 }}>
+    <Popover width={420} position="bottom-end" shadow="xl" withArrow transitionProps={{ duration: 0 }} onChange={(opened) => { if (opened) onOpen(); }}>
       <Popover.Target>
-        <Button variant="light" color="green">Notifications ({count})</Button>
+        <Button variant="light" color={unreadCount > 0 ? "orange" : "green"}>Notifications ({displayCount})</Button>
       </Popover.Target>
       <Popover.Dropdown className="navbar-notifications-dropdown">
         <Group justify="space-between" mb="md" gap="xs">

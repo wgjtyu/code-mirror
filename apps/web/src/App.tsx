@@ -158,8 +158,10 @@ export function App() {
   const recentIdleSessions = useWebStore((state) => state.recentIdleSessions);
   const clearSessionIdleNotice = useWebStore((state) => state.clearSessionIdleNotice);
   const notificationHistory = useWebStore((state) => state.notificationHistory);
+  const notificationUnreadCount = useWebStore((state) => state.notificationUnreadCount);
   const addNotificationHistory = useWebStore((state) => state.addNotificationHistory);
   const clearNotificationHistory = useWebStore((state) => state.clearNotificationHistory);
+  const markNotificationsRead = useWebStore((state) => state.markNotificationsRead);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
@@ -1794,9 +1796,11 @@ export function App() {
         currentUser={currentUser}
         desktopPermission={notificationPermission}
         notificationHistory={notificationHistory}
+        notificationUnreadCount={notificationUnreadCount}
         onChangePassword={() => setPasswordModalOpen(true)}
         onClearNotifications={clearNotificationHistory}
         onLogout={submitLogout}
+        onOpenNotifications={markNotificationsRead}
         onManageSharedProject={openProjectShare}
         deviceNames={deviceNames}
         onManageSharedSession={openSessionResourceShare}

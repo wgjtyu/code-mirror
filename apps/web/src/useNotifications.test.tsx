@@ -18,6 +18,7 @@ afterEach(() => {
     pendingTaskSessions: {},
     recentIdleSessions: {},
     notificationHistory: [],
+    notificationUnreadCount: 0,
     toastNotificationsEnabled: true,
     desktopNotificationsEnabled: false,
     soundAlertsEnabled: false,
@@ -51,6 +52,7 @@ describe("useNotifications", () => {
       message: "Build checkout flow is idle.",
       color: "green",
     });
+    expect(useWebStore.getState().notificationUnreadCount).toBe(1);
   });
 
   it("falls back to a specific session id instead of Current session", () => {
