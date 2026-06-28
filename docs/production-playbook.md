@@ -62,6 +62,12 @@ code_mirror_log_key=replace-with-log-key
 
 Override `code_mirror_log_enabled=false` to disable remote forwarding while keeping local file logs. Keep `code_mirror_log_key` in ignored inventory or Ansible Vault.
 
+Use the project opencode subagent `agent-log-investigator` for production LogMansion log queries.
+
+Keep `code_mirror_log_backend` with a trailing slash, for example `https://log.atsuas.cn/`. The LogMansion client concatenates this value with `api/log/new2`.
+
+Code Mirror currently pins `github.com/wgjtyu/logMansion v0.0.2`. Do not upgrade it to `v0.0.3` without fixing timestamp encoding: `v0.0.3` emits `ts` as a string, while the LogMansion server expects an int64 millisecond timestamp.
+
 ## TLS Certificate
 
 The playbook expects an ESA/origin certificate and private key on the local machine:

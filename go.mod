@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/wailsapp/wails/v2 v2.12.0
-	github.com/wgjtyu/logMansion v0.0.3
+	github.com/wgjtyu/logMansion v0.0.2
 	go.uber.org/zap v1.28.0
 	golang.org/x/crypto v0.33.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
