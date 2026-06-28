@@ -132,6 +132,42 @@ describe("App project interactions", () => {
     expect(screen.queryByText("Step stop")).not.toBeInTheDocument();
   });
 
+  it("opens tool input and output in a details modal", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      sessions: [{ id: "ses_1", title: "Session", directory: "/workspace/app" }],
+      selectedSessionId: "ses_1",
+      messages: [{
+        info: { id: "msg_1", role: "assistant" },
+        parts: [{ id: "tool_1", type: "tool", tool: "bash", state: { title: "Shows step metadata UI diff", status: "completed", input: { command: "git diff" }, output: "diff output" } }],
+      }],
+    });
+
+    renderApp();
+
+    expect(await screen.findByText("Shows step metadata UI diff")).toBeInTheDocument();
+    expect(screen.queryByText("Output")).not.toBeInTheDocument();
+    expect(screen.queryByText("Input")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+
+    expect(await screen.findByRole("dialog", { name: "Shows step metadata UI diff" })).toBeInTheDocument();
+    expect(screen.getByText("Output")).toBeInTheDocument();
+    expect(screen.getByText("diff output")).toBeInTheDocument();
+    expect(screen.getByText("Input")).toBeInTheDocument();
+    expect(screen.getByText(/git diff/)).toBeInTheDocument();
+  });
+
   it("restores composer drafts when switching sessions", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },

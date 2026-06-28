@@ -2185,29 +2185,59 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const output = formattedPartValue(state.output ?? part.output);
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   const failed = status === "failed" || status === "error";
+  const hasDetails = Boolean(output) || Object.keys(input).length > 0;
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   return (
-    <Card className="tool-card" withBorder>
-      <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Box>
-          <Text fw={700} size="sm">{title}</Text>
-          <Text size="xs" c="dimmed">{tool}</Text>
-        </Box>
-        <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
-      </Group>
-      {output && (
-        <details className="tool-output">
-          <summary>Output</summary>
-          <Code block>{truncateText(output, 4000)}</Code>
-        </details>
-      )}
-      {Object.keys(input).length > 0 && (
-        <details className="tool-output">
-          <summary>Input</summary>
-          <Code block>{truncateText(formatJSON(input), 4000)}</Code>
-        </details>
-      )}
-    </Card>
+    <>
+      <Card className="tool-card" withBorder>
+        <Group justify="space-between" gap="xs" wrap="nowrap">
+          <Box>
+            <Text fw={700} size="sm">{title}</Text>
+            <Text size="xs" c="dimmed">{tool}</Text>
+          </Box>
+          <Group gap="xs" wrap="nowrap">
+            {hasDetails && <Button size="xs" variant="subtle" color="gray" onClick={() => setDetailsOpen(true)}>Details</Button>}
+            <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
+          </Group>
+        </Group>
+      </Card>
+      <ToolDetailsModal
+        input={input}
+        opened={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        output={output}
+        status={status}
+        title={title}
+        tool={tool}
+      />
+    </>
+  );
+}
+
+function ToolDetailsModal({ input, opened, onClose, output, status, title, tool }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string }) {
+  const hasInput = Object.keys(input).length > 0;
+  return (
+    <Modal opened={opened} onClose={onClose} title={title} size="xl" centered>
+      <Stack gap="sm">
+        <Group gap="xs">
+          <Badge color="gray" variant="light">{tool}</Badge>
+          <Badge color={status === "failed" || status === "error" ? "red" : "green"} variant="light">{status}</Badge>
+        </Group>
+        {output && (
+          <Box>
+            <Text fw={700} size="sm" mb={6}>Output</Text>
+            <Code block>{truncateText(output, 12000)}</Code>
+          </Box>
+        )}
+        {hasInput && (
+          <Box>
+            <Text fw={700} size="sm" mb={6}>Input</Text>
+            <Code block>{truncateText(formatJSON(input), 12000)}</Code>
+          </Box>
+        )}
+      </Stack>
+    </Modal>
   );
 }
 
@@ -2226,6 +2256,7 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
   const failed = status === "failed" || status === "error";
   const completed = status === "completed";
   const [opened, setOpened] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [subMessages, setSubMessages] = useState<MessageBundle[]>([]);
@@ -2336,19 +2367,17 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
       {!completed && !failed && <Progress aria-label="Sub-agent task running" animated color="blue" mt="sm" radius="xl" size="xs" striped value={100} />}
       <Group gap="xs" mt="sm">
         <Button size="xs" variant="light" onClick={openMessages}>View sub-agent messages</Button>
+        {(output || Object.keys(input).length > 0) && <Button size="xs" variant="subtle" color="gray" onClick={() => setDetailsOpen(true)}>Details</Button>}
       </Group>
-      {output && (
-        <details className="tool-output">
-          <summary>Output</summary>
-          <Code block>{truncateText(output, 4000)}</Code>
-        </details>
-      )}
-      {Object.keys(input).length > 0 && (
-        <details className="tool-output">
-          <summary>Input</summary>
-          <Code block>{truncateText(formatJSON(input), 4000)}</Code>
-        </details>
-      )}
+      <ToolDetailsModal
+        input={input}
+        opened={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        output={output}
+        status={status}
+        title={title}
+        tool={subagentType}
+      />
       <Modal opened={opened} onClose={() => setOpened(false)} title={title} size="xl" centered>
         <Stack gap="sm">
           <Group justify="space-between" gap="xs">
