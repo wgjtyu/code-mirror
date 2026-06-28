@@ -17,6 +17,7 @@ afterEach(() => {
     pendingTaskSessionIds: [],
     pendingTaskSessions: {},
     recentIdleSessions: {},
+    notificationHistory: [],
     toastNotificationsEnabled: true,
     desktopNotificationsEnabled: false,
     soundAlertsEnabled: false,
@@ -44,6 +45,11 @@ describe("useNotifications", () => {
       projectPath: "/workspace/app",
       sessionID: "ses_1",
       title: "Build checkout flow",
+    });
+    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
+      title: "opencode task completed",
+      message: "Build checkout flow is idle.",
+      color: "green",
     });
   });
 

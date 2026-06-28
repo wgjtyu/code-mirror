@@ -1,8 +1,9 @@
 import { Link } from "react-router";
-import { AppShell, Badge, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
+import { AppShell, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
 import { CurrentUser, ProjectResource, SessionResource } from "./api";
-import { PendingPermission, PendingQuestion } from "./store";
+import { NotificationHistoryItem, PendingPermission, PendingQuestion } from "./store";
 import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
 
@@ -13,6 +14,7 @@ export function ConsoleHeader({
   desktopPermission,
   deviceNames,
   onChangePassword,
+  onClearNotifications,
   onLogout,
   onRejectQuestion,
   onRequestNotifications,
@@ -30,6 +32,7 @@ export function ConsoleHeader({
   ownedSessions,
   sharedProjects,
   sharedSessions,
+  notificationHistory,
 }: {
   answeringQuestionId: string;
   approvingPermissionId: string;
@@ -37,6 +40,7 @@ export function ConsoleHeader({
   desktopPermission: BrowserNotificationPermission;
   deviceNames: Record<string, string>;
   onChangePassword: () => void;
+  onClearNotifications: () => void;
   onLogout: () => void;
   onManageSharedProject: (project: ProjectResource) => void;
   onManageSharedSession: (session: SessionResource) => void;
@@ -50,6 +54,7 @@ export function ConsoleHeader({
   pendingInteractionCount: number;
   permissions: PendingPermission[];
   questions: PendingQuestion[];
+  notificationHistory: NotificationHistoryItem[];
   ownedProjects: ProjectResource[];
   ownedSessions: SessionResource[];
   sharedProjects: ProjectResource[];
@@ -87,7 +92,7 @@ export function ConsoleHeader({
           {desktopPermission === "default" && (
             <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>
           )}
-          {desktopPermission === "granted" && <Badge color="green" variant="light">notifications on</Badge>}
+          {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} onClear={onClearNotifications} />}
           {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
           {currentUser && (
             <Menu position="bottom-end" shadow="md" width={200}>

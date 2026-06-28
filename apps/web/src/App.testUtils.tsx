@@ -114,6 +114,7 @@ export function resetStore() {
     pendingTaskSessionIds: [],
     pendingTaskSessions: {},
     recentIdleSessions: {},
+    notificationHistory: [],
     pendingPermissions: [],
     pendingQuestions: [],
   });

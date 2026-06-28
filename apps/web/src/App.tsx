@@ -157,6 +157,9 @@ export function App() {
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const recentIdleSessions = useWebStore((state) => state.recentIdleSessions);
   const clearSessionIdleNotice = useWebStore((state) => state.clearSessionIdleNotice);
+  const notificationHistory = useWebStore((state) => state.notificationHistory);
+  const addNotificationHistory = useWebStore((state) => state.addNotificationHistory);
+  const clearNotificationHistory = useWebStore((state) => state.clearNotificationHistory);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
   const removePendingPermission = useWebStore((state) => state.removePendingPermission);
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
@@ -1272,6 +1275,7 @@ export function App() {
         path: "/cm/restart",
         projectPath: requestDirectory,
       });
+      addNotificationHistory({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
       notifications.show({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
       await Promise.all([
         refreshProjectsAndResources(),
@@ -1350,6 +1354,7 @@ export function App() {
       await clearCachedSessionMessages();
       useWebStore.setState({ messagesBySessionKey: {}, messageNextCursorBySessionKey: {} });
       await refreshStorageStats();
+      addNotificationHistory({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
       notifications.show({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
     } finally {
       setStorageBusy(false);
@@ -1378,6 +1383,7 @@ export function App() {
       setSessionStatusDetailValue({ type: "unknown" });
       setEventState("offline");
       resetPasswordForm();
+      addNotificationHistory({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
       notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
     }
   }
@@ -1525,6 +1531,7 @@ export function App() {
       await refreshProjectResources();
       await refreshSessionResources();
       await refreshMyShares();
+      addNotificationHistory({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
       notifications.show({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
     } catch (err) {
       setShareError(errorMessage(err));
@@ -1786,7 +1793,9 @@ export function App() {
         approvingPermissionId={approvingPermissionId}
         currentUser={currentUser}
         desktopPermission={notificationPermission}
+        notificationHistory={notificationHistory}
         onChangePassword={() => setPasswordModalOpen(true)}
+        onClearNotifications={clearNotificationHistory}
         onLogout={submitLogout}
         onManageSharedProject={openProjectShare}
         deviceNames={deviceNames}

@@ -36,6 +36,8 @@ afterEach(() => {
     printFontSizePt: 11,
     pendingTaskSessionIds: [],
     pendingTaskSessions: {},
+    recentIdleSessions: {},
+    notificationHistory: [],
     pendingPermissions: [],
     pendingQuestions: [],
   });
@@ -75,6 +77,8 @@ describe("web store", () => {
       printFontSizePt: 14,
       pendingTaskSessionIds: ["ses_1"],
       pendingTaskSessions: { ses_1: { sessionID: "ses_1", title: "Session", projectPath: "/workspace/project", createdAt: 1 } },
+      recentIdleSessions: { ses_1: { sessionID: "ses_1", title: "Session", projectPath: "/workspace/project", createdAt: 1 } },
+      notificationHistory: [{ id: "n_1", title: "Notify", message: "Secret", color: "blue", createdAt: 1 }],
       pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
       pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
     });
@@ -113,6 +117,8 @@ describe("web store", () => {
       printFontSizePt: 14,
       pendingTaskSessionIds: [],
       pendingTaskSessions: {},
+      recentIdleSessions: {},
+      notificationHistory: [],
       pendingPermissions: [],
       pendingQuestions: [],
     });
@@ -162,6 +168,21 @@ describe("web store", () => {
 
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
     expect(useWebStore.getState().pendingTaskSessions).toEqual({});
+  });
+
+  it("keeps the latest 200 notification history items", () => {
+    for (let index = 0; index < 205; index += 1) {
+      useWebStore.getState().addNotificationHistory({ title: `Notice ${index}`, message: `Message ${index}`, color: "green" });
+    }
+
+    const { notificationHistory } = useWebStore.getState();
+    expect(notificationHistory).toHaveLength(200);
+    expect(notificationHistory[0]?.title).toBe("Notice 204");
+    expect(notificationHistory.at(-1)?.title).toBe("Notice 5");
+
+    useWebStore.getState().clearNotificationHistory();
+
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
   });
 
   it("normalizes null array writes to empty arrays", () => {

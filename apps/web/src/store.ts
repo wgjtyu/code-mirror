@@ -64,6 +64,14 @@ export type RecentIdleSession = {
   createdAt: number;
 };
 
+export type NotificationHistoryItem = {
+  id: string;
+  title: string;
+  message: string;
+  color?: string;
+  createdAt: number;
+};
+
 export type SessionProjectInfo = {
   projectPath: string;
   projectID?: string;
@@ -105,6 +113,7 @@ type WebState = {
   pendingTaskSessionIds: string[];
   pendingTaskSessions: Record<string, PendingTaskSession>;
   recentIdleSessions: Record<string, RecentIdleSession>;
+  notificationHistory: NotificationHistoryItem[];
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
   setDevices: (value: Updater<Device[]>) => void;
@@ -138,6 +147,8 @@ type WebState = {
   removePendingTaskSession: (sessionID: string) => void;
   markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   clearSessionIdleNotice: (sessionID: string) => void;
+  addNotificationHistory: (item: { title: string; message: string; color?: string }) => void;
+  clearNotificationHistory: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
@@ -149,6 +160,7 @@ const MESSAGE_CACHE_LIMIT = 1000;
 const PERSISTED_MESSAGE_LIMIT = PERSISTED_SESSION_MESSAGE_LIMIT;
 const SESSION_CACHE_LIMIT = 30;
 const PROJECT_CACHE_LIMIT = 50;
+const NOTIFICATION_HISTORY_LIMIT = 200;
 
 export const useWebStore = create<WebState>()(
   persist(
@@ -185,6 +197,7 @@ export const useWebStore = create<WebState>()(
       pendingTaskSessionIds: [],
       pendingTaskSessions: {},
       recentIdleSessions: {},
+      notificationHistory: [],
       pendingPermissions: [],
       pendingQuestions: [],
       setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
@@ -297,6 +310,19 @@ export const useWebStore = create<WebState>()(
       clearSessionIdleNotice: (sessionID) => set((state) => ({
         recentIdleSessions: Object.fromEntries(Object.entries(state.recentIdleSessions).filter(([id]) => id !== sessionID)),
       })),
+      addNotificationHistory: (item) => set((state) => ({
+        notificationHistory: [
+          {
+            id: `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            title: item.title,
+            message: item.message,
+            color: item.color,
+            createdAt: Date.now(),
+          },
+          ...state.notificationHistory,
+        ].slice(0, NOTIFICATION_HISTORY_LIMIT),
+      })),
+      clearNotificationHistory: () => set({ notificationHistory: [] }),
       upsertPendingPermission: (permission) => set((state) => ({
         pendingPermissions: upsertById(state.pendingPermissions, permission),
       })),
@@ -331,6 +357,7 @@ export const useWebStore = create<WebState>()(
         pendingTaskSessionIds: [],
         pendingTaskSessions: {},
         recentIdleSessions: {},
+        notificationHistory: [],
         pendingPermissions: [],
         pendingQuestions: [],
       }),
@@ -373,6 +400,7 @@ export const useWebStore = create<WebState>()(
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
         pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
         recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
+        notificationHistory: normalizeNotificationHistory(state.notificationHistory),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
       }),
@@ -423,6 +451,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
     recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
+    notificationHistory: normalizeNotificationHistory(state.notificationHistory),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
   };
@@ -536,6 +565,24 @@ function normalizeRecentIdleSessions(value: unknown): Record<string, RecentIdleS
       createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
     }]];
   }));
+}
+
+function normalizeNotificationHistory(value: unknown): NotificationHistoryItem[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item, index) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const candidate = item as Partial<NotificationHistoryItem>;
+    const title = typeof candidate.title === "string" ? candidate.title.trim() : "";
+    const message = typeof candidate.message === "string" ? candidate.message.trim() : "";
+    if (!title && !message) return [];
+    return [{
+      id: typeof candidate.id === "string" && candidate.id ? candidate.id : `notification_${index}`,
+      title: title || "Notification",
+      message,
+      color: typeof candidate.color === "string" ? candidate.color : undefined,
+      createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
+    }];
+  }).slice(0, NOTIFICATION_HISTORY_LIMIT);
 }
 
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {

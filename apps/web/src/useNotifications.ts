@@ -71,6 +71,7 @@ export function useNotifications({
     const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
     const message = `${title} is idle.`;
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
+    store.addNotificationHistory({ title: "opencode task completed", message, color: "green" });
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -125,6 +126,7 @@ function shortSessionID(sessionID: string) {
     notifiedPermissionIdsRef.current.add(permission.id);
     const title = permission.title || permission.type || "Permission requested";
     const message = `${title} needs approval.`;
+    useWebStore.getState().addNotificationHistory({ title: "opencode needs approval", message, color: "orange" });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode needs approval", message, color: "orange" });
     }
@@ -147,6 +149,7 @@ function shortSessionID(sessionID: string) {
     notifiedQuestionIdsRef.current.add(question.id);
     const title = question.questions[0]?.header || "Question requested";
     const message = `${title} needs your input.`;
+    useWebStore.getState().addNotificationHistory({ title: "opencode needs input", message, color: "orange" });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode needs input", message, color: "orange" });
     }
