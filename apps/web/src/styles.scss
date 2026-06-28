@@ -1462,6 +1462,13 @@ body {
   background: rgba(248, 250, 252, 0.56) !important;
 }
 
+.step-meta-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 4px 0;
+  opacity: 0.78;
+}
+
 .unknown-part-card {
   border-color: rgba(203, 213, 225, 0.48) !important;
   background: rgba(248, 250, 252, 0.62) !important;

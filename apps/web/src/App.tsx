@@ -2421,13 +2421,24 @@ function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const total = tokenTotal(tokens);
   const cost = optionalNumberValue(part.cost);
   const failed = reason === "error";
-  let detail = total > 0 ? `${formatTokenCount(total)} tokens` : "Assistant step finished";
-  if (failed) detail = total > 0 ? `Assistant step failed after ${formatTokenCount(total)} tokens` : "Assistant step failed before reporting token usage";
+  const tokenDetail = total > 0 ? `${formatTokenCount(total)} context tokens` : "token usage unavailable";
+  if (!failed) {
+    return (
+      <Box className="step-meta-row">
+        <Text size="xs" c="dimmed">
+          {stepReasonLabel(reason)}
+          {total > 0 ? ` · ${tokenDetail}` : ""}
+          {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
+        </Text>
+      </Box>
+    );
+  }
+  const detail = total > 0 ? `Assistant step failed after ${tokenDetail}` : "Assistant step failed before reporting token usage";
   return (
     <Card className="event-card step-card" withBorder>
       <Group justify="space-between" gap="xs" wrap="nowrap">
         <Box>
-          <Text fw={700} size="sm">{failed ? "Step failed" : `Step ${reason}`}</Text>
+          <Text fw={700} size="sm">Step failed</Text>
           <Text size="xs" c="dimmed">
             {detail}
             {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
@@ -2437,6 +2448,14 @@ function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
       </Group>
     </Card>
   );
+}
+
+function stepReasonLabel(reason: string) {
+  if (reason === "stop") return "Completed";
+  if (reason === "tool-calls") return "Tool calls";
+  if (reason === "length") return "Context limit reached";
+  if (reason === "cancelled" || reason === "canceled") return "Cancelled";
+  return `Step ${reason}`;
 }
 
 function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["parts"][number] }) {

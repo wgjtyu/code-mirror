@@ -108,6 +108,30 @@ describe("App project interactions", () => {
     await waitFor(() => expect(useWebStore.getState().recentIdleSessions.ses_1).toBeUndefined());
   });
 
+  it("shows successful step finish as compact metadata", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      sessions: [{ id: "ses_1", title: "Session", directory: "/workspace/app" }],
+      selectedSessionId: "ses_1",
+      messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "step_1", type: "step-finish", reason: "stop", tokens: { total: 143000 } }] }],
+    });
+
+    renderApp();
+
+    expect(await screen.findByText("Completed · 143K context tokens")).toBeInTheDocument();
+    expect(screen.queryByText("Step stop")).not.toBeInTheDocument();
+  });
+
   it("restores composer drafts when switching sessions", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
