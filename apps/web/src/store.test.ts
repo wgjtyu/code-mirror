@@ -23,6 +23,7 @@ afterEach(() => {
     olderMessagesAvailableBySessionId: {},
     modelLimits: {},
     selectedModelBySessionId: {},
+    promptDraftBySessionId: {},
     promptAgent: "build",
     sendShortcut: "shift-enter",
     toastNotificationsEnabled: true,
@@ -65,6 +66,7 @@ describe("web store", () => {
       olderMessagesAvailableBySessionId: { ses_1: true },
       modelLimits: { "provider/model": { context: 1000 } },
       selectedModelBySessionId: { ses_1: { providerID: "provider", modelID: "model" } },
+      promptDraftBySessionId: { ses_1: "secret draft" },
       promptAgent: "plan",
       sendShortcut: "ctrl-enter",
       toastNotificationsEnabled: false,
@@ -106,6 +108,7 @@ describe("web store", () => {
       olderMessagesAvailableBySessionId: {},
       modelLimits: {},
       selectedModelBySessionId: {},
+      promptDraftBySessionId: {},
       promptAgent: "plan",
       sendShortcut: "ctrl-enter",
       toastNotificationsEnabled: false,
@@ -211,6 +214,18 @@ describe("web store", () => {
     useWebStore.getState().setOlderMessagesAvailable("ses_2", false);
 
     expect(useWebStore.getState().olderMessagesAvailableBySessionId).toEqual({ ses_1: true, ses_2: false });
+  });
+
+  it("stores prompt drafts by session", () => {
+    useWebStore.getState().setPromptDraft("ses_1", "Draft one");
+    useWebStore.getState().setPromptDraft("ses_2", "Draft two");
+
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({ ses_1: "Draft one", ses_2: "Draft two" });
+
+    useWebStore.getState().clearPromptDraft("ses_1");
+    useWebStore.getState().setPromptDraft("ses_2", "");
+
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({});
   });
 
   it("keeps up to 1000 messages in memory", () => {

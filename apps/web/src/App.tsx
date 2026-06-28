@@ -128,7 +128,10 @@ export function App() {
   const setModelLimits = useWebStore((state) => state.setModelLimits);
   const selectedModelBySessionId = useWebStore((state) => state.selectedModelBySessionId);
   const setSelectedSessionModel = useWebStore((state) => state.setSelectedSessionModel);
-  const [prompt, setPrompt] = useState("");
+  const promptDraftBySessionId = useWebStore((state) => state.promptDraftBySessionId);
+  const setPromptDraft = useWebStore((state) => state.setPromptDraft);
+  const clearPromptDraft = useWebStore((state) => state.clearPromptDraft);
+  const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : "";
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
@@ -541,7 +544,6 @@ export function App() {
       setShareError("");
       setNewDeviceId("");
       setNewDeviceToken("");
-      setPrompt("");
       setError("");
       setBusyAction(null);
       setMessagesLoading(false);
@@ -717,11 +719,14 @@ export function App() {
       if (!input) return;
       event.preventDefault();
       input.focus();
-      setPrompt((current) => `${current}${event.key}`);
+      if (selectedSessionIdRef.current) {
+        const current = useWebStore.getState().promptDraftBySessionId[selectedSessionIdRef.current] || "";
+        setPromptDraft(selectedSessionIdRef.current, `${current}${event.key}`);
+      }
     };
     window.addEventListener("keydown", handlePromptFocusKey);
     return () => window.removeEventListener("keydown", handlePromptFocusKey);
-  }, [auth]);
+  }, [auth, setPromptDraft]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) {
@@ -978,7 +983,6 @@ export function App() {
     setSelectedSessionId("");
     setMessages([]);
     setModelLimits({});
-    setPrompt("");
     setSessionStatus("unknown");
     setSessionStatusDetailValue({ type: "unknown" });
   }
@@ -1380,7 +1384,6 @@ export function App() {
       setMySharedSessions([]);
       setNewDeviceId("");
       setNewDeviceToken("");
-      setPrompt("");
       setSessionStatus("unknown");
       setSessionStatusDetailValue({ type: "unknown" });
       setEventState("offline");
@@ -1618,7 +1621,7 @@ export function App() {
       });
       void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: selectedSessionId, title: pendingTaskTitle });
       setSessionStatus("busy");
-      setPrompt("");
+      clearPromptDraft(selectedSessionId);
       setPromptAttachments([]);
     } catch (err) {
       setError(errorMessage(err));
@@ -1643,6 +1646,11 @@ export function App() {
     event.preventDefault();
     if (selectedSessionViewOnly) return;
     void submitPrompt();
+  }
+
+  function handlePromptChange(value: string) {
+    if (!selectedSessionId) return;
+    setPromptDraft(selectedSessionId, value);
   }
 
   async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
@@ -1900,7 +1908,7 @@ export function App() {
           onLoadOlderMessages={() => void loadOlderMessages()}
           onModelChange={changeSessionModel}
           onPrintMessage={printMessage}
-          onPromptChange={setPrompt}
+          onPromptChange={handlePromptChange}
           onViewedSelectedSession={handleViewedSelectedSession}
           onStopSession={() => void abortSelectedSession()}
           onSubmit={sendPrompt}

@@ -99,6 +99,7 @@ type WebState = {
   olderMessagesAvailableBySessionId: Record<string, boolean>;
   modelLimits: ModelLimits;
   selectedModelBySessionId: Record<string, SelectedModel>;
+  promptDraftBySessionId: Record<string, string>;
   promptAgent: PromptAgent;
   sendShortcut: SendShortcut;
   toastNotificationsEnabled: boolean;
@@ -133,6 +134,8 @@ type WebState = {
   setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
   setModelLimits: (value: ModelLimits) => void;
   setSelectedSessionModel: (sessionId: string, model: SelectedModel | undefined) => void;
+  setPromptDraft: (sessionId: string, value: string) => void;
+  clearPromptDraft: (sessionId: string) => void;
   setPromptAgent: (value: PromptAgent) => void;
   setSendShortcut: (value: SendShortcut) => void;
   setToastNotificationsEnabled: (value: boolean) => void;
@@ -163,6 +166,7 @@ const PERSISTED_MESSAGE_LIMIT = PERSISTED_SESSION_MESSAGE_LIMIT;
 const SESSION_CACHE_LIMIT = 30;
 const PROJECT_CACHE_LIMIT = 50;
 const NOTIFICATION_HISTORY_LIMIT = 200;
+const PROMPT_DRAFT_LIMIT = 100;
 
 export const useWebStore = create<WebState>()(
   persist(
@@ -185,6 +189,7 @@ export const useWebStore = create<WebState>()(
       olderMessagesAvailableBySessionId: {},
       modelLimits: {},
       selectedModelBySessionId: {},
+      promptDraftBySessionId: {},
       promptAgent: "build",
       sendShortcut: "shift-enter",
       toastNotificationsEnabled: true,
@@ -263,6 +268,19 @@ export const useWebStore = create<WebState>()(
         if (model) selectedModelBySessionId[sessionId] = model;
         else delete selectedModelBySessionId[sessionId];
         return { selectedModelBySessionId };
+      }),
+      setPromptDraft: (sessionId, value) => set((state) => {
+        if (!sessionId) return {};
+        const promptDraftBySessionId = { ...state.promptDraftBySessionId };
+        if (value) promptDraftBySessionId[sessionId] = value;
+        else delete promptDraftBySessionId[sessionId];
+        return { promptDraftBySessionId: pruneRecord(promptDraftBySessionId, PROMPT_DRAFT_LIMIT) };
+      }),
+      clearPromptDraft: (sessionId) => set((state) => {
+        if (!sessionId || !(sessionId in state.promptDraftBySessionId)) return {};
+        const promptDraftBySessionId = { ...state.promptDraftBySessionId };
+        delete promptDraftBySessionId[sessionId];
+        return { promptDraftBySessionId };
       }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       setSendShortcut: (sendShortcut) => set({ sendShortcut }),
@@ -359,6 +377,7 @@ export const useWebStore = create<WebState>()(
         olderMessagesAvailableBySessionId: {},
         modelLimits: {},
         selectedModelBySessionId: {},
+        promptDraftBySessionId: {},
         pendingTaskSessionIds: [],
         pendingTaskSessions: {},
         recentIdleSessions: {},
@@ -392,6 +411,7 @@ export const useWebStore = create<WebState>()(
         olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
         modelLimits: state.modelLimits,
         selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
+        promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),
         promptAgent: state.promptAgent,
         sendShortcut: state.sendShortcut,
         toastNotificationsEnabled: state.toastNotificationsEnabled,
@@ -449,6 +469,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
     selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
+    promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
     printDebugEnabled: Boolean(state.printDebugEnabled),

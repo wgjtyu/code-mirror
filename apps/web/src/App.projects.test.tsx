@@ -108,6 +108,44 @@ describe("App project interactions", () => {
     await waitFor(() => expect(useWebStore.getState().recentIdleSessions.ses_1).toBeUndefined());
   });
 
+  it("restores composer drafts when switching sessions", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_b/message", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_a/message", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      sessions: [
+        { id: "ses_a", title: "Alpha session", directory: "/workspace/app" },
+        { id: "ses_b", title: "Beta session", directory: "/workspace/app" },
+      ],
+      selectedSessionId: "ses_a",
+      messages: [],
+    });
+
+    renderApp();
+
+    const input = await screen.findByPlaceholderText("Ask opencode to work in the selected project...");
+    await userEvent.type(input, "Alpha draft");
+    expect(input).toHaveValue("Alpha draft");
+
+    await userEvent.click(screen.getByRole("button", { name: /Beta session/ }));
+    await waitFor(() => expect(input).toHaveValue(""));
+    await userEvent.type(input, "Beta draft");
+    expect(input).toHaveValue("Beta draft");
+
+    await userEvent.click(screen.getByRole("button", { name: /Alpha session/ }));
+    await waitFor(() => expect(input).toHaveValue("Alpha draft"));
+  });
+
   it("keeps full project and session refreshes in activity order", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
