@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { AppShell, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
-import { CurrentUser, ProjectResource, SessionResource } from "./api";
-import { NotificationHistoryItem, PendingPermission, PendingQuestion } from "./store";
+import { CurrentUser, OpencodeProject, ProjectResource, SessionResource } from "./api";
+import { NotificationHistoryItem, PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
 import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
@@ -28,7 +28,10 @@ export function ConsoleHeader({
   onSettings,
   pendingInteractionCount,
   permissions,
+  projectResources,
   questions,
+  opencodeProjects,
+  sessionProjectIndex,
   ownedProjects,
   ownedSessions,
   sharedProjects,
@@ -56,7 +59,10 @@ export function ConsoleHeader({
   onSettings: () => void;
   pendingInteractionCount: number;
   permissions: PendingPermission[];
+  projectResources: ProjectResource[];
   questions: PendingQuestion[];
+  opencodeProjects: OpencodeProject[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
   notificationHistory: NotificationHistoryItem[];
   notificationUnreadCount: number;
   ownedProjects: ProjectResource[];
@@ -76,8 +82,11 @@ export function ConsoleHeader({
             count={pendingInteractionCount}
             questions={questions}
             permissions={permissions}
+            projectResources={projectResources}
             answeringQuestionId={answeringQuestionId}
             approvingPermissionId={approvingPermissionId}
+            opencodeProjects={opencodeProjects}
+            sessionProjectIndex={sessionProjectIndex}
             onRespondQuestion={onRespondQuestion}
             onRejectQuestion={onRejectQuestion}
             onRespondPermission={onRespondPermission}

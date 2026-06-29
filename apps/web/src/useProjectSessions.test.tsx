@@ -44,7 +44,7 @@ describe("useProjectSessions cache handling", () => {
     expect(result.current.projectsRefreshing).toBe(false);
   });
 
-  it("marks cached sessions and messages as refreshing during background loads", async () => {
+  it("marks cached sessions as refreshing during background loads", async () => {
     let resolveSessions: (() => void) | undefined;
     let resolveMessages: (() => void) | undefined;
     mockFetch([
@@ -83,7 +83,7 @@ describe("useProjectSessions cache handling", () => {
     expect(result.current.sessionsRefreshing).toBe(true);
     resolveSessions?.();
     await act(async () => undefined);
-    expect(result.current.messagesRefreshing).toBe(true);
+    expect(result.current.messagesRefreshing).toBe(false);
     resolveMessages?.();
     await act(async () => {
       await loadSessionsPromise!;

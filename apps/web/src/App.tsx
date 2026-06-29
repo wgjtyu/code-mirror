@@ -1863,7 +1863,10 @@ export function App() {
         onSettings={() => setSettingsModalOpen(true)}
         pendingInteractionCount={pendingInteractionCount}
         permissions={devicePendingPermissions}
+        projectResources={projectResources}
         questions={devicePendingQuestions}
+        opencodeProjects={visibleProjects}
+        sessionProjectIndex={sessionProjectIndex}
         ownedProjects={ownedProjectsForNavbar}
         ownedSessions={ownedSessionsForNavbar}
         sharedProjects={sharedProjectsForNavbar}

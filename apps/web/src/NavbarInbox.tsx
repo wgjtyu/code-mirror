@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
-import { logFrontend } from "./api";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo } from "./store";
+import { logFrontend, OpencodeProject, ProjectResource } from "./api";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo } from "./store";
 
 export type PermissionResponse = "once" | "always" | "reject";
 
@@ -9,8 +9,11 @@ export function NavbarInboxPopover({
   count,
   questions,
   permissions,
+  projectResources,
   answeringQuestionId,
   approvingPermissionId,
+  opencodeProjects,
+  sessionProjectIndex,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
@@ -18,8 +21,11 @@ export function NavbarInboxPopover({
   count: number;
   questions: PendingQuestion[];
   permissions: PendingPermission[];
+  projectResources: ProjectResource[];
   answeringQuestionId: string;
   approvingPermissionId: string;
+  opencodeProjects: OpencodeProject[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
@@ -40,7 +46,14 @@ export function NavbarInboxPopover({
         ) : (
           <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
             <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
-            <PermissionInbox permissions={permissions} approvingPermissionId={approvingPermissionId} onRespond={onRespondPermission} />
+            <PermissionInbox
+              permissions={permissions}
+              approvingPermissionId={approvingPermissionId}
+              opencodeProjects={opencodeProjects}
+              projectResources={projectResources}
+              sessionProjectIndex={sessionProjectIndex}
+              onRespond={onRespondPermission}
+            />
           </ScrollArea.Autosize>
         )}
       </Popover.Dropdown>
@@ -170,17 +183,25 @@ function QuestionCard({
 function PermissionInbox({
   permissions,
   approvingPermissionId,
+  opencodeProjects,
+  projectResources,
+  sessionProjectIndex,
   onRespond,
 }: {
   permissions: PendingPermission[];
   approvingPermissionId: string;
+  opencodeProjects: OpencodeProject[];
+  projectResources: ProjectResource[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
 }) {
   if (permissions.length === 0) return null;
 
   return (
     <Stack gap="sm" mb="md">
-      {permissions.map((permission) => (
+      {permissions.map((permission) => {
+        const context = permissionDisplayContext(permission, sessionProjectIndex, projectResources, opencodeProjects);
+        return (
         <Card key={permission.id} className="permission-card" withBorder>
           <Group justify="space-between" align="flex-start" gap="sm">
             <Box>
@@ -189,7 +210,16 @@ function PermissionInbox({
                 {permission.type && <Badge color="blue" variant="light">{permission.type}</Badge>}
               </Group>
               <Text fw={800}>{permission.title || "opencode requests permission"}</Text>
-              <Text size="xs" c="dimmed">Session <Code>{permission.sessionID}</Code></Text>
+              <Stack gap={2} mt={4}>
+                <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
+                <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
+                {context.projectPath && context.projectPath !== context.projectName && (
+                  <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
+                )}
+                {context.sessionName !== permission.sessionID && (
+                  <Text size="xs" c="dimmed">ID <Code>{permission.sessionID}</Code></Text>
+                )}
+              </Stack>
             </Box>
             <Text size="xs" c="dimmed">{formatTime(permission.createdAt)}</Text>
           </Group>
@@ -209,9 +239,20 @@ function PermissionInbox({
             <Button size="xs" color="red" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "reject")}>Reject</Button>
           </Group>
         </Card>
-      ))}
+        );
+      })}
     </Stack>
   );
+}
+
+function permissionDisplayContext(permission: PendingPermission, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResources: ProjectResource[], opencodeProjects: OpencodeProject[]) {
+  const indexed = sessionProjectIndex[permission.sessionID];
+  const projectPath = permission.projectPath || indexed?.projectPath || "";
+  const resource = projectPath ? projectResources.find((project) => project.directory === projectPath) : undefined;
+  const opencodeProject = projectPath ? opencodeProjects.find((project) => project.worktree === projectPath) : undefined;
+  const projectName = resource?.title?.trim() || basename(opencodeProject?.worktree || projectPath) || "Unknown project";
+  const sessionName = indexed?.title?.trim() || `Session ${shortID(permission.sessionID)}`;
+  return { projectName, projectPath, sessionName };
 }
 
 function PermissionRequestSummary({ permission }: { permission: PendingPermission }) {
@@ -320,6 +361,15 @@ function formatJSON(value: unknown) {
 function truncateText(value: string, limit: number) {
   if (value.length <= limit) return value;
   return `${value.slice(0, limit)}...`;
+}
+
+function basename(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+}
+
+function shortID(value: string) {
+  if (!value) return "";
+  return value.length <= 12 ? value : `${value.slice(0, 8)}...${value.slice(-4)}`;
 }
 
 function redactMessagePart(value: unknown): unknown {
