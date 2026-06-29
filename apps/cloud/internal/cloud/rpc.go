@@ -35,10 +35,12 @@ func newAgentTunnel(conn *websocket.Conn) *agentTunnel {
 	}
 }
 
-func (r *tunnelRegistry) set(deviceID string, tunnel *agentTunnel) {
+func (r *tunnelRegistry) set(deviceID string, tunnel *agentTunnel) bool {
 	r.mu.Lock()
+	previous := r.tunnels[deviceID]
 	r.tunnels[deviceID] = tunnel
 	r.mu.Unlock()
+	return previous != nil && previous != tunnel
 }
 
 func (r *tunnelRegistry) remove(deviceID string, tunnel *agentTunnel) {

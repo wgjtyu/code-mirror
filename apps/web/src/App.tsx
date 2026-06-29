@@ -27,7 +27,7 @@ import { PendingPermission, PendingQuestion, PromptAgent, RecentIdleSession, Sel
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
-import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
+import { normalizePermissionList, normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
 import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { clearCachedSessionMessages, getCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
@@ -131,7 +131,8 @@ export function App() {
   const promptDraftBySessionId = useWebStore((state) => state.promptDraftBySessionId);
   const setPromptDraft = useWebStore((state) => state.setPromptDraft);
   const clearPromptDraft = useWebStore((state) => state.clearPromptDraft);
-  const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : "";
+  const [promptWithoutSession, setPromptWithoutSession] = useState("");
+  const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : promptWithoutSession;
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
   const promptAgent = useWebStore((state) => state.promptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
@@ -294,6 +295,7 @@ export function App() {
     devicePendingPermissions,
     devicePendingQuestions,
     hasPendingInteractionForSession,
+    refreshPendingPermissions,
     refreshPendingQuestions,
     rejectQuestion,
     resolvePendingProjectPath,
@@ -312,7 +314,10 @@ export function App() {
     setError,
     setSessionAttention: () => setSessionStatus("attention"),
     normalizeSession,
+    normalizePermissionList,
     normalizeQuestionList,
+    logPermissionRequested,
+    notifyPermissionRequested,
     errorMessage,
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
@@ -722,6 +727,8 @@ export function App() {
       if (selectedSessionIdRef.current) {
         const current = useWebStore.getState().promptDraftBySessionId[selectedSessionIdRef.current] || "";
         setPromptDraft(selectedSessionIdRef.current, `${current}${event.key}`);
+      } else {
+        setPromptWithoutSession((current) => `${current}${event.key}`);
       }
     };
     window.addEventListener("keydown", handlePromptFocusKey);
@@ -738,8 +745,17 @@ export function App() {
     let source: EventSource | undefined;
     let socket: WebSocket | undefined;
     let fallbackStarted = false;
+    let lastEventAt = Date.now();
+    const touchEventStream = () => {
+      lastEventAt = Date.now();
+    };
+    const refreshRealtimeState = (reason: string) => {
+      void refreshSelectedSessionStatus(reason);
+      void refreshPendingPermissions();
+    };
     const handleOpencodeEventData = async (data: string) => {
       if (!data) return;
+      touchEventStream();
       const opencodeEvent = await parseOpencodeEvent(data).catch((err) => {
         void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
         return null;
@@ -822,8 +838,9 @@ export function App() {
       if (cancelled || source) return;
       source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
       source.onopen = () => {
+        touchEventStream();
         setEventState("live");
-        void refreshSelectedSessionStatus("event-open");
+        refreshRealtimeState("event-open");
       };
       source.onerror = () => {
         setEventState("reconnecting");
@@ -836,6 +853,7 @@ export function App() {
           });
       };
       source.addEventListener("opencode", (event) => void handleOpencodeEventData(event.data));
+      source.addEventListener("keepalive", touchEventStream);
     };
     const startSSEFallback = () => {
       if (fallbackStarted || cancelled) return;
@@ -847,10 +865,12 @@ export function App() {
       socket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
       socket.binaryType = "arraybuffer";
       socket.onopen = () => {
+        touchEventStream();
         setEventState("live");
-        void refreshSelectedSessionStatus("event-open");
+        refreshRealtimeState("event-open");
       };
       socket.onmessage = (event) => {
+        touchEventStream();
         void decodeOpencodeWSMessage(event.data)
           .then(handleOpencodeEventData)
           .catch((err) => {
@@ -871,9 +891,27 @@ export function App() {
     } else {
       startSSE();
     }
+    const staleTimer = window.setInterval(() => {
+      if (cancelled || Date.now() - lastEventAt < 60_000) return;
+      touchEventStream();
+      setEventState("reconnecting");
+      void logFrontend("warn", "opencode events heartbeat timeout", { deviceId: selectedDeviceIdRef.current });
+      if (socket) {
+        socket.close();
+        socket = undefined;
+        startSSEFallback();
+        return;
+      }
+      if (source) {
+        source.close();
+        source = undefined;
+      }
+      startSSE();
+    }, 10_000);
     return () => {
       cancelled = true;
       sseAuthCheckInFlightRef.current = false;
+      window.clearInterval(staleTimer);
       socket?.close();
       source?.close();
       setEventState("offline");
@@ -900,6 +938,7 @@ export function App() {
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
+    void refreshPendingPermissions();
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
 
@@ -1649,7 +1688,10 @@ export function App() {
   }
 
   function handlePromptChange(value: string) {
-    if (!selectedSessionId) return;
+    if (!selectedSessionId) {
+      setPromptWithoutSession(value);
+      return;
+    }
     setPromptDraft(selectedSessionId, value);
   }
 

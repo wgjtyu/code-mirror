@@ -93,6 +93,23 @@ func newDeviceEventBridges() *deviceEventBridges {
 func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
 	b.mu.Lock()
 	bridge := b.bridges[deviceID]
+	var stale *deviceEventBridge
+	if bridge != nil && bridge.tunnel != tunnel {
+		delete(b.bridges, deviceID)
+		stale = bridge
+		for subscriberID, subscriber := range bridge.subscribers {
+			delete(bridge.subscribers, subscriberID)
+			close(subscriber.ch)
+		}
+		bridge = nil
+		zap.L().Warn("opencode event bridge replaced stale tunnel", zap.String("deviceID", deviceID), zap.String("subscriptionID", stale.subscriptionID))
+	}
+	if stale != nil {
+		b.mu.Unlock()
+		b.closeBridge(stale)
+		b.mu.Lock()
+		bridge = b.bridges[deviceID]
+	}
 	if bridge == nil {
 		subscriptionID, err := randomToken()
 		if err != nil {
@@ -123,7 +140,10 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 			return nil, nil, errors.New(response.Error)
 		}
 		b.bridges[deviceID] = bridge
+		zap.L().Info("opencode event bridge created", zap.String("deviceID", deviceID), zap.String("subscriptionID", subscriptionID))
 		go b.runBridge(deviceID, bridge)
+	} else {
+		zap.L().Info("opencode event bridge reused", zap.String("deviceID", deviceID), zap.String("subscriptionID", bridge.subscriptionID), zap.Int("subscriberCount", len(bridge.subscribers)))
 	}
 
 	subscriberID, err := randomToken()
@@ -200,6 +220,7 @@ func (b *deviceEventBridges) removeDevice(deviceID string) {
 }
 
 func (b *deviceEventBridges) closeBridge(bridge *deviceEventBridge) {
+	zap.L().Info("opencode event bridge closed", zap.String("deviceID", bridge.deviceID), zap.String("subscriptionID", bridge.subscriptionID))
 	bridge.hub.unsubscribe(bridge.subscriptionID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -379,7 +400,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		case <-r.Context().Done():
 			return
 		case <-keepalive.C:
-			_, _ = fmt.Fprint(w, ": keepalive\n\n")
+			_, _ = fmt.Fprintf(w, ": keepalive\nevent: keepalive\ndata: %s\n\n", mustJSON(map[string]string{"deviceId": deviceID}))
 			flusher.Flush()
 		case <-retrySubscribe.C:
 			trySubscribe()

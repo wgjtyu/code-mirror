@@ -201,6 +201,38 @@ func TestDeviceOpencodeEventsSharesAgentSubscriptionPerDevice(t *testing.T) {
 	}
 }
 
+func TestDeviceOpencodeEventsResubscribesAfterTunnelReplacement(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
+	device, token, err := server.devices.create("", "macbook")
+	if err != nil {
+		t.Fatalf("create device: %v", err)
+	}
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	firstCtx, firstCancel := context.WithCancel(context.Background())
+	defer firstCancel()
+	var eventRequests int32
+	firstEvent := make(chan struct{})
+	go runEventAgent(t, firstCtx, testServer.URL, device.ID, token, &eventRequests, firstEvent)
+	waitForTunnel(t, server, device.ID)
+
+	cookie := login(t, server)
+	response, reader := openEventStream(t, testServer.URL, device.ID, cookie, "")
+	defer response.Body.Close()
+	waitForSSE(t, reader, "event: connected")
+	waitForCondition(t, func() bool { return atomic.LoadInt32(&eventRequests) == 1 })
+
+	secondCtx, secondCancel := context.WithCancel(context.Background())
+	defer secondCancel()
+	secondEvent := make(chan struct{})
+	go runEventAgent(t, secondCtx, testServer.URL, device.ID, token, &eventRequests, secondEvent)
+	waitForCondition(t, func() bool { return server.tunnels.get(device.ID) != nil && atomic.LoadInt32(&eventRequests) == 2 })
+	firstCancel()
+	close(secondEvent)
+	waitForSSE(t, reader, "event: opencode")
+}
+
 func runEventAgent(t *testing.T, ctx context.Context, serverURL string, deviceID string, token string, eventRequests *int32, sendEvent <-chan struct{}) {
 	t.Helper()
 	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/agent/connect?deviceId=" + deviceID

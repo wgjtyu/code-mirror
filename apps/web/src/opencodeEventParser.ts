@@ -98,6 +98,11 @@ export function normalizeQuestionList(value: unknown, deviceId: string, projectP
   return value.map((item) => isObject(item) ? normalizeQuestion(item, { deviceId, projectPath }) : null).filter((item): item is PendingQuestion => Boolean(item));
 }
 
+export function normalizePermissionList(value: unknown, deviceId: string, projectPath: string) {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => isObject(item) ? normalizePermission(item, { deviceId, projectPath }, "permission.refresh") : null).filter((item): item is PendingPermission => Boolean(item));
+}
+
 export function normalizeSession(value: Record<string, unknown>): Session {
   const model = isObject(value.model) ? value.model : undefined;
   return {

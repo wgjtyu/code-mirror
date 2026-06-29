@@ -50,6 +50,12 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (!next && path.startsWith("/api/devices/") && bodyPath === "/permission") {
+      return new Response(JSON.stringify({ ok: true, status: 200, body: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
     expect(path).toBe(next.path);
     await next.delay;

@@ -9,6 +9,7 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"GET", "/cm/model-limits"},
 		{"GET", "/project"},
 		{"GET", "/session"},
+		{"GET", "/permission"},
 		{"GET", "/question"},
 		{"GET", "/session/ses_123/message"},
 		{"POST", "/cm/restart"},

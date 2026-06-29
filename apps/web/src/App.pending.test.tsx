@@ -11,6 +11,32 @@ afterEach(() => {
 });
 
 describe("App pending interactions", () => {
+  it("refreshes pending permissions from opencode", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/app",
+      activeProjectPath: "/Users/alice/work/app",
+      projectsByDeviceId: { dev_1: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] },
+      sessions: [{ id: "ses_1", title: "Current session", directory: "/Users/alice/work/app" }],
+      selectedSessionId: "ses_1",
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "per_1", sessionID: "ses_1", title: "Approve read", pattern: ".env" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Inbox(1)"));
+    expect(await screen.findByText("Approve read")).toBeInTheDocument();
+    await waitFor(() => expect(useWebStore.getState().pendingPermissions[0]).toMatchObject({ id: "per_1", projectPath: "/Users/alice/work/app" }));
+  });
+
   it("shows global inbox count and project pending badge across projects", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",

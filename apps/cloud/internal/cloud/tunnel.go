@@ -27,7 +27,10 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	tunnel := newAgentTunnel(conn)
 
-	s.tunnels.set(deviceID, tunnel)
+	if s.tunnels.set(deviceID, tunnel) {
+		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
+		s.eventBridges.removeDevice(deviceID)
+	}
 	defer func() {
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
 			s.eventBridges.removeDevice(deviceID)

@@ -11,6 +11,7 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 			path == "/project" ||
 			path == "/project/current" ||
 			path == "/session" ||
+			path == "/permission" ||
 			path == "/question" ||
 			path == "/file/status" ||
 			path == "/event" ||
