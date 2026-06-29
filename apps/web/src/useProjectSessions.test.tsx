@@ -142,6 +142,40 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/jdp"]).toBe(true);
   });
 
+  it("does not show message loading for silent forced refreshes", async () => {
+    const setMessagesLoading = vi.fn();
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_live/message",
+        body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [] }] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedSessionId: "ses_live",
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "msg_cached" }, parts: [] }] },
+    });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading,
+      setSessionStatus: vi.fn(),
+    }));
+
+    await act(async () => {
+      await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", silent: true, force: true, scrollToEnd: false });
+    });
+
+    expect(setMessagesLoading).not.toHaveBeenCalledWith(true);
+  });
+
   it("merges stale message loads with live SSE updates", async () => {
     let resolveMessages: (() => void) | undefined;
     mockFetch([

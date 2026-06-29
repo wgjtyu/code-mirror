@@ -334,7 +334,7 @@ export function useProjectSessions({
     });
     void loadTodos(sessionId, { deviceId: requestDeviceId, requestDirectory });
     setSelectedSessionId(sessionId);
-    setMessagesLoading(!hadCache);
+    setMessagesLoading(!options.silent && !hadCache);
     if (!options.silent) setMessagesRefreshing(true);
     if (!options.silent && !hadCache) {
       setBusyAction("loadMessages");
