@@ -31,7 +31,7 @@ import { normalizePermissionList, normalizeQuestionList, normalizeSession, parse
 import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { clearCachedSessionMessages, getCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
-import { PermissionResponse } from "./NavbarInbox";
+import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { isSubAgentSession } from "./sessionFilters";
 import { useNotifications } from "./useNotifications";
@@ -225,7 +225,7 @@ export function App() {
     submitRegisterVerify,
     username,
   } = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
-  const [approvingPermissionId, setApprovingPermissionId] = useState("");
+  const [approvingPermissionAction, setApprovingPermissionAction] = useState<ApprovingPermissionAction>(null);
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [sessionStatus, setSessionStatusValue] = useState<SessionStatusType>("unknown");
@@ -1697,7 +1697,7 @@ export function App() {
 
   async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
     if (!selectedDeviceId) return;
-    setApprovingPermissionId(permission.id);
+    setApprovingPermissionAction({ id: permission.id, response });
     setError("");
     try {
       await opencode<boolean>(permission.deviceId || selectedDeviceId, {
@@ -1719,7 +1719,7 @@ export function App() {
       setError(errorMessage(err));
       void logFrontend("warn", "permission response failed", { permissionID: permission.id, error: errorMessage(err) });
     } finally {
-      setApprovingPermissionId("");
+      setApprovingPermissionAction(null);
     }
   }
 
@@ -1842,7 +1842,7 @@ export function App() {
       />
       <ConsoleHeader
         answeringQuestionId={answeringQuestionId}
-        approvingPermissionId={approvingPermissionId}
+        approvingPermissionAction={approvingPermissionAction}
         currentUser={currentUser}
         desktopPermission={notificationPermission}
         notificationHistory={notificationHistory}

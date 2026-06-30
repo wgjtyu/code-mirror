@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
@@ -179,6 +179,7 @@ describe("App pending interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "per_stale", sessionID: "ses_1", projectPath: "/Users/alice/work/app", title: "Approve write" }] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/permissions/per_stale", body: { ok: false, status: 404 } },
@@ -187,10 +188,67 @@ describe("App pending interactions", () => {
     renderApp();
 
     await userEvent.click(await screen.findByText("Inbox(1)"));
-    await screen.findByText("Approve write");
-    await userEvent.click(screen.getByText("Reject"));
+    const approveTitle = (await screen.findAllByText("Approve write")).find((element) => element.closest(".permission-card"));
+    expect(approveTitle).toBeDefined();
+    const rejectButton = approveTitle?.closest(".permission-card")?.querySelector("button:last-of-type") as HTMLButtonElement;
+    expect(rejectButton).toBeDefined();
+    await userEvent.click(rejectButton);
 
     await waitFor(() => expect(useWebStore.getState().pendingPermissions).toEqual([]));
     expect(screen.getByText("Inbox(0)")).toBeInTheDocument();
+  });
+
+  it("shows loading only on the selected permission response button", async () => {
+    let resolvePermission: (() => void) | undefined;
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [{
+        id: "per_1",
+        deviceId: "dev_1",
+        projectPath: "/Users/alice/work/app",
+        sessionID: "ses_1",
+        title: "Approve write",
+        createdAt: 1,
+      }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "per_1", sessionID: "ses_1", projectPath: "/Users/alice/work/app", title: "Approve write" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_1/permissions/per_1",
+        delay: new Promise<void>((resolve) => { resolvePermission = resolve; }),
+        body: { ok: true, status: 200, body: true },
+      },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("Inbox(1)"));
+    const approveTitle = (await screen.findAllByText("Approve write")).find((element) => element.closest(".permission-card"));
+    expect(approveTitle).toBeDefined();
+    const card = approveTitle?.closest(".permission-card") as HTMLElement;
+    const buttonForText = (text: string) => {
+      const label = Array.from(card.querySelectorAll("button")).find((button) => button.textContent?.includes(text));
+      expect(label).toBeDefined();
+      return label as HTMLButtonElement;
+    };
+    const allowOnce = buttonForText("Allow once");
+    const alwaysAllow = buttonForText("Always allow");
+    const reject = buttonForText("Reject");
+    await userEvent.click(reject);
+
+    await waitFor(() => expect(reject).toHaveAttribute("data-loading"));
+    expect(allowOnce).not.toHaveAttribute("data-loading");
+    expect(alwaysAllow).not.toHaveAttribute("data-loading");
+
+    await act(async () => {
+      resolvePermission?.();
+    });
+    await waitFor(() => expect(useWebStore.getState().pendingPermissions).toEqual([]));
   });
 });

@@ -2,14 +2,14 @@ import { Link } from "react-router";
 import { AppShell, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
 import { CurrentUser, OpencodeProject, ProjectResource, SessionResource } from "./api";
 import { NotificationHistoryItem, PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
-import { NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
 
 export function ConsoleHeader({
   answeringQuestionId,
-  approvingPermissionId,
+  approvingPermissionAction,
   currentUser,
   desktopPermission,
   deviceNames,
@@ -40,7 +40,7 @@ export function ConsoleHeader({
   notificationUnreadCount,
 }: {
   answeringQuestionId: string;
-  approvingPermissionId: string;
+  approvingPermissionAction: ApprovingPermissionAction;
   currentUser: CurrentUser | null;
   desktopPermission: BrowserNotificationPermission;
   deviceNames: Record<string, string>;
@@ -84,7 +84,7 @@ export function ConsoleHeader({
             permissions={permissions}
             projectResources={projectResources}
             answeringQuestionId={answeringQuestionId}
-            approvingPermissionId={approvingPermissionId}
+            approvingPermissionAction={approvingPermissionAction}
             opencodeProjects={opencodeProjects}
             sessionProjectIndex={sessionProjectIndex}
             onRespondQuestion={onRespondQuestion}

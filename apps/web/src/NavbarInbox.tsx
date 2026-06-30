@@ -4,6 +4,7 @@ import { logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo } from "./store";
 
 export type PermissionResponse = "once" | "always" | "reject";
+export type ApprovingPermissionAction = { id: string; response: PermissionResponse } | null;
 
 export function NavbarInboxPopover({
   count,
@@ -11,7 +12,7 @@ export function NavbarInboxPopover({
   permissions,
   projectResources,
   answeringQuestionId,
-  approvingPermissionId,
+  approvingPermissionAction,
   opencodeProjects,
   sessionProjectIndex,
   onRespondQuestion,
@@ -23,7 +24,7 @@ export function NavbarInboxPopover({
   permissions: PendingPermission[];
   projectResources: ProjectResource[];
   answeringQuestionId: string;
-  approvingPermissionId: string;
+  approvingPermissionAction: ApprovingPermissionAction;
   opencodeProjects: OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
@@ -48,7 +49,7 @@ export function NavbarInboxPopover({
             <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
             <PermissionInbox
               permissions={permissions}
-              approvingPermissionId={approvingPermissionId}
+              approvingPermissionAction={approvingPermissionAction}
               opencodeProjects={opencodeProjects}
               projectResources={projectResources}
               sessionProjectIndex={sessionProjectIndex}
@@ -182,14 +183,14 @@ function QuestionCard({
 
 function PermissionInbox({
   permissions,
-  approvingPermissionId,
+  approvingPermissionAction,
   opencodeProjects,
   projectResources,
   sessionProjectIndex,
   onRespond,
 }: {
   permissions: PendingPermission[];
-  approvingPermissionId: string;
+  approvingPermissionAction: ApprovingPermissionAction;
   opencodeProjects: OpencodeProject[];
   projectResources: ProjectResource[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
@@ -206,7 +207,7 @@ function PermissionInbox({
         return (
           <PermissionCard
             key={permission.id}
-            busy={approvingPermissionId === permission.id}
+            busyResponse={approvingPermissionAction?.id === permission.id ? approvingPermissionAction.response : undefined}
             context={context}
             permission={permission}
             onRespond={onRespond}
@@ -224,12 +225,12 @@ type PermissionDisplayContext = {
 };
 
 function PermissionCard({
-  busy,
+  busyResponse,
   context,
   permission,
   onRespond,
 }: {
-  busy: boolean;
+  busyResponse?: PermissionResponse;
   context: PermissionDisplayContext;
   permission: PendingPermission;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
@@ -267,9 +268,9 @@ function PermissionCard({
         </details>
       )}
       <Group gap="xs" mt="md">
-        <Button size="xs" color="green" loading={busy} onClick={() => onRespond(permission, "once")}>Allow once</Button>
-        <Button size="xs" color="blue" variant="light" loading={busy} onClick={() => onRespond(permission, "always")}>Always allow</Button>
-        <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onRespond(permission, "reject")}>Reject</Button>
+        <Button size="xs" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")}>Allow once</Button>
+        <Button size="xs" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")}>Always allow</Button>
+        <Button size="xs" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")}>Reject</Button>
       </Group>
     </Card>
   );
