@@ -32,6 +32,7 @@ describe("useNotifications", () => {
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
+      resolveNotificationContext: () => ({ projectName: "app", sessionName: "Build checkout flow" }),
       resolveSessionTitle: () => "Fallback title",
       scrollMessagesToEnd: vi.fn(),
       sessionsRef: { current: [] },
@@ -39,7 +40,7 @@ describe("useNotifications", () => {
 
     result.current.notifyTaskCompleted("ses_1");
 
-    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "Build checkout flow is idle." }));
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Build checkout flow is idle." }));
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
     expect(useWebStore.getState().pendingTaskSessions).toEqual({});
     expect(useWebStore.getState().recentIdleSessions.ses_1).toMatchObject({
@@ -49,7 +50,7 @@ describe("useNotifications", () => {
     });
     expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
       title: "opencode task completed",
-      message: "Build checkout flow is idle.",
+      message: "app / Build checkout flow is idle.",
       color: "green",
     });
     expect(useWebStore.getState().notificationUnreadCount).toBe(1);
@@ -61,6 +62,7 @@ describe("useNotifications", () => {
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
+      resolveNotificationContext: () => ({}),
       resolveSessionTitle: () => "",
       scrollMessagesToEnd: vi.fn(),
       sessionsRef: { current: [] },
@@ -69,5 +71,43 @@ describe("useNotifications", () => {
     result.current.notifyTaskCompleted("ses_1234567890abcdef");
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "Session ses_1234...cdef is idle." }));
+  });
+
+  it("includes project and session context in permission notifications", () => {
+    const { result } = renderHook(() => useNotifications({
+      notifiedPermissionIdsRef: { current: new Set() },
+      notifiedQuestionIdsRef: { current: new Set() },
+      resolveNotificationContext: () => ({ projectName: "app", sessionName: "Deploy session" }),
+      resolveSessionTitle: () => "Deploy session",
+      scrollMessagesToEnd: vi.fn(),
+      sessionsRef: { current: [] },
+    }));
+
+    result.current.notifyPermissionRequested({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve deploy", createdAt: 1 });
+
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Approve deploy needs approval." }));
+    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({ message: "app / Deploy session: Approve deploy needs approval." });
+  });
+
+  it("includes project and session context in question notifications", () => {
+    const { result } = renderHook(() => useNotifications({
+      notifiedPermissionIdsRef: { current: new Set() },
+      notifiedQuestionIdsRef: { current: new Set() },
+      resolveNotificationContext: () => ({ projectName: "app", sessionName: "Deploy session" }),
+      resolveSessionTitle: () => "Deploy session",
+      scrollMessagesToEnd: vi.fn(),
+      sessionsRef: { current: [] },
+    }));
+
+    result.current.notifyQuestionRequested({
+      id: "q_1",
+      deviceId: "dev_1",
+      projectPath: "/workspace/app",
+      sessionID: "ses_1",
+      questions: [{ question: "Pick one", header: "Choice", options: [] }],
+      createdAt: 1,
+    });
+
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Choice needs your input." }));
   });
 });

@@ -264,6 +264,7 @@ export function App() {
   } = useNotifications({
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
+    resolveNotificationContext,
     resolveSessionTitle,
     scrollMessagesToEnd,
     sessionsRef,
@@ -1162,6 +1163,29 @@ export function App() {
     const indexedTitle = useWebStore.getState().sessionProjectIndex[sessionID]?.title?.trim();
     if (indexedTitle) return indexedTitle;
     return `Session ${shortSessionID(sessionID)}`;
+  }
+
+  function resolveNotificationContext(sessionID: string, explicitProjectPath?: string) {
+    const sessionTitle = resolveSessionTitle(sessionID);
+    const store = useWebStore.getState();
+    const indexed = store.sessionProjectIndex[sessionID];
+    const sessionRef = sessionsRef.current.find((session) => session.id === sessionID);
+    const cachedSession = Object.values(store.sessionsByProjectKey)
+      .flat()
+      .find((session) => session.id === sessionID);
+    const resourceSession = sessionResources.find((session) => session.id === sessionID);
+    const projectPath = explicitProjectPath?.trim()
+      || pendingTaskSessions[sessionID]?.projectPath?.trim()
+      || indexed?.projectPath?.trim()
+      || sessionRef?.directory?.trim()
+      || cachedSession?.directory?.trim()
+      || resourceSession?.directory?.trim()
+      || "";
+    const resourceTitle = projectPath ? projectResources.find((project) => project.directory === projectPath)?.title?.trim() : "";
+    return {
+      projectName: resourceTitle || (projectPath ? projectName(projectPath) : ""),
+      sessionName: sessionTitle,
+    };
   }
 
   async function refreshSelectedSessionStatus(reason: string) {

@@ -8,12 +8,14 @@ export type BrowserNotificationPermission = NotificationPermission | "unsupporte
 export function useNotifications({
   notifiedPermissionIdsRef,
   notifiedQuestionIdsRef,
+  resolveNotificationContext,
   resolveSessionTitle,
   scrollMessagesToEnd,
   sessionsRef,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
+  resolveNotificationContext: (sessionID: string, explicitProjectPath?: string) => { projectName?: string; sessionName?: string };
   resolveSessionTitle: (sessionID: string) => string;
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
@@ -69,7 +71,8 @@ export function useNotifications({
     const fallbackTitle = `Session ${shortSessionID(sessionID)}`;
     const title = pendingTask?.title || resolvedTitle || sessionRefTitle || fallbackTitle;
     const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
-    const message = `${title} is idle.`;
+    const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
+    const message = `${notificationSubject(context.projectName, title)} is idle.`;
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
     store.addNotificationHistory({ title: "opencode task completed", message, color: "green" });
     void logFrontend("info", "task completion notification resolved", {
@@ -80,6 +83,7 @@ export function useNotifications({
       pendingTaskAgeMs: pendingTask?.createdAt ? Date.now() - pendingTask.createdAt : undefined,
       pendingTaskProjectPath: pendingTask?.projectPath || "",
       pendingTaskSessionIDs: store.pendingTaskSessionIds,
+      projectName: context.projectName || "",
       sessionID,
       soundAlertsEnabled,
       title,
@@ -121,11 +125,17 @@ function shortSessionID(sessionID: string) {
   return sessionID.length > 12 ? `${sessionID.slice(0, 8)}...${sessionID.slice(-4)}` : sessionID;
 }
 
+function notificationSubject(projectName?: string, sessionName?: string) {
+  const parts = [projectName, sessionName].map((part) => part?.trim()).filter(Boolean);
+  return parts.length > 0 ? parts.join(" / ") : "Session";
+}
+
   function notifyPermissionRequested(permission: PendingPermission) {
     if (notifiedPermissionIdsRef.current.has(permission.id)) return;
     notifiedPermissionIdsRef.current.add(permission.id);
     const title = permission.title || permission.type || "Permission requested";
-    const message = `${title} needs approval.`;
+    const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
+    const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
     useWebStore.getState().addNotificationHistory({ title: "opencode needs approval", message, color: "orange" });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode needs approval", message, color: "orange" });
@@ -148,7 +158,8 @@ function shortSessionID(sessionID: string) {
     if (notifiedQuestionIdsRef.current.has(question.id)) return;
     notifiedQuestionIdsRef.current.add(question.id);
     const title = question.questions[0]?.header || "Question requested";
-    const message = `${title} needs your input.`;
+    const context = resolveNotificationContext(question.sessionID, question.projectPath);
+    const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
     useWebStore.getState().addNotificationHistory({ title: "opencode needs input", message, color: "orange" });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode needs input", message, color: "orange" });
