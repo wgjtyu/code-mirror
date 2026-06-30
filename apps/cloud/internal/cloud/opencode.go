@@ -580,6 +580,10 @@ func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, requ
 		s.resources.upsertProjects(ownerUserID, deviceID, response.Body)
 		return
 	}
+	if request.Method == http.MethodPost && request.Path == "/session" {
+		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
+		return
+	}
 	if request.Method != http.MethodGet {
 		return
 	}

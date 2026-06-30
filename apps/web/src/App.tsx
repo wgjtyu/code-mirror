@@ -35,7 +35,7 @@ import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { isSubAgentSession } from "./sessionFilters";
 import { useNotifications } from "./useNotifications";
-import { canShare, effectiveAccessRole, isViewOnly } from "./accessRoles";
+import { canOperate, canShare, effectiveAccessRole, isViewOnly } from "./accessRoles";
 import { DevicePanel } from "./DevicePanel";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
@@ -119,11 +119,13 @@ export function App() {
   const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
   const sessions = useWebStore((state) => state.sessions);
   const setSessions = useWebStore((state) => state.setSessions);
+  const setProjectSessionCache = useWebStore((state) => state.setProjectSessionCache);
   const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
   const selectedSessionId = useWebStore((state) => state.selectedSessionId);
   const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
   const messages = useWebStore((state) => state.messages);
   const setMessages = useWebStore((state) => state.setMessages);
+  const setOlderMessagesAvailable = useWebStore((state) => state.setOlderMessagesAvailable);
   const modelLimits = useWebStore((state) => state.modelLimits);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
   const selectedModelBySessionId = useWebStore((state) => state.selectedModelBySessionId);
@@ -347,6 +349,8 @@ export function App() {
   const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
+  const activeProjectOperateRole = effectiveAccessRole(undefined, selectedProjectAccessRole, selectedDevice?.accessRole);
+  const canCreateSession = Boolean(selectedDeviceId && activeDirectory && canOperate(activeProjectOperateRole));
   const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
   const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
   const selectedSessionForContext = selectedSession && selectedPromptModel
@@ -1542,6 +1546,41 @@ export function App() {
     openProject(projectPath);
   }
 
+  async function createSession() {
+    const requestDirectory = activeDirectory || projectPathInput.trim();
+    if (!selectedDeviceId || !requestDirectory || !canCreateSession || busyAction === "createSession") return;
+    setBusyAction("createSession");
+    setError("");
+    try {
+      const data = await opencode<unknown>(selectedDeviceId, {
+        method: "POST",
+        path: "/session",
+        projectPath: requestDirectory,
+        body: { directory: requestDirectory },
+      });
+      const nextSession = normalizeCreatedSession(data, requestDirectory);
+      if (!nextSession.id) throw new Error("created session response missing id");
+      rememberSessionProjects([nextSession], requestDirectory);
+      const nextSessions = [nextSession, ...sessions.filter((session) => session.id !== nextSession.id)];
+      setSessions(nextSessions);
+      setProjectSessionCache(`${selectedDeviceId}:${requestDirectory}`, nextSessions, nextSession.id, useWebStore.getState().hasOlderSessionsByProjectKey[`${selectedDeviceId}:${requestDirectory}`] || false);
+      setSelectedSessionId(nextSession.id);
+      setMessages([]);
+      setSessionStatus("unknown");
+      setOlderMessagesAvailable(nextSession.id, false);
+      if (promptWithoutSession.trim()) {
+        setPromptDraft(nextSession.id, promptWithoutSession);
+        setPromptWithoutSession("");
+      }
+      void logFrontend("info", "frontend session created", { deviceID: selectedDeviceId, requestDirectory, sessionID: nextSession.id });
+    } catch (err) {
+      setError(errorMessage(err));
+      void logFrontend("warn", "frontend session create failed", { deviceID: selectedDeviceId, requestDirectory, error: errorMessage(err) });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   function openSharedProject(project: ProjectResource) {
     if (project.deviceId !== selectedDeviceId) {
       clearDeviceWorkspaceState();
@@ -1936,6 +1975,8 @@ export function App() {
 
         <SessionList
           activeDirectory={activeDirectory}
+          canCreateSession={canCreateSession}
+          createSessionBusy={busyAction === "createSession"}
           devicePendingPermissions={devicePendingPermissions}
           devicePendingQuestions={devicePendingQuestions}
           loading={busyAction === "loadSessions"}
@@ -1944,6 +1985,7 @@ export function App() {
           olderSessionsLoading={olderSessionsLoading}
           onLoadMoreSessions={() => void loadMoreSessions()}
           onLoadMessages={loadSessionMessages}
+          onCreateSession={() => void createSession()}
           onShareSession={openSessionShare}
           onVisibleSessionKeysChange={handleVisibleSessionKeysChange}
           idleSessionIds={recentIdleSessionIds}
@@ -2755,6 +2797,12 @@ function isSharedAccessRole(role: ResourceAccessRole | undefined) {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function normalizeCreatedSession(value: unknown, fallbackDirectory: string): Session {
+  const rawSession = isObject(value) && isObject(value.session) ? value.session : value;
+  const session = normalizeSession(isObject(rawSession) ? rawSession : {});
+  return { ...session, directory: session.directory || fallbackDirectory };
 }
 
 function stringValue(value: unknown, fallback: string) {

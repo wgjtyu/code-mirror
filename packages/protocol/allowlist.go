@@ -20,6 +20,7 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 			path == "/file/content"
 	case "POST":
 		return path == "/cm/restart" ||
+			path == "/session" ||
 			(strings.HasPrefix(path, "/session/") &&
 				(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort") || isPermissionResponsePath(path))) ||
 			isQuestionResponsePath(path)

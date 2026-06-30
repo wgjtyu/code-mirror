@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Badge, Card, Code, Group, Loader, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { IconShare3 } from "@tabler/icons-react";
+import { IconPlus, IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
@@ -12,10 +12,13 @@ export function SessionList({
   devicePendingQuestions,
   hasOlderSessions = false,
   idleSessionIds,
+  canCreateSession = false,
+  createSessionBusy = false,
   loading,
   olderSessionsLoading = false,
   onLoadMoreSessions,
   onLoadMessages,
+  onCreateSession,
   onShareSession,
   onVisibleSessionKeysChange,
   refreshing = false,
@@ -29,10 +32,13 @@ export function SessionList({
   devicePendingQuestions: PendingQuestion[];
   hasOlderSessions?: boolean;
   idleSessionIds?: Set<string>;
+  canCreateSession?: boolean;
+  createSessionBusy?: boolean;
   loading: boolean;
   olderSessionsLoading?: boolean;
   onLoadMoreSessions?: () => void;
   onLoadMessages: (session: Session) => void;
+  onCreateSession?: () => void;
   onShareSession: (session: Session) => void;
   onVisibleSessionKeysChange?: (keys: string[]) => void;
   refreshing?: boolean;
@@ -141,7 +147,16 @@ export function SessionList({
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="sm">
         <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
-        <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
+        <Group gap="xs" wrap="nowrap">
+          {onCreateSession && (
+            <Tooltip label={canCreateSession ? "New session" : "Operator access required"} openDelay={300} withArrow>
+              <ActionIcon aria-label="New session" color="blue" disabled={!canCreateSession || createSessionBusy} loading={createSessionBusy} variant="light" onClick={onCreateSession}>
+                <IconPlus size={16} stroke={2.2} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+          <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
+        </Group>
       </Group>
       {refreshing && <Progress aria-label="Refreshing sessions" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <ScrollArea className="session-scroll-area" offsetScrollbars viewportRef={viewportRef}>
@@ -156,7 +171,7 @@ export function SessionList({
           {!loading && sessions.length === 0 && (
             <div className="empty-state">
               <strong>No sessions loaded</strong>
-              <span>Choose a recent project or enter a path from the Project card.</span>
+              <span>{canCreateSession ? "Create a session to start working in this project." : "Choose a recent project or enter a path from the Project card."}</span>
             </div>
           )}
           {!loading && sessions.map((session) => {

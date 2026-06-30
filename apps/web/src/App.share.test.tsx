@@ -211,6 +211,38 @@ describe("App sharing", () => {
     await waitFor(() => expect(screen.queryByText("With me (1)")).not.toBeInTheDocument());
   });
 
+  it("lets project operators create a new session from the session list", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("member", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_shared", worktree: "/workspace/shared-app", vcs: "git" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", opencodeProjectId: "proj_shared", title: "shared-app", accessRole: "operator", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: { id: "ses_new", title: "New work", directory: "/workspace/shared-app" } } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /shared-app/ }));
+    await screen.findByText("Create a session to start working in this project.");
+    const newSessionButton = screen.getByLabelText("New session");
+    expect(newSessionButton).toBeEnabled();
+    await userEvent.click(newSessionButton);
+
+    expect(await screen.findByRole("button", { name: /New work/ })).toBeInTheDocument();
+    const createCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"method":"POST"') && String(init?.body || "").includes('"path":"/session"'));
+    expect(JSON.parse(String(createCall?.[1]?.body))).toMatchObject({
+      method: "POST",
+      path: "/session",
+      projectPath: "/workspace/shared-app",
+      body: { directory: "/workspace/shared-app" },
+    });
+    expect(useWebStore.getState().selectedSessionId).toBe("ses_new");
+  });
+
   it("opens a session-only shared parent project with only the shared session", async () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("member", "member") },

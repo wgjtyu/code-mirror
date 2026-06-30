@@ -13,6 +13,7 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"GET", "/question"},
 		{"GET", "/session/ses_123/message"},
 		{"POST", "/cm/restart"},
+		{"POST", "/session"},
 		{"POST", "/session/ses_123/message"},
 		{"POST", "/session/ses_123/prompt_async"},
 		{"POST", "/session/ses_123/abort"},
@@ -27,7 +28,6 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 	}
 
 	denied := []struct{ method, path string }{
-		{"POST", "/session"},
 		{"POST", "/config"},
 		{"POST", "/session/ses_123/shell"},
 		{"POST", "/session/ses_123/permissions"},

@@ -418,6 +418,13 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	if projectPostRecorder.Code != http.StatusForbidden {
 		t.Fatalf("expected project viewer POST to require operator, got %d", projectPostRecorder.Code)
 	}
+	projectCreateRecorder := httptest.NewRecorder()
+	projectCreateRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session","projectPath":"/workspace/app","body":{"directory":"/workspace/app"}}`))
+	projectCreateRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectCreateRecorder, projectCreateRequest)
+	if projectCreateRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected project viewer session create to require operator, got %d", projectCreateRecorder.Code)
+	}
 
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleOperator)
 	projectOperatorRecorder := httptest.NewRecorder()
@@ -426,6 +433,21 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	server.Handler().ServeHTTP(projectOperatorRecorder, projectOperatorRequest)
 	if projectOperatorRecorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected project operator POST to pass access and fail offline, got %d", projectOperatorRecorder.Code)
+	}
+	projectOperatorCreateRecorder := httptest.NewRecorder()
+	projectOperatorCreateRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session","projectPath":"/workspace/app","body":{"directory":"/workspace/app"}}`))
+	projectOperatorCreateRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectOperatorCreateRecorder, projectOperatorCreateRequest)
+	if projectOperatorCreateRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected project operator session create to pass access and fail offline, got %d", projectOperatorCreateRecorder.Code)
+	}
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodPost, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`{"id":"ses_created","title":"Created","directory":"/workspace/app"}`)})
+	projectOperatorCreatedPromptRecorder := httptest.NewRecorder()
+	projectOperatorCreatedPromptRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_created/prompt_async"}`))
+	projectOperatorCreatedPromptRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectOperatorCreatedPromptRecorder, projectOperatorCreatedPromptRequest)
+	if projectOperatorCreatedPromptRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected project operator prompt for created session to pass access and fail offline, got %d", projectOperatorCreatedPromptRecorder.Code)
 	}
 
 	other := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"member"}`)
