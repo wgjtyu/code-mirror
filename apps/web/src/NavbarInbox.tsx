@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo } from "./store";
@@ -195,61 +195,91 @@ function PermissionInbox({
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
 }) {
+  const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
+  const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
   if (permissions.length === 0) return null;
 
   return (
     <Stack gap="sm" mb="md">
       {permissions.map((permission) => {
-        const context = permissionDisplayContext(permission, sessionProjectIndex, projectResources, opencodeProjects);
+        const context = permissionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree);
         return (
-        <Card key={permission.id} className="permission-card" withBorder>
-          <Group justify="space-between" align="flex-start" gap="sm">
-            <Box>
-              <Group gap="xs" mb={6}>
-                <Badge color="orange" variant="filled">approval</Badge>
-                {permission.type && <Badge color="blue" variant="light">{permission.type}</Badge>}
-              </Group>
-              <Text fw={800}>{permission.title || "opencode requests permission"}</Text>
-              <Stack gap={2} mt={4}>
-                <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
-                <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
-                {context.projectPath && context.projectPath !== context.projectName && (
-                  <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
-                )}
-                {context.sessionName !== permission.sessionID && (
-                  <Text size="xs" c="dimmed">ID <Code>{permission.sessionID}</Code></Text>
-                )}
-              </Stack>
-            </Box>
-            <Text size="xs" c="dimmed">{formatTime(permission.createdAt)}</Text>
-          </Group>
-          {permission.pattern && (
-            <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
-          )}
-          <PermissionRequestSummary permission={permission} />
-          {permission.metadata && Object.keys(permission.metadata).length > 0 && (
-            <details className="permission-metadata">
-              <summary>Details</summary>
-              <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
-            </details>
-          )}
-          <Group gap="xs" mt="md">
-            <Button size="xs" color="green" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "once")}>Allow once</Button>
-            <Button size="xs" color="blue" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "always")}>Always allow</Button>
-            <Button size="xs" color="red" variant="light" loading={approvingPermissionId === permission.id} onClick={() => onRespond(permission, "reject")}>Reject</Button>
-          </Group>
-        </Card>
+          <PermissionCard
+            key={permission.id}
+            busy={approvingPermissionId === permission.id}
+            context={context}
+            permission={permission}
+            onRespond={onRespond}
+          />
         );
       })}
     </Stack>
   );
 }
 
-function permissionDisplayContext(permission: PendingPermission, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResources: ProjectResource[], opencodeProjects: OpencodeProject[]) {
+type PermissionDisplayContext = {
+  projectName: string;
+  projectPath: string;
+  sessionName: string;
+};
+
+function PermissionCard({
+  busy,
+  context,
+  permission,
+  onRespond,
+}: {
+  busy: boolean;
+  context: PermissionDisplayContext;
+  permission: PendingPermission;
+  onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
+}) {
+  return (
+    <Card className="permission-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="orange" variant="filled">approval</Badge>
+            {permission.type && <Badge color="blue" variant="light">{permission.type}</Badge>}
+          </Group>
+          <Text fw={800}>{permission.title || "opencode requests permission"}</Text>
+          <Stack gap={2} mt={4}>
+            <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
+            <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
+            {context.projectPath && context.projectPath !== context.projectName && (
+              <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
+            )}
+            {context.sessionName !== permission.sessionID && (
+              <Text size="xs" c="dimmed">ID <Code>{permission.sessionID}</Code></Text>
+            )}
+          </Stack>
+        </Box>
+        <Text size="xs" c="dimmed">{formatTime(permission.createdAt)}</Text>
+      </Group>
+      {permission.pattern && (
+        <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
+      )}
+      <PermissionRequestSummary permission={permission} />
+      {permission.metadata && Object.keys(permission.metadata).length > 0 && (
+        <details className="permission-metadata">
+          <summary>Details</summary>
+          <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
+        </details>
+      )}
+      <Group gap="xs" mt="md">
+        <Button size="xs" color="green" loading={busy} onClick={() => onRespond(permission, "once")}>Allow once</Button>
+        <Button size="xs" color="blue" variant="light" loading={busy} onClick={() => onRespond(permission, "always")}>Always allow</Button>
+        <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onRespond(permission, "reject")}>Reject</Button>
+      </Group>
+    </Card>
+  );
+}
+
+function permissionDisplayContext(permission: PendingPermission, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): PermissionDisplayContext {
   const indexed = sessionProjectIndex[permission.sessionID];
   const projectPath = permission.projectPath || indexed?.projectPath || "";
-  const resource = projectPath ? projectResources.find((project) => project.directory === projectPath) : undefined;
-  const opencodeProject = projectPath ? opencodeProjects.find((project) => project.worktree === projectPath) : undefined;
+  const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
+  const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;
   const projectName = resource?.title?.trim() || basename(opencodeProject?.worktree || projectPath) || "Unknown project";
   const sessionName = indexed?.title?.trim() || `Session ${shortID(permission.sessionID)}`;
   return { projectName, projectPath, sessionName };

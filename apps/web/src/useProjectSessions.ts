@@ -333,10 +333,12 @@ export function useProjectSessions({
       sessionID: sessionId,
     });
     void loadTodos(sessionId, { deviceId: requestDeviceId, requestDirectory });
+    const isSilent = Boolean(options.silent);
+    const shouldShowMessageLoading = !isSilent && !hadCache;
     setSelectedSessionId(sessionId);
-    setMessagesLoading(!options.silent && !hadCache);
-    if (!options.silent) setMessagesRefreshing(true);
-    if (!options.silent && !hadCache) {
+    setMessagesLoading(shouldShowMessageLoading);
+    if (!isSilent) setMessagesRefreshing(true);
+    if (shouldShowMessageLoading) {
       setBusyAction("loadMessages");
       setError("");
     }
@@ -426,11 +428,11 @@ export function useProjectSessions({
         requestDirectory,
         sessionID: sessionId,
       });
-      if (!options.silent) setError(errorMessage(err));
+      if (!isSilent) setError(errorMessage(err));
     } finally {
       setMessagesRefreshing(false);
       setMessagesLoading(false);
-      if (!options.silent && !hadCache) setBusyAction(null);
+      if (shouldShowMessageLoading) setBusyAction(null);
     }
   }
 
