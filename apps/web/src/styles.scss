@@ -2210,16 +2210,18 @@ body {
   .composer {
     margin-top: 12px;
     padding: 10px;
+    gap: 8px;
     border-radius: 18px;
   }
 
   .composer .mantine-Textarea-input {
-    height: 76px;
-    min-height: 76px;
+    height: 64px;
+    min-height: 64px;
   }
 
   .composer-actions {
     gap: 8px !important;
+    flex-wrap: nowrap !important;
   }
 
   .composer-image-button,
@@ -2229,11 +2231,14 @@ body {
   }
 
   .composer-image-button {
-    flex: 1 1 96px;
+    flex: 0 0 72px;
+    min-width: 72px;
+    padding-inline: 0 !important;
   }
 
   .composer-submit-group {
-    flex: 999 1 190px;
+    flex: 0 0 auto;
+    flex-wrap: nowrap !important;
   }
 
   .composer-submit-group {
@@ -2241,7 +2246,7 @@ body {
   }
 
   .composer-mode .mantine-SegmentedControl-root {
-    width: 132px;
+    width: 122px;
   }
 
   .composer-mode .mantine-SegmentedControl-control,
@@ -2251,7 +2256,9 @@ body {
   }
 
   .composer-send {
-    min-width: 92px;
+    width: 78px;
+    min-width: 78px;
+    padding-inline: 0 !important;
   }
 
   .composer-shortcut {
