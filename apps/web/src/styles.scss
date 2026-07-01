@@ -153,6 +153,44 @@ body {
   border-radius: 14px !important;
 }
 
+.mobile-header-menu-button {
+  position: relative;
+  flex: 0 0 auto;
+  width: 44px !important;
+  min-width: 44px !important;
+  height: 44px !important;
+  border-radius: 16px !important;
+}
+
+.mobile-header-menu-badge {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  background: #f97316;
+}
+
+.mobile-header-menu-dropdown {
+  border-color: rgba(147, 197, 253, 0.58) !important;
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.98) !important;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.18) !important;
+}
+
+.mobile-header-menu-popovers {
+  display: grid;
+  gap: 8px;
+  padding: 4px;
+}
+
+.mobile-header-menu-popovers .mantine-Button-root {
+  width: 100%;
+  justify-content: flex-start;
+}
+
 .navbar-inbox-button {
   min-width: 92px;
   font-weight: 900 !important;
@@ -1984,6 +2022,10 @@ body {
     width: 100%;
   }
 
+  .mobile-console-pane .chat-title-group {
+    display: none;
+  }
+
   .chat-session-title {
     font-size: 1.05rem !important;
   }
@@ -2027,13 +2069,17 @@ body {
 
   .topbar-actions {
     width: auto;
-    max-width: 52vw;
     flex: 0 0 auto;
     justify-content: flex-start;
-    overflow-x: auto;
+    overflow-x: visible;
     padding-bottom: 5px;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-topbar-actions {
+    max-width: none;
+    padding-bottom: 0;
   }
 
   .app-navbar-inner {
