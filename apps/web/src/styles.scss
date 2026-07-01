@@ -2209,18 +2209,18 @@ body {
 
   .composer {
     margin-top: 12px;
-    padding: 10px;
-    gap: 8px;
+    padding: 8px;
+    gap: 6px;
     border-radius: 18px;
   }
 
   .composer .mantine-Textarea-input {
-    height: 64px;
-    min-height: 64px;
+    height: 52px;
+    min-height: 52px;
   }
 
   .composer-actions {
-    gap: 8px !important;
+    gap: 6px !important;
     flex-wrap: nowrap !important;
   }
 
