@@ -136,8 +136,18 @@ export function App() {
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
   const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : promptWithoutSession;
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
+  const promptAgentBySessionId = useWebStore((state) => state.promptAgentBySessionId);
   const promptAgent = useWebStore((state) => state.promptAgent);
+  const setSessionPromptAgent = useWebStore((state) => state.setSessionPromptAgent);
   const setPromptAgent = useWebStore((state) => state.setPromptAgent);
+  const currentPromptAgent = selectedSessionId ? promptAgentBySessionId[selectedSessionId] || promptAgent : promptAgent;
+  const changePromptAgent = useCallback((agent: PromptAgent) => {
+    if (selectedSessionId) {
+      setSessionPromptAgent(selectedSessionId, agent);
+      return;
+    }
+    setPromptAgent(agent);
+  }, [selectedSessionId, setPromptAgent, setSessionPromptAgent]);
   const sendShortcut = useWebStore((state) => state.sendShortcut);
   const setSendShortcut = useWebStore((state) => state.setSendShortcut);
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
@@ -714,12 +724,12 @@ export function App() {
       if (key !== "j" && key !== "k") return;
       event.preventDefault();
       const nextAgent: PromptAgent = key === "j" ? "plan" : "build";
-      setPromptAgent(nextAgent);
+      changePromptAgent(nextAgent);
       void logFrontend("info", "prompt agent switched by shortcut", { agent: nextAgent });
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [setPromptAgent]);
+  }, [changePromptAgent]);
 
   useEffect(() => {
     if (auth !== "authenticated") return;
@@ -1722,7 +1732,7 @@ export function App() {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
         projectPath: activeDirectory || projectPathInput.trim(),
-        body: { agent: promptAgent, model: selectedPromptModel, parts },
+        body: { agent: currentPromptAgent, model: selectedPromptModel, parts },
       });
       const pendingTaskTitle = resolveSessionTitle(selectedSessionId);
       const pendingTaskProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
@@ -2023,7 +2033,7 @@ export function App() {
           models={modelOptions}
           modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"}
           olderMessagesLoading={olderMessagesLoading}
-          onAgentChange={setPromptAgent}
+          onAgentChange={changePromptAgent}
           onAttachmentsChange={setPromptAttachments}
           onLoadOlderMessages={() => void loadOlderMessages()}
           onModelChange={changeSessionModel}
@@ -2034,7 +2044,7 @@ export function App() {
           onSubmit={sendPrompt}
           prompt={prompt}
           promptAttachments={promptAttachments}
-          promptAgent={promptAgent}
+          promptAgent={currentPromptAgent}
           promptInputRef={promptInputRef}
           readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""}
           selectedSession={selectedSession}

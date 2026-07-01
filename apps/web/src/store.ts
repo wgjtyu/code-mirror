@@ -100,6 +100,7 @@ type WebState = {
   modelLimits: ModelLimits;
   selectedModelBySessionId: Record<string, SelectedModel>;
   promptDraftBySessionId: Record<string, string>;
+  promptAgentBySessionId: Record<string, PromptAgent>;
   promptAgent: PromptAgent;
   sendShortcut: SendShortcut;
   toastNotificationsEnabled: boolean;
@@ -136,6 +137,7 @@ type WebState = {
   setSelectedSessionModel: (sessionId: string, model: SelectedModel | undefined) => void;
   setPromptDraft: (sessionId: string, value: string) => void;
   clearPromptDraft: (sessionId: string) => void;
+  setSessionPromptAgent: (sessionId: string, value: PromptAgent) => void;
   setPromptAgent: (value: PromptAgent) => void;
   setSendShortcut: (value: SendShortcut) => void;
   setToastNotificationsEnabled: (value: boolean) => void;
@@ -190,6 +192,7 @@ export const useWebStore = create<WebState>()(
       modelLimits: {},
       selectedModelBySessionId: {},
       promptDraftBySessionId: {},
+      promptAgentBySessionId: {},
       promptAgent: "build",
       sendShortcut: "shift-enter",
       toastNotificationsEnabled: true,
@@ -281,6 +284,10 @@ export const useWebStore = create<WebState>()(
         const promptDraftBySessionId = { ...state.promptDraftBySessionId };
         delete promptDraftBySessionId[sessionId];
         return { promptDraftBySessionId };
+      }),
+      setSessionPromptAgent: (sessionId, promptAgent) => set((state) => {
+        if (!sessionId) return {};
+        return { promptAgentBySessionId: pruneRecord({ ...state.promptAgentBySessionId, [sessionId]: promptAgent }, PROMPT_DRAFT_LIMIT) };
       }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       setSendShortcut: (sendShortcut) => set({ sendShortcut }),
@@ -378,6 +385,7 @@ export const useWebStore = create<WebState>()(
         modelLimits: {},
         selectedModelBySessionId: {},
         promptDraftBySessionId: {},
+        promptAgentBySessionId: {},
         pendingTaskSessionIds: [],
         pendingTaskSessions: {},
         recentIdleSessions: {},
@@ -412,6 +420,7 @@ export const useWebStore = create<WebState>()(
         modelLimits: state.modelLimits,
         selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
         promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),
+        promptAgentBySessionId: normalizePromptAgentRecord(state.promptAgentBySessionId),
         promptAgent: state.promptAgent,
         sendShortcut: state.sendShortcut,
         toastNotificationsEnabled: state.toastNotificationsEnabled,
@@ -470,6 +479,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     modelLimits: state.modelLimits || {},
     selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
     promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),
+    promptAgentBySessionId: normalizePromptAgentRecord(state.promptAgentBySessionId),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
     printDebugEnabled: Boolean(state.printDebugEnabled),
@@ -539,6 +549,11 @@ function normalizeSelectedModelRecord(value: unknown): Record<string, SelectedMo
       ? [[sessionId, { providerID: candidate.providerID, modelID: candidate.modelID }]]
       : [];
   }));
+}
+
+function normalizePromptAgentRecord(value: unknown): Record<string, PromptAgent> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, PromptAgent] => entry[1] === "plan" || entry[1] === "build"));
 }
 
 function clampVolume(value: unknown) {

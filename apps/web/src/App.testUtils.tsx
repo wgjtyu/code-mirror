@@ -107,6 +107,7 @@ export function resetStore() {
     modelLimits: {},
     selectedModelBySessionId: {},
     promptDraftBySessionId: {},
+    promptAgentBySessionId: {},
     promptAgent: "build",
     sendShortcut: "shift-enter",
     toastNotificationsEnabled: true,

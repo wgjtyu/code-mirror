@@ -24,6 +24,7 @@ afterEach(() => {
     modelLimits: {},
     selectedModelBySessionId: {},
     promptDraftBySessionId: {},
+    promptAgentBySessionId: {},
     promptAgent: "build",
     sendShortcut: "shift-enter",
     toastNotificationsEnabled: true,
@@ -67,6 +68,7 @@ describe("web store", () => {
       modelLimits: { "provider/model": { context: 1000 } },
       selectedModelBySessionId: { ses_1: { providerID: "provider", modelID: "model" } },
       promptDraftBySessionId: { ses_1: "secret draft" },
+      promptAgentBySessionId: { ses_1: "build" },
       promptAgent: "plan",
       sendShortcut: "ctrl-enter",
       toastNotificationsEnabled: false,
@@ -109,6 +111,7 @@ describe("web store", () => {
       modelLimits: {},
       selectedModelBySessionId: {},
       promptDraftBySessionId: {},
+      promptAgentBySessionId: {},
       promptAgent: "plan",
       sendShortcut: "ctrl-enter",
       toastNotificationsEnabled: false,
@@ -127,6 +130,16 @@ describe("web store", () => {
       notificationUnreadCount: 0,
       pendingPermissions: [],
       pendingQuestions: [],
+    });
+  });
+
+  it("remembers prompt agents per session", () => {
+    useWebStore.getState().setSessionPromptAgent("ses_plan", "plan");
+    useWebStore.getState().setSessionPromptAgent("ses_build", "build");
+
+    expect(useWebStore.getState().promptAgentBySessionId).toMatchObject({
+      ses_plan: "plan",
+      ses_build: "build",
     });
   });
 
