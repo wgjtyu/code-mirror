@@ -20,6 +20,7 @@ html,
 body {
   min-width: 320px;
   min-height: 100vh;
+  min-height: 100dvh;
   margin: 0;
   background:
     radial-gradient(circle at 12% 0%, rgba(37, 99, 235, 0.14), transparent 30%),
@@ -37,6 +38,7 @@ body {
 .page-shell,
 .boot-screen {
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .boot-screen,
@@ -1589,6 +1591,15 @@ body {
 
 .mantine-Button-root {
   font-weight: 700;
+  touch-action: manipulation;
+}
+
+.select-card,
+.recent-project,
+.device-popover-row,
+.question-option,
+.todo-progress-trigger {
+  touch-action: manipulation;
 }
 
 .mantine-Input-input:focus,
@@ -1740,34 +1751,159 @@ body {
 }
 
 @media (max-width: 48em) {
+  body {
+    background:
+      radial-gradient(circle at 18% 0%, rgba(37, 99, 235, 0.12), transparent 34%),
+      linear-gradient(180deg, #f8fbff 0%, #eef6ff 100%);
+  }
+
+  .login-shell,
+  .boot-screen {
+    align-items: start;
+    padding: max(14px, env(safe-area-inset-top)) 14px max(18px, env(safe-area-inset-bottom));
+  }
+
+  .login-card {
+    width: 100%;
+    margin-top: 18px;
+    padding: 22px !important;
+    border-radius: 24px !important;
+    box-shadow: 0 18px 42px rgba(30, 64, 175, 0.10) !important;
+  }
+
+  .login-card .mantine-Input-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .login-card .mantine-Button-root,
+  .login-card .mantine-SegmentedControl-root {
+    min-height: 44px;
+  }
+
+  .login-card .mantine-SegmentedControl-control,
+  .login-card .mantine-SegmentedControl-label {
+    min-height: 38px;
+  }
+
+  .login-card .mantine-PasswordInput-visibilityToggle {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .eyebrow {
+    font-size: 0.68rem;
+    letter-spacing: 0.18em;
+  }
+
   .console-grid {
     grid-template-columns: 1fr;
     height: auto;
     min-height: 0;
     overflow: visible;
+    gap: 12px;
+    padding-bottom: max(18px, env(safe-area-inset-bottom));
   }
 
   .left-sidebar {
+    order: 3;
     height: auto;
+    gap: 12px;
+  }
+
+  .session-list-panel {
+    order: 2;
   }
 
   .project-panel {
+    order: 1;
     flex: initial;
   }
 
+  .device-panel {
+    order: 2;
+  }
+
   .recent-projects-list {
-    max-height: 300px;
+    max-height: 260px;
+  }
+
+  .session-scroll-area {
+    max-height: 320px;
   }
 
   .chat-panel {
+    order: 1;
     grid-column: auto;
+    padding: 14px !important;
+    border-radius: 22px !important;
+    box-shadow: 0 16px 40px rgba(30, 64, 175, 0.09) !important;
+  }
+
+  .message-scroll-area {
+    height: min(42dvh, 320px) !important;
+    min-height: 220px;
+  }
+
+  .session-header {
+    align-items: stretch !important;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .chat-title-group {
+    width: 100%;
+  }
+
+  .chat-session-title {
+    font-size: 1.05rem !important;
+  }
+
+  .chat-header-actions {
+    width: 100%;
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding: 1px 2px 6px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .chat-header-actions::-webkit-scrollbar,
+  .topbar-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .chat-header-actions > * {
+    flex: 0 0 auto;
+  }
+
+  .chat-loaded-count {
+    display: none !important;
+  }
+
+  .model-select,
+  .chat-load-older,
+  .chat-status-icon,
+  .session-status-control,
+  .context-usage-ring,
+  .todo-progress-trigger {
+    min-height: 36px !important;
+  }
+
+  .todo-progress-trigger {
+    width: 64px;
+    min-width: 64px;
   }
 
   .topbar-actions {
     width: 100%;
     justify-content: flex-start;
     overflow-x: auto;
-    padding-bottom: 2px;
+    padding-bottom: 5px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
   }
 
   .app-navbar-inner {
@@ -1784,7 +1920,99 @@ body {
   }
 
   .hero-title {
-    font-size: clamp(2rem, 12vw, 3rem) !important;
+    font-size: clamp(2rem, 9.5vw, 2.35rem) !important;
+    line-height: 1.05 !important;
+    letter-spacing: -0.045em;
+  }
+
+  .app-main {
+    min-height: calc(100dvh - 72px);
+  }
+
+  .app-main > .mantine-Container-root {
+    padding-inline: 10px !important;
+  }
+
+  .console-panel {
+    padding: 14px !important;
+    border-radius: 22px !important;
+  }
+
+  .project-panel > .mantine-Group-root:first-child,
+  .session-list-panel > .mantine-Group-root:first-child,
+  .device-panel > .mantine-Group-root:first-child {
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .project-panel > .mantine-Group-root:first-child {
+    flex-direction: column;
+  }
+
+  .project-panel > .mantine-Group-root:first-child > .mantine-Group-root {
+    width: 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .project-panel > .mantine-Group-root:first-child > .mantine-Group-root::-webkit-scrollbar {
+    display: none;
+  }
+
+  .project-open-row {
+    align-items: stretch !important;
+    flex-direction: column;
+  }
+
+  .project-open-button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .project-open-row .mantine-TextInput-input,
+  .composer .mantine-Textarea-input {
+    font-size: 16px;
+  }
+
+  .select-card {
+    min-height: 56px;
+    padding: 12px !important;
+  }
+
+  .session-card .mantine-Group-root:first-of-type {
+    align-items: flex-start;
+  }
+
+  .session-card-title {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .device-panel {
+    padding-block: 14px !important;
+  }
+
+  .device-summary-name {
+    max-width: 150px;
+  }
+
+  .device-icon-button,
+  .resource-share-button,
+  .session-list-panel .mantine-ActionIcon-root {
+    min-width: 44px !important;
+    width: 44px !important;
+    height: 44px !important;
+  }
+
+  .navbar-inbox-button,
+  .topbar-actions .mantine-Button-root {
+    min-height: 38px;
+    flex: 0 0 auto;
   }
 
   .composer-actions,
@@ -1793,8 +2021,51 @@ body {
     flex-wrap: wrap !important;
   }
 
+  .composer {
+    margin-top: 12px;
+    padding: 10px;
+    border-radius: 18px;
+  }
+
+  .composer .mantine-Textarea-input {
+    height: 76px;
+    min-height: 76px;
+  }
+
+  .composer-actions {
+    gap: 8px !important;
+  }
+
+  .composer-image-button,
+  .composer-send,
+  .composer-mode .mantine-SegmentedControl-root {
+    height: 44px;
+  }
+
+  .composer-image-button {
+    flex: 1 1 96px;
+  }
+
+  .composer-submit-group {
+    flex: 999 1 190px;
+  }
+
   .composer-submit-group {
     justify-content: flex-end;
+  }
+
+  .composer-mode .mantine-SegmentedControl-root {
+    width: 132px;
+  }
+
+  .composer-mode .mantine-SegmentedControl-control,
+  .composer-mode .mantine-SegmentedControl-label,
+  .composer-mode .mantine-SegmentedControl-indicator {
+    height: 38px !important;
+  }
+
+  .composer-send {
+    min-width: 92px;
   }
 
   .composer-shortcut {
@@ -1802,13 +2073,20 @@ body {
     text-align: right;
   }
 
-  .composer-mode .mantine-SegmentedControl-root {
-    width: 120px;
+  .composer-mode .mantine-SegmentedControl-label {
+    padding: 0 6px;
+    font-size: 12px;
   }
 
-  .composer-mode .mantine-SegmentedControl-label {
-    padding: 0 4px;
-    font-size: 11px;
+  .navbar-inbox-dropdown,
+  .device-popover-dropdown {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+
+  .navbar-inbox-dropdown .mantine-ScrollArea-root,
+  .device-popover-dropdown .mantine-ScrollArea-root {
+    max-height: min(70dvh, 520px) !important;
   }
 
   .admin-main-inner {
