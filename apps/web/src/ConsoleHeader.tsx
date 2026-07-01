@@ -1,5 +1,6 @@
 import { Link } from "react-router";
-import { AppShell, Box, Button, Group, Menu, Text, Title } from "@mantine/core";
+import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
+import { IconArrowLeft, IconBell, IconLayoutDashboard, IconUserCircle } from "@tabler/icons-react";
 import { CurrentUser, OpencodeProject, ProjectResource, SessionResource } from "./api";
 import { NotificationHistoryItem, PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
@@ -26,6 +27,10 @@ export function ConsoleHeader({
   onRespondPermission,
   onRespondQuestion,
   onSettings,
+  onMobileBack,
+  mobileBackVisible = false,
+  mobileTitle = "Code Mirror",
+  mobile = false,
   pendingInteractionCount,
   permissions,
   projectResources,
@@ -57,6 +62,10 @@ export function ConsoleHeader({
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onSettings: () => void;
+  onMobileBack?: () => void;
+  mobileBackVisible?: boolean;
+  mobileTitle?: string;
+  mobile?: boolean;
   pendingInteractionCount: number;
   permissions: PendingPermission[];
   projectResources: ProjectResource[];
@@ -74,8 +83,12 @@ export function ConsoleHeader({
     <AppShell.Header className="app-navbar">
       <Box className="app-navbar-inner">
         <Box className="navbar-brand">
-          <Text className="eyebrow" mb={2}>Code Mirror</Text>
-          <Title order={1} className="navbar-title">Remote work console</Title>
+          {mobile && mobileBackVisible && (
+            <ActionIcon aria-label="Back" className="mobile-back-button" color="blue" variant="light" onClick={onMobileBack}>
+              <IconArrowLeft size={20} stroke={2.3} />
+            </ActionIcon>
+          )}
+          <Title order={1} className="navbar-title">{mobile ? mobileTitle : "Code Mirror"}</Title>
         </Box>
         <Group gap="xs" className="topbar-actions">
           <NavbarInboxPopover
@@ -90,6 +103,7 @@ export function ConsoleHeader({
             onRespondQuestion={onRespondQuestion}
             onRejectQuestion={onRejectQuestion}
             onRespondPermission={onRespondPermission}
+            compact={mobile}
           />
           <NavbarSharedPopover
             ownedProjects={ownedProjects}
@@ -101,16 +115,17 @@ export function ConsoleHeader({
             onManageSession={onManageSharedSession}
             onOpenProject={onOpenSharedProject}
             onOpenSession={onOpenSharedSession}
+            compact={mobile}
           />
           {desktopPermission === "default" && (
-            <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>
+            mobile ? <ActionIcon aria-label="Enable notifications" className="navbar-icon-button" color="green" variant="light" onClick={onRequestNotifications}><IconBell size={20} stroke={2.2} /></ActionIcon> : <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>
           )}
-          {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} />}
-          {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
+          {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} compact={mobile} />}
+          {currentUser?.role === "admin" && (mobile ? <ActionIcon aria-label="Admin" className="navbar-icon-button" component={Link} to="/admin" variant="light"><IconLayoutDashboard size={20} stroke={2.2} /></ActionIcon> : <Button component={Link} to="/admin" variant="light">后台管理</Button>)}
           {currentUser && (
             <Menu position="bottom-end" shadow="md" width={200}>
               <Menu.Target>
-                <Button variant="light" rightSection={<span aria-hidden="true">▾</span>}>{currentUser.username}</Button>
+                {mobile ? <ActionIcon aria-label={`User menu ${currentUser.username}`} className="navbar-icon-button" variant="light"><IconUserCircle size={22} stroke={2.1} /></ActionIcon> : <Button variant="light" rightSection={<span aria-hidden="true">▾</span>}>{currentUser.username}</Button>}
               </Menu.Target>
               <Menu.Dropdown>
                 <Menu.Item onClick={onSettings}>Settings</Menu.Item>

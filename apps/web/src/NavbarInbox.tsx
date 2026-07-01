@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
+import { IconInbox } from "@tabler/icons-react";
 import { logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo } from "./store";
 
@@ -18,6 +19,7 @@ export function NavbarInboxPopover({
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
+  compact = false,
 }: {
   count: number;
   questions: PendingQuestion[];
@@ -30,13 +32,21 @@ export function NavbarInboxPopover({
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+  compact?: boolean;
 }) {
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow>
       <Popover.Target>
-        <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"}>
-          Inbox({count})
-        </Button>
+        {compact ? (
+          <ActionIcon aria-label={`Inbox (${count})`} className={count > 0 ? "navbar-icon-button active" : "navbar-icon-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"} size="lg">
+            <IconInbox size={20} stroke={2.2} />
+            {count > 0 && <Badge className="navbar-icon-badge" color="orange" size="xs" variant="filled">{count}</Badge>}
+          </ActionIcon>
+        ) : (
+          <Button className={count > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "orange" : "blue"}>
+            Inbox({count})
+          </Button>
+        )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-inbox-dropdown">
         {count === 0 ? (

@@ -1,4 +1,5 @@
-import { Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
+import { IconBell } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
 
 export function NavbarNotificationsPopover({
@@ -6,18 +7,27 @@ export function NavbarNotificationsPopover({
   unreadCount,
   onClear,
   onOpen,
+  compact = false,
 }: {
   notifications: NotificationHistoryItem[];
   unreadCount: number;
   onClear: () => void;
   onOpen: () => void;
+  compact?: boolean;
 }) {
   const count = notifications.length;
   const displayCount = unreadCount > 0 ? unreadCount : count;
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow transitionProps={{ duration: 0 }} onChange={(opened) => { if (opened) onOpen(); }}>
       <Popover.Target>
-        <Button variant="light" color={unreadCount > 0 ? "orange" : "green"}>Notifications ({displayCount})</Button>
+        {compact ? (
+          <ActionIcon aria-label={`Notifications (${displayCount})`} className="navbar-icon-button" variant="light" color={unreadCount > 0 ? "orange" : "green"} size="lg">
+            <IconBell size={20} stroke={2.2} />
+            {displayCount > 0 && <Badge className="navbar-icon-badge" color={unreadCount > 0 ? "orange" : "green"} size="xs" variant="filled">{displayCount}</Badge>}
+          </ActionIcon>
+        ) : (
+          <Button variant="light" color={unreadCount > 0 ? "orange" : "green"}>Notifications ({displayCount})</Button>
+        )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-notifications-dropdown">
         <Group justify="space-between" mb="md" gap="xs">

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
+import { IconShare3 } from "@tabler/icons-react";
 import { ProjectResource, SessionResource } from "./api";
 
 export function NavbarSharedPopover({
@@ -12,6 +13,7 @@ export function NavbarSharedPopover({
   ownedSessions,
   projects,
   sessions,
+  compact = false,
 }: {
   deviceNames: Record<string, string>;
   onOpenProject: (project: ProjectResource) => void;
@@ -22,6 +24,7 @@ export function NavbarSharedPopover({
   ownedSessions: SessionResource[];
   projects: ProjectResource[];
   sessions: SessionResource[];
+  compact?: boolean;
 }) {
   const [tab, setTab] = useState<"with-me" | "by-me">("with-me");
   const [opened, setOpened] = useState(false);
@@ -31,9 +34,16 @@ export function NavbarSharedPopover({
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow opened={opened} onChange={setOpened} transitionProps={{ duration: 0 }}>
       <Popover.Target>
-        <Button className={count > 0 ? "navbar-shared-button active" : "navbar-shared-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "cyan" : "blue"} onClick={() => setOpened((value) => !value)}>
-          Shares({count})
-        </Button>
+        {compact ? (
+          <ActionIcon aria-label={`Shares (${count})`} className={count > 0 ? "navbar-icon-button active" : "navbar-icon-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "cyan" : "blue"} size="lg" onClick={() => setOpened((value) => !value)}>
+            <IconShare3 size={20} stroke={2.2} />
+            {count > 0 && <Badge className="navbar-icon-badge" color="cyan" size="xs" variant="filled">{count}</Badge>}
+          </ActionIcon>
+        ) : (
+          <Button className={count > 0 ? "navbar-shared-button active" : "navbar-shared-button"} variant={count > 0 ? "filled" : "light"} color={count > 0 ? "cyan" : "blue"} onClick={() => setOpened((value) => !value)}>
+            Shares({count})
+          </Button>
+        )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-shared-dropdown">
         <Group grow gap="xs" mb="md">

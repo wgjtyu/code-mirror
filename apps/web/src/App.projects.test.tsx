@@ -6,11 +6,77 @@ import { useWebStore } from "./store";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  mockDesktopViewport();
   localStorage.clear();
   resetStore();
 });
 
+function mockDesktopViewport() {
+  vi.mocked(window.matchMedia).mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+}
+
+function mockMobileViewport() {
+  vi.mocked(window.matchMedia).mockImplementation((query: string) => ({
+    matches: query.includes("max-width"),
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }));
+}
+
 describe("App project interactions", () => {
+  it("shows the device page first on mobile when multiple devices exist", async () => {
+    mockMobileViewport();
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [
+        { id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" },
+        { id: "dev_2", name: "Mini", revoked: false, online: false, createdAt: "" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Mac/ })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Session" })).not.toBeInTheDocument();
+  });
+
+  it("skips the device page on mobile when there is only one device", async () => {
+    mockMobileViewport();
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Remote work console")).not.toBeInTheDocument();
+  });
+
   it("shows recent opencode projects and fills project path", async () => {
     let resolveMessages: (() => void) | undefined;
     const fetchMock = mockFetch([
