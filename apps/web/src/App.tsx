@@ -1379,6 +1379,15 @@ export function App() {
       return;
     }
 
+    const printProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
+    const printProjectName = (printProjectPath && projectResourcesByDirectory[printProjectPath]?.title?.trim()) || (printProjectPath ? projectName(printProjectPath) : "Project");
+    const printSessionName = selectedSession?.title?.trim() || resolveSessionTitle(selectedSessionId);
+    const printHeaderHTML = printDocumentHeaderHTML({
+      printedAt: formatPrintDateTime(new Date()),
+      projectName: printProjectName,
+      sessionName: printSessionName,
+    });
+
     printWindow.document.write(`<!doctype html>
 <html>
 <head>
@@ -1392,7 +1401,7 @@ export function App() {
     fontSizePt: printFontSizePt,
   })}</style>
 </head>
-<body><main class="markdown-content print-markdown-content">${contentHTML}</main></body>
+<body>${printHeaderHTML}<main class="markdown-content print-markdown-content">${contentHTML}</main></body>
 </html>`);
     printWindow.document.close();
     printWindow.focus();
@@ -2178,6 +2187,26 @@ function printableMessageMarkdown(message: MessageBundle) {
     .join("\n\n");
 }
 
+export function printDocumentHeaderHTML({ projectName, sessionName, printedAt }: { projectName: string; sessionName: string; printedAt: string }) {
+  const title = [projectName, sessionName].map((value) => value.trim()).filter(Boolean).join(" / ") || "Code Mirror";
+  return `<header class="print-document-header"><div class="print-document-title">${escapeHTML(title)}</div><div class="print-document-meta">Printed ${escapeHTML(printedAt)}</div></header>`;
+}
+
+function formatPrintDateTime(date: Date) {
+  return date.toLocaleString([], {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function escapeHTML(value: string) {
+  return value.replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[char] || char));
+}
+
 export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11 }: {
   marginMm: number;
   debugEnabled?: boolean;
@@ -2212,6 +2241,19 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
       font-size: ${printFontSizePt}pt;
       line-height: 1.55;
     }
+    .print-document-header {
+      display: flex;
+      justify-content: space-between;
+      gap: 24px;
+      max-width: 760px;
+      margin: 0 auto 22px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #dbeafe;
+      color: #475569;
+      font-size: 0.82em;
+    }
+    .print-document-title { min-width: 0; overflow-wrap: anywhere; font-weight: 700; color: #0f172a; }
+    .print-document-meta { flex: 0 0 auto; text-align: right; white-space: nowrap; }
     .print-markdown-content { max-width: 760px; margin: 0 auto; }
     .print-markdown-content > :first-child { margin-top: 0; }
     .print-markdown-content > :last-child { margin-bottom: 0; }
@@ -2231,9 +2273,18 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
     th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; }
     th { background: #eff6ff; }
     a { color: #1d4ed8; text-decoration: underline; }
-    @page { margin: 0; }
+    @page {
+      margin: 0;
+      @bottom-right {
+        content: "Page " counter(page) " / " counter(pages);
+        color: #64748b;
+        font-family: ${printFontFamily};
+        font-size: 9pt;
+      }
+    }
     @media print {
       body { padding: ${pageMarginMm}mm; }
+      .print-document-header { max-width: none; margin: 0 0 18px; }
       .print-markdown-content { max-width: none; margin: 0; }
       ${debugCSS}
     }

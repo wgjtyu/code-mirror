@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { messagePrintCSS } from "./App";
+import { messagePrintCSS, printDocumentHeaderHTML } from "./App";
 
 describe("messagePrintCSS", () => {
   it("uses the configured margin as printable content padding", () => {
     const css = messagePrintCSS({ marginMm: 30 });
 
-    expect(css).toContain("@page { margin: 0; }");
+    expect(css).toContain("@page {");
+    expect(css).toContain("margin: 0;");
+    expect(css).toContain('content: "Page " counter(page) " / " counter(pages);');
     expect(css).toContain("body { padding: 30mm; }");
+    expect(css).toContain(".print-document-header { max-width: none; margin: 0 0 18px; }");
     expect(css).toContain('font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;');
     expect(css).toContain("font-size: 11pt;");
     expect(css).toContain(".print-markdown-content { max-width: none; margin: 0; }");
@@ -42,5 +45,17 @@ describe("messagePrintCSS", () => {
   it("clamps print font size", () => {
     expect(messagePrintCSS({ marginMm: 18, fontSizePt: 40 })).toContain("font-size: 18pt;");
     expect(messagePrintCSS({ marginMm: 18, fontSizePt: 4 })).toContain("font-size: 8pt;");
+  });
+
+  it("renders an escaped print document header", () => {
+    const html = printDocumentHeaderHTML({
+      projectName: "code <mirror>",
+      sessionName: "Fix & test \"print\"",
+      printedAt: "2026-07-01 11:32:10",
+    });
+
+    expect(html).toContain("code &lt;mirror&gt; / Fix &amp; test &quot;print&quot;");
+    expect(html).toContain("Printed 2026-07-01 11:32:10");
+    expect(html).toContain('class="print-document-header"');
   });
 });
