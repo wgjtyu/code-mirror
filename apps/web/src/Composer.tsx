@@ -1,5 +1,6 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, RefObject, useRef } from "react";
 import { Badge, Box, Button, Group, SegmentedControl, Textarea, Tooltip } from "@mantine/core";
+import { IconPhotoPlus, IconSend2 } from "@tabler/icons-react";
 import { PromptAgent, SendShortcut } from "./store";
 
 export function Composer({
@@ -87,7 +88,10 @@ export function Composer({
       </Box>
       <Group className="composer-actions" justify="space-between" align="center" wrap="nowrap">
         <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
-        <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()}>Image</Button>
+        <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
+          <IconPhotoPlus className="composer-action-icon" size={18} stroke={2.2} />
+          <span className="composer-action-text">Image</span>
+        </Button>
         <Group className="composer-submit-group" gap="xs" align="center" wrap="nowrap">
           <Box className="composer-mode" data-mode={promptAgent}>
             <SegmentedControl
@@ -102,7 +106,10 @@ export function Composer({
           </Box>
           <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
             <span>
-              <Button className="composer-send" type="submit" disabled={disabled} loading={busy}>Send</Button>
+              <Button className="composer-send" type="submit" disabled={disabled} loading={busy} aria-label="Send prompt">
+                <IconSend2 className="composer-action-icon" size={18} stroke={2.2} />
+                <span className="composer-action-text">Send</span>
+              </Button>
             </span>
           </Tooltip>
         </Group>

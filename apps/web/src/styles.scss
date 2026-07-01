@@ -1246,6 +1246,14 @@ body {
   border-color: rgba(96, 165, 250, 0.42) !important;
 }
 
+.composer-action-icon {
+  flex: 0 0 auto;
+}
+
+.composer-action-icon + .composer-action-text {
+  margin-left: 6px;
+}
+
 .composer-submit-group {
   flex: 0 0 auto;
 }
@@ -2222,6 +2230,7 @@ body {
   .composer-actions {
     gap: 6px !important;
     flex-wrap: nowrap !important;
+    justify-content: space-between !important;
   }
 
   .composer-image-button,
@@ -2231,14 +2240,17 @@ body {
   }
 
   .composer-image-button {
-    flex: 0 0 72px;
-    min-width: 72px;
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
     padding-inline: 0 !important;
+    border-radius: 14px !important;
   }
 
   .composer-submit-group {
     flex: 0 0 auto;
     flex-wrap: nowrap !important;
+    gap: 8px !important;
   }
 
   .composer-submit-group {
@@ -2246,7 +2258,7 @@ body {
   }
 
   .composer-mode .mantine-SegmentedControl-root {
-    width: 122px;
+    width: 132px;
   }
 
   .composer-mode .mantine-SegmentedControl-control,
@@ -2256,9 +2268,18 @@ body {
   }
 
   .composer-send {
-    width: 78px;
-    min-width: 78px;
+    width: 44px;
+    min-width: 44px;
     padding-inline: 0 !important;
+    border-radius: 14px !important;
+  }
+
+  .composer-action-text {
+    display: none;
+  }
+
+  .composer-action-icon + .composer-action-text {
+    margin-left: 0;
   }
 
   .composer-shortcut {
