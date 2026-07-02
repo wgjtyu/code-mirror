@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
@@ -35,6 +35,26 @@ function mockMobileViewport() {
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn(),
   }));
+}
+
+function mockVisibleProjects(count: number) {
+  const previous = window.IntersectionObserver;
+  class MockIntersectionObserver {
+    private observed = 0;
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(element: Element) {
+      this.observed += 1;
+      this.callback([{ target: element, isIntersecting: this.observed <= count } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    disconnect() {}
+    unobserve() {}
+    takeRecords() { return []; }
+  }
+  window.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver;
+  return () => {
+    if (previous) window.IntersectionObserver = previous;
+    else delete (window as unknown as Record<string, unknown>).IntersectionObserver;
+  };
 }
 
 describe("App project interactions", () => {
@@ -358,6 +378,41 @@ describe("App project interactions", () => {
     await waitFor(() => {
       expect(sessionKeys(container).slice(0, 3)).toEqual(["ses_new", "ses_mid", "ses_old"]);
     });
+  });
+
+  it("moves recently idle invisible projects just after the visible range without refreshing projects", async () => {
+    const restoreIntersectionObserver = mockVisibleProjects(2);
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+        { id: "proj_jdp", worktree: "/workspace/jdp", vcs: "git", lastActivityAt: "2026-06-24T12:32:36.796Z" },
+        { id: "proj_perf", worktree: "/workspace/perf-mini", vcs: "git", lastActivityAt: "2026-06-24T12:06:04.727Z" },
+        { id: "proj_llm", worktree: "/workspace/llmgateway", vcs: "git", lastActivityAt: "2026-06-23T07:24:16.828Z" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp();
+
+    await screen.findByText("llmgateway");
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_perf", "proj_llm"]));
+
+    const projectRequestCount = fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/project"')).length;
+    act(() => {
+      useWebStore.setState({
+        recentIdleSessions: {
+          ses_llm: { sessionID: "ses_llm", projectPath: "/workspace/llmgateway", createdAt: Date.now() },
+        },
+      });
+    });
+
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_llm", "proj_perf"]));
+    expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/project"')).length).toBe(projectRequestCount);
+    restoreIntersectionObserver();
   });
 
   it("loads older messages before the current oldest message", async () => {
