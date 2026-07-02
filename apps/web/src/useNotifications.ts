@@ -72,9 +72,9 @@ export function useNotifications({
     const title = pendingTask?.title || resolvedTitle || sessionRefTitle || fallbackTitle;
     const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
     const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
-    const message = `${notificationSubject(context.projectName, title)} is idle.`;
+    const notificationTitle = `${notificationSubject(context.projectName, title)} is idle`;
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
-    store.addNotificationHistory({ title: "opencode task completed", message, color: "green" });
+    store.addNotificationHistory({ title: notificationTitle, message: "", color: "green" });
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -92,7 +92,7 @@ export function useNotifications({
       visibilityState: document.visibilityState,
     });
     if (toastNotificationsEnabled) {
-      notifications.show({ title: "opencode task completed", message, color: "green" });
+      notifications.show({ title: notificationTitle, message: "", color: "green" });
     }
     playAlertSound("done");
     if (!desktopNotificationsEnabled) {
@@ -111,7 +111,7 @@ export function useNotifications({
       void logFrontend("warn", "desktop notification skipped: unsupported", { sessionID, visibilityState: document.visibilityState, pageFocused });
       return;
     }
-    const notification = new window.Notification("opencode task completed", { body: message });
+    const notification = new window.Notification(notificationTitle);
     void logFrontend("info", "desktop notification shown", { sessionID, visibilityState: document.visibilityState, pageFocused });
     notification.onclick = () => {
       window.focus();

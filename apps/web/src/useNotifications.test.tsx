@@ -40,7 +40,7 @@ describe("useNotifications", () => {
 
     result.current.notifyTaskCompleted("ses_1");
 
-    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Build checkout flow is idle." }));
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ title: "app / Build checkout flow is idle", message: "" }));
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
     expect(useWebStore.getState().pendingTaskSessions).toEqual({});
     expect(useWebStore.getState().recentIdleSessions.ses_1).toMatchObject({
@@ -49,8 +49,8 @@ describe("useNotifications", () => {
       title: "Build checkout flow",
     });
     expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
-      title: "opencode task completed",
-      message: "app / Build checkout flow is idle.",
+      title: "app / Build checkout flow is idle",
+      message: "",
       color: "green",
     });
     expect(useWebStore.getState().notificationUnreadCount).toBe(1);
@@ -70,7 +70,7 @@ describe("useNotifications", () => {
 
     result.current.notifyTaskCompleted("ses_1234567890abcdef");
 
-    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "Session ses_1234...cdef is idle." }));
+    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ title: "Session ses_1234...cdef is idle", message: "" }));
   });
 
   it("includes project and session context in permission notifications", () => {
