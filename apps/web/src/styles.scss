@@ -2223,8 +2223,10 @@ body {
   }
 
   .composer .mantine-Textarea-input {
-    height: 52px;
-    min-height: 52px;
+    height: 58px;
+    min-height: 58px;
+    padding: 6px 10px;
+    line-height: 1.35;
   }
 
   .composer-actions {
