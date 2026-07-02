@@ -46,13 +46,10 @@ export function NavbarNotificationsPopover({
           <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
             <Stack gap="xs">
               {notifications.map((item) => (
-                <Card key={item.id} className="notification-history-card" withBorder>
+                <Card key={item.id} className={`notification-history-card ${notificationToneClass(item.color)}`} withBorder>
                   <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
                     <Box>
-                      <Group gap="xs" mb={4}>
-                        {item.color && <Badge color={item.color} variant="light" size="xs">{item.color}</Badge>}
-                        <Text fw={800} size="sm">{item.title}</Text>
-                      </Group>
+                      <Text fw={800} size="sm" mb={4}>{item.title}</Text>
                       {item.message && <Text size="sm">{item.message}</Text>}
                     </Box>
                     <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
@@ -65,6 +62,13 @@ export function NavbarNotificationsPopover({
       </Popover.Dropdown>
     </Popover>
   );
+}
+
+function notificationToneClass(color?: string) {
+  if (color === "green") return "tone-green";
+  if (color === "orange") return "tone-orange";
+  if (color === "red") return "tone-red";
+  return "tone-default";
 }
 
 function formatTime(value: number) {

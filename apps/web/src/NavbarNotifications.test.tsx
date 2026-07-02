@@ -11,7 +11,7 @@ describe("NavbarNotificationsPopover", () => {
     render(
       <MantineProvider>
         <NavbarNotificationsPopover
-          notifications={[{ id: "n_1", title: "opencode task completed", message: "Build flow is idle.", color: "green", createdAt: 1 }]}
+          notifications={[{ id: "n_1", title: "app / Build flow is idle", message: "", color: "green", createdAt: 1 }]}
           unreadCount={1}
           onClear={onClear}
           onOpen={onOpen}
@@ -22,8 +22,8 @@ describe("NavbarNotificationsPopover", () => {
     await userEvent.click(screen.getByRole("button", { name: "Notifications (1)" }));
 
     expect(onOpen).toHaveBeenCalledOnce();
-    expect(await screen.findByText("opencode task completed")).toBeInTheDocument();
-    expect(screen.getByText("Build flow is idle.")).toBeInTheDocument();
+    expect(await screen.findByText("app / Build flow is idle")).toBeInTheDocument();
+    expect(screen.queryByText("green")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Clear"));
 
