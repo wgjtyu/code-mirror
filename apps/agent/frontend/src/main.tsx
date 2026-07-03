@@ -204,8 +204,7 @@ type CommonPageProps = {
 
 function DashboardPage(props: CommonPageProps) {
   const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
-  const sortedServes = sortedOpencodeServes(opencodeServes);
-  const attentionItems = serveAttentionItems(sortedServes);
+  const attentionItems = serveAttentionItems(opencodeServes);
   const busyServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "busy");
   const idleServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "idle");
   const errorServes = opencodeServes.filter((serve) => !serve.running || serve.runtimeStatus === "error");
@@ -265,7 +264,7 @@ function DashboardPage(props: CommonPageProps) {
         </div>
 
         <AttentionPanel items={attentionItems} />
-        <ServeList serves={sortedServes} />
+        <ServeList serves={opencodeServes} />
 
         {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
       </section>
@@ -546,22 +545,6 @@ function serveDiagnostics(serve: OpencodeServe) {
   if (serve.statusError) diagnostics.push({ text: "Runtime error reported", tone: "bad" });
   if (serve.restored) diagnostics.push({ text: "Restored from previous launch", tone: "info" });
   return diagnostics;
-}
-
-function sortedOpencodeServes(serves: OpencodeServe[]) {
-  return [...serves].sort((left, right) => serveRank(left) - serveRank(right) || latestServeActivity(right) - latestServeActivity(left) || projectName(left.serveRoot || left.projectPath).localeCompare(projectName(right.serveRoot || right.projectPath)));
-}
-
-function serveRank(serve: OpencodeServe) {
-  if (!serve.running || serve.runtimeStatus === "error") return 0;
-  if (serve.runtimeStatus === "busy" && (!serve.lastEventAt || staleEventLagMs(serve) > 120_000)) return 1;
-  if (serve.runtimeStatus === "busy" || serve.runtimeStatus === "retry") return 2;
-  if (serve.runtimeStatus === "unknown") return 3;
-  return 4;
-}
-
-function latestServeActivity(serve: OpencodeServe) {
-  return Math.max(Date.parse(serve.lastRequestAt || "") || 0, Date.parse(serve.lastEventAt || "") || 0);
 }
 
 function staleEventLagMs(serve: OpencodeServe) {
