@@ -66,23 +66,35 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		return protocol.Envelope{}, err
 	}
 	if request.Method == http.MethodGet && request.Path == "/cm/model-limits" {
+		configQuery, queryErr := p.directoryQuery("/config", "", request.ProjectPath)
+		if queryErr != nil {
+			return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: queryErr.Error()}, nil
+		}
 		zap.L().Info("opencode model limits requested",
 			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("baseURL", baseURL),
 		)
-		return p.handleSanitizedConfig(ctx, baseURL, "model limits", sanitizeModelLimits)
+		return p.handleSanitizedConfig(ctx, baseURL, configQuery, "model limits", sanitizeModelLimits)
 	}
 	if request.Method == http.MethodGet && request.Path == "/cm/models" {
+		configQuery, queryErr := p.directoryQuery("/config", "", request.ProjectPath)
+		if queryErr != nil {
+			return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: queryErr.Error()}, nil
+		}
 		zap.L().Info("opencode models requested",
 			zap.String("requestDirectory", request.ProjectPath),
 			zap.String("baseURL", baseURL),
 		)
-		return p.handleSanitizedConfig(ctx, baseURL, "models", sanitizeModels)
+		return p.handleSanitizedConfig(ctx, baseURL, configQuery, "models", sanitizeModels)
 	}
 	if p.Manager != nil {
 		p.Manager.MarkRequest(request.ProjectPath, request.Method, request.Path)
 	}
 	proxyQuery, paging, statusSessionIDs := extractPrivateQuery(request.Method, request.Path, request.Query)
+	proxyQuery, err = p.directoryQuery(request.Path, proxyQuery, request.ProjectPath)
+	if err != nil {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: err.Error()}, nil
+	}
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -268,8 +280,8 @@ type modelInfo struct {
 	OutputModalities []string `json:"outputModalities,omitempty"`
 }
 
-func (p *OpencodeProxy) handleSanitizedConfig(ctx context.Context, baseURL string, label string, sanitize func([]byte) (any, error)) (protocol.Envelope, error) {
-	targetURL, err := joinURL(baseURL, "/config", "")
+func (p *OpencodeProxy) handleSanitizedConfig(ctx context.Context, baseURL string, query string, label string, sanitize func([]byte) (any, error)) (protocol.Envelope, error) {
+	targetURL, err := joinURL(baseURL, "/config", query)
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
@@ -623,6 +635,53 @@ func extractPrivateQuery(method string, path string, rawQuery string) (string, m
 	paging.fallbackQuery = query.Encode()
 	applyUpstreamPaging(query, path, paging)
 	return query.Encode(), paging, statusSessionIDs
+}
+
+func (p *OpencodeProxy) directoryQuery(path string, rawQuery string, requestDirectory string) (string, error) {
+	if !opencodePathUsesDirectory(path) {
+		return rawQuery, nil
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return rawQuery, nil
+	}
+	existingDirectory := strings.TrimSpace(query.Get("directory"))
+	absoluteRequestDirectory := ""
+	if p.Manager != nil && strings.TrimSpace(requestDirectory) != "" {
+		absoluteRequestDirectory, err = p.Manager.validateRequestDirectory(requestDirectory)
+		if err != nil {
+			return "", err
+		}
+	}
+	if existingDirectory != "" {
+		if p.Manager != nil {
+			absoluteExistingDirectory, err := p.Manager.validateRequestDirectory(existingDirectory)
+			if err != nil {
+				return "", err
+			}
+			if absoluteRequestDirectory != "" && absoluteExistingDirectory != absoluteRequestDirectory {
+				return "", fmt.Errorf("directory query does not match request directory")
+			}
+			query.Set("directory", absoluteExistingDirectory)
+		}
+		return query.Encode(), nil
+	}
+	if absoluteRequestDirectory != "" {
+		query.Set("directory", absoluteRequestDirectory)
+	} else if strings.TrimSpace(requestDirectory) != "" {
+		query.Set("directory", requestDirectory)
+	}
+	return query.Encode(), nil
+}
+
+func opencodePathUsesDirectory(path string) bool {
+	if path == "/project" || path == "/global/health" || path == "/global/event" || strings.HasPrefix(path, "/cm/") {
+		return false
+	}
+	if path == "/project/current" || path == "/session" || path == "/session/status" || path == "/permission" || path == "/question" || path == "/file" || path == "/file/content" || path == "/file/status" || path == "/agent" || path == "/config" || path == "/command" || path == "/mcp" || path == "/lsp" || path == "/vcs" || path == "/vcs/diff" || path == "/path" {
+		return true
+	}
+	return strings.HasPrefix(path, "/session/")
 }
 
 func parseStatusSessionIDs(value string) []string {

@@ -31,9 +31,21 @@ func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.En
 		return fmt.Errorf("event subscription id is required")
 	}
 	if strings.TrimSpace(request.ProjectPath) == "" && p.Manager != nil {
-		return p.subscribeMergedEvents(ctx, request, emit)
+		return p.subscribeGlobalEvents(ctx, request, emit)
 	}
 	return p.subscribeServeEvents(ctx, request, request.SubscriptionID, emit)
+}
+
+func (p *OpencodeProxy) subscribeGlobalEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+	baseURL, err := p.baseURL(ctx, "")
+	if err != nil {
+		return err
+	}
+	targetURL, err := joinURL(baseURL, "/global/event", "")
+	if err != nil {
+		return err
+	}
+	return p.subscribeEventURL(ctx, request, request.SubscriptionID, targetURL, emit)
 }
 
 func (p *OpencodeProxy) subscribeServeEvents(ctx context.Context, request protocol.Envelope, subscriptionID string, emit func(protocol.Envelope) error) error {

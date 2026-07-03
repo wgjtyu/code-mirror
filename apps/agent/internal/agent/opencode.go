@@ -97,7 +97,8 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 	defer cancel()
 	for _, serve := range serves {
 		absolutePath, err := filepath.Abs(serve.ServeRoot)
-		if err != nil || !m.isWorkspaceAllowed(absolutePath) {
+		serveRoot, rootErr := m.serveRoot()
+		if err != nil || rootErr != nil || absolutePath != serveRoot || !m.isWorkspaceAllowed(absolutePath) {
 			_ = store.delete(serve.ServeRoot)
 			continue
 		}
@@ -126,16 +127,10 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 }
 
 func (m *OpencodeManager) InstanceForRequest(requestDirectory string) (*ServeInstance, error) {
-	if requestDirectory != "" {
-		absolutePath, err := filepath.Abs(requestDirectory)
-		if err != nil {
-			return nil, fmt.Errorf("resolve request directory: %w", err)
-		}
-		if !m.isWorkspaceAllowed(absolutePath) {
-			return nil, fmt.Errorf("request directory is outside allowed workspace roots")
-		}
+	if _, err := m.validateRequestDirectory(requestDirectory); err != nil {
+		return nil, err
 	}
-	serveRoot, err := m.serveRootForRequest(requestDirectory)
+	serveRoot, err := m.serveRoot()
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +168,15 @@ func (m *OpencodeManager) serveRoot() (string, error) {
 }
 
 func (m *OpencodeManager) serveRootForRequest(requestDirectory string) (string, error) {
+	if _, err := m.validateRequestDirectory(requestDirectory); err != nil {
+		return "", err
+	}
+	return m.serveRoot()
+}
+
+func (m *OpencodeManager) validateRequestDirectory(requestDirectory string) (string, error) {
 	if strings.TrimSpace(requestDirectory) == "" {
-		return m.serveRoot()
+		return "", nil
 	}
 	absolutePath, err := filepath.Abs(requestDirectory)
 	if err != nil {
@@ -525,7 +527,7 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 			RuntimeStatus:    "unknown",
 			BusySessionCount: 0,
 		}
-		runtimeState := m.runtimeStateLocked(serveRoot)
+		runtimeState := m.aggregateRuntimeStateLocked()
 		status.RuntimeStatus = runtimeState.Status
 		status.BusySessionCount = len(runtimeState.BusySessions)
 		status.StatusError = runtimeState.StatusError
@@ -541,6 +543,39 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 		statuses = append(statuses, status)
 	}
 	return statuses
+}
+
+func (m *OpencodeManager) aggregateRuntimeStateLocked() opencodeRuntimeState {
+	aggregated := opencodeRuntimeState{Status: "unknown", BusySessions: map[string]bool{}}
+	for _, state := range m.runtime {
+		if state.Status == "" {
+			continue
+		}
+		switch {
+		case state.Status == "busy":
+			aggregated.Status = "busy"
+		case aggregated.Status == "unknown":
+			aggregated.Status = state.Status
+		case aggregated.Status == "idle" && (state.Status == "retry" || state.Status == "error"):
+			aggregated.Status = state.Status
+		}
+		for sessionID := range state.BusySessions {
+			aggregated.BusySessions[sessionID] = true
+		}
+		if state.LastRequest.After(aggregated.LastRequest) {
+			aggregated.LastRequest = state.LastRequest
+		}
+		if state.LastEvent.After(aggregated.LastEvent) {
+			aggregated.LastEvent = state.LastEvent
+		}
+		if state.StatusError != "" {
+			aggregated.StatusError = state.StatusError
+		}
+	}
+	if len(aggregated.BusySessions) > 0 {
+		aggregated.Status = "busy"
+	}
+	return aggregated
 }
 
 func (m *OpencodeManager) ManagedEventServes() []*ServeInstance {

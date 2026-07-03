@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,6 +48,9 @@ func TestOpencodeProxyMergesSessionStatusRuntimeFallback(t *testing.T) {
 		if r.URL.Query().Get("cmSessionIds") != "" {
 			t.Fatalf("expected private status query to be stripped, got %q", r.URL.RawQuery)
 		}
+		if r.URL.Query().Get("directory") != workspace {
+			t.Fatalf("expected request directory %q, got query %q", workspace, r.URL.RawQuery)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ses_existing":{"type":"idle"}}`))
 	}))
@@ -71,6 +75,68 @@ func TestOpencodeProxyMergesSessionStatusRuntimeFallback(t *testing.T) {
 	}
 	if statuses["ses_missing"].Type != "busy" {
 		t.Fatalf("expected runtime fallback status, got %#v", statuses)
+	}
+}
+
+func TestOpencodeProxyAddsDirectoryQueryFromProjectPath(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/session/ses_123/prompt_async" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer opencode.Close()
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/session/ses_123/prompt_async", ProjectPath: project, Body: []byte(`{"parts":[]}`)})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	query, err := url.ParseQuery(upstreamQuery)
+	if err != nil {
+		t.Fatalf("parse upstream query %q: %v", upstreamQuery, err)
+	}
+	if query.Get("directory") != project {
+		t.Fatalf("expected project directory %q in upstream query %q", project, upstreamQuery)
+	}
+}
+
+func TestOpencodeProxyRejectsMismatchedDirectoryQuery(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	other := filepath.Join(workspace, "other")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatalf("mkdir other: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return "http://127.0.0.1:4096", nil }}
+
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{
+		Method:      http.MethodGet,
+		Path:        "/session",
+		ProjectPath: project,
+		Query:       url.Values{"directory": []string{other}}.Encode(),
+	})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.Status != http.StatusBadRequest {
+		t.Fatalf("expected bad request for mismatched directory, got %#v", response)
 	}
 }
 
@@ -882,6 +948,41 @@ func TestOpencodeProxyReturnsSanitizedModels(t *testing.T) {
 	}
 	if !model.Attachment || !model.Reasoning || !model.Temperature || !model.ToolCall || model.Context != 400000 || model.Output != 128000 {
 		t.Fatalf("unexpected model capabilities %#v", model)
+	}
+}
+
+func TestOpencodeProxySanitizedModelsUsesProjectDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"provider":{}}`))
+	}))
+	defer opencode.Close()
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/cm/models", ProjectPath: project})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	query, err := url.ParseQuery(upstreamQuery)
+	if err != nil {
+		t.Fatalf("parse upstream query %q: %v", upstreamQuery, err)
+	}
+	if query.Get("directory") != project {
+		t.Fatalf("expected project directory %q in upstream config query %q", project, upstreamQuery)
 	}
 }
 

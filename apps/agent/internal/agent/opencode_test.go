@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestInstanceForRequestUsesProjectLocalPort(t *testing.T) {
+func TestInstanceForRequestUsesSingleWorkspaceServe(t *testing.T) {
 	workspace := t.TempDir()
 	firstProject := filepath.Join(workspace, "first")
 	secondProject := filepath.Join(workspace, "second")
@@ -37,27 +37,21 @@ func TestInstanceForRequestUsesProjectLocalPort(t *testing.T) {
 		t.Fatalf("second instance: %v", err)
 	}
 
-	if first == second {
-		t.Fatal("expected different project paths to use different serve instances")
+	if first != second {
+		t.Fatal("expected different project paths to reuse the workspace serve instance")
 	}
-	if first.ServeRoot != firstProject {
-		t.Fatalf("expected first serve to use project root %q, got %q", firstProject, first.ServeRoot)
-	}
-	if second.ServeRoot != secondProject {
-		t.Fatalf("expected second serve to use project root %q, got %q", secondProject, second.ServeRoot)
+	if first.ServeRoot != workspace {
+		t.Fatalf("expected serve to use workspace root %q, got %q", workspace, first.ServeRoot)
 	}
 	if first.Host != "127.0.0.1" {
 		t.Fatalf("expected opencode to bind localhost, got %q", first.Host)
 	}
-	if first.Port < 4100 {
-		t.Fatalf("expected port at or above base 4100, got %d", first.Port)
-	}
-	if first.Port == second.Port {
-		t.Fatalf("expected different projects to use different ports, got %d", first.Port)
+	if first.Port != second.Port || first.Port < 4100 {
+		t.Fatalf("expected single serve to reuse one port at or above 4100, got %d and %d", first.Port, second.Port)
 	}
 }
 
-func TestBuildServeCommandUsesProjectRoot(t *testing.T) {
+func TestBuildServeCommandUsesWorkspaceRoot(t *testing.T) {
 	workspace := t.TempDir()
 	project := filepath.Join(workspace, "project")
 	if err := os.Mkdir(project, 0o755); err != nil {
@@ -79,8 +73,8 @@ func TestBuildServeCommandUsesProjectRoot(t *testing.T) {
 	if cmd.Args[0] != "opencode" {
 		t.Fatalf("expected opencode command, got %q", cmd.Args[0])
 	}
-	if cmd.Dir != project {
-		t.Fatalf("expected project root dir %q, got %q", project, cmd.Dir)
+	if cmd.Dir != workspace {
+		t.Fatalf("expected workspace root dir %q, got %q", workspace, cmd.Dir)
 	}
 	expectedBaseURL := "http://127.0.0.1:" + strconv.Itoa(instance.Port)
 	if instance.BaseURL() != expectedBaseURL {
@@ -279,7 +273,7 @@ func TestAttachStoreDeletesInvalidServe(t *testing.T) {
 	}
 }
 
-func TestAttachStoreRestoresProjectServeRecord(t *testing.T) {
+func TestAttachStoreDeletesLegacyProjectServeRecord(t *testing.T) {
 	workspace := t.TempDir()
 	project := filepath.Join(workspace, "project")
 	if err := os.Mkdir(project, 0o755); err != nil {
@@ -299,15 +293,15 @@ func TestAttachStoreRestoresProjectServeRecord(t *testing.T) {
 	}
 
 	statuses := manager.Status()
-	if len(statuses) != 1 || statuses[0].ServeRoot != project || !statuses[0].Restored {
-		t.Fatalf("expected project record to restore as project serve, got %#v", statuses)
+	if len(statuses) != 0 {
+		t.Fatalf("expected legacy project serve record to be ignored, got %#v", statuses)
 	}
 	serves, err := store.list()
 	if err != nil {
 		t.Fatalf("list store: %v", err)
 	}
-	if len(serves) != 1 || serves[0].ServeRoot != project {
-		t.Fatalf("expected persisted serve to remain project root, got %#v", serves)
+	if len(serves) != 0 {
+		t.Fatalf("expected legacy project serve record to be deleted, got %#v", serves)
 	}
 }
 
@@ -370,7 +364,7 @@ func TestRuntimeStatusTracksWrappedEventBody(t *testing.T) {
 	}
 }
 
-func TestProjectServeStatusTracksOnlyItsRuntime(t *testing.T) {
+func TestSingleServeStatusAggregatesProjectRuntime(t *testing.T) {
 	workspace := t.TempDir()
 	project := filepath.Join(workspace, "project")
 	otherProject := filepath.Join(workspace, "other")
@@ -390,28 +384,17 @@ func TestProjectServeStatusTracksOnlyItsRuntime(t *testing.T) {
 
 	manager.MarkRequest(project, "POST", "/session/ses_123/prompt_async")
 	statuses := manager.Status()
-	if len(statuses) != 2 {
-		t.Fatalf("expected two project statuses, got %#v", statuses)
+	if len(statuses) != 1 {
+		t.Fatalf("expected one workspace serve status, got %#v", statuses)
 	}
-	statusByRoot := map[string]OpencodeServeStatus{}
-	for _, status := range statuses {
-		statusByRoot[status.ServeRoot] = status
-	}
-	if statusByRoot[project].RuntimeStatus != "busy" || statusByRoot[project].BusySessionCount != 1 {
-		t.Fatalf("expected project serve busy from project runtime, got %#v", statuses)
-	}
-	if statusByRoot[otherProject].RuntimeStatus != "unknown" || statusByRoot[otherProject].BusySessionCount != 0 {
-		t.Fatalf("expected other project serve unchanged, got %#v", statuses)
+	if statuses[0].ServeRoot != workspace || statuses[0].RuntimeStatus != "busy" || statuses[0].BusySessionCount != 1 {
+		t.Fatalf("expected single serve to show aggregated busy runtime, got %#v", statuses)
 	}
 
 	manager.ApplyEvent(project, []byte(`{"type":"session.status","sessionID":"ses_123","status":"idle"}`))
 	statuses = manager.Status()
-	statusByRoot = map[string]OpencodeServeStatus{}
-	for _, status := range statuses {
-		statusByRoot[status.ServeRoot] = status
-	}
-	if statusByRoot[project].RuntimeStatus != "idle" || statusByRoot[project].BusySessionCount != 0 {
-		t.Fatalf("expected project serve idle after project event, got %#v", statuses)
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "idle" || statuses[0].BusySessionCount != 0 {
+		t.Fatalf("expected single serve idle after project event, got %#v", statuses)
 	}
 }
 

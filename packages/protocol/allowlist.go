@@ -8,11 +8,19 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 		return path == "/global/health" ||
 			path == "/cm/models" ||
 			path == "/cm/model-limits" ||
+			path == "/agent" ||
+			path == "/config" ||
+			path == "/command" ||
+			path == "/lsp" ||
+			path == "/mcp" ||
+			path == "/path" ||
 			path == "/project" ||
 			path == "/project/current" ||
 			path == "/session" ||
 			path == "/permission" ||
 			path == "/question" ||
+			path == "/vcs" ||
+			path == "/vcs/diff" ||
 			path == "/file/status" ||
 			path == "/event" ||
 			strings.HasPrefix(path, "/session/") ||

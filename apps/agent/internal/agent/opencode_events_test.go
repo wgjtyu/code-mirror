@@ -147,73 +147,37 @@ func TestSubscribeEventsUsesSeparateUpstreamStreamsPerProject(t *testing.T) {
 	}
 }
 
-func TestSubscribeEventsMergesRunningProjectServes(t *testing.T) {
-	var firstRequests int32
-	var secondRequests int32
-	firstAllowSend := make(chan struct{})
-	secondAllowSend := make(chan struct{})
-	release := make(chan struct{})
-	firstOpencode := newEventTestServer(t, &firstRequests, "ses_first", firstAllowSend, release)
-	secondOpencode := newEventTestServer(t, &secondRequests, "ses_second", secondAllowSend, release)
-	defer func() {
-		close(release)
-		firstOpencode.Close()
-		secondOpencode.Close()
-	}()
-
-	workspace := t.TempDir()
-	firstProject := filepath.Join(workspace, "first")
-	secondProject := filepath.Join(workspace, "second")
-	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
-	setServeInstanceForTest(t, manager, firstProject, firstOpencode.URL)
-	setServeInstanceForTest(t, manager, secondProject, secondOpencode.URL)
-	proxy := OpencodeProxy{Manager: manager}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	events := make(chan protocol.Envelope, 2)
-	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_device", Path: "/event"}, func(event protocol.Envelope) error {
-		events <- event
-		return nil
-	}); err != nil {
-		t.Fatalf("subscribe merged events: %v", err)
-	}
-	waitFor(t, func() bool {
-		return atomic.LoadInt32(&firstRequests) == 1 && atomic.LoadInt32(&secondRequests) == 1
-	})
-	close(firstAllowSend)
-	close(secondAllowSend)
-
-	seen := map[string]protocol.Envelope{}
-	for len(seen) < 2 {
-		select {
-		case event := <-events:
-			seen[event.ProjectPath] = event
-		case <-time.After(time.Second):
-			t.Fatalf("expected merged events from both projects, got %#v", seen)
-		}
-	}
-	if string(seen[firstProject].Body) != `{"type":"session.status","sessionID":"ses_first","status":"idle"}` || seen[firstProject].ProjectID != "proj_first" {
-		t.Fatalf("unexpected first project event %#v", seen[firstProject])
-	}
-	if string(seen[secondProject].Body) != `{"type":"session.status","sessionID":"ses_second","status":"idle"}` || seen[secondProject].ProjectID != "proj_second" {
-		t.Fatalf("unexpected second project event %#v", seen[secondProject])
-	}
-}
-
-func TestSubscribeEventsMergesProjectServesAddedAfterSubscribe(t *testing.T) {
+func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 	var requests int32
 	allowSend := make(chan struct{})
 	release := make(chan struct{})
-	opencode := newEventTestServer(t, &requests, "ses_late", allowSend, release)
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/global/event" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		atomic.AddInt32(&requests, 1)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("response writer does not flush")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		select {
+		case <-allowSend:
+		case <-release:
+			return
+		}
+		_, _ = w.Write([]byte("event: opencode\ndata: {\"type\":\"session.status\",\"sessionID\":\"ses_global\",\"status\":\"idle\"}\n\n"))
+		flusher.Flush()
+		<-release
+	}))
 	defer func() {
 		close(release)
 		opencode.Close()
 	}()
 
 	workspace := t.TempDir()
-	project := filepath.Join(workspace, "late")
 	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	setServeInstanceForTest(t, manager, workspace, opencode.URL)
 	proxy := OpencodeProxy{Manager: manager}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -223,19 +187,18 @@ func TestSubscribeEventsMergesProjectServesAddedAfterSubscribe(t *testing.T) {
 		events <- event
 		return nil
 	}); err != nil {
-		t.Fatalf("subscribe merged events: %v", err)
+		t.Fatalf("subscribe global events: %v", err)
 	}
-	setServeInstanceForTest(t, manager, project, opencode.URL)
 	waitFor(t, func() bool { return atomic.LoadInt32(&requests) == 1 })
 	close(allowSend)
 
 	select {
 	case event := <-events:
-		if event.ProjectPath != project || event.ProjectID != "proj_late" {
-			t.Fatalf("expected late project event, got %#v", event)
+		if string(event.Body) != `{"type":"session.status","sessionID":"ses_global","status":"idle"}` {
+			t.Fatalf("unexpected global event %#v", event)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("expected event from late project serve")
+		t.Fatal("expected event from global event stream")
 	}
 }
 
