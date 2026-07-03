@@ -204,11 +204,13 @@ type CommonPageProps = {
 
 function DashboardPage(props: CommonPageProps) {
   const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
-  const runningServe = opencodeServes.find((serve) => serve.running);
+  const sortedServes = sortedOpencodeServes(opencodeServes);
+  const attentionItems = serveAttentionItems(sortedServes);
   const busyServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "busy");
   const idleServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "idle");
   const errorServes = opencodeServes.filter((serve) => !serve.running || serve.runtimeStatus === "error");
   const restoredServes = opencodeServes.filter((serve) => serve.restored);
+  const runningServes = opencodeServes.filter((serve) => serve.running);
 
   return (
     <main className="shell dashboard-shell">
@@ -246,7 +248,8 @@ function DashboardPage(props: CommonPageProps) {
         <div className="panel-head">
           <div>
             <p className="eyebrow">Dashboard</p>
-            <h2>{runningServe ? "Shared opencode serve active" : "Shared opencode serve idle"}</h2>
+            <h2>{dashboardTitle(connectionStatus, runningServes.length, busyServes.length, attentionItems.length)}</h2>
+            <p className="panel-subtitle">Local opencode serve health, tunnel state, and event freshness in one place.</p>
           </div>
           <div className="nav-actions">
             <button type="button" className="secondary" onClick={() => void reload()} disabled={reloading}>{reloading ? "Reloading..." : "Reload"}</button>
@@ -261,12 +264,21 @@ function DashboardPage(props: CommonPageProps) {
           <RuntimeTile tone="unknown" label="Restored" value={restoredServes.length} />
         </div>
 
-        <ServeList serves={opencodeServes} />
+        <AttentionPanel items={attentionItems} />
+        <ServeList serves={sortedServes} />
 
         {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
       </section>
     </main>
   );
+}
+
+function dashboardTitle(connectionStatus: ConnectionStatus, runningCount: number, busyCount: number, attentionCount: number) {
+  if (connectionStatus !== "connected") return statusLabel(connectionStatus);
+  if (attentionCount > 0) return `${attentionCount} runtime ${attentionCount === 1 ? "signal" : "signals"} need attention`;
+  if (busyCount > 0) return `${busyCount} project ${busyCount === 1 ? "is" : "are"} working`;
+  if (runningCount > 0) return "Local serves are ready";
+  return "Waiting for project activity";
 }
 
 function RuntimeTile(props: { tone: string; label: string; value: number }) {
@@ -275,6 +287,37 @@ function RuntimeTile(props: { tone: string; label: string; value: number }) {
       <span>{props.label}</span>
       <strong>{props.value}</strong>
     </div>
+  );
+}
+
+function AttentionPanel({ items }: { items: ServeAttention[] }) {
+  if (items.length === 0) {
+    return (
+      <section className="attention-panel calm">
+        <div>
+          <span className="attention-kicker">No attention needed</span>
+          <strong>Runtime signals look healthy.</strong>
+        </div>
+        <p>Busy sessions, event freshness, and serve process state will surface here when something drifts.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="attention-panel active">
+      <div className="attention-headline">
+        <span className="attention-kicker">Needs attention</span>
+        <strong>{items.length} runtime {items.length === 1 ? "signal" : "signals"}</strong>
+      </div>
+      <div className="attention-list">
+        {items.map((item) => (
+          <div className={`attention-item ${item.tone}`} key={`${item.projectPath}:${item.reason}`}>
+            <span>{projectName(item.projectPath)}</span>
+            <p>{item.message}</p>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -437,8 +480,8 @@ function ServeList(props: { serves: OpencodeServe[] }) {
             <div className="serve-main">
               <span className={`serve-dot ${serveTone(serve)}`} />
               <div>
-                <strong>{serve.serveRoot || serve.projectPath}</strong>
-                <small>Serve root</small>
+                <strong>{projectName(serve.serveRoot || serve.projectPath)}</strong>
+                <small>{serve.serveRoot || serve.projectPath || "Serve root"}</small>
                 <code>{serve.baseURL}</code>
               </div>
             </div>
@@ -451,17 +494,85 @@ function ServeList(props: { serves: OpencodeServe[] }) {
             {serve.busySessionCount ? <span>{serve.busySessionCount} busy session{serve.busySessionCount === 1 ? "" : "s"}</span> : null}
             <span>Port {serve.port}</span>
             {serve.pid ? <span>PID {serve.pid}</span> : null}
+            <span>{serve.host || "127.0.0.1"}</span>
           </div>
           <div className="serve-timeline">
             {serve.lastRequestAt ? <span>Request {formatTime(serve.lastRequestAt)}</span> : null}
             {serve.lastEventAt ? <span>Event {formatTime(serve.lastEventAt)}</span> : null}
             {!serve.lastRequestAt && !serve.lastEventAt ? <span>Waiting for runtime activity</span> : null}
           </div>
+          <ServeDiagnostics serve={serve} />
           {serve.statusError ? <p className="serve-error">{serve.statusError}</p> : null}
         </div>
       ))}
     </div>
   );
+}
+
+function ServeDiagnostics({ serve }: { serve: OpencodeServe }) {
+  const diagnostics = serveDiagnostics(serve);
+  if (diagnostics.length === 0) return null;
+  return (
+    <div className="serve-diagnostics">
+      {diagnostics.map((diagnostic) => <span className={diagnostic.tone} key={diagnostic.text}>{diagnostic.text}</span>)}
+    </div>
+  );
+}
+
+type ServeAttention = {
+  projectPath: string;
+  reason: string;
+  message: string;
+  tone: "warn" | "bad";
+};
+
+function serveAttentionItems(serves: OpencodeServe[]): ServeAttention[] {
+  return serves.flatMap<ServeAttention>((serve) => {
+    const projectPath = serve.serveRoot || serve.projectPath || serve.baseURL || "opencode serve";
+    if (!serve.running) return [{ projectPath, reason: "stopped", message: "Serve process is stopped. Web requests for this project will fail until it restarts.", tone: "bad" as const }];
+    if (serve.runtimeStatus === "error") return [{ projectPath, reason: "runtime_error", message: serve.statusError || "Runtime status is reporting an error.", tone: "bad" as const }];
+    if (serve.runtimeStatus === "busy" && !serve.lastEventAt) return [{ projectPath, reason: "no_event", message: "Busy runtime has not received an event yet. Event stream may be stale.", tone: "warn" as const }];
+    if (serve.runtimeStatus === "busy" && staleEventLagMs(serve) > 120_000) return [{ projectPath, reason: "event_lag", message: "Busy runtime has recent requests but stale events. Completion may not clear automatically.", tone: "warn" as const }];
+    return [];
+  });
+}
+
+function serveDiagnostics(serve: OpencodeServe) {
+  const diagnostics: Array<{ text: string; tone: "info" | "warn" | "bad" }> = [];
+  if (!serve.running) diagnostics.push({ text: "Process stopped", tone: "bad" });
+  if (serve.runtimeStatus === "busy" && serve.busySessionCount) diagnostics.push({ text: `${serve.busySessionCount} active ${serve.busySessionCount === 1 ? "session" : "sessions"}`, tone: "warn" });
+  if (serve.runtimeStatus === "busy" && !serve.lastEventAt) diagnostics.push({ text: "No event received yet", tone: "warn" });
+  if (serve.runtimeStatus === "busy" && staleEventLagMs(serve) > 120_000) diagnostics.push({ text: "Event stream may be stale", tone: "warn" });
+  if (serve.statusError) diagnostics.push({ text: "Runtime error reported", tone: "bad" });
+  if (serve.restored) diagnostics.push({ text: "Restored from previous launch", tone: "info" });
+  return diagnostics;
+}
+
+function sortedOpencodeServes(serves: OpencodeServe[]) {
+  return [...serves].sort((left, right) => serveRank(left) - serveRank(right) || latestServeActivity(right) - latestServeActivity(left) || projectName(left.serveRoot || left.projectPath).localeCompare(projectName(right.serveRoot || right.projectPath)));
+}
+
+function serveRank(serve: OpencodeServe) {
+  if (!serve.running || serve.runtimeStatus === "error") return 0;
+  if (serve.runtimeStatus === "busy" && (!serve.lastEventAt || staleEventLagMs(serve) > 120_000)) return 1;
+  if (serve.runtimeStatus === "busy" || serve.runtimeStatus === "retry") return 2;
+  if (serve.runtimeStatus === "unknown") return 3;
+  return 4;
+}
+
+function latestServeActivity(serve: OpencodeServe) {
+  return Math.max(Date.parse(serve.lastRequestAt || "") || 0, Date.parse(serve.lastEventAt || "") || 0);
+}
+
+function staleEventLagMs(serve: OpencodeServe) {
+  const requestAt = Date.parse(serve.lastRequestAt || "") || 0;
+  const eventAt = Date.parse(serve.lastEventAt || "") || 0;
+  if (!requestAt || !eventAt) return 0;
+  return requestAt - eventAt;
+}
+
+function projectName(path: string) {
+  return path.split("/").filter(Boolean).pop() || path || "opencode";
 }
 
 function runtimeLabel(status: OpencodeServe["runtimeStatus"]) {
