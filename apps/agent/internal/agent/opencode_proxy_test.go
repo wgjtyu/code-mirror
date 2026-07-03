@@ -113,6 +113,41 @@ func TestOpencodeProxyAddsDirectoryQueryFromProjectPath(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyAddsDirectoryQueryToAgentRequest(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer opencode.Close()
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/agent", ProjectPath: project})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	query, err := url.ParseQuery(upstreamQuery)
+	if err != nil {
+		t.Fatalf("parse upstream query %q: %v", upstreamQuery, err)
+	}
+	if query.Get("directory") != project {
+		t.Fatalf("expected project directory %q in upstream agent query %q", project, upstreamQuery)
+	}
+}
+
 func TestOpencodeProxyRejectsMismatchedDirectoryQuery(t *testing.T) {
 	workspace := t.TempDir()
 	project := filepath.Join(workspace, "project")

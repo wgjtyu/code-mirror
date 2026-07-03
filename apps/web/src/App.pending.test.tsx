@@ -148,8 +148,10 @@ describe("App pending interactions", () => {
     renderApp();
 
     await userEvent.click(await screen.findByText("Inbox(1)"));
-    await userEvent.click(await screen.findByLabelText(/A/));
-    await userEvent.click(screen.getByText("Submit answer"));
+    await userEvent.click(await screen.findByRole("radio", { name: /A/ }));
+    const submit = screen.getByText("Submit answer");
+    await waitFor(() => expect(submit).toBeEnabled());
+    await userEvent.click(submit);
 
     await waitFor(() => {
       const replyCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/question/q_1/reply"));

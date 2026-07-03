@@ -425,7 +425,7 @@ describe("App sharing", () => {
     renderApp();
 
     expect(await screen.findByText("You have view-only access to this session.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send prompt" })).toBeDisabled();
     await userEvent.type(screen.getByPlaceholderText("Ask opencode to work in the selected project..."), "try sending{Shift>}{Enter}{/Shift}");
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes("prompt_async"))).toBe(false));
     expect(screen.queryByText("Request failed")).not.toBeInTheDocument();
