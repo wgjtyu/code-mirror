@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
@@ -56,7 +57,7 @@ func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.
 		streamCtx, cancel := context.WithCancel(context.Background())
 		fanout.cancel = cancel
 		fanout.running = true
-		go p.streamEvents(streamCtx, key, targetURL, request, func(event protocol.Envelope) error {
+		go p.runEventStream(streamCtx, key, targetURL, request, func(event protocol.Envelope) error {
 			return p.broadcastEvent(key, event)
 		})
 	}
@@ -145,6 +146,13 @@ func (p *OpencodeProxy) eventFanoutRunning(key string) bool {
 	return fanout.running
 }
 
+func (p *OpencodeProxy) eventFanoutHasSubscribers(key string) bool {
+	fanout := p.eventFanoutFor(key)
+	fanout.mu.Lock()
+	defer fanout.mu.Unlock()
+	return len(fanout.subscribers) > 0
+}
+
 func (p *OpencodeProxy) eventFanoutFor(key string) *eventFanout {
 	p.eventFanoutMu.Lock()
 	defer p.eventFanoutMu.Unlock()
@@ -192,12 +200,49 @@ func (p *OpencodeProxy) broadcastEvent(key string, event protocol.Envelope) erro
 	return nil
 }
 
-func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
+func (p *OpencodeProxy) runEventStream(ctx context.Context, fanoutKey string, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
 	defer p.markEventStreamStopped(fanoutKey)
+	backoff := 200 * time.Millisecond
+	for ctx.Err() == nil && p.eventFanoutHasSubscribers(fanoutKey) {
+		err := p.streamEventsOnce(ctx, targetURL, request, emit)
+		if ctx.Err() != nil || !p.eventFanoutHasSubscribers(fanoutKey) {
+			return
+		}
+		if err != nil {
+			zap.L().Warn("opencode event stream failed; retrying",
+				zap.String("requestDirectory", request.ProjectPath),
+				zap.String("targetURL", targetURL),
+				zap.Duration("retryAfter", backoff),
+				zap.Error(err),
+			)
+		} else {
+			zap.L().Info("opencode event stream ended; retrying",
+				zap.String("requestDirectory", request.ProjectPath),
+				zap.String("targetURL", targetURL),
+				zap.Duration("retryAfter", backoff),
+			)
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = minEventRetryBackoff(backoff*2, 5*time.Second)
+	}
+}
+
+func minEventRetryBackoff(left time.Duration, right time.Duration) time.Duration {
+	if left < right {
+		return left
+	}
+	return right
+}
+
+func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) error {
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		zap.L().Warn("opencode event request failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
-		return
+		return fmt.Errorf("create event request: %w", err)
 	}
 	client := p.HTTPClient
 	if client == nil {
@@ -205,15 +250,11 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
-		if ctx.Err() == nil {
-			zap.L().Warn("opencode event stream failed", zap.String("requestDirectory", request.ProjectPath), zap.String("targetURL", targetURL), zap.Error(err))
-		}
-		return
+		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		zap.L().Warn("opencode event stream returned error", zap.String("requestDirectory", request.ProjectPath), zap.Int("status", response.StatusCode))
-		return
+		return fmt.Errorf("event stream returned status %d", response.StatusCode)
 	}
 
 	scanner := bufio.NewScanner(response.Body)
@@ -290,9 +331,6 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 		dataLines = nil
 		eventName = "message"
 		if err != nil {
-			if ctx.Err() == nil {
-				zap.L().Warn("opencode event emit failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
-			}
 			return false
 		}
 		return true
@@ -301,7 +339,7 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 		line := scanner.Text()
 		if line == "" {
 			if !flush() {
-				return
+				return fmt.Errorf("emit event: %w", err)
 			}
 			continue
 		}
@@ -323,11 +361,12 @@ func (p *OpencodeProxy) streamEvents(ctx context.Context, fanoutKey string, targ
 		}
 	}
 	if !flush() {
-		return
+		return fmt.Errorf("emit event: %w", err)
 	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		zap.L().Warn("opencode event stream scanner failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(fmt.Errorf("scan event stream: %w", err)))
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("scan event stream: %w", err)
 	}
+	return nil
 }
 
 type opencodeEventDebugInfo struct {

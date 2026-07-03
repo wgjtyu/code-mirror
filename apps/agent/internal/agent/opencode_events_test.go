@@ -239,6 +239,62 @@ func TestSubscribeEventsMergesProjectServesAddedAfterSubscribe(t *testing.T) {
 	}
 }
 
+func TestSubscribeEventsRetriesInitialStreamFailure(t *testing.T) {
+	var requests int32
+	allowSend := make(chan struct{})
+	release := make(chan struct{})
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/event" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		attempt := atomic.AddInt32(&requests, 1)
+		if attempt == 1 {
+			http.Error(w, "serve not ready", http.StatusServiceUnavailable)
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("response writer does not flush")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		select {
+		case <-allowSend:
+		case <-release:
+			return
+		}
+		_, _ = w.Write([]byte("event: opencode\ndata: {\"type\":\"session.status\",\"sessionID\":\"ses_retry\",\"status\":\"idle\"}\n\n"))
+		flusher.Flush()
+		<-release
+	}))
+	defer func() {
+		close(release)
+		opencode.Close()
+	}()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	events := make(chan protocol.Envelope, 1)
+	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_retry", ProjectPath: "/workspace/project", Path: "/event"}, func(event protocol.Envelope) error {
+		events <- event
+		return nil
+	}); err != nil {
+		t.Fatalf("subscribe events: %v", err)
+	}
+	waitFor(t, func() bool { return atomic.LoadInt32(&requests) >= 2 })
+	close(allowSend)
+
+	select {
+	case event := <-events:
+		if string(event.Body) != `{"type":"session.status","sessionID":"ses_retry","status":"idle"}` {
+			t.Fatalf("unexpected event body %s", event.Body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber did not receive event after retry")
+	}
+}
+
 func newEventTestServer(t *testing.T, requestCount *int32, sessionID string, allowSend <-chan struct{}, release <-chan struct{}) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
