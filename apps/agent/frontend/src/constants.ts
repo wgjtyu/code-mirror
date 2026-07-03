@@ -1,0 +1,13 @@
+import type { AgentConfig } from "./types";
+
+export const emptyConfig: AgentConfig = {
+  cloudUrl: "",
+  deviceId: "",
+  deviceToken: "",
+  opencodePath: "opencode",
+  opencodeHost: "127.0.0.1",
+  portBase: 4096,
+  workspaceRoots: [],
+  updateUrl: "",
+  autoUpdate: false,
+};
