@@ -18,19 +18,18 @@ import (
 )
 
 type OpencodeManager struct {
-	config                 Config
-	logger                 *zap.Logger
-	healthy                func(context.Context, string) (bool, error)
-	store                  *OpencodeServeStore
-	OnStatusChange         func()
-	mu                     sync.Mutex
-	serves                 map[string]*ServeInstance
-	processes              map[string]*exec.Cmd
-	restored               map[string]int
-	runtime                map[string]opencodeRuntimeState
-	sessionProjects        map[string]string
-	projectIDsByPath       map[string]string
-	serveChangeSubscribers map[chan struct{}]bool
+	config           Config
+	logger           *zap.Logger
+	healthy          func(context.Context, string) (bool, error)
+	store            *OpencodeServeStore
+	OnStatusChange   func()
+	mu               sync.Mutex
+	serves           map[string]*ServeInstance
+	processes        map[string]*exec.Cmd
+	restored         map[string]int
+	runtime          map[string]opencodeRuntimeState
+	sessionProjects  map[string]string
+	projectIDsByPath map[string]string
 }
 
 type ServeInstance struct {
@@ -71,16 +70,15 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		logger = loggers[0]
 	}
 	return &OpencodeManager{
-		config:                 config,
-		logger:                 logger,
-		healthy:                opencodeHealthy,
-		serves:                 make(map[string]*ServeInstance),
-		processes:              make(map[string]*exec.Cmd),
-		restored:               make(map[string]int),
-		runtime:                make(map[string]opencodeRuntimeState),
-		sessionProjects:        make(map[string]string),
-		projectIDsByPath:       make(map[string]string),
-		serveChangeSubscribers: make(map[chan struct{}]bool),
+		config:           config,
+		logger:           logger,
+		healthy:          opencodeHealthy,
+		serves:           make(map[string]*ServeInstance),
+		processes:        make(map[string]*exec.Cmd),
+		restored:         make(map[string]int),
+		runtime:          make(map[string]opencodeRuntimeState),
+		sessionProjects:  make(map[string]string),
+		projectIDsByPath: make(map[string]string),
 	}
 }
 
@@ -578,41 +576,6 @@ func (m *OpencodeManager) aggregateRuntimeStateLocked() opencodeRuntimeState {
 	return aggregated
 }
 
-func (m *OpencodeManager) ManagedEventServes() []*ServeInstance {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	instances := make([]*ServeInstance, 0, len(m.serves))
-	discoveryRoot, _ := m.serveRoot()
-	for serveRoot, instance := range m.serves {
-		if discoveryRoot != "" && serveRoot == discoveryRoot {
-			continue
-		}
-		cmd := m.processes[serveRoot]
-		if _, restored := m.restored[serveRoot]; !restored && (cmd == nil || cmd.Process == nil || cmd.ProcessState != nil) {
-			continue
-		}
-		copy := *instance
-		instances = append(instances, &copy)
-	}
-	return instances
-}
-
-func (m *OpencodeManager) SubscribeServeChanges() (<-chan struct{}, func()) {
-	ch := make(chan struct{}, 1)
-	m.mu.Lock()
-	m.serveChangeSubscribers[ch] = true
-	m.mu.Unlock()
-	release := func() {
-		m.mu.Lock()
-		if m.serveChangeSubscribers[ch] {
-			delete(m.serveChangeSubscribers, ch)
-			close(ch)
-		}
-		m.mu.Unlock()
-	}
-	return ch, release
-}
-
 func (m *OpencodeManager) RememberProjects(body json.RawMessage) {
 	var projects []struct {
 		ID       string `json:"id"`
@@ -654,14 +617,6 @@ func (m *OpencodeManager) notifyStatusChange() {
 
 func (m *OpencodeManager) notifyServeChange() {
 	m.notifyStatusChange()
-	m.mu.Lock()
-	for ch := range m.serveChangeSubscribers {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-	m.mu.Unlock()
 }
 
 func (i *ServeInstance) BaseURL() string {

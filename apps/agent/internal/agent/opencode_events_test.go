@@ -20,7 +20,7 @@ func TestSubscribeEventsFansOutSingleUpstreamStream(t *testing.T) {
 	allowSend := make(chan struct{})
 	release := make(chan struct{})
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/event" {
+		if r.URL.Path != "/global/event" {
 			t.Fatalf("unexpected path %q", r.URL.Path)
 		}
 		atomic.AddInt32(&upstreamRequests, 1)
@@ -43,19 +43,22 @@ func TestSubscribeEventsFansOutSingleUpstreamStream(t *testing.T) {
 		opencode.Close()
 	}()
 
-	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	setServeInstanceForTest(t, manager, workspace, opencode.URL)
+	proxy := OpencodeProxy{Manager: manager}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	firstEvents := make(chan protocol.Envelope, 1)
 	secondEvents := make(chan protocol.Envelope, 1)
-	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_1", ProjectPath: "/workspace/project", Path: "/event"}, func(event protocol.Envelope) error {
+	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_1", ProjectPath: filepath.Join(workspace, "first"), Path: "/event"}, func(event protocol.Envelope) error {
 		firstEvents <- event
 		return nil
 	}); err != nil {
 		t.Fatalf("first subscribe: %v", err)
 	}
-	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_2", ProjectPath: "/workspace/project", Path: "/event"}, func(event protocol.Envelope) error {
+	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_2", ProjectPath: filepath.Join(workspace, "second"), Path: "/event"}, func(event protocol.Envelope) error {
 		secondEvents <- event
 		return nil
 	}); err != nil {
@@ -76,74 +79,7 @@ func TestSubscribeEventsFansOutSingleUpstreamStream(t *testing.T) {
 		t.Fatal("second subscriber did not receive event")
 	}
 	if got := atomic.LoadInt32(&upstreamRequests); got != 1 {
-		t.Fatalf("expected one upstream /event request, got %d", got)
-	}
-}
-
-func TestSubscribeEventsUsesSeparateUpstreamStreamsPerProject(t *testing.T) {
-	var firstRequests int32
-	var secondRequests int32
-	firstAllowSend := make(chan struct{})
-	secondAllowSend := make(chan struct{})
-	release := make(chan struct{})
-	firstOpencode := newEventTestServer(t, &firstRequests, "ses_first", firstAllowSend, release)
-	secondOpencode := newEventTestServer(t, &secondRequests, "ses_second", secondAllowSend, release)
-	defer func() {
-		close(release)
-		firstOpencode.Close()
-		secondOpencode.Close()
-	}()
-
-	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) {
-		if projectPath == "/workspace/first" {
-			return firstOpencode.URL, nil
-		}
-		return secondOpencode.URL, nil
-	}}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	firstEvents := make(chan protocol.Envelope, 1)
-	secondEvents := make(chan protocol.Envelope, 1)
-	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_first", ProjectPath: "/workspace/first", Path: "/event"}, func(event protocol.Envelope) error {
-		firstEvents <- event
-		return nil
-	}); err != nil {
-		t.Fatalf("first subscribe: %v", err)
-	}
-	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_second", ProjectPath: "/workspace/second", Path: "/event"}, func(event protocol.Envelope) error {
-		secondEvents <- event
-		return nil
-	}); err != nil {
-		t.Fatalf("second subscribe: %v", err)
-	}
-
-	waitFor(t, func() bool {
-		return atomic.LoadInt32(&firstRequests) == 1 && atomic.LoadInt32(&secondRequests) == 1
-	})
-	close(firstAllowSend)
-	select {
-	case event := <-firstEvents:
-		if string(event.Body) != `{"type":"session.status","sessionID":"ses_first","status":"idle"}` {
-			t.Fatalf("unexpected first event body %s", event.Body)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("first subscriber did not receive event")
-	}
-	select {
-	case event := <-secondEvents:
-		t.Fatalf("second subscriber received first project event: %#v", event)
-	default:
-	}
-
-	close(secondAllowSend)
-	select {
-	case event := <-secondEvents:
-		if string(event.Body) != `{"type":"session.status","sessionID":"ses_second","status":"idle"}` {
-			t.Fatalf("unexpected second event body %s", event.Body)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("second subscriber did not receive event")
+		t.Fatalf("expected one upstream /global/event request, got %d", got)
 	}
 }
 
@@ -207,7 +143,7 @@ func TestSubscribeEventsRetriesInitialStreamFailure(t *testing.T) {
 	allowSend := make(chan struct{})
 	release := make(chan struct{})
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/event" {
+		if r.URL.Path != "/global/event" {
 			t.Fatalf("unexpected path %q", r.URL.Path)
 		}
 		attempt := atomic.AddInt32(&requests, 1)
@@ -234,12 +170,15 @@ func TestSubscribeEventsRetriesInitialStreamFailure(t *testing.T) {
 		opencode.Close()
 	}()
 
-	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	setServeInstanceForTest(t, manager, workspace, opencode.URL)
+	proxy := OpencodeProxy{Manager: manager}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	events := make(chan protocol.Envelope, 1)
-	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_retry", ProjectPath: "/workspace/project", Path: "/event"}, func(event protocol.Envelope) error {
+	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_retry", ProjectPath: filepath.Join(workspace, "project"), Path: "/event"}, func(event protocol.Envelope) error {
 		events <- event
 		return nil
 	}); err != nil {
