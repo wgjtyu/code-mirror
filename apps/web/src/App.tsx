@@ -50,6 +50,7 @@ import { AuthPage } from "./AuthPage";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
 import { contextUsage, formatTokenCount } from "./contextUsage";
+import type { ProjectListMetrics } from "./ProjectList";
 
 type MobilePane = "devices" | "projects" | "sessions" | "messages";
 
@@ -179,6 +180,7 @@ export function App() {
   const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
   const recentIdleSessions = useWebStore((state) => state.recentIdleSessions);
   const clearSessionIdleNotice = useWebStore((state) => state.clearSessionIdleNotice);
+  const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const notificationHistory = useWebStore((state) => state.notificationHistory);
   const notificationUnreadCount = useWebStore((state) => state.notificationUnreadCount);
   const addNotificationHistory = useWebStore((state) => state.addNotificationHistory);
@@ -246,13 +248,13 @@ export function App() {
   const [approvingPermissionAction, setApprovingPermissionAction] = useState<ApprovingPermissionAction>(null);
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
+  const [projectListMetrics, setProjectListMetrics] = useState<ProjectListMetrics>({ cardHeight: 0, viewportHeight: 0, visibleCount: 1 });
   const [sessionStatus, setSessionStatusValue] = useState<SessionStatusType>("unknown");
   const [sessionStatusDetail, setSessionStatusDetailValue] = useState<SessionStatusDetail>({ type: "unknown" });
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeDirectoryRef = useRef(activeDirectory);
   const activeOpencodeProjectIdRef = useRef("");
   const selectedSessionIdRef = useRef(selectedSessionId);
-  const visibleProjectKeysRef = useRef<Set<string>>(new Set());
   const visibleSessionKeysRef = useRef<Set<string>>(new Set());
   const sessionsRef = useRef<Session[]>([]);
   const messageViewport = useRef<HTMLDivElement | null>(null);
@@ -357,8 +359,7 @@ export function App() {
   const loadMessagesRef = useRef(loadMessages);
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
-  const projectReorder = orderProjectsWithIdleNotices(mergedProjects, idleProjectTimes, visibleProjectKeysRef.current);
-  const visibleProjects = projectReorder.projects;
+  const visibleProjects = mergedProjects;
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
   const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
   const visibleSessions = mergedSessions;
@@ -380,10 +381,14 @@ export function App() {
   const mobileBackVisible = isMobileConsole && mobilePane !== initialMobilePane(devices.length);
 
   useEffect(() => {
-    for (const move of projectReorder.moves) {
-      void logFrontend("info", "frontend idle project moved", move);
+    if (!selectedDeviceId || idleProjectTimes.size === 0 || recentProjects.length === 0) return;
+    const result = promoteIdleProjects(recentProjects, idleProjectTimes, projectListMetrics);
+    if (result.moves.length === 0) return;
+    setDeviceProjects(selectedDeviceId, result.projects);
+    for (const move of result.moves) {
+      void logFrontend("info", "frontend idle project promoted", move);
     }
-  }, [projectReorder.logKey]);
+  }, [idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects]);
 
   useEffect(() => {
     if (!isMobileConsole) return;
@@ -487,8 +492,8 @@ export function App() {
     setSessionStatusDetailValue(status);
   }
 
-  const handleVisibleProjectKeysChange = useCallback((keys: string[]) => {
-    visibleProjectKeysRef.current = new Set(keys);
+  const handleProjectListMetricsChange = useCallback((metrics: ProjectListMetrics) => {
+    setProjectListMetrics((current) => current.cardHeight === metrics.cardHeight && current.viewportHeight === metrics.viewportHeight && current.visibleCount === metrics.visibleCount ? current : metrics);
   }, []);
 
   const handleVisibleSessionKeysChange = useCallback((keys: string[]) => {
@@ -535,10 +540,6 @@ export function App() {
   useEffect(() => {
     loadMessagesRef.current = loadMessages;
   }, [loadMessages]);
-
-  useEffect(() => {
-    visibleProjectKeysRef.current = new Set();
-  }, [selectedDeviceId]);
 
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
@@ -2017,7 +2018,7 @@ export function App() {
               <MobileDeviceList devices={devices} refreshing={devicesRefreshing && busyAction !== "refreshDevices"} selectedDeviceId={selectedDeviceId} sharedDeviceIds={sharedDeviceIds} onAddDevice={() => setDeviceModalOpen(true)} onRefresh={() => refreshDevices()} onSelectDevice={selectDevice} />
             )}
             {mobilePane === "projects" && (
-              <ProjectPanel busy={busyAction === "loadSessions"} currentPath={projectPathInput} onOpen={() => { setMobilePane("sessions"); loadSessions(); }} onPathChange={setProjectPath} onRefreshProjects={refreshProjectsAndResources} onRestartServe={() => void restartCurrentServe()} onSelectProject={handleOpenProject} onShareProject={openProjectShare} onVisibleProjectKeysChange={handleVisibleProjectKeysChange} idleProjectPaths={recentIdleProjectPaths} pendingCounts={projectPendingCounts} projects={visibleProjects} refreshing={projectsRefreshing} projectResourcesByDirectory={projectResourcesByDirectory} selectedDeviceId={selectedDeviceId} restartBusy={busyAction === "restartServe"} />
+              <ProjectPanel busy={busyAction === "loadSessions"} currentPath={projectPathInput} onOpen={() => { setMobilePane("sessions"); loadSessions(); }} onPathChange={setProjectPath} onRefreshProjects={refreshProjectsAndResources} onRestartServe={() => void restartCurrentServe()} onSelectProject={handleOpenProject} onShareProject={openProjectShare} onProjectListMetricsChange={handleProjectListMetricsChange} idleProjectPaths={recentIdleProjectPaths} pendingCounts={projectPendingCounts} projects={visibleProjects} refreshing={projectsRefreshing} projectResourcesByDirectory={projectResourcesByDirectory} selectedDeviceId={selectedDeviceId} restartBusy={busyAction === "restartServe"} />
             )}
             {mobilePane === "sessions" && (
               <SessionList activeDirectory={activeDirectory} canCreateSession={canCreateSession} createSessionBusy={busyAction === "createSession"} devicePendingPermissions={devicePendingPermissions} devicePendingQuestions={devicePendingQuestions} loading={busyAction === "loadSessions"} refreshing={sessionsRefreshing && busyAction !== "loadSessions"} hasOlderSessions={hasOlderSessions} olderSessionsLoading={olderSessionsLoading} onLoadMoreSessions={() => void loadMoreSessions()} onLoadMessages={loadSessionMessages} onCreateSession={() => void createSession()} onShareSession={openSessionShare} onVisibleSessionKeysChange={handleVisibleSessionKeysChange} idleSessionIds={recentIdleSessionIds} selectedDevice={selectedDevice} selectedSessionId={selectedSessionId} sessionAccessRoles={sessionAccessRoles} sessions={visibleSessions} />
@@ -2030,7 +2031,7 @@ export function App() {
           <Box className="console-grid">
             <Box className="left-sidebar">
               <DevicePanel busy={busyAction === "refreshDevices"} refreshing={devicesRefreshing && busyAction !== "refreshDevices"} devices={devices} onAddDevice={() => setDeviceModalOpen(true)} onRefresh={() => refreshDevices()} onShareDevice={openDeviceShare} onSelectDevice={selectDevice} shareDisabled={!canShareSelectedDevice} sharedDeviceIds={sharedDeviceIds} selectedDeviceId={selectedDeviceId} />
-              <ProjectPanel busy={busyAction === "loadSessions"} currentPath={projectPathInput} onOpen={() => loadSessions()} onPathChange={setProjectPath} onRefreshProjects={refreshProjectsAndResources} onRestartServe={() => void restartCurrentServe()} onSelectProject={handleOpenProject} onShareProject={openProjectShare} onVisibleProjectKeysChange={handleVisibleProjectKeysChange} idleProjectPaths={recentIdleProjectPaths} pendingCounts={projectPendingCounts} projects={visibleProjects} refreshing={projectsRefreshing} projectResourcesByDirectory={projectResourcesByDirectory} selectedDeviceId={selectedDeviceId} restartBusy={busyAction === "restartServe"} />
+              <ProjectPanel busy={busyAction === "loadSessions"} currentPath={projectPathInput} onOpen={() => loadSessions()} onPathChange={setProjectPath} onRefreshProjects={refreshProjectsAndResources} onRestartServe={() => void restartCurrentServe()} onSelectProject={handleOpenProject} onShareProject={openProjectShare} onProjectListMetricsChange={handleProjectListMetricsChange} idleProjectPaths={recentIdleProjectPaths} pendingCounts={projectPendingCounts} projects={visibleProjects} refreshing={projectsRefreshing} projectResourcesByDirectory={projectResourcesByDirectory} selectedDeviceId={selectedDeviceId} restartBusy={busyAction === "restartServe"} />
             </Box>
             <SessionList activeDirectory={activeDirectory} canCreateSession={canCreateSession} createSessionBusy={busyAction === "createSession"} devicePendingPermissions={devicePendingPermissions} devicePendingQuestions={devicePendingQuestions} loading={busyAction === "loadSessions"} refreshing={sessionsRefreshing && busyAction !== "loadSessions"} hasOlderSessions={hasOlderSessions} olderSessionsLoading={olderSessionsLoading} onLoadMoreSessions={() => void loadMoreSessions()} onLoadMessages={loadSessionMessages} onCreateSession={() => void createSession()} onShareSession={openSessionShare} onVisibleSessionKeysChange={handleVisibleSessionKeysChange} idleSessionIds={recentIdleSessionIds} selectedDevice={selectedDevice} selectedSessionId={selectedSessionId} sessionAccessRoles={sessionAccessRoles} sessions={visibleSessions} />
             <ChatPanel busy={busyAction === "sendPrompt"} attachmentsDisabled={!selectedSessionId || selectedSessionViewOnly} contextUsage={selectedContextUsage} currentSessionPermissionCount={currentSessionPermissions.length} currentSessionQuestionCount={currentSessionQuestions.length} disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly} eventState={eventState} handlePromptKeyDown={handlePromptKeyDown} messageBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener)} messageViewport={messageViewport} canPrintMessage={canPrintMessage} hasOlderMessages={hasOlderMessages} messagesLoading={messagesLoading} messagesRefreshing={messagesRefreshing} messages={messages} models={modelOptions} modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"} olderMessagesLoading={olderMessagesLoading} onAgentChange={changePromptAgent} onAttachmentsChange={setPromptAttachments} onLoadOlderMessages={() => void loadOlderMessages()} onModelChange={changeSessionModel} onPrintMessage={printMessage} onPromptChange={handlePromptChange} onViewedSelectedSession={handleViewedSelectedSession} onStopSession={() => void abortSelectedSession()} onSubmit={sendPrompt} prompt={prompt} promptAttachments={promptAttachments} promptAgent={currentPromptAgent} promptInputRef={promptInputRef} readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""} selectedSession={selectedSession} selectedModelKey={selectedModelKey} sendShortcut={sendShortcut} sendShortcutLabel={sendShortcutLabel} sessionStatus={sessionStatus} sessionStatusDetail={sessionStatusDetail} sessionTerminalError={selectedSessionTerminalError} stopSessionBusy={busyAction === "abortSession"} stopSessionDisabled={!selectedSessionId || selectedSessionViewOnly} todos={selectedSessionTodos} />
@@ -3003,34 +3004,36 @@ function idleProjectActivityTimes(recentIdleSessions: Record<string, RecentIdleS
   return times;
 }
 
-type IdleProjectMove = {
+type IdleProjectPromotion = {
   projectPath: string;
   projectKey: string;
   fromIndex: number;
   toIndex: number;
-  visibleKeys: string[];
+  visibleCount: number;
+  viewportHeight: number;
+  cardHeight: number;
   beforeFirstProjects: string[];
   afterFirstProjects: string[];
   reason: string;
 };
 
-function orderProjectsWithIdleNotices(projects: OpencodeProject[], idleProjectTimes: Map<string, number>, visibleKeys: Set<string>) {
-  if (idleProjectTimes.size === 0) return { projects, moves: [] as IdleProjectMove[], logKey: "" };
+function promoteIdleProjects(projects: OpencodeProject[], idleProjectTimes: Map<string, number>, metrics: ProjectListMetrics) {
+  if (idleProjectTimes.size === 0) return { projects, moves: [] as IdleProjectPromotion[] };
   const moved = new Set<string>();
   const nextProjects = [...projects];
   const beforeFirstProjects = projects.slice(0, 8).map((project) => project.worktree);
-  const visibleProjectKeys = [...visibleKeys];
   const idleProjects = projects
-    .filter((project) => project.worktree && idleProjectTimes.has(project.worktree) && !visibleKeys.has(projectStableKey(project)))
+    .filter((project) => project.worktree && idleProjectTimes.has(project.worktree))
     .sort((left, right) => (idleProjectTimes.get(right.worktree) || 0) - (idleProjectTimes.get(left.worktree) || 0));
-  if (idleProjects.length === 0) return { projects, moves: [] as IdleProjectMove[], logKey: "" };
-  const moves: IdleProjectMove[] = [];
+  if (idleProjects.length === 0) return { projects, moves: [] as IdleProjectPromotion[] };
+  const moves: IdleProjectPromotion[] = [];
+  const visibleCount = Math.max(1, metrics.visibleCount || 1);
   let insertIndex = 0;
   for (const project of idleProjects) {
     const key = projectStableKey(project);
     if (!key || moved.has(key)) continue;
     const currentIndex = nextProjects.findIndex((item) => projectStableKey(item) === key);
-    if (currentIndex < 0) continue;
+    if (currentIndex < 0 || currentIndex < visibleCount) continue;
     const [item] = nextProjects.splice(currentIndex, 1);
     nextProjects.splice(insertIndex, 0, item);
     moves.push({
@@ -3038,7 +3041,9 @@ function orderProjectsWithIdleNotices(projects: OpencodeProject[], idleProjectTi
       projectKey: key,
       fromIndex: currentIndex,
       toIndex: insertIndex,
-      visibleKeys: visibleProjectKeys,
+      visibleCount,
+      viewportHeight: metrics.viewportHeight,
+      cardHeight: metrics.cardHeight,
       beforeFirstProjects,
       afterFirstProjects: nextProjects.slice(0, 8).map((nextProject) => nextProject.worktree),
       reason: "recent_idle_invisible",
@@ -3046,7 +3051,7 @@ function orderProjectsWithIdleNotices(projects: OpencodeProject[], idleProjectTi
     insertIndex += 1;
     moved.add(key);
   }
-  return { projects: nextProjects, moves, logKey: JSON.stringify(moves) };
+  return { projects: nextProjects, moves };
 }
 
 function projectStableKey(project: OpencodeProject) {

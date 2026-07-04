@@ -11,7 +11,7 @@ export function RecentProjectsList({
   pendingCounts,
   onSelect,
   onShareProject,
-  onVisibleProjectKeysChange,
+  onProjectListMetricsChange,
   projectResourcesByDirectory,
 }: {
   projects: OpencodeProject[];
@@ -20,31 +20,23 @@ export function RecentProjectsList({
   pendingCounts: Record<string, number>;
   onSelect: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
-  onVisibleProjectKeysChange?: (keys: string[]) => void;
+  onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   projectResourcesByDirectory: Record<string, ProjectResource>;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    if (!onVisibleProjectKeysChange) return;
+    if (!onProjectListMetricsChange) return;
     const list = listRef.current;
-    if (!list || !("IntersectionObserver" in window)) {
-      onVisibleProjectKeysChange(projects.map(projectKey));
+    if (!list) {
+      onProjectListMetricsChange({ cardHeight: 0, viewportHeight: 0, visibleCount: 1 });
       return;
     }
-    const visibleKeys = new Set<string>();
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        const key = (entry.target as HTMLElement).dataset.projectKey || "";
-        if (!key) continue;
-        if (entry.isIntersecting) visibleKeys.add(key);
-        else visibleKeys.delete(key);
-      }
-      onVisibleProjectKeysChange([...visibleKeys]);
-    }, { root: list, rootMargin: "80px 0px", threshold: 0 });
-    const elements = Array.from(list.querySelectorAll<HTMLElement>("[data-project-key]"));
-    for (const element of elements) observer.observe(element);
-    return () => observer.disconnect();
-  }, [onVisibleProjectKeysChange, projects]);
+    const firstProject = list.querySelector<HTMLElement>("[data-project-key]");
+    const viewportHeight = list.clientHeight || 0;
+    const cardHeight = firstProject?.getBoundingClientRect().height || firstProject?.offsetHeight || 0;
+    const visibleCount = Math.max(1, cardHeight > 0 ? Math.floor(viewportHeight / cardHeight) : 1);
+    onProjectListMetricsChange({ cardHeight, viewportHeight, visibleCount });
+  }, [onProjectListMetricsChange, projects]);
 
   return (
     <Box className="recent-projects-list" ref={listRef}>
@@ -98,6 +90,12 @@ export function RecentProjectsList({
     </Box>
   );
 }
+
+export type ProjectListMetrics = {
+  cardHeight: number;
+  viewportHeight: number;
+  visibleCount: number;
+};
 
 function projectKey(project: OpencodeProject) {
   return project.id || project.worktree;

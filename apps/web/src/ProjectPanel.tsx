@@ -1,6 +1,7 @@
 import { Button, Card, Group, Progress, Stack, TextInput, Title } from "@mantine/core";
 import { OpencodeProject, ProjectResource } from "./api";
 import { RecentProjectsList } from "./ProjectList";
+import type { ProjectListMetrics } from "./ProjectList";
 
 export function ProjectPanel({
   busy,
@@ -12,7 +13,7 @@ export function ProjectPanel({
   onSelectProject,
   onShareProject,
   idleProjectPaths,
-  onVisibleProjectKeysChange,
+  onProjectListMetricsChange,
   pendingCounts,
   projects,
   projectResourcesByDirectory,
@@ -29,7 +30,7 @@ export function ProjectPanel({
   onSelectProject: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
   idleProjectPaths?: Set<string>;
-  onVisibleProjectKeysChange?: (keys: string[]) => void;
+  onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   pendingCounts: Record<string, number>;
   projects: OpencodeProject[];
   projectResourcesByDirectory: Record<string, ProjectResource>;
@@ -48,7 +49,7 @@ export function ProjectPanel({
       </Group>
       {refreshing && <Progress aria-label="Refreshing projects" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       <Stack className="project-content" gap="sm">
-        <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} pendingCounts={pendingCounts} onSelect={onSelectProject} onShareProject={onShareProject} onVisibleProjectKeysChange={onVisibleProjectKeysChange} projectResourcesByDirectory={projectResourcesByDirectory} />
+        <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} pendingCounts={pendingCounts} onSelect={onSelectProject} onShareProject={onShareProject} onProjectListMetricsChange={onProjectListMetricsChange} projectResourcesByDirectory={projectResourcesByDirectory} />
         <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
           <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />
           <Button className="project-open-button" variant="light" onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>

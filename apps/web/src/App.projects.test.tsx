@@ -37,23 +37,26 @@ function mockMobileViewport() {
   }));
 }
 
-function mockVisibleProjects(count: number) {
-  const previous = window.IntersectionObserver;
-  class MockIntersectionObserver {
-    private observed = 0;
-    constructor(private callback: IntersectionObserverCallback) {}
-    observe(element: Element) {
-      this.observed += 1;
-      this.callback([{ target: element, isIntersecting: this.observed <= count } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+function mockProjectListMeasurements({ viewportHeight, cardHeight }: { viewportHeight: number; cardHeight: number }) {
+  const clientHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  const getBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this instanceof HTMLElement && this.classList.contains("recent-projects-list") ? viewportHeight : 0;
+    },
+  });
+  HTMLElement.prototype.getBoundingClientRect = function () {
+    const rect = getBoundingClientRect.call(this);
+    if (this instanceof HTMLElement && this.dataset.projectKey) {
+      return { ...rect, height: cardHeight };
     }
-    disconnect() {}
-    unobserve() {}
-    takeRecords() { return []; }
-  }
-  window.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver;
+    return rect;
+  };
   return () => {
-    if (previous) window.IntersectionObserver = previous;
-    else delete (window as unknown as Record<string, unknown>).IntersectionObserver;
+    if (clientHeightDescriptor) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeightDescriptor);
+    else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight;
+    HTMLElement.prototype.getBoundingClientRect = getBoundingClientRect;
   };
 }
 
@@ -380,8 +383,8 @@ describe("App project interactions", () => {
     });
   });
 
-  it("moves recently idle invisible projects to the top and logs the reorder without refreshing projects", async () => {
-    const restoreIntersectionObserver = mockVisibleProjects(2);
+  it("promotes recently idle projects in the stored project list when outside the measured visible range", async () => {
+    const restoreMeasurements = mockProjectListMeasurements({ viewportHeight: 160, cardHeight: 80 });
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -411,15 +414,51 @@ describe("App project interactions", () => {
     });
 
     await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_llm", "proj_code", "proj_jdp", "proj_perf"]));
+    await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.id).slice(0, 4)).toEqual(["proj_llm", "proj_code", "proj_jdp", "proj_perf"]));
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => {
       const body = String(init?.body || "");
-      return body.includes('"message":"frontend idle project moved"')
+      return body.includes('"message":"frontend idle project promoted"')
         && body.includes('"projectPath":"/workspace/llmgateway"')
         && body.includes('"fromIndex":3')
-        && body.includes('"toIndex":0');
+        && body.includes('"toIndex":0')
+        && body.includes('"visibleCount":2');
     })).toBe(true));
     expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/project"')).length).toBe(projectRequestCount);
-    restoreIntersectionObserver();
+    restoreMeasurements();
+  });
+
+  it("keeps stored project order when recently idle projects are inside the measured visible range", async () => {
+    const restoreMeasurements = mockProjectListMeasurements({ viewportHeight: 240, cardHeight: 80 });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+        { id: "proj_jdp", worktree: "/workspace/jdp", vcs: "git", lastActivityAt: "2026-06-24T12:32:36.796Z" },
+        { id: "proj_llm", worktree: "/workspace/llmgateway", vcs: "git", lastActivityAt: "2026-06-23T07:24:16.828Z" },
+        { id: "proj_perf", worktree: "/workspace/perf-mini", vcs: "git", lastActivityAt: "2026-06-24T12:06:04.727Z" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp();
+
+    await screen.findByText("llmgateway");
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_llm", "proj_perf"]));
+
+    act(() => {
+      useWebStore.setState({
+        recentIdleSessions: {
+          ses_llm: { sessionID: "ses_llm", projectPath: "/workspace/llmgateway", createdAt: Date.now() },
+        },
+      });
+    });
+
+    await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.id).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_llm", "proj_perf"]));
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend idle project promoted"'))).toBe(false);
+    restoreMeasurements();
   });
 
   it("loads older messages before the current oldest message", async () => {
