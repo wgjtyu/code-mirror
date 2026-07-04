@@ -380,7 +380,7 @@ describe("App project interactions", () => {
     });
   });
 
-  it("moves recently idle invisible projects just after the visible range without refreshing projects", async () => {
+  it("moves recently idle invisible projects to the top and logs the reorder without refreshing projects", async () => {
     const restoreIntersectionObserver = mockVisibleProjects(2);
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
@@ -410,7 +410,14 @@ describe("App project interactions", () => {
       });
     });
 
-    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_llm", "proj_perf"]));
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_llm", "proj_code", "proj_jdp", "proj_perf"]));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => {
+      const body = String(init?.body || "");
+      return body.includes('"message":"frontend idle project moved"')
+        && body.includes('"projectPath":"/workspace/llmgateway"')
+        && body.includes('"fromIndex":3')
+        && body.includes('"toIndex":0');
+    })).toBe(true));
     expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/project"')).length).toBe(projectRequestCount);
     restoreIntersectionObserver();
   });

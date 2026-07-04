@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestSubscribeEventsFansOutSingleUpstreamStream(t *testing.T) {
@@ -135,6 +138,63 @@ func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected event from global event stream")
+	}
+}
+
+func TestSubscribeEventsLogsGlobalEventSubscriptionStart(t *testing.T) {
+	var requests int32
+	release := make(chan struct{})
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/global/event" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		<-release
+	}))
+	defer func() {
+		close(release)
+		opencode.Close()
+	}()
+
+	observedCore, logs := observer.New(zapcore.InfoLevel)
+	previousLogger := zap.L()
+	zap.ReplaceGlobals(zap.New(observedCore))
+	defer zap.ReplaceGlobals(previousLogger)
+
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	setServeInstanceForTest(t, manager, workspace, opencode.URL)
+	proxy := OpencodeProxy{Manager: manager}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := proxy.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub_log", ProjectPath: filepath.Join(workspace, "wffrontend"), Path: "/event"}, func(event protocol.Envelope) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("subscribe events: %v", err)
+	}
+	waitFor(t, func() bool { return atomic.LoadInt32(&requests) == 1 })
+
+	entries := logs.FilterMessage("opencode event subscription started").All()
+	if len(entries) != 1 {
+		t.Fatalf("expected one subscription start log, got %d", len(entries))
+	}
+	contextMap := entries[0].ContextMap()
+	if contextMap["targetURL"] != opencode.URL+"/global/event" {
+		t.Fatalf("unexpected targetURL %v", contextMap["targetURL"])
+	}
+	if contextMap["baseURL"] != opencode.URL {
+		t.Fatalf("unexpected baseURL %v", contextMap["baseURL"])
+	}
+	if contextMap["subscriptionID"] != "sub_log" {
+		t.Fatalf("unexpected subscriptionID %v", contextMap["subscriptionID"])
+	}
+	if contextMap["requestDirectory"] != filepath.Join(workspace, "wffrontend") {
+		t.Fatalf("unexpected requestDirectory %v", contextMap["requestDirectory"])
+	}
+	if contextMap["globalEvent"] != true {
+		t.Fatalf("expected globalEvent=true, got %v", contextMap["globalEvent"])
 	}
 }
 

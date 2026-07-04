@@ -357,7 +357,8 @@ export function App() {
   const loadMessagesRef = useRef(loadMessages);
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
-  const visibleProjects = orderProjectsWithIdleNotices(mergedProjects, idleProjectTimes, visibleProjectKeysRef.current);
+  const projectReorder = orderProjectsWithIdleNotices(mergedProjects, idleProjectTimes, visibleProjectKeysRef.current);
+  const visibleProjects = projectReorder.projects;
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
   const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
   const visibleSessions = mergedSessions;
@@ -377,6 +378,12 @@ export function App() {
   const modelOptions = mergeModels(models, modelLimits);
   const mobileTitle = mobilePaneTitle(mobilePane, selectedDevice, activeDirectory, selectedSession);
   const mobileBackVisible = isMobileConsole && mobilePane !== initialMobilePane(devices.length);
+
+  useEffect(() => {
+    for (const move of projectReorder.moves) {
+      void logFrontend("info", "frontend idle project moved", move);
+    }
+  }, [projectReorder.logKey]);
 
   useEffect(() => {
     if (!isMobileConsole) return;
@@ -2996,35 +3003,50 @@ function idleProjectActivityTimes(recentIdleSessions: Record<string, RecentIdleS
   return times;
 }
 
+type IdleProjectMove = {
+  projectPath: string;
+  projectKey: string;
+  fromIndex: number;
+  toIndex: number;
+  visibleKeys: string[];
+  beforeFirstProjects: string[];
+  afterFirstProjects: string[];
+  reason: string;
+};
+
 function orderProjectsWithIdleNotices(projects: OpencodeProject[], idleProjectTimes: Map<string, number>, visibleKeys: Set<string>) {
-  if (idleProjectTimes.size === 0) return projects;
+  if (idleProjectTimes.size === 0) return { projects, moves: [] as IdleProjectMove[], logKey: "" };
   const moved = new Set<string>();
   const nextProjects = [...projects];
+  const beforeFirstProjects = projects.slice(0, 8).map((project) => project.worktree);
+  const visibleProjectKeys = [...visibleKeys];
   const idleProjects = projects
     .filter((project) => project.worktree && idleProjectTimes.has(project.worktree) && !visibleKeys.has(projectStableKey(project)))
     .sort((left, right) => (idleProjectTimes.get(right.worktree) || 0) - (idleProjectTimes.get(left.worktree) || 0));
-  if (idleProjects.length === 0) return projects;
-  let insertIndex = lastVisibleProjectIndex(nextProjects, visibleKeys);
+  if (idleProjects.length === 0) return { projects, moves: [] as IdleProjectMove[], logKey: "" };
+  const moves: IdleProjectMove[] = [];
+  let insertIndex = 0;
   for (const project of idleProjects) {
     const key = projectStableKey(project);
     if (!key || moved.has(key)) continue;
     const currentIndex = nextProjects.findIndex((item) => projectStableKey(item) === key);
     if (currentIndex < 0) continue;
     const [item] = nextProjects.splice(currentIndex, 1);
-    if (currentIndex <= insertIndex) insertIndex -= 1;
-    nextProjects.splice(insertIndex + 1, 0, item);
+    nextProjects.splice(insertIndex, 0, item);
+    moves.push({
+      projectPath: project.worktree,
+      projectKey: key,
+      fromIndex: currentIndex,
+      toIndex: insertIndex,
+      visibleKeys: visibleProjectKeys,
+      beforeFirstProjects,
+      afterFirstProjects: nextProjects.slice(0, 8).map((nextProject) => nextProject.worktree),
+      reason: "recent_idle_invisible",
+    });
     insertIndex += 1;
     moved.add(key);
   }
-  return nextProjects;
-}
-
-function lastVisibleProjectIndex(projects: OpencodeProject[], visibleKeys: Set<string>) {
-  let index = -1;
-  for (let current = 0; current < projects.length; current += 1) {
-    if (visibleKeys.has(projectStableKey(projects[current]))) index = current;
-  }
-  return index;
+  return { projects: nextProjects, moves, logKey: JSON.stringify(moves) };
 }
 
 function projectStableKey(project: OpencodeProject) {

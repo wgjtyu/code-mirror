@@ -42,15 +42,22 @@ func (p *OpencodeProxy) subscribeGlobalEvents(ctx context.Context, request proto
 	if err != nil {
 		return err
 	}
-	return p.subscribeEventURL(ctx, request, request.SubscriptionID, targetURL, emit)
+	return p.subscribeEventURL(ctx, request, request.SubscriptionID, baseURL, targetURL, true, emit)
 }
 
-func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.Envelope, subscriptionID string, targetURL string, emit func(protocol.Envelope) error) error {
+func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.Envelope, subscriptionID string, baseURL string, targetURL string, globalEvent bool, emit func(protocol.Envelope) error) error {
 	key := targetURL
 	fanout := p.eventFanoutFor(key)
 	fanout.mu.Lock()
 	fanout.subscribers[subscriptionID] = eventSubscriber{emit: emit}
 	if !fanout.running {
+		zap.L().Info("opencode event subscription started",
+			zap.String("baseURL", baseURL),
+			zap.Bool("globalEvent", globalEvent),
+			zap.String("requestDirectory", request.ProjectPath),
+			zap.String("subscriptionID", subscriptionID),
+			zap.String("targetURL", targetURL),
+		)
 		streamCtx, cancel := context.WithCancel(context.Background())
 		fanout.cancel = cancel
 		fanout.running = true
