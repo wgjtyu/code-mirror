@@ -1361,6 +1361,19 @@ body {
   box-shadow: 0 8px 20px rgba(15, 23, 42, 0.028) !important;
 }
 
+.message-list-shell {
+  position: relative;
+}
+
+.message-scroll-bottom-button {
+  position: absolute !important;
+  right: 22px;
+  bottom: 18px;
+  z-index: 5;
+  border: 1px solid rgba(191, 219, 254, 0.92) !important;
+  box-shadow: 0 16px 38px rgba(37, 99, 235, 0.28) !important;
+}
+
 .message-print-button {
   opacity: 0.62;
   transition: opacity 140ms ease, background 140ms ease;

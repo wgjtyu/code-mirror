@@ -34,6 +34,7 @@ export function ChatPanel({
   onModelChange,
   onPrintMessage,
   onPromptChange,
+  onScrollMessagesToEnd,
   onViewedSelectedSession,
   onStopSession,
   onSubmit,
@@ -77,6 +78,7 @@ export function ChatPanel({
   onModelChange: (modelKey: string | null) => void;
   onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
   onPromptChange: (prompt: string) => void;
+  onScrollMessagesToEnd: () => void;
   onViewedSelectedSession?: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
   onStopSession: () => void;
   onSubmit: (event: React.FormEvent) => void;
@@ -169,6 +171,7 @@ export function ChatPanel({
         olderMessagesLoading={olderMessagesLoading}
         onLoadOlderMessages={onLoadOlderMessages}
         onPrintMessage={onPrintMessage}
+        onScrollToBottom={onScrollMessagesToEnd}
         onViewportScroll={() => onViewedSelectedSession?.("message-scroll")}
         viewportRef={messageViewport}
         renderBlocks={messageBlocks}

@@ -106,4 +106,56 @@ describe("MessageList", () => {
     expect(onViewportScroll).toHaveBeenCalledTimes(1);
   });
 
+  it("shows a scroll-to-bottom button when the viewport is away from the bottom", () => {
+    const viewportRef = createRef<HTMLDivElement>();
+    const onScrollToBottom = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          onScrollToBottom={onScrollToBottom}
+          viewportRef={viewportRef}
+          renderBlocks={() => [<span key="text">Hello</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    Object.defineProperties(viewportRef.current!, {
+      clientHeight: { configurable: true, value: 400 },
+      scrollHeight: { configurable: true, value: 1000 },
+      scrollTop: { configurable: true, value: 100 },
+    });
+    fireEvent.scroll(viewportRef.current!);
+
+    const button = screen.getByRole("button", { name: "Scroll to bottom" });
+    fireEvent.click(button);
+
+    expect(onScrollToBottom).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the scroll-to-bottom button when the viewport is near the bottom", () => {
+    const viewportRef = createRef<HTMLDivElement>();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Hello" }] }]}
+          onScrollToBottom={vi.fn()}
+          viewportRef={viewportRef}
+          renderBlocks={() => [<span key="text">Hello</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    Object.defineProperties(viewportRef.current!, {
+      clientHeight: { configurable: true, value: 400 },
+      scrollHeight: { configurable: true, value: 1000 },
+      scrollTop: { configurable: true, value: 900 },
+    });
+    fireEvent.scroll(viewportRef.current!);
+
+    expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
+  });
+
 });
