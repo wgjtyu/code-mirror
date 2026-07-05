@@ -20,13 +20,6 @@ type opencodeSessionRuntimeStatus struct {
 	Type string `json:"type"`
 }
 
-type opencodeEventPayload struct {
-	Type      string                `json:"type"`
-	SessionID string                `json:"sessionID"`
-	Status    string                `json:"status"`
-	Body      *opencodeEventPayload `json:"body"`
-}
-
 func (m *OpencodeManager) MarkRequest(requestDirectory string, method string, path string) {
 	if !isTaskStartRequest(method, path) {
 		return
@@ -55,13 +48,7 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 	if err != nil {
 		absolutePath = requestDirectory
 	}
-	var event opencodeEventPayload
-	if err := json.Unmarshal(body, &event); err != nil {
-		return
-	}
-	if event.Body != nil {
-		event = *event.Body
-	}
+	event := normalizeOpencodeEvent(body)
 	if event.Type == "" {
 		return
 	}
@@ -72,12 +59,12 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 	state.StatusError = ""
 	switch event.Type {
 	case "session.status":
-		if event.Status == "busy" {
+		if event.StatusType == "busy" {
 			state.Status = "busy"
 			if event.SessionID != "" {
 				state.BusySessions[event.SessionID] = true
 			}
-		} else if event.Status == "idle" {
+		} else if event.StatusType == "idle" {
 			if event.SessionID != "" {
 				delete(state.BusySessions, event.SessionID)
 			} else {
@@ -86,7 +73,7 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 			if len(state.BusySessions) == 0 {
 				state.Status = "idle"
 			}
-		} else if event.Status == "retry" {
+		} else if event.StatusType == "retry" {
 			state.Status = "retry"
 		}
 	case "session.idle":

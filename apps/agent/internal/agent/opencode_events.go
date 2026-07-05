@@ -200,12 +200,17 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 			encoded, _ := json.Marshal(data)
 			body = encoded
 		}
+		normalized := normalizeOpencodeEvent(body)
 		requestDirectory := request.ProjectPath
 		if p.Manager != nil {
-			requestDirectory = p.Manager.ServeRootForEvent(request.ProjectPath, body)
-			p.Manager.ApplyEvent(requestDirectory, body)
+			if eventDirectory := p.Manager.validatedEventDirectory(normalized.Directory); eventDirectory != "" {
+				requestDirectory = eventDirectory
+			} else {
+				requestDirectory = p.Manager.ServeRootForEvent(request.ProjectPath, normalized.Body)
+			}
+			p.Manager.ApplyEvent(requestDirectory, normalized.Body)
 		}
-		debug := opencodeEventDebug(body)
+		debug := opencodeEventDebug(normalized.Body)
 		if shouldLogOpencodeEventDebug(debug.EventType) {
 			zap.L().Info("opencode event received",
 				zap.String("eventType", debug.EventType),
@@ -219,7 +224,7 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 			)
 		}
 		if debug.EventType == "permission.asked" || debug.EventType == "permission.updated" {
-			permissionDebug := opencodePermissionEventDebug(body)
+			permissionDebug := opencodePermissionEventDebug(normalized.Body)
 			zap.L().Warn("opencode permission event received",
 				zap.String("eventType", debug.EventType),
 				zap.String("sessionID", debug.SessionID),
@@ -255,7 +260,11 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 				zap.Duration("truncationDuration", truncation.Duration),
 			)
 		}
-		err = emit(protocol.Envelope{Event: eventName, ProjectID: request.ProjectID, ProjectPath: requestDirectory, Body: body})
+		projectID := request.ProjectID
+		if normalized.ProjectID != "" {
+			projectID = normalized.ProjectID
+		}
+		err = emit(protocol.Envelope{Event: eventName, ProjectID: projectID, ProjectPath: requestDirectory, Body: body})
 		dataLines = nil
 		eventName = "message"
 		if err != nil {
@@ -327,6 +336,13 @@ func opencodeEventDebug(body json.RawMessage) opencodeEventDebugInfo {
 	if len(body) == 0 || json.Unmarshal(body, &value) != nil {
 		return opencodeEventDebugInfo{}
 	}
+	if payload := objectAtAny(value, "payload"); payload != nil {
+		value = payload
+	} else if stringFromAny(value, "type") == "" {
+		if nestedBody := objectAtAny(value, "body"); nestedBody != nil {
+			value = nestedBody
+		}
+	}
 	return opencodeEventDebugInfo{
 		EventType:        stringFromAny(value, "type"),
 		SessionID:        firstStringFromAny(value, []string{"sessionID", "sessionId"}, []string{"properties", "sessionID"}, []string{"properties", "sessionId"}, []string{"properties", "part", "sessionID"}, []string{"properties", "part", "sessionId"}),
@@ -350,6 +366,13 @@ func opencodePermissionEventDebug(body json.RawMessage) opencodePermissionEventD
 	var value any
 	if len(body) == 0 || json.Unmarshal(body, &value) != nil {
 		return opencodePermissionEventDebugInfo{DetailReason: "invalid_json"}
+	}
+	if payload := objectAtAny(value, "payload"); payload != nil {
+		value = payload
+	} else if stringFromAny(value, "type") == "" {
+		if nestedBody := objectAtAny(value, "body"); nestedBody != nil {
+			value = nestedBody
+		}
 	}
 	payload := objectFromAny(value)
 	properties := objectAtAny(value, "properties")

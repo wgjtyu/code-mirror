@@ -50,7 +50,11 @@ func (m *OpencodeManager) RememberSessions(requestDirectory string, body json.Ra
 }
 
 func (m *OpencodeManager) ServeRootForEvent(fallbackDirectory string, body json.RawMessage) string {
-	sessionID := eventSessionID(body)
+	normalized := normalizeOpencodeEvent(body)
+	if eventDirectory := m.validatedEventDirectory(normalized.Directory); eventDirectory != "" {
+		return eventDirectory
+	}
+	sessionID := normalized.SessionID
 	m.mu.Lock()
 	mappedPath := m.sessionProjects[sessionID]
 	m.mu.Unlock()
@@ -75,11 +79,7 @@ func (m *OpencodeManager) ServeRootForEvent(fallbackDirectory string, body json.
 }
 
 func eventSessionID(body json.RawMessage) string {
-	var value any
-	if err := json.Unmarshal(body, &value); err != nil {
-		return ""
-	}
-	return findSessionID(value)
+	return normalizeOpencodeEvent(body).SessionID
 }
 
 func findSessionID(value any) string {

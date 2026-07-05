@@ -90,6 +90,8 @@ func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 	var requests int32
 	allowSend := make(chan struct{})
 	release := make(chan struct{})
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/global/event" {
 			t.Fatalf("unexpected path %q", r.URL.Path)
@@ -105,7 +107,7 @@ func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 		case <-release:
 			return
 		}
-		_, _ = w.Write([]byte("event: opencode\ndata: {\"type\":\"session.status\",\"sessionID\":\"ses_global\",\"status\":\"idle\"}\n\n"))
+		_, _ = w.Write([]byte("event: opencode\ndata: {\"directory\":\"" + project + "\",\"project\":\"proj_global\",\"payload\":{\"type\":\"session.status\",\"properties\":{\"sessionID\":\"ses_global\",\"status\":{\"type\":\"idle\"}}}}\n\n"))
 		flusher.Flush()
 		<-release
 	}))
@@ -114,7 +116,6 @@ func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 		opencode.Close()
 	}()
 
-	workspace := t.TempDir()
 	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
 	setServeInstanceForTest(t, manager, workspace, opencode.URL)
 	proxy := OpencodeProxy{Manager: manager}
@@ -133,11 +134,28 @@ func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 
 	select {
 	case event := <-events:
-		if string(event.Body) != `{"type":"session.status","sessionID":"ses_global","status":"idle"}` {
+		if event.ProjectPath != project {
+			t.Fatalf("expected wrapped event project path %q, got %#v", project, event)
+		}
+		if event.ProjectID != "proj_global" {
+			t.Fatalf("expected wrapped event project id, got %#v", event)
+		}
+		if string(event.Body) != `{"directory":"`+project+`","project":"proj_global","payload":{"type":"session.status","properties":{"sessionID":"ses_global","status":{"type":"idle"}}}}` {
 			t.Fatalf("unexpected global event %#v", event)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected event from global event stream")
+	}
+}
+
+func TestOpencodeEventDebugReadsWrappedGlobalEvent(t *testing.T) {
+	debug := opencodeEventDebug([]byte(`{"directory":"/workspace/project","payload":{"type":"message.part.updated","properties":{"part":{"id":"prt_123","sessionID":"ses_123","messageID":"msg_123"}}}}`))
+
+	if debug.EventType != "message.part.updated" || debug.SessionID != "ses_123" || debug.MessageID != "msg_123" || debug.PartID != "prt_123" {
+		t.Fatalf("unexpected debug info %#v", debug)
+	}
+	if !debug.HasPartSessionID || !debug.HasPartMessageID {
+		t.Fatalf("expected part id flags, got %#v", debug)
 	}
 }
 

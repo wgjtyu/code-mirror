@@ -364,6 +364,26 @@ func TestRuntimeStatusTracksWrappedEventBody(t *testing.T) {
 	}
 }
 
+func TestRuntimeStatusTracksOfficialGlobalEventPayload(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForRequest(project); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.MarkRequest(project, "POST", "/session/ses_123/prompt_async")
+	manager.ApplyEvent(project, []byte(`{"directory":"`+project+`","payload":{"type":"session.status","properties":{"sessionID":"ses_123","status":{"type":"idle"}}}}`))
+
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "idle" || statuses[0].BusySessionCount != 0 {
+		t.Fatalf("expected idle runtime from official global event, got %#v", statuses)
+	}
+}
+
 func TestSingleServeStatusAggregatesProjectRuntime(t *testing.T) {
 	workspace := t.TempDir()
 	project := filepath.Join(workspace, "project")
@@ -450,6 +470,21 @@ func TestSessionProjectMappingChecksNestedEventProperties(t *testing.T) {
 
 	if resolved != project {
 		t.Fatalf("expected mapped project %q, got %q", project, resolved)
+	}
+}
+
+func TestServeRootForEventUsesOfficialGlobalEventDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	resolved := manager.ServeRootForEvent(workspace, []byte(`{"directory":"`+project+`","payload":{"type":"session.status","properties":{"sessionID":"ses_unknown","status":{"type":"idle"}}}}`))
+
+	if resolved != project {
+		t.Fatalf("expected wrapped event directory %q, got %q", project, resolved)
 	}
 }
 
