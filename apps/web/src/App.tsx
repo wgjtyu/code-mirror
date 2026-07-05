@@ -1784,6 +1784,7 @@ export function App() {
         projectPath: activeDirectory || projectPathInput.trim(),
         body: { agent: currentPromptAgent, model: selectedPromptModel, parts },
       });
+      scrollMessagesToEnd();
       const pendingTaskTitle = resolveSessionTitle(selectedSessionId);
       const pendingTaskProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
       addPendingTaskSession(selectedSessionId, {
