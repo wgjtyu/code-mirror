@@ -51,9 +51,9 @@ import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, ses
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
-import { dispatchSubAgentMessageEvent, decodeOpencodeWSMessage, errorMessage, isEditableTarget, isIdleRefreshEvent, isObject, normalizeCreatedSession, pendingTaskDebugInfo, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
+import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
+import { dispatchSubAgentMessageEvent, decodeOpencodeWSMessage, errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
-import { normalizeSessionStatusDetail } from "./sessionStatus";
 import type { ProjectListMetrics } from "./ProjectList";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
@@ -376,6 +376,23 @@ export function App() {
   const recentIdleSessionIds = new Set(Object.keys(recentIdleSessions));
   const recentIdleProjectPaths = idleProjectPaths(recentIdleSessions, sessionProjectIndex, visibleSessions);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
+  const {
+    refreshPendingSessionStatuses,
+    refreshSelectedSessionStatus,
+    refreshSessionStatuses,
+    statusRequestDirectory,
+  } = useSessionStatusRefresh({
+    selectedDeviceIdRef,
+    selectedSessionIdRef,
+    activeDirectoryRef,
+    selectedSession,
+    projectPathInput,
+    pendingTaskSessionIds,
+    pendingTaskSessions,
+    setSessionStatusDetail,
+    hasPendingInteractionForSession,
+    notifyTaskCompleted,
+  });
   const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
   const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
@@ -1022,133 +1039,6 @@ export function App() {
       projectName: resourceTitle || (projectPath ? projectName(projectPath) : ""),
       sessionName: sessionTitle,
     };
-  }
-
-  async function refreshSelectedSessionStatus(reason: string) {
-    const sessionID = selectedSessionIdRef.current;
-    if (!sessionID) return;
-    await refreshSessionStatuses([sessionID], reason, statusRequestDirectory());
-  }
-
-  async function refreshPendingSessionStatuses(reason: string) {
-    const sessionIDs = Array.from(new Set([...pendingTaskSessionIds, selectedSessionIdRef.current].filter(Boolean)));
-    if (sessionIDs.length === 0) return;
-    const groups = statusRefreshGroups(sessionIDs, statusRequestDirectory());
-    void logFrontend("info", "pending session status refresh scheduled", {
-      activeProjectPath: activeDirectoryRef.current,
-      pendingTaskSessionIDs: pendingTaskSessionIds,
-      pendingTaskSessions: pendingTaskDebugInfo(pendingTaskSessions),
-      reason,
-      requestGroups: groups,
-      selectedSessionID: selectedSessionIdRef.current,
-      sessionIDs,
-    });
-    await Promise.all(groups.map((group) => refreshSessionStatuses(group.sessionIDs, reason, group.projectPath)));
-  }
-
-  async function refreshSessionStatuses(sessionIDs: string[], reason: string, requestProjectPath = statusRequestDirectory()) {
-    const deviceID = selectedDeviceIdRef.current;
-    if (!deviceID) return;
-    void logFrontend("info", "session status refresh request", {
-      activeProjectPath: activeDirectoryRef.current,
-      deviceID,
-      reason,
-      requestProjectPath,
-      selectedSessionID: selectedSessionIdRef.current,
-      sessionIDs,
-    });
-    try {
-      const statuses = await opencode<Record<string, unknown>>(deviceID, {
-        method: "GET",
-        path: "/session/status",
-        query: statusQuery(sessionIDs),
-        projectPath: requestProjectPath,
-      });
-      const returnedSessionIDs = isObject(statuses) ? Object.keys(statuses) : [];
-      const missingSessionIDs = sessionIDs.filter((sessionID) => !returnedSessionIDs.includes(sessionID));
-      void logFrontend("info", "session status refresh response", {
-        missingSessionIDs,
-        reason,
-        requestProjectPath,
-        requestedSessionIDs: sessionIDs,
-        returnedSessionIDs,
-        statusCount: returnedSessionIDs.length,
-      });
-      for (const sessionID of sessionIDs) {
-        const statusEntry = statuses?.[sessionID];
-        const pendingTask = pendingTaskSessions[sessionID];
-        const isPendingTaskSession = Boolean(pendingTask || pendingTaskSessionIds.includes(sessionID));
-        const pendingTaskProjectPath = pendingTask?.projectPath || "";
-        const projectPathMismatch = Boolean(pendingTaskProjectPath && requestProjectPath && pendingTaskProjectPath !== requestProjectPath);
-        if (!statusEntry) {
-          void logFrontend("info", "session missing from status refresh; keeping pending", {
-            activeProjectPath: activeDirectoryRef.current,
-            pendingTaskProjectPath,
-            pendingTaskTitle: pendingTask?.title || "",
-            projectPathMismatch,
-            reason,
-            requestProjectPath,
-            returnedSessionIDs,
-            selectedSessionId: selectedSessionIdRef.current,
-            sessionID,
-          });
-          if (sessionID === selectedSessionIdRef.current) setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : isPendingTaskSession ? "unknown" : "idle" });
-          continue;
-        }
-
-        const detail = normalizeSessionStatusDetail(statusEntry);
-        if (sessionID === selectedSessionIdRef.current && detail.type !== "unknown") {
-          setSessionStatusDetail(hasPendingInteractionForSession(sessionID) ? { type: "attention" } : detail);
-        }
-        if (detail.type === "idle") {
-          void logFrontend("info", "task completed from status refresh", {
-            pendingTaskProjectPath,
-            pendingTaskTitle: pendingTask?.title || "",
-            projectPathMismatch,
-            reason,
-            requestProjectPath,
-            sessionID,
-            statusDetail: detail,
-          });
-          notifyTaskCompleted(sessionID);
-        } else if (isPendingTaskSession) {
-          void logFrontend("info", "pending task status refresh not idle", {
-            activeProjectPath: activeDirectoryRef.current,
-            pendingTaskProjectPath,
-            pendingTaskTitle: pendingTask?.title || "",
-            projectPathMismatch,
-            reason,
-            requestProjectPath,
-            selectedSessionID: selectedSessionIdRef.current,
-            sessionID,
-            statusDetail: detail,
-            statusEntry,
-          });
-        }
-      }
-    } catch (err) {
-      void logFrontend("warn", "session status refresh failed", { reason, error: errorMessage(err) });
-    }
-  }
-
-  function statusRequestDirectory() {
-    return selectedSession?.directory || activeDirectoryRef.current || projectPathInput.trim();
-  }
-
-  function statusRefreshGroups(sessionIDs: string[], fallbackProjectPath: string) {
-    const groups = new Map<string, string[]>();
-    for (const sessionID of sessionIDs) {
-      const projectPath = pendingTaskSessions[sessionID]?.projectPath || (sessionID === selectedSessionIdRef.current ? fallbackProjectPath : fallbackProjectPath);
-      const key = projectPath || fallbackProjectPath;
-      groups.set(key, [...(groups.get(key) || []), sessionID]);
-    }
-    return Array.from(groups.entries()).map(([projectPath, groupedSessionIDs]) => ({ projectPath, sessionIDs: groupedSessionIDs }));
-  }
-
-  function statusQuery(sessionIDs: string[]) {
-    const ids = Array.from(new Set(sessionIDs.filter(Boolean)));
-    if (ids.length === 0) return "";
-    return new URLSearchParams({ cmSessionIds: ids.join(",") }).toString();
   }
 
   async function abortSelectedSession() {
