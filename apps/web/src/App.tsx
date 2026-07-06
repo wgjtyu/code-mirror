@@ -1,5 +1,4 @@
-import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { BrowserRouter, Route, Routes } from "react-router";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AppShell,
@@ -14,12 +13,11 @@ import {
   Progress,
   Stack,
   Text,
-  Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
 import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, listDevices, listMyShares, listResourceProjects, listResourceSessions, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
-import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
+import { useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
@@ -52,7 +50,7 @@ import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from ".
 import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringPartValue, truncateText } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
-import { dispatchSubAgentMessageEvent, errorMessage, isEditableTarget, isObject, normalizeCreatedSession, pendingTaskDebugInfo, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
+import { dispatchSubAgentMessageEvent, decodeOpencodeWSMessage, errorMessage, isEditableTarget, isIdleRefreshEvent, isObject, normalizeCreatedSession, pendingTaskDebugInfo, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import { normalizeSessionStatusDetail } from "./sessionStatus";
 import type { ProjectListMetrics } from "./ProjectList";
@@ -69,7 +67,6 @@ declare global {
     };
   }
 }
-const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 const EMPTY_TODOS: [] = [];
 
 function emptyStorageStats(): StorageStats {
@@ -81,29 +78,6 @@ function emptyStorageStats(): StorageStats {
     messageCacheMessages: 0,
     messageCacheUpdatedAt: 0,
   };
-}
-
-function isIdleRefreshEvent(event: OpencodeEvent) {
-  return event.type === "session.idle" || (event.type === "session.status" && event.status === "idle");
-}
-
-async function decodeOpencodeWSMessage(data: unknown) {
-  if (typeof data === "string") return data;
-  if (data instanceof ArrayBuffer) return decodeGzipBuffer(data);
-  if (data instanceof Blob) return decodeGzipBuffer(await data.arrayBuffer());
-  return "";
-}
-
-async function decodeGzipBuffer(data: ArrayBuffer) {
-  if (typeof DecompressionStream === "undefined") return new TextDecoder().decode(data);
-  const stream = new ReadableStream<BufferSource>({
-    start(controller) {
-      controller.enqueue(data);
-      controller.close();
-    },
-  }).pipeThrough(new DecompressionStream("gzip"));
-  const buffer = await new Response(stream).arrayBuffer();
-  return new TextDecoder().decode(buffer);
 }
 
 export function App() {
@@ -1846,61 +1820,4 @@ export function App() {
   );
 }
 
-type ErrorBoundaryState = { error: Error | null };
-
-class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
-  state: ErrorBoundaryState = { error: null };
-
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    void logFrontend("error", "frontend render crashed", {
-      message: error.message,
-      stack: error.stack,
-      componentStack: info.componentStack,
-    });
-  }
-
-  render() {
-    if (this.state.error) {
-      return (
-        <main className="boot error-screen">
-          <section>
-            <p className="eyebrow">Code Mirror</p>
-            <h1>Console crashed</h1>
-            <p className="muted">The error was logged. Reload the page after fixing the data or connection issue.</p>
-            <pre>{this.state.error.message}</pre>
-            <button onClick={() => window.location.reload()}>Reload</button>
-          </section>
-        </main>
-      );
-    }
-    return this.props.children;
-  }
-}
-
-export function Root() {
-  return (
-    <AppErrorBoundary>
-      <AuthProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<App />} />
-            <Route path="/admin" element={<RequireAdmin><Suspense fallback={<RouteLoader label="Loading admin..." />}><AdminPage /></Suspense></RequireAdmin>} />
-          </Routes>
-        </BrowserRouter>
-      </AuthProvider>
-    </AppErrorBoundary>
-  );
-}
-
-function RouteLoader({ label }: { label: string }) {
-  return (
-    <Box className="boot-screen">
-      <Loader />
-      <Text c="dimmed">{label}</Text>
-    </Box>
-  );
-}
+export { Root } from "./AppRoot";

@@ -59,3 +59,26 @@ export function isEditableTarget(target: Element) {
   const editable = target.closest("input, textarea, select, [contenteditable='true']");
   return Boolean(editable);
 }
+
+export function isIdleRefreshEvent(event: OpencodeEvent) {
+  return event.type === "session.idle" || (event.type === "session.status" && event.status === "idle");
+}
+
+export async function decodeOpencodeWSMessage(data: unknown) {
+  if (typeof data === "string") return data;
+  if (data instanceof ArrayBuffer) return decodeGzipBuffer(data);
+  if (data instanceof Blob) return decodeGzipBuffer(await data.arrayBuffer());
+  return "";
+}
+
+export async function decodeGzipBuffer(data: ArrayBuffer) {
+  if (typeof DecompressionStream === "undefined") return new TextDecoder().decode(data);
+  const stream = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(data);
+      controller.close();
+    },
+  }).pipeThrough(new DecompressionStream("gzip"));
+  const buffer = await new Response(stream).arrayBuffer();
+  return new TextDecoder().decode(buffer);
+}

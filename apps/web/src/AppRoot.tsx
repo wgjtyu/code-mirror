@@ -1,0 +1,67 @@
+import { Component, ErrorInfo, lazy, ReactNode, Suspense } from "react";
+import { BrowserRouter, Route, Routes } from "react-router";
+import { Box, Loader, Text } from "@mantine/core";
+import { logFrontend } from "./api";
+import { AuthProvider, RequireAdmin } from "./auth";
+import { App } from "./App";
+
+const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
+
+type ErrorBoundaryState = { error: Error | null };
+
+class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    void logFrontend("error", "frontend render crashed", {
+      message: error.message,
+      stack: error.stack,
+      componentStack: info.componentStack,
+    });
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <main className="boot error-screen">
+          <section>
+            <p className="eyebrow">Code Mirror</p>
+            <h1>Console crashed</h1>
+            <p className="muted">The error was logged. Reload the page after fixing the data or connection issue.</p>
+            <pre>{this.state.error.message}</pre>
+            <button onClick={() => window.location.reload()}>Reload</button>
+          </section>
+        </main>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function RouteLoader({ label }: { label: string }) {
+  return (
+    <Box className="boot-screen">
+      <Loader />
+      <Text c="dimmed">{label}</Text>
+    </Box>
+  );
+}
+
+export function Root() {
+  return (
+    <AppErrorBoundary>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<App />} />
+            <Route path="/admin" element={<RequireAdmin><Suspense fallback={<RouteLoader label="Loading admin..." />}><AdminPage /></Suspense></RequireAdmin>} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </AppErrorBoundary>
+  );
+}
