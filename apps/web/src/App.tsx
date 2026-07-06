@@ -1,4 +1,4 @@
-import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, ErrorInfo, FormEvent, lazy, ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Route, Routes } from "react-router";
 import {
   Alert,
@@ -18,7 +18,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -47,10 +47,13 @@ import { ChatPanel } from "./ChatPanel";
 import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
 import { messageBlocks, RegisterSubAgentMessageListener, SubAgentMessageListener, subAgentMessageListenerKey } from "./messageRendering";
+import { isSendShortcutEvent, mergeModels, modelKey, normalizeModels, parseModelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
-import { booleanPartValue, formatJSON, formatTime, numberPartValue, optionalNumberValue, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringArrayPartValue, stringPartValue, truncateText } from "./messageUtils";
+import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringPartValue, truncateText } from "./messageUtils";
+import { useMessageScroll } from "./useMessageScroll";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
+import { normalizeSessionStatusDetail } from "./sessionStatus";
 import type { ProjectListMetrics } from "./ProjectList";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
@@ -255,12 +258,7 @@ export function App() {
   const selectedSessionIdRef = useRef(selectedSessionId);
   const visibleSessionKeysRef = useRef<Set<string>>(new Set());
   const sessionsRef = useRef<Session[]>([]);
-  const messageViewport = useRef<HTMLDivElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const scrollFrameRef = useRef<number | null>(null);
-  const messagePinnedToBottomRef = useRef(true);
-  const suppressNextMessageLengthAutoScrollRef = useRef(false);
-  const lastMessageAutoScrollSessionIdRef = useRef("");
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
@@ -273,6 +271,13 @@ export function App() {
   const sseAuthCheckInFlightRef = useRef(false);
   const idleRefreshTimersRef = useRef<Map<string, number>>(new Map());
   const idleRefreshLastScheduledAtRef = useRef<Map<string, number>>(new Map());
+  const {
+    markPinnedToCurrentPosition,
+    messageViewport,
+    preserveMessagesScrollPosition,
+    scrollMessagesToEnd,
+    scrollMessagesToEndIfNearBottom,
+  } = useMessageScroll({ messages, selectedSessionId });
   const {
     notificationPermission,
     notifyPermissionRequested,
@@ -549,7 +554,6 @@ export function App() {
 
   useEffect(() => {
     return () => {
-      if (scrollFrameRef.current !== null) window.cancelAnimationFrame(scrollFrameRef.current);
       for (const timeoutID of idleRefreshTimersRef.current.values()) window.clearTimeout(timeoutID);
       idleRefreshTimersRef.current.clear();
     };
@@ -641,37 +645,6 @@ export function App() {
     if (auth !== "authenticated" || !selectedDeviceId) return;
     void logFrontend("info", "frontend visible sessions merged", sessionMergeDebug);
   }, [auth, selectedDeviceId, sessionMergeDebugKey]);
-
-  useEffect(() => {
-    if (messages.length === 0) return;
-    if (suppressNextMessageLengthAutoScrollRef.current) {
-      suppressNextMessageLengthAutoScrollRef.current = false;
-      return;
-    }
-    if (lastMessageAutoScrollSessionIdRef.current !== selectedSessionId) {
-      lastMessageAutoScrollSessionIdRef.current = selectedSessionId;
-      scrollMessagesToEnd();
-      return;
-    }
-    scrollMessagesToEndIfNearBottom();
-  }, [messages.length, selectedSessionId]);
-
-  useLayoutEffect(() => {
-    if (messages.length === 0 || !messagePinnedToBottomRef.current) return;
-    scrollMessagesToEndNow();
-  }, [messages, selectedSessionId]);
-
-  useLayoutEffect(() => {
-    const viewport = messageViewport.current;
-    if (!viewport || typeof ResizeObserver === "undefined") return;
-
-    const observer = new ResizeObserver(() => {
-      if (messagePinnedToBottomRef.current) scrollMessagesToEndNow();
-    });
-    observer.observe(viewport);
-    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
-    return () => observer.disconnect();
-  }, [messages.length, selectedSessionId]);
 
   useEffect(() => {
     if (!selectedSessionId || messages.length === 0) return;
@@ -1091,101 +1064,6 @@ export function App() {
     });
   }
 
-  function scrollMessagesToEnd() {
-    messagePinnedToBottomRef.current = true;
-    if (scrollFrameRef.current !== null) {
-      window.cancelAnimationFrame(scrollFrameRef.current);
-      scrollFrameRef.current = null;
-    }
-
-    const startedAt = performance.now();
-    const timeoutMs = 5000;
-    let stableFrames = 0;
-    let lastScrollHeight = -1;
-
-    const tick = () => {
-      const viewport = messageViewport.current;
-      if (!viewport) {
-        if (performance.now() - startedAt < timeoutMs) {
-          scrollFrameRef.current = window.requestAnimationFrame(tick);
-          return;
-        }
-        void logFrontend("warn", "message auto-scroll timed out", { reason: "missing viewport" });
-        scrollFrameRef.current = null;
-        return;
-      }
-
-      scrollMessagesToEndNow(viewport);
-
-      const isHeightStable = viewport.scrollHeight === lastScrollHeight;
-      const isAtBottom = viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 1;
-      stableFrames = isHeightStable && isAtBottom ? stableFrames + 1 : 0;
-      lastScrollHeight = viewport.scrollHeight;
-
-      if (stableFrames >= 2) {
-        scrollFrameRef.current = null;
-        return;
-      }
-
-      if (performance.now() - startedAt >= timeoutMs) {
-        void logFrontend("warn", "message auto-scroll timed out", {
-          reason: "unstable layout",
-          scrollTop: viewport.scrollTop,
-          clientHeight: viewport.clientHeight,
-          scrollHeight: viewport.scrollHeight,
-        });
-        scrollFrameRef.current = null;
-        return;
-      }
-
-      scrollFrameRef.current = window.requestAnimationFrame(tick);
-    };
-
-    scrollFrameRef.current = window.requestAnimationFrame(tick);
-  }
-
-  function scrollMessagesToEndNow(targetViewport = messageViewport.current) {
-    if (!targetViewport) return;
-    targetViewport.scrollTop = targetViewport.scrollHeight;
-  }
-
-  function isMessagesNearBottom(threshold = 120) {
-    const viewport = messageViewport.current;
-    if (!viewport) return true;
-    return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= threshold;
-  }
-
-  function scrollMessagesToEndIfNearBottom() {
-    if (isMessagesNearBottom()) {
-      messagePinnedToBottomRef.current = true;
-      scrollMessagesToEnd();
-    }
-  }
-
-  function preserveMessagesScrollPosition() {
-    const viewport = messageViewport.current;
-    if (!viewport) return;
-    messagePinnedToBottomRef.current = false;
-    suppressNextMessageLengthAutoScrollRef.current = true;
-    if (scrollFrameRef.current !== null) {
-      window.cancelAnimationFrame(scrollFrameRef.current);
-      scrollFrameRef.current = null;
-    }
-
-    const previousScrollHeight = viewport.scrollHeight;
-    const previousScrollTop = viewport.scrollTop;
-
-    scrollFrameRef.current = window.requestAnimationFrame(() => {
-      const nextViewport = messageViewport.current;
-      if (!nextViewport) {
-        scrollFrameRef.current = null;
-        return;
-      }
-      nextViewport.scrollTop = nextViewport.scrollHeight - previousScrollHeight + previousScrollTop;
-      scrollFrameRef.current = null;
-    });
-  }
-
   function logPermissionRequested(permission: PendingPermission) {
     if (loggedPermissionIdsRef.current.has(permission.id)) return;
     loggedPermissionIdsRef.current.add(permission.id);
@@ -1601,7 +1479,7 @@ export function App() {
   }
 
   function handleViewedSelectedSession(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
-    if (reason === "message-scroll") messagePinnedToBottomRef.current = isMessagesNearBottom();
+    if (reason === "message-scroll") markPinnedToCurrentPosition();
     clearViewedSessionIdleNotice(reason);
   }
 
@@ -2077,65 +1955,6 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
-function sessionPromptModel(session?: Session): SelectedModel | undefined {
-  if (!session?.model?.providerID || !session.model.id) return undefined;
-  return { providerID: session.model.providerID, modelID: session.model.id };
-}
-
-function modelKey(model: SelectedModel) {
-  return `${model.providerID}/${model.modelID}`;
-}
-
-function parseModelKey(value: string): SelectedModel | undefined {
-  const separator = value.indexOf("/");
-  if (separator <= 0 || separator === value.length - 1) return undefined;
-  return { providerID: value.slice(0, separator), modelID: value.slice(separator + 1) };
-}
-
-function mergeModels(models: ModelInfo[], modelLimits: ModelLimits) {
-  const merged = new Map<string, ModelInfo>();
-  for (const model of normalizeModels(models)) merged.set(model.key, model);
-  for (const [key, limit] of Object.entries(modelLimits)) {
-    if (merged.has(key)) continue;
-    const parsed = parseModelKey(key);
-    if (!parsed) continue;
-    merged.set(key, {
-      key,
-      providerID: parsed.providerID,
-      modelID: parsed.modelID,
-      name: limit.name,
-      context: limit.context,
-      output: limit.output,
-    });
-  }
-  return Array.from(merged.values()).sort((left, right) => (left.name || left.key).localeCompare(right.name || right.key));
-}
-
-function normalizeModels(value: unknown): ModelInfo[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isObject).map((model) => {
-    const providerID = stringPartValue(model.providerID);
-    const modelID = stringPartValue(model.modelID);
-    const key = stringPartValue(model.key) || (providerID && modelID ? `${providerID}/${modelID}` : "");
-    return {
-      key,
-      providerID,
-      providerName: stringPartValue(model.providerName) || undefined,
-      modelID,
-      name: stringPartValue(model.name) || undefined,
-      context: numberPartValue(model.context),
-      output: numberPartValue(model.output),
-      attachment: booleanPartValue(model.attachment),
-      reasoning: booleanPartValue(model.reasoning),
-      temperature: booleanPartValue(model.temperature),
-      toolCall: booleanPartValue(model.toolCall),
-      status: stringPartValue(model.status) || undefined,
-      inputModalities: stringArrayPartValue(model.inputModalities),
-      outputModalities: stringArrayPartValue(model.outputModalities),
-    };
-  }).filter((model) => model.key && model.providerID && model.modelID);
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -2161,50 +1980,6 @@ function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPat
 
 function projectName(path: string) {
   return path.split("/").filter(Boolean).pop() || path || "project";
-}
-
-function isSendShortcutEvent(event: React.KeyboardEvent<HTMLTextAreaElement>, shortcut: SendShortcut) {
-  if (event.key !== "Enter" || event.nativeEvent.isComposing) return false;
-  if (shortcut === "shift-enter") return event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-  if (shortcut === "ctrl-enter") return event.ctrlKey && !event.shiftKey && !event.metaKey && !event.altKey;
-  if (shortcut === "meta-enter") return event.metaKey && !event.shiftKey && !event.ctrlKey && !event.altKey;
-  if (shortcut === "enter") return !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-  return false;
-}
-
-function sendShortcutLabel(shortcut: SendShortcut) {
-  if (shortcut === "shift-enter") return "Shift+Enter";
-  if (shortcut === "ctrl-enter") return "Ctrl+Enter";
-  if (shortcut === "meta-enter") return isMacPlatform() ? "Cmd+Enter" : "Meta+Enter";
-  return "Enter";
-}
-
-function sendShortcutOptions() {
-  return [
-    { value: "shift-enter", label: "Shift + Enter" },
-    { value: "ctrl-enter", label: "Ctrl + Enter" },
-    { value: "meta-enter", label: isMacPlatform() ? "Cmd + Enter" : "Meta + Enter" },
-    { value: "enter", label: "Enter" },
-  ];
-}
-
-function normalizeSessionStatus(value: string): SessionStatusType {
-  if (value === "idle" || value === "busy" || value === "retry" || value === "attention") return value;
-  return "unknown";
-}
-
-function normalizeSessionStatusDetail(value: unknown): SessionStatusDetail {
-  if (!isObject(value)) return { type: normalizeSessionStatus(stringPartValue(value)) };
-  return {
-    type: normalizeSessionStatus(stringPartValue(value.type)),
-    attempt: optionalNumberValue(value.attempt),
-    message: stringPartValue(value.message),
-    next: optionalNumberValue(value.next),
-  };
-}
-
-function isMacPlatform() {
-  return /Mac|iPhone|iPad|iPod/.test(window.navigator.platform);
 }
 
 function upsertSession(sessions: Session[], session: Session) {
