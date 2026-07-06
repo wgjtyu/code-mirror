@@ -16,7 +16,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, listDevices, listMyShares, listResourceProjects, listResourceSessions, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
 import { useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -50,6 +50,7 @@ import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from ".
 import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringPartValue, truncateText } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
+import { useDeviceResources } from "./useDeviceResources";
 import { dispatchSubAgentMessageEvent, decodeOpencodeWSMessage, errorMessage, isEditableTarget, isIdleRefreshEvent, isObject, normalizeCreatedSession, pendingTaskDebugInfo, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import { normalizeSessionStatusDetail } from "./sessionStatus";
@@ -85,10 +86,6 @@ export function App() {
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
-  const [projectResources, setProjectResources] = useState<ProjectResource[]>([]);
-  const [sessionResources, setSessionResources] = useState<SessionResource[]>([]);
-  const [mySharedProjects, setMySharedProjects] = useState<ProjectResource[]>([]);
-  const [mySharedSessions, setMySharedSessions] = useState<SessionResource[]>([]);
   const isMobileConsole = useMediaQuery("(max-width: 48em)");
   const [mobilePane, setMobilePane] = useState<MobilePane>("devices");
   const devices = useWebStore((state) => state.devices);
@@ -171,7 +168,6 @@ export function App() {
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
-  const [devicesRefreshing, setDevicesRefreshing] = useState(false);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats>(() => emptyStorageStats());
@@ -261,23 +257,6 @@ export function App() {
     scrollMessagesToEnd,
     sessionsRef,
   });
-  const {
-    openResourceShare,
-    removeResourceShare,
-    resetResourceSharing,
-    resourceShares,
-    setShareModalOpen,
-    setShareRole,
-    setShareUser,
-    shareBusy,
-    shareError,
-    shareModalOpen,
-    shareRole,
-    shareTarget,
-    shareUser,
-    submitResourceShare,
-    updateResourceShareRole,
-  } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
@@ -285,19 +264,6 @@ export function App() {
   const deviceNames = devices.reduce<Record<string, string>>((names, device) => {
     names[device.id] = device.name;
     return names;
-  }, {});
-  const sharedProjectsForNavbar = projectResources.filter((project) => isSharedAccessRole(project.accessRole));
-  const sharedSessionsForNavbar = sessionResources.filter((session) => isSharedAccessRole(session.accessRole));
-  const ownedProjectsForNavbar = mySharedProjects;
-  const ownedSessionsForNavbar = mySharedSessions;
-  const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
-    if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
-    return resources;
-  }, {});
-  const selectedProjectAccessRole = (activeDirectory && projectResourcesByDirectory[activeDirectory]?.accessRole) || undefined;
-  const sessionAccessRoles = sessionResources.reduce<Record<string, ResourceAccessRole>>((roles, session) => {
-    if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
-    return roles;
   }, {});
   const {
     currentSessionPermissions,
@@ -344,6 +310,62 @@ export function App() {
     setMessagesLoading,
     setSessionStatus,
   });
+  const {
+    clearDeviceWorkspaceState,
+    devicesRefreshing,
+    goBackMobilePane,
+    mySharedProjects,
+    mySharedSessions,
+    projectResources,
+    refreshDevices,
+    refreshMyShares,
+    refreshProjectResources,
+    refreshProjectsAndResources,
+    refreshSessionResources,
+    selectDevice,
+    sessionResources,
+    setMySharedProjects,
+    setMySharedSessions,
+    setProjectResources,
+    setSessionResources,
+  } = useDeviceResources({
+    selectedDeviceId,
+    isMobileConsole,
+    setBusyAction,
+    setSessionStatusValue,
+    setSessionStatusDetailValue,
+    refreshProjects,
+  });
+  const {
+    openResourceShare,
+    removeResourceShare,
+    resetResourceSharing,
+    resourceShares,
+    setShareModalOpen,
+    setShareRole,
+    setShareUser,
+    shareBusy,
+    shareError,
+    shareModalOpen,
+    shareRole,
+    shareTarget,
+    shareUser,
+    submitResourceShare,
+    updateResourceShareRole,
+  } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
+  const sharedProjectsForNavbar = projectResources.filter((project) => isSharedAccessRole(project.accessRole));
+  const sharedSessionsForNavbar = sessionResources.filter((session) => isSharedAccessRole(session.accessRole));
+  const ownedProjectsForNavbar = mySharedProjects;
+  const ownedSessionsForNavbar = mySharedSessions;
+  const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
+    if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
+    return resources;
+  }, {});
+  const selectedProjectAccessRole = (activeDirectory && projectResourcesByDirectory[activeDirectory]?.accessRole) || undefined;
+  const sessionAccessRoles = sessionResources.reduce<Record<string, ResourceAccessRole>>((roles, session) => {
+    if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
+    return roles;
+  }, {});
   const loadMessagesRef = useRef(loadMessages);
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
@@ -942,107 +964,6 @@ export function App() {
     void refreshPendingPermissions();
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
-
-  async function refreshDevices(options: { silent?: boolean } = {}) {
-    const cachedDevices = useWebStore.getState().devices;
-    void logFrontend("info", "frontend devices cache checked", {
-      cacheCount: cachedDevices.length,
-      cacheHit: cachedDevices.length > 0,
-      selectedDeviceID: selectedDeviceId,
-    });
-    if (!options.silent && cachedDevices.length === 0) setBusyAction("refreshDevices");
-    setDevicesRefreshing(true);
-    try {
-      const data = await listDevices();
-      const nextDevices = Array.isArray(data.devices) ? data.devices : [];
-      const nextSelectedDeviceId = nextDevices.some((device) => device.id === selectedDeviceId) ? selectedDeviceId : nextDevices[0]?.id || "";
-      setDevices(nextDevices);
-      setSelectedDeviceId(nextSelectedDeviceId);
-      void logFrontend("info", "frontend devices loaded", {
-        count: nextDevices.length,
-        deviceIDs: nextDevices.map((device) => device.id),
-        selectedDeviceID: nextSelectedDeviceId,
-      });
-      if (selectedDeviceId && nextSelectedDeviceId !== selectedDeviceId) {
-        clearDeviceWorkspaceState();
-      }
-    } catch (err) {
-      void logFrontend("warn", "frontend devices refresh failed", {
-        cacheCount: useWebStore.getState().devices.length,
-        error: errorMessage(err),
-        selectedDeviceID: selectedDeviceId,
-      });
-      throw err;
-    } finally {
-      setDevicesRefreshing(false);
-      if (!options.silent && cachedDevices.length === 0) setBusyAction(null);
-    }
-  }
-
-  async function refreshSessionResources() {
-    try {
-      const data = await listResourceSessions();
-      setSessionResources(Array.isArray(data.sessions) ? data.sessions : []);
-    } catch (err) {
-      void logFrontend("warn", "session resources refresh failed", { error: errorMessage(err) });
-      setSessionResources([]);
-    }
-  }
-
-  async function refreshProjectResources() {
-    try {
-      const data = await listResourceProjects();
-      setProjectResources(Array.isArray(data.projects) ? data.projects : []);
-    } catch (err) {
-      void logFrontend("warn", "project resources refresh failed", { error: errorMessage(err) });
-      setProjectResources([]);
-    }
-  }
-
-  async function refreshMyShares() {
-    try {
-      const data = await listMyShares();
-      setMySharedProjects(Array.isArray(data.projects) ? data.projects : []);
-      setMySharedSessions(Array.isArray(data.sessions) ? data.sessions : []);
-    } catch (err) {
-      void logFrontend("warn", "my shares refresh failed", { error: errorMessage(err) });
-      setMySharedProjects([]);
-      setMySharedSessions([]);
-    }
-  }
-
-  async function refreshProjectsAndResources() {
-    await refreshProjects();
-    await refreshProjectResources();
-  }
-
-  function clearDeviceWorkspaceState() {
-    setProjectPath("");
-    setActiveProjectPath("");
-    setSessions([]);
-    setSelectedSessionId("");
-    setMessages([]);
-    setModelLimits({});
-    setSessionStatus("unknown");
-    setSessionStatusDetailValue({ type: "unknown" });
-  }
-
-  function selectDevice(deviceId: string) {
-    if (deviceId !== selectedDeviceId) {
-      clearDeviceWorkspaceState();
-    }
-    setSelectedDeviceId(deviceId);
-    if (isMobileConsole) setMobilePane("projects");
-  }
-
-  function goBackMobilePane() {
-    setMobilePane((current) => {
-      if (current === "messages") return "sessions";
-      if (current === "sessions") return "projects";
-      if (current === "projects" && devices.length !== 1) return "devices";
-      return current;
-    });
-  }
 
   function logPermissionRequested(permission: PendingPermission) {
     if (loggedPermissionIdsRef.current.has(permission.id)) return;
