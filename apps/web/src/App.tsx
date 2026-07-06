@@ -18,7 +18,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, listDevices, listMyShares, listResourceProjects, listResourceSessions, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -40,7 +40,7 @@ import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal, StorageStats } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
-import { ResourceShareModal, ShareTarget } from "./ResourceShareModal";
+import { ResourceShareModal } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
@@ -52,6 +52,7 @@ import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringPartValue, truncateText } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
+import { useResourceSharing } from "./useResourceSharing";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import { normalizeSessionStatusDetail } from "./sessionStatus";
 import type { ProjectListMetrics } from "./ProjectList";
@@ -110,7 +111,6 @@ export function App() {
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
-  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [projectResources, setProjectResources] = useState<ProjectResource[]>([]);
   const [sessionResources, setSessionResources] = useState<SessionResource[]>([]);
   const [mySharedProjects, setMySharedProjects] = useState<ProjectResource[]>([]);
@@ -195,12 +195,6 @@ export function App() {
   const [deviceName, setDeviceName] = useState("");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
-  const [shareTarget, setShareTarget] = useState<ShareTarget | undefined>();
-  const [resourceShares, setResourceShares] = useState<ResourceGrant[]>([]);
-  const [shareUser, setShareUser] = useState("");
-  const [shareRole, setShareRole] = useState<ResourceGrant["role"]>("viewer");
-  const [shareBusy, setShareBusy] = useState(false);
-  const [shareError, setShareError] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [devicesRefreshing, setDevicesRefreshing] = useState(false);
@@ -293,6 +287,23 @@ export function App() {
     scrollMessagesToEnd,
     sessionsRef,
   });
+  const {
+    openResourceShare,
+    removeResourceShare,
+    resetResourceSharing,
+    resourceShares,
+    setShareModalOpen,
+    setShareRole,
+    setShareUser,
+    shareBusy,
+    shareError,
+    shareModalOpen,
+    shareRole,
+    shareTarget,
+    shareUser,
+    submitResourceShare,
+    updateResourceShareRole,
+  } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
 
   const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
   const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
@@ -590,15 +601,10 @@ export function App() {
       setSessionResources([]);
       setMySharedProjects([]);
       setMySharedSessions([]);
-      setResourceShares([]);
       setPasswordModalOpen(false);
       setSettingsModalOpen(false);
       setDeviceModalOpen(false);
-      setShareModalOpen(false);
-      setShareTarget(undefined);
-      setShareUser("");
-      setShareRole("viewer");
-      setShareError("");
+      resetResourceSharing();
       setNewDeviceId("");
       setNewDeviceToken("");
       setError("");
@@ -1545,86 +1551,6 @@ export function App() {
     clearSessionIdleNotice(session.id);
     if (isMobileConsole) setMobilePane("messages");
     void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
-  }
-
-  async function openResourceShare(target: ShareTarget) {
-    setShareTarget(target);
-    setShareModalOpen(true);
-    setShareError("");
-    setShareUser("");
-    setShareRole("viewer");
-    await refreshResourceShares(target);
-  }
-
-  async function refreshResourceShares(target = shareTarget) {
-    if (!target) return;
-    setShareBusy(true);
-    setShareError("");
-    try {
-      const data = await listShares(target.resourceType, target.resourceId);
-      setResourceShares(data.shares || []);
-    } catch (err) {
-      setShareError(errorMessage(err));
-      setResourceShares([]);
-    } finally {
-      setShareBusy(false);
-    }
-  }
-
-  async function submitResourceShare(event: FormEvent) {
-    event.preventDefault();
-    if (!shareTarget) return;
-    setShareBusy(true);
-    setShareError("");
-    try {
-      await createShare({ resourceType: shareTarget.resourceType, resourceId: shareTarget.resourceId, user: shareUser.trim(), role: shareRole });
-      setShareUser("");
-      await refreshResourceShares(shareTarget);
-      await refreshProjectResources();
-      await refreshSessionResources();
-      await refreshMyShares();
-      addNotificationHistory({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
-      notifications.show({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
-    } catch (err) {
-      setShareError(errorMessage(err));
-    } finally {
-      setShareBusy(false);
-    }
-  }
-
-  async function removeResourceShare(shareId: string) {
-    if (!shareTarget) return;
-    if (!window.confirm("Remove this user's access to the resource?")) return;
-    setShareBusy(true);
-    setShareError("");
-    try {
-      await deleteShare(shareId);
-      await refreshResourceShares(shareTarget);
-      await refreshProjectResources();
-      await refreshSessionResources();
-      await refreshMyShares();
-    } catch (err) {
-      setShareError(errorMessage(err));
-    } finally {
-      setShareBusy(false);
-    }
-  }
-
-  async function updateResourceShareRole(shareId: string, role: ResourceGrant["role"]) {
-    if (!shareTarget) return;
-    setShareBusy(true);
-    setShareError("");
-    try {
-      await updateShareRole(shareId, role);
-      await refreshResourceShares(shareTarget);
-      await refreshProjectResources();
-      await refreshSessionResources();
-      await refreshMyShares();
-    } catch (err) {
-      setShareError(errorMessage(err));
-    } finally {
-      setShareBusy(false);
-    }
   }
 
   async function sendPrompt(event: FormEvent) {
