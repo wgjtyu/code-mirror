@@ -30,7 +30,6 @@ import { canUseIndexedDB } from "./indexedDbStorage";
 import { clearCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
-import { isSubAgentSession } from "./sessionFilters";
 import { useNotifications } from "./useNotifications";
 import { canOperate, canShare, effectiveAccessRole, isViewOnly } from "./accessRoles";
 import { DevicePanel } from "./DevicePanel";
@@ -53,6 +52,7 @@ import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from ".
 import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringPartValue, truncateText } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
+import { dispatchSubAgentMessageEvent, errorMessage, isEditableTarget, isObject, normalizeCreatedSession, pendingTaskDebugInfo, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import { normalizeSessionStatusDetail } from "./sessionStatus";
 import type { ProjectListMetrics } from "./ProjectList";
@@ -1879,66 +1879,6 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
     }
     return this.props.children;
   }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function normalizeCreatedSession(value: unknown, fallbackDirectory: string): Session {
-  const rawSession = isObject(value) && isObject(value.session) ? value.session : value;
-  const session = normalizeSession(isObject(rawSession) ? rawSession : {});
-  return { ...session, directory: session.directory || fallbackDirectory };
-}
-
-function stringValue(value: unknown, fallback: string) {
-  return typeof value === "string" && value ? value : fallback;
-}
-
-function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPath?: string; createdAt?: number }>) {
-  return Object.entries(tasks).map(([sessionID, task]) => ({
-    sessionID,
-    title: task.title || "",
-    projectPath: task.projectPath || "",
-    createdAt: task.createdAt || 0,
-  }));
-}
-
-function projectName(path: string) {
-  return path.split("/").filter(Boolean).pop() || path || "project";
-}
-
-function upsertSession(sessions: Session[], session: Session) {
-  if (!session.id) return sessions;
-  if (isSubAgentSession(session)) return sessions.filter((item) => item.id !== session.id);
-  const index = sessions.findIndex((item) => item.id === session.id);
-  if (index < 0) return [session, ...sessions];
-  return sessions.map((item, itemIndex) => itemIndex === index ? { ...item, ...session } : item);
-}
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "unknown error";
-}
-
-function dispatchSubAgentMessageEvent(listeners: Map<string, Set<SubAgentMessageListener>>, deviceId: string, event: OpencodeEvent) {
-  if (!event.sessionID) return;
-  const key = subAgentMessageListenerKey(deviceId, event.sessionID);
-  const current = key ? listeners.get(key) : undefined;
-  if (!current) return;
-  for (const listener of current) listener(event);
-}
-
-function shouldFocusPromptFromKey(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false;
-  if (event.key.length !== 1) return false;
-  if (event.target instanceof Element && isEditableTarget(event.target)) return false;
-  if (document.querySelector("[role='dialog'], [role='menu'], [data-mantine-modal-root]")) return false;
-  return true;
-}
-
-function isEditableTarget(target: Element) {
-  const editable = target.closest("input, textarea, select, [contenteditable='true']");
-  return Boolean(editable);
 }
 
 export function Root() {
