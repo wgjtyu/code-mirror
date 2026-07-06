@@ -22,7 +22,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -52,6 +52,7 @@ import { contextUsage, formatTokenCount } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
+import { booleanPartValue, formatJSON, formatTime, formattedPartValue, normalizeTokens, numberPartValue, numberValue, optionalNumberValue, partText, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringArrayPartValue, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import type { ProjectListMetrics } from "./ProjectList";
 
@@ -2082,30 +2083,6 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
-function safeParts(message: MessageBundle) {
-  return Array.isArray(message.parts) ? message.parts : [];
-}
-
-function sessionHasTerminalError(messages: MessageBundle[]) {
-  const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
-  if (!lastAssistant) return false;
-  if (stringPartValue((lastAssistant.info as Record<string, unknown>).finish) === "error") return true;
-  return safeParts(lastAssistant).some((part) => stringPartValue(part.type) === "step-finish" && stringPartValue(part.reason) === "error");
-}
-
-function sessionTerminalErrorSummary(messages: MessageBundle[]) {
-  const lastAssistant = [...messages].reverse().find((message) => message.info?.role === "assistant");
-  const parts = lastAssistant ? safeParts(lastAssistant) : [];
-  const lastPart = parts.at(-1) || {};
-  const lastStep = [...parts].reverse().find((part) => stringPartValue(part.type) === "step-finish") || {};
-  return {
-    finish: stringPartValue((lastAssistant?.info as Record<string, unknown> | undefined)?.finish),
-    lastPartType: stringPartValue(lastPart.type),
-    lastStepReason: stringPartValue(lastStep.reason),
-    messageID: lastAssistant?.info.id || "",
-  };
-}
-
 function sessionPromptModel(session?: Session): SelectedModel | undefined {
   if (!session?.model?.providerID || !session.model.id) return undefined;
   return { providerID: session.model.providerID, modelID: session.model.id };
@@ -2168,15 +2145,6 @@ function normalizeModels(value: unknown): ModelInfo[] {
 function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener) {
   const blocks = safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true, registerSubAgentMessageListener)).filter(Boolean);
   return blocks;
-}
-
-function printableMessageMarkdown(message: MessageBundle) {
-  return safeParts(message)
-    .filter((part) => stringPartValue(part.type) === "text")
-    .map(partText)
-    .map((text) => text.trim())
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener?: RegisterSubAgentMessageListener) {
@@ -2627,37 +2595,6 @@ function stringValue(value: unknown, fallback: string) {
   return typeof value === "string" && value ? value : fallback;
 }
 
-function partText(part: MessageBundle["parts"][number]) {
-  const directText = stringPartValue(part.text)
-    || stringPartValue(part.content)
-    || stringPartValue(part.message)
-    || stringPartValue(part.summary)
-    || stringPartValue(part.description)
-    || stringPartValue(part.title)
-    || stringPartValue(part.output)
-    || stringPartValue(part.result);
-  if (directText) return directText;
-
-  const nestedText = nestedPartText(part.content)
-    || nestedPartText(part.message)
-    || nestedPartText(part.data)
-    || nestedPartText(part.output)
-    || nestedPartText(part.result)
-    || nestedPartText(part.error);
-  if (nestedText) return nestedText;
-
-  return "";
-}
-
-function shouldLogUnsupportedPart(part: MessageBundle["parts"][number]) {
-  const type = stringPartValue(part.type);
-  if (type === "reasoning" && !partText(part).trim()) return false;
-  if (type === "step-start" || type === "snapshot") return false;
-  if (["step-finish", "patch", "tool", "file", "subtask", "agent", "retry", "compaction"].includes(type)) return false;
-  if (partText(part).trim()) return false;
-  return true;
-}
-
 function partKey(part: MessageBundle["parts"][number], index: number) {
   return stringPartValue(part.id) || `part_${index}`;
 }
@@ -2692,11 +2629,6 @@ function shortPath(path: string) {
   return path.split("/").filter(Boolean).slice(-3).join("/") || path;
 }
 
-function shortSessionID(sessionID: string) {
-  if (!sessionID) return "unknown";
-  return sessionID.length > 12 ? `${sessionID.slice(0, 8)}...${sessionID.slice(-4)}` : sessionID;
-}
-
 function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPath?: string; createdAt?: number }>) {
   return Object.entries(tasks).map(([sessionID, task]) => ({
     sessionID,
@@ -2708,106 +2640,6 @@ function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPat
 
 function projectName(path: string) {
   return path.split("/").filter(Boolean).pop() || path || "project";
-}
-
-function truncateText(text: string, maxLength: number) {
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, maxLength)}\n… truncated ${text.length - maxLength} characters`;
-}
-
-function formatJSON(value: unknown) {
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function formattedPartValue(value: unknown) {
-  if (typeof value === "string") return value;
-  if (value === undefined || value === null) return "";
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (Array.isArray(value) || isObject(value)) return formatJSON(value);
-  return "";
-}
-
-function redactMessagePart(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactMessagePart);
-  if (!isObject(value)) return value;
-
-  const redacted: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    if (isSensitiveKey(key)) {
-      redacted[key] = typeof item === "string" ? `[redacted, ${item.length} chars]` : "[redacted]";
-      continue;
-    }
-    if (key === "reasoningEncryptedContent") {
-      redacted[key] = typeof item === "string" ? `[redacted encrypted reasoning, ${item.length} chars]` : "[redacted encrypted reasoning]";
-      continue;
-    }
-    redacted[key] = redactMessagePart(item);
-  }
-  return redacted;
-}
-
-function isSensitiveKey(key: string) {
-  return /password|passwd|secret|token|api[_-]?key|authorization|credential/i.test(key);
-}
-
-function nestedPartText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    return value.map(nestedPartText).filter(Boolean).join("\n");
-  }
-  if (!isObject(value)) return "";
-
-  const directText = stringPartValue(value.text)
-    || stringPartValue(value.content)
-    || stringPartValue(value.message)
-    || stringPartValue(value.summary)
-    || stringPartValue(value.description)
-    || stringPartValue(value.title)
-    || stringPartValue(value.output)
-    || stringPartValue(value.result);
-  if (directText) return directText;
-  const error = isObject(value.error) ? nestedPartText(value.error) : stringPartValue(value.error);
-  if (error) return error;
-  return "";
-}
-
-function stringPartValue(value: unknown) {
-  return typeof value === "string" ? value : "";
-}
-
-function numberPartValue(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function booleanPartValue(value: unknown) {
-  return typeof value === "boolean" ? value : undefined;
-}
-
-function stringArrayPartValue(value: unknown) {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : undefined;
-}
-
-function numberValue(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-function optionalNumberValue(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function tokenTotal(tokens?: TokenUsage) {
-  if (!tokens) return 0;
-  if (tokens.total && tokens.total > 0) return tokens.total;
-  return (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0) + (tokens.cache?.read || 0) + (tokens.cache?.write || 0);
-}
-
-function formatTime(value: number) {
-  if (!value) return "";
-  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function isSendShortcutEvent(event: React.KeyboardEvent<HTMLTextAreaElement>, shortcut: SendShortcut) {
@@ -2852,22 +2684,6 @@ function normalizeSessionStatusDetail(value: unknown): SessionStatusDetail {
 
 function isMacPlatform() {
   return /Mac|iPhone|iPad|iPod/.test(window.navigator.platform);
-}
-
-function normalizeTokens(value: unknown): TokenUsage | undefined {
-  if (!isObject(value)) return undefined;
-  const cache = isObject(value.cache) ? value.cache : undefined;
-  const tokens: TokenUsage = {
-    total: optionalNumberValue(value.total),
-    input: optionalNumberValue(value.input),
-    output: optionalNumberValue(value.output),
-    reasoning: optionalNumberValue(value.reasoning),
-    cache: cache ? {
-      read: optionalNumberValue(cache.read),
-      write: optionalNumberValue(cache.write),
-    } : undefined,
-  };
-  return tokenTotal(tokens) ? tokens : undefined;
 }
 
 function upsertSession(sessions: Session[], session: Session) {
