@@ -22,10 +22,9 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { IconDeviceLaptop, IconCircleCheck, IconCircleX } from "@tabler/icons-react";
-import { Device, FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, OpencodeProject, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, ModelInfo, ModelLimits, OpencodeError, ProjectResource, ResourceAccessRole, ResourceGrant, Session, SessionResource, TokenUsage, attachmentPreviewURL, createShare, deleteShare, listDevices, listMyShares, listResourceProjects, listResourceSessions, listShares, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, updateShareRole, uploadAttachments } from "./api";
 import { AuthProvider, AuthState, RequireAdmin, useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PromptAgent, RecentIdleSession, SelectedModel, SendShortcut, SessionProjectInfo, useWebStore } from "./store";
+import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
@@ -50,9 +49,13 @@ import { AuthPage } from "./AuthPage";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
 import { contextUsage, formatTokenCount } from "./contextUsage";
+import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
+import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
+import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
+import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import type { ProjectListMetrics } from "./ProjectList";
 
-type MobilePane = "devices" | "projects" | "sessions" | "messages";
+export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
 declare global {
   interface Window {
@@ -2044,62 +2047,6 @@ export function App() {
   );
 }
 
-function MobileDeviceList({ devices, refreshing, selectedDeviceId, sharedDeviceIds, onAddDevice, onRefresh, onSelectDevice }: { devices: Device[]; refreshing: boolean; selectedDeviceId: string; sharedDeviceIds: Set<string>; onAddDevice: () => void; onRefresh: () => void; onSelectDevice: (deviceId: string) => void }) {
-  return (
-    <Card className="console-panel mobile-device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
-      <Group justify="space-between" mb="md" wrap="nowrap">
-        <Title order={2} size="h4">Devices</Title>
-        <Group gap="xs" wrap="nowrap">
-          <Button size="xs" variant="light" onClick={onRefresh}>Refresh</Button>
-          <Button size="xs" onClick={onAddDevice}>Add</Button>
-        </Group>
-      </Group>
-      {refreshing && <Progress aria-label="Refreshing devices" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
-      <Stack gap="sm" className="mobile-device-list">
-        {devices.length === 0 && (
-          <div className="empty-state device-empty-state">
-            <strong>No devices yet</strong>
-            <span>Register an agent device to start a tunnel.</span>
-          </div>
-        )}
-        {devices.map((device) => {
-          const active = device.id === selectedDeviceId;
-          return (
-            <button key={device.id} type="button" className={active ? "mobile-device-card active" : "mobile-device-card"} onClick={() => onSelectDevice(device.id)}>
-              <Group justify="space-between" gap="sm" wrap="nowrap">
-                <Group gap="sm" wrap="nowrap" className="mobile-device-main">
-                  <span className={device.online ? "mobile-device-icon online" : device.revoked ? "mobile-device-icon revoked" : "mobile-device-icon"} aria-hidden="true">
-                    <IconDeviceLaptop size={20} stroke={2.1} />
-                  </span>
-                  <Box className="mobile-device-copy">
-                    <Text fw={850} className="mobile-device-name">{device.name}</Text>
-                    <Text size="xs" c="dimmed">{device.online ? "Online" : device.revoked ? "Revoked" : "Offline"}</Text>
-                  </Box>
-                </Group>
-                <Group gap="xs" wrap="nowrap">
-                  {sharedDeviceIds.has(device.id) && <Badge color="blue" variant="light" size="xs">shared</Badge>}
-                  {active ? <IconCircleCheck className="mobile-device-state" size={22} stroke={2.2} /> : <IconCircleX className="mobile-device-state muted" size={22} stroke={2.2} />}
-                </Group>
-              </Group>
-            </button>
-          );
-        })}
-      </Stack>
-    </Card>
-  );
-}
-
-function initialMobilePane(deviceCount: number): MobilePane {
-  return deviceCount === 1 ? "projects" : "devices";
-}
-
-function mobilePaneTitle(pane: MobilePane, selectedDevice: Device | undefined, activeDirectory: string, selectedSession: Session | undefined) {
-  if (pane === "devices") return "Code Mirror";
-  if (pane === "projects") return selectedDevice?.name || "Projects";
-  if (pane === "sessions") return projectName(activeDirectory) || "Sessions";
-  return selectedSession?.title || "Messages";
-}
-
 type ErrorBoundaryState = { error: Error | null };
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
@@ -2230,123 +2177,6 @@ function printableMessageMarkdown(message: MessageBundle) {
     .map((text) => text.trim())
     .filter(Boolean)
     .join("\n\n");
-}
-
-export function printDocumentHeaderHTML({ projectName, sessionName, printedAt }: { projectName: string; sessionName: string; printedAt: string }) {
-  const title = [projectName, sessionName].map((value) => value.trim()).filter(Boolean).join(" / ") || "Code Mirror";
-  return `<header class="print-document-header"><div class="print-document-title">${escapeHTML(title)}</div><div class="print-document-meta">Printed ${escapeHTML(printedAt)}</div></header>`;
-}
-
-function formatPrintDateTime(date: Date) {
-  return date.toLocaleString([], {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-function escapeHTML(value: string) {
-  return value.replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[char] || char));
-}
-
-export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11 }: {
-  marginMm: number;
-  debugEnabled?: boolean;
-  fontPreset?: string;
-  customFontFamily?: string;
-  fontSizePt?: number;
-}) {
-  const pageMarginMm = Math.min(40, Math.max(0, Math.round(Number.isFinite(marginMm) ? marginMm : 18)));
-  const printFontSizePt = Math.min(18, Math.max(8, Math.round(Number.isFinite(fontSizePt) ? fontSizePt : 11)));
-  const printFontFamily = printFontFamilyForPreset(fontPreset, customFontFamily);
-  const debugCSS = debugEnabled ? `
-      html { background: #ffffff; }
-      body {
-        outline: 1.5mm solid rgba(220, 38, 38, 0.85);
-        outline-offset: -1.5mm;
-        background: rgba(59, 130, 246, 0.08) !important;
-      }
-      .print-markdown-content {
-        min-height: calc(100vh - (${pageMarginMm}mm * 2));
-        background: rgba(34, 197, 94, 0.08);
-      }
-    ` : "";
-  return `
-    :root { color-scheme: light; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 32px;
-      color: #0f172a;
-      background: #ffffff;
-      font-family: ${printFontFamily};
-      font-size: ${printFontSizePt}pt;
-      line-height: 1.55;
-    }
-    .print-document-header {
-      display: flex;
-      justify-content: space-between;
-      gap: 24px;
-      max-width: 760px;
-      margin: 0 auto 22px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid #dbeafe;
-      color: #475569;
-      font-size: 0.82em;
-    }
-    .print-document-title { min-width: 0; overflow-wrap: anywhere; font-weight: 700; color: #0f172a; }
-    .print-document-meta { flex: 0 0 auto; text-align: right; white-space: nowrap; }
-    .print-markdown-content { max-width: 760px; margin: 0 auto; }
-    .print-markdown-content > :first-child { margin-top: 0; }
-    .print-markdown-content > :last-child { margin-bottom: 0; }
-    p, ul, ol, blockquote, pre, table { margin: 0 0 14px; }
-    h1, h2, h3, h4 { margin: 22px 0 10px; line-height: 1.2; page-break-after: avoid; }
-    h1 { font-size: 1.55rem; }
-    h2 { font-size: 1.35rem; }
-    h3 { font-size: 1.15rem; }
-    h4 { font-size: 1rem; }
-    ul, ol { padding-left: 1.35rem; }
-    li + li { margin-top: 4px; }
-    code { padding: 0.12rem 0.3rem; border-radius: 5px; background: #eff6ff; color: #1d4ed8; font-family: "SFMono-Regular", Consolas, monospace; font-size: 0.92em; }
-    pre { overflow: visible; padding: 14px; border: 1px solid #dbeafe; border-radius: 12px; background: #f8fbff; white-space: pre-wrap; page-break-inside: avoid; }
-    pre code { padding: 0; background: transparent; color: inherit; }
-    blockquote { padding-left: 14px; border-left: 3px solid #93c5fd; color: #475569; }
-    table { width: 100%; border-collapse: collapse; page-break-inside: avoid; }
-    th, td { padding: 8px 10px; border: 1px solid #dbeafe; text-align: left; vertical-align: top; }
-    th { background: #eff6ff; }
-    a { color: #1d4ed8; text-decoration: underline; }
-    @page {
-      margin: 0;
-      @bottom-right {
-        content: "Page " counter(page) " / " counter(pages);
-        color: #64748b;
-        font-family: ${printFontFamily};
-        font-size: 9pt;
-      }
-    }
-    @media print {
-      body { padding: ${pageMarginMm}mm; }
-      .print-document-header { max-width: none; margin: 0 0 18px; }
-      .print-markdown-content { max-width: none; margin: 0; }
-      ${debugCSS}
-    }
-  `;
-}
-
-function printFontFamilyForPreset(preset: string, customFontFamily: string) {
-  if (preset === "serif") return 'Georgia, "Times New Roman", serif';
-  if (preset === "mono") return '"SFMono-Regular", Consolas, "Liberation Mono", monospace';
-  if (preset === "chinese-sans") return '"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
-  if (preset === "chinese-serif") return '"Songti SC", SimSun, "Noto Serif CJK SC", serif';
-  if (preset === "custom") return sanitizePrintFontFamily(customFontFamily) || '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  return '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-}
-
-function sanitizePrintFontFamily(value: string) {
-  return value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160);
 }
 
 function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener?: RegisterSubAgentMessageListener) {
@@ -2783,114 +2613,6 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
-  const merged = new Map<string, OpencodeProject>();
-  for (const project of projects) {
-    if (!project.worktree) continue;
-    merged.set(project.worktree, project);
-  }
-  const resourceOnlyProjects: OpencodeProject[] = [];
-  for (const resource of resources) {
-    if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
-    const lastSessionTime = Date.parse(resource.lastSessionAt || "") || 0;
-    resourceOnlyProjects.push({
-      id: resource.opencodeProjectId || resource.id,
-      worktree: resource.directory,
-      vcs: resource.vcs,
-      lastActivityAt: resource.lastSessionAt,
-      lastActivityTime: lastSessionTime || undefined,
-      time: {
-        initialized: Date.parse(resource.updatedAt) || Date.parse(resource.createdAt) || undefined,
-      },
-    });
-  }
-  resourceOnlyProjects.sort((left, right) => projectLatestActivityTime(right) - projectLatestActivityTime(left) || left.worktree.localeCompare(right.worktree));
-  return [...merged.values(), ...resourceOnlyProjects];
-}
-
-function projectLatestActivityTime(project: OpencodeProject) {
-  return Date.parse(project.lastActivityAt || "")
-    || project.lastActivityTime
-    || opencodeProjectTime(project)
-    || 0;
-}
-
-function opencodeProjectTime(project: OpencodeProject) {
-  return project.time?.initialized || project.time?.created || 0;
-}
-
-function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
-  if (!activeDirectory) return "";
-  return projects.find((project) => project.worktree === activeDirectory)?.id || "";
-}
-
-function compactIDs(ids: string[]) {
-  return ids.filter(Boolean);
-}
-
-function resourceOnlySessions(visibleSessions: Session[], rawSessions: Session[], resources: SessionResource[]) {
-  const rawIDs = new Set(rawSessions.map((session) => session.id));
-  const resourcesByID = new Map(resources.map((resource) => [resource.id, resource]));
-  return visibleSessions
-    .filter((session) => session.id && !rawIDs.has(session.id))
-    .map((session) => resourcesByID.get(session.id))
-    .filter((resource): resource is SessionResource => Boolean(resource));
-}
-
-function accessRoleCounts(resources: SessionResource[]) {
-  return resources.reduce<Record<string, number>>((counts, resource) => {
-    const role = resource.accessRole || "none";
-    counts[role] = (counts[role] || 0) + 1;
-    return counts;
-  }, {});
-}
-
-function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeOpencodeProjectId: string) {
-  const resourcesBySessionId = new Map<string, SessionResource>();
-  for (const resource of resources) {
-    if (resource.deviceId !== selectedDeviceId || !resource.id) continue;
-    if (!activeOpencodeProjectId || resource.opencodeProjectId !== activeOpencodeProjectId) continue;
-    resourcesBySessionId.set(resource.id, resource);
-  }
-  const merged = sessions
-    .filter((session) => session.id)
-    .map((session) => {
-      const resource = resourcesBySessionId.get(session.id);
-      if (!resource) return session;
-      return {
-        ...session,
-        title: session.title || resource.title,
-        directory: session.directory || resource.directory,
-        projectID: session.projectID || resource.projectId,
-        updatedAt: session.updatedAt || resource.updatedAt || resource.seenAt,
-      };
-    })
-  const sharedResourceOnlySessions: Session[] = [];
-  for (const resource of resourcesBySessionId.values()) {
-    if (merged.some((session) => session.id === resource.id) || !isSharedAccessRole(resource.accessRole)) continue;
-    sharedResourceOnlySessions.push({
-      id: resource.id,
-      title: resource.title,
-      directory: resource.directory,
-      projectID: resource.projectId,
-      updatedAt: resource.updatedAt || resource.seenAt,
-    });
-  }
-  sharedResourceOnlySessions.sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
-  return [...merged, ...sharedResourceOnlySessions];
-}
-
-function sessionActivityTime(session: Session) {
-  const parsed = Date.parse(session.updatedAt || session.seenAt || session.createdAt || "");
-  if (Number.isFinite(parsed)) return parsed;
-  if (typeof session.time === "number") return session.time;
-  return session.time?.updated || session.time?.created || 0;
-}
-
-function isSharedAccessRole(role: ResourceAccessRole | undefined) {
-  return role === "viewer" || role === "operator";
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -2982,81 +2704,6 @@ function pendingTaskDebugInfo(tasks: Record<string, { title?: string; projectPat
     projectPath: task.projectPath || "",
     createdAt: task.createdAt || 0,
   }));
-}
-
-function idleProjectPaths(recentIdleSessions: Record<string, RecentIdleSession>, sessionProjectIndex: Record<string, SessionProjectInfo>, sessions: Session[]) {
-  const paths = new Set<string>();
-  const visibleSessionDirectories = new Map(sessions.map((session) => [session.id, session.directory || ""]));
-  for (const [sessionID, notice] of Object.entries(recentIdleSessions)) {
-    const projectPath = notice.projectPath || sessionProjectIndex[sessionID]?.projectPath || visibleSessionDirectories.get(sessionID) || "";
-    if (projectPath) paths.add(projectPath);
-  }
-  return paths;
-}
-
-function idleProjectActivityTimes(recentIdleSessions: Record<string, RecentIdleSession>, sessionProjectIndex: Record<string, SessionProjectInfo>) {
-  const times = new Map<string, number>();
-  for (const [sessionID, notice] of Object.entries(recentIdleSessions)) {
-    const projectPath = notice.projectPath || sessionProjectIndex[sessionID]?.projectPath || "";
-    if (!projectPath) continue;
-    const current = times.get(projectPath) || 0;
-    if (notice.createdAt > current) times.set(projectPath, notice.createdAt);
-  }
-  return times;
-}
-
-type IdleProjectPromotion = {
-  projectPath: string;
-  projectKey: string;
-  fromIndex: number;
-  toIndex: number;
-  visibleCount: number;
-  viewportHeight: number;
-  cardHeight: number;
-  beforeFirstProjects: string[];
-  afterFirstProjects: string[];
-  reason: string;
-};
-
-function promoteIdleProjects(projects: OpencodeProject[], idleProjectTimes: Map<string, number>, metrics: ProjectListMetrics) {
-  if (idleProjectTimes.size === 0) return { projects, moves: [] as IdleProjectPromotion[] };
-  const moved = new Set<string>();
-  const nextProjects = [...projects];
-  const beforeFirstProjects = projects.slice(0, 8).map((project) => project.worktree);
-  const idleProjects = projects
-    .filter((project) => project.worktree && idleProjectTimes.has(project.worktree))
-    .sort((left, right) => (idleProjectTimes.get(right.worktree) || 0) - (idleProjectTimes.get(left.worktree) || 0));
-  if (idleProjects.length === 0) return { projects, moves: [] as IdleProjectPromotion[] };
-  const moves: IdleProjectPromotion[] = [];
-  const visibleCount = Math.max(1, metrics.visibleCount || 1);
-  let insertIndex = 0;
-  for (const project of idleProjects) {
-    const key = projectStableKey(project);
-    if (!key || moved.has(key)) continue;
-    const currentIndex = nextProjects.findIndex((item) => projectStableKey(item) === key);
-    if (currentIndex < 0 || currentIndex < visibleCount) continue;
-    const [item] = nextProjects.splice(currentIndex, 1);
-    nextProjects.splice(insertIndex, 0, item);
-    moves.push({
-      projectPath: project.worktree,
-      projectKey: key,
-      fromIndex: currentIndex,
-      toIndex: insertIndex,
-      visibleCount,
-      viewportHeight: metrics.viewportHeight,
-      cardHeight: metrics.cardHeight,
-      beforeFirstProjects,
-      afterFirstProjects: nextProjects.slice(0, 8).map((nextProject) => nextProject.worktree),
-      reason: "recent_idle_invisible",
-    });
-    insertIndex += 1;
-    moved.add(key);
-  }
-  return { projects: nextProjects, moves };
-}
-
-function projectStableKey(project: OpencodeProject) {
-  return project.id || project.worktree;
 }
 
 function projectName(path: string) {

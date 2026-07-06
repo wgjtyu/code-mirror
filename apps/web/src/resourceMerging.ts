@@ -1,0 +1,109 @@
+import { OpencodeProject, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+
+export function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
+  const merged = new Map<string, OpencodeProject>();
+  for (const project of projects) {
+    if (!project.worktree) continue;
+    merged.set(project.worktree, project);
+  }
+  const resourceOnlyProjects: OpencodeProject[] = [];
+  for (const resource of resources) {
+    if (resource.deviceId !== selectedDeviceId || !resource.directory || merged.has(resource.directory)) continue;
+    const lastSessionTime = Date.parse(resource.lastSessionAt || "") || 0;
+    resourceOnlyProjects.push({
+      id: resource.opencodeProjectId || resource.id,
+      worktree: resource.directory,
+      vcs: resource.vcs,
+      lastActivityAt: resource.lastSessionAt,
+      lastActivityTime: lastSessionTime || undefined,
+      time: {
+        initialized: Date.parse(resource.updatedAt) || Date.parse(resource.createdAt) || undefined,
+      },
+    });
+  }
+  resourceOnlyProjects.sort((left, right) => projectLatestActivityTime(right) - projectLatestActivityTime(left) || left.worktree.localeCompare(right.worktree));
+  return [...merged.values(), ...resourceOnlyProjects];
+}
+
+export function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
+  if (!activeDirectory) return "";
+  return projects.find((project) => project.worktree === activeDirectory)?.id || "";
+}
+
+export function compactIDs(ids: string[]) {
+  return ids.filter(Boolean);
+}
+
+export function resourceOnlySessions(visibleSessions: Session[], rawSessions: Session[], resources: SessionResource[]) {
+  const rawIDs = new Set(rawSessions.map((session) => session.id));
+  const resourcesByID = new Map(resources.map((resource) => [resource.id, resource]));
+  return visibleSessions
+    .filter((session) => session.id && !rawIDs.has(session.id))
+    .map((session) => resourcesByID.get(session.id))
+    .filter((resource): resource is SessionResource => Boolean(resource));
+}
+
+export function accessRoleCounts(resources: SessionResource[]) {
+  return resources.reduce<Record<string, number>>((counts, resource) => {
+    const role = resource.accessRole || "none";
+    counts[role] = (counts[role] || 0) + 1;
+    return counts;
+  }, {});
+}
+
+export function mergeSessionResources(sessions: Session[], resources: SessionResource[], selectedDeviceId: string, activeOpencodeProjectId: string) {
+  const resourcesBySessionId = new Map<string, SessionResource>();
+  for (const resource of resources) {
+    if (resource.deviceId !== selectedDeviceId || !resource.id) continue;
+    if (!activeOpencodeProjectId || resource.opencodeProjectId !== activeOpencodeProjectId) continue;
+    resourcesBySessionId.set(resource.id, resource);
+  }
+  const merged = sessions
+    .filter((session) => session.id)
+    .map((session) => {
+      const resource = resourcesBySessionId.get(session.id);
+      if (!resource) return session;
+      return {
+        ...session,
+        title: session.title || resource.title,
+        directory: session.directory || resource.directory,
+        projectID: session.projectID || resource.projectId,
+        updatedAt: session.updatedAt || resource.updatedAt || resource.seenAt,
+      };
+    });
+  const sharedResourceOnlySessions: Session[] = [];
+  for (const resource of resourcesBySessionId.values()) {
+    if (merged.some((session) => session.id === resource.id) || !isSharedAccessRole(resource.accessRole)) continue;
+    sharedResourceOnlySessions.push({
+      id: resource.id,
+      title: resource.title,
+      directory: resource.directory,
+      projectID: resource.projectId,
+      updatedAt: resource.updatedAt || resource.seenAt,
+    });
+  }
+  sharedResourceOnlySessions.sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
+  return [...merged, ...sharedResourceOnlySessions];
+}
+
+export function isSharedAccessRole(role: ResourceAccessRole | undefined) {
+  return role === "viewer" || role === "operator";
+}
+
+function projectLatestActivityTime(project: OpencodeProject) {
+  return Date.parse(project.lastActivityAt || "")
+    || project.lastActivityTime
+    || opencodeProjectTime(project)
+    || 0;
+}
+
+function opencodeProjectTime(project: OpencodeProject) {
+  return project.time?.initialized || project.time?.created || 0;
+}
+
+function sessionActivityTime(session: Session) {
+  const parsed = Date.parse(session.updatedAt || session.seenAt || session.createdAt || "");
+  if (Number.isFinite(parsed)) return parsed;
+  if (typeof session.time === "number") return session.time;
+  return session.time?.updated || session.time?.created || 0;
+}
