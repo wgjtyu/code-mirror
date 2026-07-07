@@ -47,12 +47,13 @@ import { messageBlocks, RegisterSubAgentMessageListener, SubAgentMessageListener
 import { isSendShortcutEvent, mergeModels, modelKey, normalizeModels, parseModelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
-import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, shortSessionID, stringPartValue, truncateText } from "./messageUtils";
+import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, stringPartValue, truncateText } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
 import { useRealtimeEventStream } from "./useRealtimeEventStream";
+import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import type { ProjectListMetrics } from "./ProjectList";
@@ -236,6 +237,16 @@ export function App() {
   const sseAuthCheckInFlightRef = useRef(false);
   const idleRefreshTimersRef = useRef<Map<string, number>>(new Map());
   const idleRefreshLastScheduledAtRef = useRef<Map<string, number>>(new Map());
+  const pendingTaskSessionsRef = useRef<Record<string, { title?: string; projectPath?: string; createdAt?: number }>>({});
+  const sessionResourcesRef = useRef<SessionResource[]>([]);
+  const projectResourcesRef = useRef<ProjectResource[]>([]);
+  const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
+    sessionsRef,
+    pendingTaskSessionsRef,
+    sessionResourcesRef,
+    projectResourcesRef,
+    loggedPermissionIdsRef,
+  });
   const {
     markPinnedToCurrentPosition,
     messageViewport,
@@ -354,6 +365,9 @@ export function App() {
     submitResourceShare,
     updateResourceShareRole,
   } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
+  pendingTaskSessionsRef.current = pendingTaskSessions;
+  sessionResourcesRef.current = sessionResources;
+  projectResourcesRef.current = projectResources;
   const sharedProjectsForNavbar = projectResources.filter((project) => isSharedAccessRole(project.accessRole));
   const sharedSessionsForNavbar = sessionResources.filter((session) => isSharedAccessRole(session.accessRole));
   const ownedProjectsForNavbar = mySharedProjects;
@@ -820,65 +834,6 @@ export function App() {
     void refreshPendingPermissions();
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
-
-  function logPermissionRequested(permission: PendingPermission) {
-    if (loggedPermissionIdsRef.current.has(permission.id)) return;
-    loggedPermissionIdsRef.current.add(permission.id);
-    const metadataKeys = permission.metadata ? Object.keys(permission.metadata) : [];
-    void logFrontend("warn", "permission requested", {
-      permissionID: permission.id,
-      sessionID: permission.sessionID,
-      messageID: permission.messageID,
-      callID: permission.callID,
-      type: permission.type,
-      title: permission.title,
-      pattern: permission.pattern,
-      metadataKeys,
-      hasMetadata: metadataKeys.length > 0,
-      detailReason: metadataKeys.length > 0 ? "metadata_present" : "metadata_missing_permission_details_unavailable",
-      preview: permission.metadata ? truncateText(formatJSON(redactMessagePart(permission.metadata)), 3000) : undefined,
-    });
-  }
-
-  function resolveSessionTitle(sessionID: string) {
-    if (!sessionID) return "Session";
-    const pendingTitle = pendingTaskSessions[sessionID]?.title?.trim();
-    if (pendingTitle) return pendingTitle;
-    const currentTitle = sessionsRef.current.find((session) => session.id === sessionID)?.title?.trim();
-    if (currentTitle) return currentTitle;
-    const cachedTitle = Object.values(useWebStore.getState().sessionsByProjectKey)
-      .flat()
-      .find((session) => session.id === sessionID)?.title?.trim();
-    if (cachedTitle) return cachedTitle;
-    const resourceTitle = sessionResources.find((session) => session.id === sessionID)?.title?.trim();
-    if (resourceTitle) return resourceTitle;
-    const indexedTitle = useWebStore.getState().sessionProjectIndex[sessionID]?.title?.trim();
-    if (indexedTitle) return indexedTitle;
-    return `Session ${shortSessionID(sessionID)}`;
-  }
-
-  function resolveNotificationContext(sessionID: string, explicitProjectPath?: string) {
-    const sessionTitle = resolveSessionTitle(sessionID);
-    const store = useWebStore.getState();
-    const indexed = store.sessionProjectIndex[sessionID];
-    const sessionRef = sessionsRef.current.find((session) => session.id === sessionID);
-    const cachedSession = Object.values(store.sessionsByProjectKey)
-      .flat()
-      .find((session) => session.id === sessionID);
-    const resourceSession = sessionResources.find((session) => session.id === sessionID);
-    const projectPath = explicitProjectPath?.trim()
-      || pendingTaskSessions[sessionID]?.projectPath?.trim()
-      || indexed?.projectPath?.trim()
-      || sessionRef?.directory?.trim()
-      || cachedSession?.directory?.trim()
-      || resourceSession?.directory?.trim()
-      || "";
-    const resourceTitle = projectPath ? projectResources.find((project) => project.directory === projectPath)?.title?.trim() : "";
-    return {
-      projectName: resourceTitle || (projectPath ? projectName(projectPath) : ""),
-      sessionName: sessionTitle,
-    };
-  }
 
   async function abortSelectedSession() {
     if (!selectedDeviceId || !selectedSessionId || selectedSessionViewOnly || busyAction === "abortSession") return;
