@@ -16,7 +16,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
 import { useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -35,7 +35,7 @@ import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
-import { SettingsModal, StorageStats } from "./SettingsModal";
+import { SettingsModal, StorageStats, emptyStorageStats } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
 import { ResourceShareModal } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
@@ -44,7 +44,7 @@ import { ChatPanel } from "./ChatPanel";
 import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
 import { messageBlocks, RegisterSubAgentMessageListener, SubAgentMessageListener, subAgentMessageListenerKey } from "./messageRendering";
-import { isSendShortcutEvent, mergeModels, modelKey, normalizeModels, parseModelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
+import { isSendShortcutEvent, mergeModels, modelKey, parseModelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, stringPartValue, truncateText } from "./messageUtils";
@@ -53,6 +53,7 @@ import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
 import { useRealtimeEventStream } from "./useRealtimeEventStream";
+import { useModelManagement } from "./useModelManagement";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
@@ -71,17 +72,6 @@ declare global {
   }
 }
 const EMPTY_TODOS: [] = [];
-
-function emptyStorageStats(): StorageStats {
-  return {
-    indexedDbAvailable: canUseIndexedDB(),
-    usageBytes: 0,
-    quotaBytes: 0,
-    messageCacheSessions: 0,
-    messageCacheMessages: 0,
-    messageCacheUpdatedAt: 0,
-  };
-}
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
@@ -173,7 +163,6 @@ export function App() {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats>(() => emptyStorageStats());
-  const [models, setModels] = useState<ModelInfo[]>([]);
   const {
     authMode,
     changingPassword,
@@ -230,8 +219,6 @@ export function App() {
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
   const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
   const subAgentMessageListenersRef = useRef<Map<string, Set<SubAgentMessageListener>>>(new Map());
-  const contextLimitLogKeyRef = useRef("");
-  const modelLimitRefreshKeyRef = useRef("");
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
   const terminalErrorLogKeyRef = useRef("");
   const sseAuthCheckInFlightRef = useRef(false);
@@ -418,6 +405,7 @@ export function App() {
   const selectedSessionForContext = selectedSession && selectedPromptModel
     ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
     : selectedSession;
+  const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession });
   const modelOptions = mergeModels(models, modelLimits);
   const mobileTitle = mobilePaneTitle(mobilePane, selectedDevice, activeDirectory, selectedSession);
   const mobileBackVisible = isMobileConsole && mobilePane !== initialMobilePane(devices.length);
@@ -702,60 +690,6 @@ export function App() {
       }
     }
   }, [messages, selectedSessionId]);
-
-  useEffect(() => {
-    if (!selectedSession?.model?.providerID || !selectedSession.model.id) return;
-    const modelKey = `${selectedSession.model.providerID}/${selectedSession.model.id}`;
-    const hasLimit = Boolean(modelLimits[modelKey]?.context);
-    const logKey = `${selectedSession.id}:${modelKey}:${hasLimit ? "hit" : "missing"}`;
-    if (contextLimitLogKeyRef.current === logKey) return;
-    contextLimitLogKeyRef.current = logKey;
-    void logFrontend(hasLimit ? "info" : "warn", hasLimit ? "context model limit resolved" : "context model limit missing", {
-      sessionID: selectedSession.id,
-      modelKey,
-        projectPath: activeDirectory,
-      loadedModelLimitCount: Object.keys(modelLimits).length,
-      contextLimit: modelLimits[modelKey]?.context,
-    });
-  }, [activeDirectory, modelLimits, selectedSession]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeDirectory) return;
-    if (!selectedSession?.model?.providerID || !selectedSession.model.id) return;
-    const modelKey = `${selectedSession.model.providerID}/${selectedSession.model.id}`;
-    if (modelLimits[modelKey]?.context) return;
-
-    const refreshKey = `${selectedDeviceId}:${activeDirectory}:${modelKey}`;
-    if (modelLimitRefreshKeyRef.current === refreshKey) return;
-    modelLimitRefreshKeyRef.current = refreshKey;
-    void refreshModelLimits(activeDirectory);
-  }, [activeDirectory, auth, modelLimits, selectedDeviceId, selectedSession]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !activeDirectory) {
-      setModels((current) => current.length > 0 ? [] : current);
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      try {
-        const data = await opencode<ModelInfo[]>(selectedDeviceId, {
-          method: "GET",
-          path: "/cm/models",
-          projectPath: activeDirectory,
-        });
-        if (!cancelled) setModels(normalizeModels(data));
-      } catch (err) {
-        if (!cancelled) {
-          setModels((current) => current.length > 0 ? [] : current);
-          void logFrontend("warn", "models refresh failed", { deviceID: selectedDeviceId, projectPath: activeDirectory, error: errorMessage(err) });
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeDirectory, auth, selectedDeviceId]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {

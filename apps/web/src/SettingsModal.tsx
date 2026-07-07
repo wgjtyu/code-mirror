@@ -2,6 +2,7 @@ import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Tabs,
 import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
+import { canUseIndexedDB } from "./indexedDbStorage";
 
 export function SettingsModal({
   desktopNotificationsEnabled,
@@ -249,6 +250,17 @@ export type StorageStats = {
   messageCacheMessages: number;
   messageCacheUpdatedAt: number;
 };
+
+export function emptyStorageStats(): StorageStats {
+  return {
+    indexedDbAvailable: canUseIndexedDB(),
+    usageBytes: 0,
+    quotaBytes: 0,
+    messageCacheSessions: 0,
+    messageCacheMessages: 0,
+    messageCacheUpdatedAt: 0,
+  };
+}
 
 function formatBytes(value: number) {
   if (!Number.isFinite(value) || value <= 0) return "0 B";
