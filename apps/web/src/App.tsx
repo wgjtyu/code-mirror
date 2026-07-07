@@ -16,13 +16,13 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, me, opencode, opencodeEventsURL, opencodeEventsWSURL, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
+import { FilePartInput, MessageBundle, ModelInfo, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
 import { useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
-import { normalizePermissionList, normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
+import { normalizePermissionList, normalizeQuestionList, normalizeSession } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { clearCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
@@ -52,7 +52,8 @@ import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
-import { dispatchSubAgentMessageEvent, decodeOpencodeWSMessage, errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
+import { useRealtimeEventStream } from "./useRealtimeEventStream";
+import { errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import type { ProjectListMetrics } from "./ProjectList";
 
@@ -775,188 +776,26 @@ export function App() {
     return () => window.removeEventListener("keydown", handlePromptFocusKey);
   }, [auth, setPromptDraft]);
 
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId) {
-      setEventState("offline");
-      return;
-    }
-    setEventState("connecting");
-    let cancelled = false;
-    let source: EventSource | undefined;
-    let socket: WebSocket | undefined;
-    let fallbackStarted = false;
-    let lastEventAt = Date.now();
-    const touchEventStream = () => {
-      lastEventAt = Date.now();
-    };
-    const refreshRealtimeState = (reason: string) => {
-      void refreshSelectedSessionStatus(reason);
-      void refreshPendingPermissions();
-    };
-    const handleOpencodeEventData = async (data: string) => {
-      if (!data) return;
-      touchEventStream();
-      const opencodeEvent = await parseOpencodeEvent(data).catch((err) => {
-        void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
-        return null;
-      });
-      if (!opencodeEvent) return;
-      if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
-        setEventState("reconnecting");
-        void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceIdRef.current, event: opencodeEvent.type });
-        return;
-      }
-      setEventState("live");
-      if (opencodeEvent.type === "resource_grants_changed") {
-        void logFrontend("info", "resource grants changed from realtime", { deviceId: selectedDeviceIdRef.current });
-        void refreshDevices({ silent: true });
-        void refreshProjectResources();
-        void refreshSessionResources();
-        void refreshMyShares();
-        return;
-      }
-      applyOpencodeEvent(opencodeEvent);
-      scheduleIdleMessageRefresh(opencodeEvent);
-      dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceIdRef.current, opencodeEvent);
-      if (opencodeEvent.completed) {
-        const sessionID = opencodeEvent.sessionID || "";
-        const store = useWebStore.getState();
-        const pendingTask = sessionID ? store.pendingTaskSessions[sessionID] : undefined;
-        const isPendingTaskSession = Boolean(sessionID && (pendingTask || store.pendingTaskSessionIds.includes(sessionID)));
-        const isSelectedSession = Boolean(sessionID && sessionID === selectedSessionIdRef.current);
-        void logFrontend("info", "task completion event observed", {
-          activeProjectPath: activeDirectoryRef.current,
-          eventProjectPath: opencodeEvent.projectPath || "",
-          eventType: opencodeEvent.type,
-          isPendingTaskSession,
-          isSelectedSession,
-          pendingTaskProjectPath: pendingTask?.projectPath || "",
-          pendingTaskTitle: pendingTask?.title || "",
-          selectedSessionID: selectedSessionIdRef.current,
-          sessionID,
-        });
-        if (!sessionID) {
-          void logFrontend("warn", "task realtime notification skipped", { eventType: opencodeEvent.type, reason: "missing_session_id" });
-        } else if (!isSelectedSession) {
-          void logFrontend("info", "task realtime notification skipped", {
-            eventType: opencodeEvent.type,
-            isPendingTaskSession,
-            pendingTaskProjectPath: pendingTask?.projectPath || "",
-            pendingTaskTitle: pendingTask?.title || "",
-            reason: "not_selected_session",
-            selectedSessionID: selectedSessionIdRef.current,
-            sessionID,
-          });
-        } else if (!isPendingTaskSession) {
-          void logFrontend("info", "task realtime notification skipped", {
-            eventType: opencodeEvent.type,
-            reason: "not_pending_task",
-            selectedSessionID: selectedSessionIdRef.current,
-            sessionID,
-          });
-        }
-      }
-      if (opencodeEvent.completed) {
-        const sessionID = opencodeEvent.sessionID || "";
-        const store = useWebStore.getState();
-        const pendingTask = sessionID ? store.pendingTaskSessions[sessionID] : undefined;
-        const isPendingTaskSession = Boolean(sessionID && (pendingTask || store.pendingTaskSessionIds.includes(sessionID)));
-        if (!isPendingTaskSession) return;
-        void logFrontend("info", "task completed from realtime", {
-          activeProjectPath: activeDirectoryRef.current,
-          pendingTaskProjectPath: pendingTask?.projectPath || "",
-          pendingTaskTitle: pendingTask?.title || "",
-          selectedSessionID: selectedSessionIdRef.current,
-          sessionID,
-          type: opencodeEvent.type,
-        });
-        notifyTaskCompleted(sessionID);
-        if (sessionID === selectedSessionIdRef.current) scrollMessagesToEndIfNearBottom();
-      }
-    };
-    const startSSE = () => {
-      if (cancelled || source) return;
-      source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
-      source.onopen = () => {
-        touchEventStream();
-        setEventState("live");
-        refreshRealtimeState("event-open");
-      };
-      source.onerror = () => {
-        setEventState("reconnecting");
-        if (sseAuthCheckInFlightRef.current) return;
-        sseAuthCheckInFlightRef.current = true;
-        void me()
-          .catch(() => undefined)
-          .finally(() => {
-            if (!cancelled) sseAuthCheckInFlightRef.current = false;
-          });
-      };
-      source.addEventListener("opencode", (event) => void handleOpencodeEventData(event.data));
-      source.addEventListener("keepalive", touchEventStream);
-    };
-    const startSSEFallback = () => {
-      if (fallbackStarted || cancelled) return;
-      fallbackStarted = true;
-      void logFrontend("warn", "opencode events websocket fallback to sse", { deviceId: selectedDeviceIdRef.current });
-      startSSE();
-    };
-    if (import.meta.env.MODE !== "test" && typeof WebSocket !== "undefined" && typeof DecompressionStream !== "undefined") {
-      socket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
-      socket.binaryType = "arraybuffer";
-      socket.onopen = () => {
-        touchEventStream();
-        setEventState("live");
-        refreshRealtimeState("event-open");
-      };
-      socket.onmessage = (event) => {
-        touchEventStream();
-        void decodeOpencodeWSMessage(event.data)
-          .then(handleOpencodeEventData)
-          .catch((err) => {
-            void logFrontend("warn", "opencode websocket event decode failed", { message: errorMessage(err) });
-            startSSEFallback();
-          });
-      };
-      socket.onerror = () => {
-        setEventState("reconnecting");
-        startSSEFallback();
-      };
-      socket.onclose = () => {
-        if (!cancelled) {
-          setEventState("reconnecting");
-          startSSEFallback();
-        }
-      };
-    } else {
-      startSSE();
-    }
-    const staleTimer = window.setInterval(() => {
-      if (cancelled || Date.now() - lastEventAt < 60_000) return;
-      touchEventStream();
-      setEventState("reconnecting");
-      void logFrontend("warn", "opencode events heartbeat timeout", { deviceId: selectedDeviceIdRef.current });
-      if (socket) {
-        socket.close();
-        socket = undefined;
-        startSSEFallback();
-        return;
-      }
-      if (source) {
-        source.close();
-        source = undefined;
-      }
-      startSSE();
-    }, 10_000);
-    return () => {
-      cancelled = true;
-      sseAuthCheckInFlightRef.current = false;
-      window.clearInterval(staleTimer);
-      socket?.close();
-      source?.close();
-      setEventState("offline");
-    };
-  }, [auth, selectedDeviceId]);
+  useRealtimeEventStream({
+    auth,
+    selectedDeviceId,
+    selectedDeviceIdRef,
+    selectedSessionIdRef,
+    activeDirectoryRef,
+    sseAuthCheckInFlightRef,
+    subAgentMessageListenersRef,
+    setEventState,
+    applyOpencodeEvent,
+    scheduleIdleMessageRefresh,
+    scrollMessagesToEndIfNearBottom,
+    notifyTaskCompleted,
+    refreshSelectedSessionStatus,
+    refreshPendingPermissions,
+    refreshDevices,
+    refreshProjectResources,
+    refreshSessionResources,
+    refreshMyShares,
+  });
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId) return;
