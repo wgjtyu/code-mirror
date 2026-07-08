@@ -16,7 +16,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { FilePartInput, MessageBundle, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, registerDevice, unauthorizedEventName, uploadAttachments } from "./api";
+import { MessageBundle, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, registerDevice, unauthorizedEventName } from "./api";
 import { useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -24,18 +24,16 @@ import { usePendingInteractions } from "./usePendingInteractions";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizePermissionList, normalizeQuestionList, normalizeSession } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { canUseIndexedDB } from "./indexedDbStorage";
-import { clearCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
-import { canOperate, canShare, effectiveAccessRole, isViewOnly } from "./accessRoles";
+import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
 import { DevicePanel } from "./DevicePanel";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
-import { SettingsModal, StorageStats, emptyStorageStats } from "./SettingsModal";
+import { SettingsModal } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
 import { ResourceShareModal } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
@@ -44,7 +42,7 @@ import { ChatPanel } from "./ChatPanel";
 import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
 import { messageBlocks, RegisterSubAgentMessageListener, SubAgentMessageListener, subAgentMessageListenerKey } from "./messageRendering";
-import { isSendShortcutEvent, mergeModels, modelKey, parseModelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
+import { mergeModels, modelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, stringPartValue, truncateText } from "./messageUtils";
@@ -54,6 +52,11 @@ import { useDeviceResources } from "./useDeviceResources";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
 import { useRealtimeEventStream } from "./useRealtimeEventStream";
 import { useModelManagement } from "./useModelManagement";
+import { useStorageStats } from "./useStorageStats";
+import { useShareActions } from "./useShareActions";
+import { useNavigationActions } from "./useNavigationActions";
+import { usePromptSubmission } from "./usePromptSubmission";
+import { useSessionCommands } from "./useSessionCommands";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
@@ -161,8 +164,6 @@ export function App() {
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
-  const [storageBusy, setStorageBusy] = useState(false);
-  const [storageStats, setStorageStats] = useState<StorageStats>(() => emptyStorageStats());
   const {
     authMode,
     changingPassword,
@@ -207,6 +208,7 @@ export function App() {
   const [projectListMetrics, setProjectListMetrics] = useState<ProjectListMetrics>({ cardHeight: 0, viewportHeight: 0, visibleCount: 1 });
   const [sessionStatus, setSessionStatusValue] = useState<SessionStatusType>("unknown");
   const [sessionStatusDetail, setSessionStatusDetailValue] = useState<SessionStatusDetail>({ type: "unknown" });
+  const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } = useStorageStats({ addNotificationHistory });
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeDirectoryRef = useRef(activeDirectory);
   const activeOpencodeProjectIdRef = useRef("");
@@ -368,6 +370,28 @@ export function App() {
     if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
     return roles;
   }, {});
+  const { openDeviceShare, openProjectShare, openSessionResourceShare, openSessionShare } = useShareActions({
+    activeDirectory,
+    canShareSelectedDevice,
+    openResourceShare,
+    selectedDevice,
+    sessionAccessRoles,
+  });
+  const { handleOpenProject, loadSessionMessages, openSharedProject, openSharedSession } = useNavigationActions({
+    activeDirectory,
+    clearDeviceWorkspaceState,
+    clearSessionIdleNotice,
+    isMobileConsole,
+    loadMessages,
+    openProject,
+    projectPathInput,
+    selectedDeviceId,
+    sessionAccessRoles,
+    setActiveProjectPath,
+    setMobilePane,
+    setProjectPath,
+    setSelectedDeviceId,
+  });
   const loadMessagesRef = useRef(loadMessages);
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
@@ -430,6 +454,61 @@ export function App() {
   }, [devices.length, isMobileConsole, selectedDeviceId]);
   const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
+  const { abortSelectedSession, changeSessionModel, createSession, restartCurrentServe } = useSessionCommands({
+    activeDirectory,
+    addNotificationHistory,
+    busyAction,
+    canCreateSession,
+    isMobileConsole,
+    loadSessions,
+    promptWithoutSession,
+    projectPathInput,
+    refreshModelLimits,
+    refreshProjectsAndResources,
+    refreshSelectedSessionStatus,
+    rememberSessionProjects,
+    selectedDeviceId,
+    selectedSessionId,
+    selectedSessionViewOnly,
+    sessions,
+    setBusyAction,
+    setError,
+    setMessages,
+    setMobilePane,
+    setOlderMessagesAvailable,
+    setProjectSessionCache,
+    setPromptDraft,
+    setPromptWithoutSession,
+    setSelectedSessionId,
+    setSelectedSessionModel,
+    setSessionStatus,
+    setSessions,
+    statusRequestDirectory,
+  });
+  const { handlePromptChange, handlePromptKeyDown, sendPrompt } = usePromptSubmission({
+    activeDirectory,
+    addPendingTaskSession,
+    busyAction,
+    clearPromptDraft,
+    currentPromptAgent,
+    projectPathInput,
+    prompt,
+    promptAttachments,
+    resolveSessionTitle,
+    scrollMessagesToEnd,
+    selectedDeviceId,
+    selectedPromptModel,
+    selectedSession,
+    selectedSessionId,
+    selectedSessionViewOnly,
+    sendShortcut,
+    setBusyAction,
+    setError,
+    setPromptAttachments,
+    setPromptDraft,
+    setPromptWithoutSession,
+    setSessionStatus,
+  });
   useEffect(() => {
     if (!selectedSessionTerminalError || !selectedSessionId) return;
     const summary = sessionTerminalErrorSummary(messages);
@@ -769,50 +848,6 @@ export function App() {
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
 
-  async function abortSelectedSession() {
-    if (!selectedDeviceId || !selectedSessionId || selectedSessionViewOnly || busyAction === "abortSession") return;
-    setBusyAction("abortSession");
-    setError("");
-    try {
-      await opencode(selectedDeviceId, {
-        method: "POST",
-        path: `/session/${selectedSessionId}/abort`,
-        projectPath: statusRequestDirectory(),
-      });
-      await refreshSelectedSessionStatus("abort");
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  async function restartCurrentServe() {
-    const requestDirectory = activeDirectory || projectPathInput.trim();
-    if (!selectedDeviceId || !requestDirectory || busyAction === "restartServe") return;
-    setBusyAction("restartServe");
-    setError("");
-    try {
-      await opencode(selectedDeviceId, {
-        method: "POST",
-        path: "/cm/restart",
-        projectPath: requestDirectory,
-      });
-      addNotificationHistory({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
-      notifications.show({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
-      await Promise.all([
-        refreshProjectsAndResources(),
-        loadSessions(requestDirectory, { force: true }),
-        refreshModelLimits(requestDirectory),
-      ]);
-    } catch (err) {
-      setError(errorMessage(err));
-      void logFrontend("warn", "opencode serve restart failed", { deviceID: selectedDeviceId, requestDirectory, error: errorMessage(err) });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
   function canPrintMessage(message: MessageBundle) {
     return Boolean(printableMessageMarkdown(message));
   }
@@ -865,34 +900,6 @@ export function App() {
     }, 100);
   }
 
-  async function refreshStorageStats() {
-    const [estimate, messageCache] = await Promise.all([
-      navigator.storage?.estimate?.().catch(() => undefined) || Promise.resolve(undefined),
-      getSessionMessageCacheStats(),
-    ]);
-    setStorageStats({
-      indexedDbAvailable: canUseIndexedDB() && messageCache.available,
-      usageBytes: estimate?.usage || 0,
-      quotaBytes: estimate?.quota || 0,
-      messageCacheSessions: messageCache.sessionCount,
-      messageCacheMessages: messageCache.messageCount,
-      messageCacheUpdatedAt: messageCache.updatedAt,
-    });
-  }
-
-  async function clearMessageCache() {
-    setStorageBusy(true);
-    try {
-      await clearCachedSessionMessages();
-      useWebStore.setState({ messagesBySessionKey: {}, messageNextCursorBySessionKey: {} });
-      await refreshStorageStats();
-      addNotificationHistory({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
-      notifications.show({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
-    } finally {
-      setStorageBusy(false);
-    }
-  }
-
   async function submitLogout() {
     setError("");
     try {
@@ -937,59 +944,6 @@ export function App() {
     }
   }
 
-  async function openDeviceShare() {
-    if (!selectedDevice || !canShareSelectedDevice) return;
-    await openResourceShare({
-      resourceType: "device",
-      resourceId: selectedDevice.id,
-      name: selectedDevice.name,
-      description: `Device ID: ${selectedDevice.id}`,
-    });
-  }
-
-  async function openSessionShare(session: Session) {
-    const accessRole = sessionAccessRoles[session.id];
-    if (!canShare(accessRole)) return;
-    await openResourceShare({
-      resourceType: "session",
-      resourceId: session.id,
-      name: session.title || "Untitled session",
-      description: session.directory || activeDirectory || `Session ID: ${session.id}`,
-    });
-  }
-
-  async function openSessionResourceShare(session: SessionResource) {
-    if (!canShare(session.accessRole)) return;
-    await openResourceShare({
-      resourceType: "session",
-      resourceId: session.id,
-      name: session.title || "Untitled session",
-      description: session.directory || `Session ID: ${session.id}`,
-    });
-  }
-
-  async function openProjectShare(project: ProjectResource) {
-    if (!canShare(project.accessRole)) return;
-    await openResourceShare({
-      resourceType: "project",
-      resourceId: project.id,
-      name: project.title || projectName(project.directory),
-      description: project.directory,
-    });
-  }
-
-  function loadSessionMessages(session: Session) {
-    clearSessionIdleNotice(session.id);
-    void logFrontend("info", "frontend session message load requested", {
-      deviceID: selectedDeviceId,
-      sessionID: session.id,
-      requestDirectory: session.directory || activeDirectory || projectPathInput.trim(),
-      knownAccessRole: sessionAccessRoles[session.id],
-    });
-    if (isMobileConsole) setMobilePane("messages");
-    void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
-  }
-
   function clearViewedSessionIdleNotice(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
     const sessionID = selectedSessionIdRef.current;
     if (!sessionID || !useWebStore.getState().recentIdleSessions[sessionID]) return;
@@ -1000,147 +954,6 @@ export function App() {
   function handleViewedSelectedSession(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
     if (reason === "message-scroll") markPinnedToCurrentPosition();
     clearViewedSessionIdleNotice(reason);
-  }
-
-  function handleOpenProject(projectPath: string) {
-    if (isMobileConsole) setMobilePane("sessions");
-    openProject(projectPath);
-  }
-
-  async function createSession() {
-    const requestDirectory = activeDirectory || projectPathInput.trim();
-    if (!selectedDeviceId || !requestDirectory || !canCreateSession || busyAction === "createSession") return;
-    setBusyAction("createSession");
-    setError("");
-    try {
-      const data = await opencode<unknown>(selectedDeviceId, {
-        method: "POST",
-        path: "/session",
-        projectPath: requestDirectory,
-        body: { directory: requestDirectory },
-      });
-      const nextSession = normalizeCreatedSession(data, requestDirectory);
-      if (!nextSession.id) throw new Error("created session response missing id");
-      rememberSessionProjects([nextSession], requestDirectory);
-      const nextSessions = [nextSession, ...sessions.filter((session) => session.id !== nextSession.id)];
-      setSessions(nextSessions);
-      setProjectSessionCache(`${selectedDeviceId}:${requestDirectory}`, nextSessions, nextSession.id, useWebStore.getState().hasOlderSessionsByProjectKey[`${selectedDeviceId}:${requestDirectory}`] || false);
-      setSelectedSessionId(nextSession.id);
-      if (isMobileConsole) setMobilePane("messages");
-      setMessages([]);
-      setSessionStatus("unknown");
-      setOlderMessagesAvailable(nextSession.id, false);
-      if (promptWithoutSession.trim()) {
-        setPromptDraft(nextSession.id, promptWithoutSession);
-        setPromptWithoutSession("");
-      }
-      void logFrontend("info", "frontend session created", { deviceID: selectedDeviceId, requestDirectory, sessionID: nextSession.id });
-    } catch (err) {
-      setError(errorMessage(err));
-      void logFrontend("warn", "frontend session create failed", { deviceID: selectedDeviceId, requestDirectory, error: errorMessage(err) });
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function openSharedProject(project: ProjectResource) {
-    if (project.deviceId !== selectedDeviceId) {
-      clearDeviceWorkspaceState();
-      setSelectedDeviceId(project.deviceId);
-    }
-    if (isMobileConsole) setMobilePane("sessions");
-    openProject(project.directory, { deviceId: project.deviceId });
-  }
-
-  function openSharedSession(session: SessionResource) {
-    if (session.deviceId !== selectedDeviceId) {
-      clearDeviceWorkspaceState();
-      setSelectedDeviceId(session.deviceId);
-    }
-    if (session.directory) {
-      setProjectPath(session.directory);
-      setActiveProjectPath(session.directory);
-    }
-    clearSessionIdleNotice(session.id);
-    if (isMobileConsole) setMobilePane("messages");
-    void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
-  }
-
-  async function sendPrompt(event: FormEvent) {
-    event.preventDefault();
-    await submitPrompt();
-  }
-
-  async function submitPrompt() {
-    if (!selectedDeviceId || !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0)) return;
-    if (selectedSessionViewOnly) {
-      return;
-    }
-    if (busyAction === "sendPrompt") return;
-    setBusyAction("sendPrompt");
-    setError("");
-    try {
-      let fileParts: FilePartInput[] = [];
-      if (promptAttachments.length > 0) {
-        const upload = await uploadAttachments(selectedDeviceId, {
-          sessionId: selectedSessionId,
-          projectPath: activeDirectory || projectPathInput.trim(),
-          files: promptAttachments,
-        });
-        fileParts = upload.attachments || [];
-      }
-      const parts: Array<{ type: "text"; text: string } | FilePartInput> = [
-        { type: "text", text: prompt.trim() || "Please inspect the attached image." },
-        ...fileParts,
-      ];
-      await opencode(selectedDeviceId, {
-        method: "POST",
-        path: `/session/${selectedSessionId}/prompt_async`,
-        projectPath: activeDirectory || projectPathInput.trim(),
-        body: { agent: currentPromptAgent, model: selectedPromptModel, parts },
-      });
-      scrollMessagesToEnd();
-      const pendingTaskTitle = resolveSessionTitle(selectedSessionId);
-      const pendingTaskProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
-      addPendingTaskSession(selectedSessionId, {
-        title: pendingTaskTitle,
-        projectPath: pendingTaskProjectPath,
-      });
-      void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: selectedSessionId, title: pendingTaskTitle });
-      setSessionStatus("busy");
-      clearPromptDraft(selectedSessionId);
-      setPromptAttachments([]);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function changeSessionModel(nextModelKey: string | null) {
-    if (!selectedSessionId || !nextModelKey) return;
-    const nextModel = parseModelKey(nextModelKey);
-    if (!nextModel) return;
-    setSelectedSessionModel(selectedSessionId, nextModel);
-    setSessions((current) => current.map((session) => session.id === selectedSessionId
-      ? { ...session, model: { ...session.model, providerID: nextModel.providerID, id: nextModel.modelID, variant: session.model?.variant || "default" } }
-      : session));
-    void logFrontend("info", "session model selected", { sessionID: selectedSessionId, modelKey: nextModelKey });
-  }
-
-  function handlePromptKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (!isSendShortcutEvent(event, sendShortcut)) return;
-    event.preventDefault();
-    if (selectedSessionViewOnly) return;
-    void submitPrompt();
-  }
-
-  function handlePromptChange(value: string) {
-    if (!selectedSessionId) {
-      setPromptWithoutSession(value);
-      return;
-    }
-    setPromptDraft(selectedSessionId, value);
   }
 
   async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
