@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AppShell,
@@ -14,14 +14,13 @@ import {
   Stack,
   Text,
 } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import { useMediaQuery } from "@mantine/hooks";
-import { MessageBundle, OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, registerDevice, unauthorizedEventName } from "./api";
+import { OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, unauthorizedEventName } from "./api";
 import { useAuth } from "./auth";
 import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
-import { OpencodeEvent, SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizePermissionList, normalizeQuestionList, normalizeSession } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
@@ -44,8 +43,7 @@ import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from 
 import { messageBlocks, RegisterSubAgentMessageListener, SubAgentMessageListener, subAgentMessageListenerKey } from "./messageRendering";
 import { mergeModels, modelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
-import { formatPrintDateTime, messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
-import { formatJSON, printableMessageMarkdown, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, stringPartValue, truncateText } from "./messageUtils";
+import { formatJSON, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, stringPartValue, truncateText } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
@@ -57,8 +55,11 @@ import { useShareActions } from "./useShareActions";
 import { useNavigationActions } from "./useNavigationActions";
 import { usePromptSubmission } from "./usePromptSubmission";
 import { useSessionCommands } from "./useSessionCommands";
+import { useMessagePrinting } from "./useMessagePrinting";
+import { useAccountDeviceActions } from "./useAccountDeviceActions";
+import { useIdleSessionHandling } from "./useIdleSessionHandling";
 import { createSessionResolution } from "./sessionResolution";
-import { errorMessage, isEditableTarget, isIdleRefreshEvent, normalizeCreatedSession, projectName, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
+import { errorMessage, isEditableTarget, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
 import type { ProjectListMetrics } from "./ProjectList";
 
@@ -158,9 +159,6 @@ export function App() {
   const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
   const removePendingQuestion = useWebStore((state) => state.removePendingQuestion);
   const resetWorkspaceState = useWebStore((state) => state.resetWorkspaceState);
-  const [deviceName, setDeviceName] = useState("");
-  const [newDeviceId, setNewDeviceId] = useState("");
-  const [newDeviceToken, setNewDeviceToken] = useState("");
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -224,8 +222,6 @@ export function App() {
   const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
   const terminalErrorLogKeyRef = useRef("");
   const sseAuthCheckInFlightRef = useRef(false);
-  const idleRefreshTimersRef = useRef<Map<string, number>>(new Map());
-  const idleRefreshLastScheduledAtRef = useRef<Map<string, number>>(new Map());
   const pendingTaskSessionsRef = useRef<Record<string, { title?: string; projectPath?: string; createdAt?: number }>>({});
   const sessionResourcesRef = useRef<SessionResource[]>([]);
   const projectResourcesRef = useRef<ProjectResource[]>([]);
@@ -333,9 +329,29 @@ export function App() {
     selectedDeviceId,
     isMobileConsole,
     setBusyAction,
+    setMobilePane,
     setSessionStatusValue,
     setSessionStatusDetailValue,
     refreshProjects,
+  });
+  const { deviceName, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, submitDevice, submitLogout } = useAccountDeviceActions({
+    addNotificationHistory,
+    clearLocalAuth,
+    refreshDevices,
+    resetAuthForms,
+    resetPasswordForm,
+    resetWorkspaceState,
+    setBusyAction,
+    setError,
+    setEventState,
+    setMySharedProjects,
+    setMySharedSessions,
+    setProjectResources,
+    setSelectedDeviceId,
+    setSessionResources,
+    setSessionStatus,
+    setSessionStatusDetailValue,
+    signOut,
   });
   const {
     openResourceShare,
@@ -392,7 +408,15 @@ export function App() {
     setProjectPath,
     setSelectedDeviceId,
   });
-  const loadMessagesRef = useRef(loadMessages);
+  const { handleViewedSelectedSession, scheduleIdleMessageRefresh } = useIdleSessionHandling({
+    activeDirectoryRef,
+    clearSessionIdleNotice,
+    loadMessages,
+    markPinnedToCurrentPosition,
+    selectedDeviceIdRef,
+    selectedSessionIdRef,
+    sessionsRef,
+  });
   const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
   const visibleProjects = mergedProjects;
@@ -402,6 +426,20 @@ export function App() {
   const recentIdleSessionIds = new Set(Object.keys(recentIdleSessions));
   const recentIdleProjectPaths = idleProjectPaths(recentIdleSessions, sessionProjectIndex, visibleSessions);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
+  const { canPrintMessage, printMessage } = useMessagePrinting({
+    activeDirectory,
+    printCustomFontFamily,
+    printDebugEnabled,
+    printFontPreset,
+    printFontSizePt,
+    printMarginMm,
+    projectPathInput,
+    projectResourcesByDirectory,
+    resolveSessionTitle,
+    selectedSession,
+    selectedSessionId,
+    setError,
+  });
   const {
     refreshPendingSessionStatuses,
     refreshSelectedSessionStatus,
@@ -609,36 +647,6 @@ export function App() {
     visibleSessionKeysRef.current = new Set(keys);
   }, []);
 
-  function scheduleIdleMessageRefresh(event: OpencodeEvent) {
-    if (!isIdleRefreshEvent(event)) return;
-    const sessionID = event.sessionID || "";
-    const deviceID = selectedDeviceIdRef.current;
-    if (!deviceID || !sessionID || sessionID !== selectedSessionIdRef.current) return;
-    const key = `${deviceID}:${sessionID}`;
-    const now = Date.now();
-    const lastScheduledAt = idleRefreshLastScheduledAtRef.current.get(key) || 0;
-    if (idleRefreshTimersRef.current.has(key) || (lastScheduledAt > 0 && now - lastScheduledAt < 3000)) {
-      void logFrontend("info", "frontend session idle refresh messages skipped", {
-        deviceID,
-        reason: idleRefreshTimersRef.current.has(key) ? "pending" : "debounced",
-        sessionID,
-        type: event.type,
-      });
-      return;
-    }
-    idleRefreshLastScheduledAtRef.current.set(key, now);
-    void logFrontend("info", "frontend session idle refresh messages scheduled", { deviceID, sessionID, type: event.type });
-    const timeoutID = window.setTimeout(() => {
-      idleRefreshTimersRef.current.delete(key);
-      if (selectedDeviceIdRef.current !== deviceID || selectedSessionIdRef.current !== sessionID) return;
-      const session = sessionsRef.current.find((item) => item.id === sessionID);
-      const requestDirectory = session?.directory || activeDirectoryRef.current || useWebStore.getState().projectPath.trim();
-      void logFrontend("info", "frontend session idle refresh messages requested", { deviceID, requestDirectory, sessionID, type: event.type });
-      void loadMessagesRef.current(sessionID, { deviceId: deviceID, requestDirectory, silent: true, force: true, scrollToEnd: false });
-    }, 500);
-    idleRefreshTimersRef.current.set(key, timeoutID);
-  }
-
   useEffect(() => {
     selectedDeviceIdRef.current = selectedDeviceId;
     activeDirectoryRef.current = activeDirectory;
@@ -647,23 +655,12 @@ export function App() {
   }, [selectedDeviceId, activeDirectory, activeOpencodeProjectId, selectedSessionId]);
 
   useEffect(() => {
-    loadMessagesRef.current = loadMessages;
-  }, [loadMessages]);
-
-  useEffect(() => {
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, activeOpencodeProjectId]);
 
   useEffect(() => {
     if (settingsModalOpen) void refreshStorageStats();
   }, [settingsModalOpen]);
-
-  useEffect(() => {
-    return () => {
-      for (const timeoutID of idleRefreshTimersRef.current.values()) window.clearTimeout(timeoutID);
-      idleRefreshTimersRef.current.clear();
-    };
-  }, []);
 
   useEffect(() => {
     const handleError = (event: ErrorEvent) => {
@@ -700,8 +697,7 @@ export function App() {
       setSettingsModalOpen(false);
       setDeviceModalOpen(false);
       resetResourceSharing();
-      setNewDeviceId("");
-      setNewDeviceToken("");
+      resetRegisteredDevice();
       setError("");
       setBusyAction(null);
       setMessagesLoading(false);
@@ -847,114 +843,6 @@ export function App() {
     void refreshPendingPermissions();
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
-
-  function canPrintMessage(message: MessageBundle) {
-    return Boolean(printableMessageMarkdown(message));
-  }
-
-  function printMessage(message: MessageBundle, contentHTML: string) {
-    if (!printableMessageMarkdown(message) || !contentHTML.trim()) {
-      setError("No markdown text found in this message.");
-      return;
-    }
-
-    const printWindow = window.open("", "_blank", "width=900,height=720");
-    if (!printWindow) {
-      setError("Unable to open print window. Check popup blocking settings.");
-      return;
-    }
-
-    const printProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
-    const printProjectName = (printProjectPath && projectResourcesByDirectory[printProjectPath]?.title?.trim()) || (printProjectPath ? projectName(printProjectPath) : "Project");
-    const printSessionName = selectedSession?.title?.trim() || resolveSessionTitle(selectedSessionId);
-    const printHeaderHTML = printDocumentHeaderHTML({
-      printedAt: formatPrintDateTime(new Date()),
-      projectName: printProjectName,
-      sessionName: printSessionName,
-    });
-
-    printWindow.document.write(`<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Print message</title>
-  <style>${messagePrintCSS({
-    marginMm: printMarginMm,
-    debugEnabled: printDebugEnabled,
-    fontPreset: printFontPreset,
-    customFontFamily: printCustomFontFamily,
-    fontSizePt: printFontSizePt,
-  })}</style>
-</head>
-<body>${printHeaderHTML}<main class="markdown-content print-markdown-content">${contentHTML}</main></body>
-</html>`);
-    printWindow.document.close();
-    printWindow.focus();
-    const closePrintWindow = () => {
-      if (!printWindow.closed) printWindow.close();
-    };
-    printWindow.onafterprint = closePrintWindow;
-    window.setTimeout(() => {
-      printWindow.print();
-      window.setTimeout(closePrintWindow, 500);
-    }, 100);
-  }
-
-  async function submitLogout() {
-    setError("");
-    try {
-      await signOut();
-    } catch (err) {
-      void logFrontend("warn", "logout request failed", { error: errorMessage(err) });
-      clearLocalAuth();
-    } finally {
-      resetWorkspaceState();
-      resetAuthForms();
-      setDevices([]);
-      setProjectResources([]);
-      setSessionResources([]);
-      setMySharedProjects([]);
-      setMySharedSessions([]);
-      setNewDeviceId("");
-      setNewDeviceToken("");
-      setSessionStatus("unknown");
-      setSessionStatusDetailValue({ type: "unknown" });
-      setEventState("offline");
-      resetPasswordForm();
-      addNotificationHistory({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
-      notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
-    }
-  }
-
-  async function submitDevice(event: FormEvent) {
-    event.preventDefault();
-    setBusyAction("registerDevice");
-    setError("");
-    try {
-      const data = await registerDevice(deviceName);
-      setNewDeviceId(data.device.id);
-      setNewDeviceToken(data.token);
-      setDeviceName("");
-      await refreshDevices({ silent: true });
-      setSelectedDeviceId(data.device.id);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function clearViewedSessionIdleNotice(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
-    const sessionID = selectedSessionIdRef.current;
-    if (!sessionID || !useWebStore.getState().recentIdleSessions[sessionID]) return;
-    clearSessionIdleNotice(sessionID);
-    void logFrontend("info", "session idle notice cleared from view", { sessionID, reason });
-  }
-
-  function handleViewedSelectedSession(reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") {
-    if (reason === "message-scroll") markPinnedToCurrentPosition();
-    clearViewedSessionIdleNotice(reason);
-  }
 
   async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
     if (!selectedDeviceId) return;

@@ -100,6 +100,41 @@ describe("App project interactions", () => {
     expect(screen.queryByText("Remote work console")).not.toBeInTheDocument();
   });
 
+  it("navigates back from mobile messages and sessions panes", async () => {
+    mockMobileViewport();
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session", directory: "/Users/alice/work/code-mirror" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded first session" }] }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "idle" } } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    expect(await screen.findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    await userEvent.click(await screen.findByText("code-mirror"));
+    expect(await screen.findByRole("heading", { name: "Mac" })).toBeInTheDocument();
+    expect(await screen.findByText("Project session")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Project session/ }));
+    expect(await screen.findByText("Loaded first session")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { name: "Mac" })).toBeInTheDocument();
+    expect(screen.getByText("Project session")).toBeInTheDocument();
+    expect(screen.queryByText("Loaded first session")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(screen.queryByText("Project session")).not.toBeInTheDocument();
+  });
+
   it("shows recent opencode projects and fills project path", async () => {
     let resolveMessages: (() => void) | undefined;
     const fetchMock = mockFetch([

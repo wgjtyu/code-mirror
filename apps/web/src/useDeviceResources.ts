@@ -10,6 +10,7 @@ type UseDeviceResourcesOptions = {
   selectedDeviceId: string;
   isMobileConsole: boolean;
   setBusyAction: (action: BusyAction | null) => void;
+  setMobilePane: (pane: MobilePane | ((current: MobilePane) => MobilePane)) => void;
   setSessionStatusValue: (status: SessionStatusType) => void;
   setSessionStatusDetailValue: (detail: SessionStatusDetail) => void;
   refreshProjects: () => Promise<void>;
@@ -19,6 +20,7 @@ export function useDeviceResources({
   selectedDeviceId,
   isMobileConsole,
   setBusyAction,
+  setMobilePane,
   setSessionStatusValue,
   setSessionStatusDetailValue,
   refreshProjects,
@@ -38,7 +40,6 @@ export function useDeviceResources({
   const setMessages = useWebStore((state) => state.setMessages);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
   const devices = useWebStore((state) => state.devices);
-  const setMobilePane = useState<MobilePane>("devices")[1];
 
   function clearDeviceWorkspaceState() {
     setProjectPath("");

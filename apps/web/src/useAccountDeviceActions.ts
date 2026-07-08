@@ -1,0 +1,102 @@
+import { FormEvent, useState } from "react";
+import { notifications } from "@mantine/notifications";
+import { ProjectResource, SessionResource, logFrontend, registerDevice } from "./api";
+import { BusyAction } from "./appTypes";
+import { errorMessage } from "./appHelpers";
+import { useWebStore } from "./store";
+import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+
+type UseAccountDeviceActionsOptions = {
+  addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
+  clearLocalAuth: () => void;
+  refreshDevices: (options?: { silent?: boolean }) => Promise<void>;
+  resetAuthForms: () => void;
+  resetPasswordForm: () => void;
+  resetWorkspaceState: () => void;
+  setBusyAction: (action: BusyAction | null) => void;
+  setError: (error: string) => void;
+  setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
+  setMySharedProjects: (projects: ProjectResource[]) => void;
+  setMySharedSessions: (sessions: SessionResource[]) => void;
+  setProjectResources: (projects: ProjectResource[]) => void;
+  setSelectedDeviceId: (deviceID: string) => void;
+  setSessionResources: (sessions: SessionResource[]) => void;
+  setSessionStatus: (status: SessionStatusType) => void;
+  setSessionStatusDetailValue: (status: SessionStatusDetail) => void;
+  signOut: () => Promise<void>;
+};
+
+export function useAccountDeviceActions({
+  addNotificationHistory,
+  clearLocalAuth,
+  refreshDevices,
+  resetAuthForms,
+  resetPasswordForm,
+  resetWorkspaceState,
+  setBusyAction,
+  setError,
+  setEventState,
+  setMySharedProjects,
+  setMySharedSessions,
+  setProjectResources,
+  setSelectedDeviceId,
+  setSessionResources,
+  setSessionStatus,
+  setSessionStatusDetailValue,
+  signOut,
+}: UseAccountDeviceActionsOptions) {
+  const [deviceName, setDeviceName] = useState("");
+  const [newDeviceId, setNewDeviceId] = useState("");
+  const [newDeviceToken, setNewDeviceToken] = useState("");
+  const setDevices = useWebStore((state) => state.setDevices);
+
+  function resetRegisteredDevice() {
+    setNewDeviceId("");
+    setNewDeviceToken("");
+  }
+
+  async function submitLogout() {
+    setError("");
+    try {
+      await signOut();
+    } catch (err) {
+      void logFrontend("warn", "logout request failed", { error: errorMessage(err) });
+      clearLocalAuth();
+    } finally {
+      resetWorkspaceState();
+      resetAuthForms();
+      setDevices([]);
+      setProjectResources([]);
+      setSessionResources([]);
+      setMySharedProjects([]);
+      setMySharedSessions([]);
+      resetRegisteredDevice();
+      setSessionStatus("unknown");
+      setSessionStatusDetailValue({ type: "unknown" });
+      setEventState("offline");
+      resetPasswordForm();
+      addNotificationHistory({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
+      notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
+    }
+  }
+
+  async function submitDevice(event: FormEvent) {
+    event.preventDefault();
+    setBusyAction("registerDevice");
+    setError("");
+    try {
+      const data = await registerDevice(deviceName);
+      setNewDeviceId(data.device.id);
+      setNewDeviceToken(data.token);
+      setDeviceName("");
+      await refreshDevices({ silent: true });
+      setSelectedDeviceId(data.device.id);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  return { deviceName, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, submitDevice, submitLogout };
+}
