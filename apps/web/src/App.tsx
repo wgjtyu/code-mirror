@@ -15,15 +15,14 @@ import {
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { OpencodeError, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend, opencode, unauthorizedEventName } from "./api";
+import { ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
 import { useAuth } from "./auth";
-import { PendingPermission, PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
+import { PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
-import { SessionStatusDetail, SessionStatusType, useOpencodeEvents } from "./useOpencodeEvents";
+import { useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizePermissionList, normalizeQuestionList, normalizeSession } from "./opencodeEventParser";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
@@ -58,6 +57,10 @@ import { useSessionCommands } from "./useSessionCommands";
 import { useMessagePrinting } from "./useMessagePrinting";
 import { useAccountDeviceActions } from "./useAccountDeviceActions";
 import { useIdleSessionHandling } from "./useIdleSessionHandling";
+import { usePermissionResponses } from "./usePermissionResponses";
+import { useSessionStatusState } from "./useSessionStatusState";
+import { useGlobalErrorLogging } from "./useGlobalErrorLogging";
+import { useUnauthorizedReset } from "./useUnauthorizedReset";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
 import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
@@ -65,16 +68,6 @@ import type { ProjectListMetrics } from "./ProjectList";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
-declare global {
-  interface Window {
-    webkitAudioContext?: typeof AudioContext;
-    turnstile?: {
-      render: (container: HTMLElement, options: Record<string, unknown>) => string;
-      reset: (widgetID?: string) => void;
-      remove: (widgetID?: string) => void;
-    };
-  }
-}
 const EMPTY_TODOS: [] = [];
 
 export function App() {
@@ -84,6 +77,7 @@ export function App() {
   const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const isMobileConsole = useMediaQuery("(max-width: 48em)");
   const [mobilePane, setMobilePane] = useState<MobilePane>("devices");
+  useGlobalErrorLogging();
   const devices = useWebStore((state) => state.devices);
   const setDevices = useWebStore((state) => state.setDevices);
   const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
@@ -200,13 +194,11 @@ export function App() {
     submitRegisterVerify,
     username,
   } = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
-  const [approvingPermissionAction, setApprovingPermissionAction] = useState<ApprovingPermissionAction>(null);
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const [projectListMetrics, setProjectListMetrics] = useState<ProjectListMetrics>({ cardHeight: 0, viewportHeight: 0, visibleCount: 1 });
-  const [sessionStatus, setSessionStatusValue] = useState<SessionStatusType>("unknown");
-  const [sessionStatusDetail, setSessionStatusDetailValue] = useState<SessionStatusDetail>({ type: "unknown" });
-  const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } = useStorageStats({ addNotificationHistory });
+  const { sessionStatus, sessionStatusDetail, setSessionStatus, setSessionStatusDetail, setSessionStatusDetailValue, setSessionStatusValue } = useSessionStatusState();
+  const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } = useStorageStats({ addNotificationHistory, settingsModalOpen });
   const selectedDeviceIdRef = useRef(selectedDeviceId);
   const activeDirectoryRef = useRef(activeDirectory);
   const activeOpencodeProjectIdRef = useRef("");
@@ -231,6 +223,14 @@ export function App() {
     sessionResourcesRef,
     projectResourcesRef,
     loggedPermissionIdsRef,
+  });
+  const { approvingPermissionAction, respondToPermission } = usePermissionResponses({
+    activeDirectory,
+    notifiedPermissionIdsRef,
+    projectPathInput,
+    removePendingPermission,
+    selectedDeviceId,
+    setError,
   });
   const {
     markPinnedToCurrentPosition,
@@ -370,6 +370,27 @@ export function App() {
     submitResourceShare,
     updateResourceShareRole,
   } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
+  useUnauthorizedReset({
+    resetAuthForms,
+    resetPasswordForm,
+    resetRegisteredDevice,
+    resetResourceSharing,
+    resetWorkspaceState,
+    setBusyAction,
+    setDeviceModalOpen,
+    setDevices,
+    setError,
+    setEventState,
+    setMessagesLoading,
+    setMySharedProjects,
+    setMySharedSessions,
+    setPasswordModalOpen,
+    setProjectResources,
+    setSessionResources,
+    setSessionStatus,
+    setSessionStatusDetailValue,
+    setSettingsModalOpen,
+  });
   pendingTaskSessionsRef.current = pendingTaskSessions;
   sessionResourcesRef.current = sessionResources;
   projectResourcesRef.current = projectResources;
@@ -629,16 +650,6 @@ export function App() {
     };
   }, []);
 
-  function setSessionStatus(status: SessionStatusType) {
-    setSessionStatusValue(status);
-    setSessionStatusDetailValue((current) => current.type === status ? current : { type: status });
-  }
-
-  function setSessionStatusDetail(status: SessionStatusDetail) {
-    setSessionStatusValue(status.type);
-    setSessionStatusDetailValue(status);
-  }
-
   const handleProjectListMetricsChange = useCallback((metrics: ProjectListMetrics) => {
     setProjectListMetrics((current) => current.cardHeight === metrics.cardHeight && current.viewportHeight === metrics.viewportHeight && current.visibleCount === metrics.visibleCount ? current : metrics);
   }, []);
@@ -657,58 +668,6 @@ export function App() {
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, activeOpencodeProjectId]);
-
-  useEffect(() => {
-    if (settingsModalOpen) void refreshStorageStats();
-  }, [settingsModalOpen]);
-
-  useEffect(() => {
-    const handleError = (event: ErrorEvent) => {
-      void logFrontend("error", event.message || "frontend error", {
-        source: event.filename,
-        line: event.lineno,
-        column: event.colno,
-        stack: event.error instanceof Error ? event.error.stack : undefined,
-      });
-    };
-    const handleRejection = (event: PromiseRejectionEvent) => {
-      void logFrontend("error", "frontend unhandled rejection", {
-        reason: errorMessage(event.reason),
-      });
-    };
-    window.addEventListener("error", handleError);
-    window.addEventListener("unhandledrejection", handleRejection);
-    return () => {
-      window.removeEventListener("error", handleError);
-      window.removeEventListener("unhandledrejection", handleRejection);
-    };
-  }, []);
-
-  useEffect(() => {
-    const handleUnauthorized = () => {
-      resetWorkspaceState();
-      resetAuthForms();
-      setDevices([]);
-      setProjectResources([]);
-      setSessionResources([]);
-      setMySharedProjects([]);
-      setMySharedSessions([]);
-      setPasswordModalOpen(false);
-      setSettingsModalOpen(false);
-      setDeviceModalOpen(false);
-      resetResourceSharing();
-      resetRegisteredDevice();
-      setError("");
-      setBusyAction(null);
-      setMessagesLoading(false);
-      setSessionStatus("unknown");
-      setSessionStatusDetailValue({ type: "unknown" });
-      setEventState("offline");
-      resetPasswordForm();
-    };
-    window.addEventListener(unauthorizedEventName, handleUnauthorized);
-    return () => window.removeEventListener(unauthorizedEventName, handleUnauthorized);
-  }, [resetAuthForms, resetPasswordForm, resetWorkspaceState]);
 
   useEffect(() => {
     if (auth !== "authenticated") return;
@@ -843,34 +802,6 @@ export function App() {
     void refreshPendingPermissions();
     void refreshPendingQuestions();
   }, [auth, selectedDeviceId]);
-
-  async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
-    if (!selectedDeviceId) return;
-    setApprovingPermissionAction({ id: permission.id, response });
-    setError("");
-    try {
-      await opencode<boolean>(permission.deviceId || selectedDeviceId, {
-        method: "POST",
-        path: `/session/${permission.sessionID}/permissions/${permission.id}`,
-        projectPath: permission.projectPath || activeDirectory || projectPathInput.trim(),
-        body: { response },
-      });
-      removePendingPermission(permission.id);
-      notifiedPermissionIdsRef.current.delete(permission.id);
-      void logFrontend("info", "permission response sent", { permissionID: permission.id, sessionID: permission.sessionID, response });
-    } catch (err) {
-      if (err instanceof OpencodeError && err.status === 404) {
-        removePendingPermission(permission.id);
-        notifiedPermissionIdsRef.current.delete(permission.id);
-        void logFrontend("warn", "stale permission request removed", { permissionID: permission.id, sessionID: permission.sessionID, response, error: errorMessage(err) });
-        return;
-      }
-      setError(errorMessage(err));
-      void logFrontend("warn", "permission response failed", { permissionID: permission.id, error: errorMessage(err) });
-    } finally {
-      setApprovingPermissionAction(null);
-    }
-  }
 
   if (auth === "checking") {
     return (

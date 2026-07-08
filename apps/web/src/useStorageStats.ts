@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { clearCachedSessionMessages, getSessionMessageCacheStats } from "./messageCacheDb";
@@ -7,9 +7,10 @@ import { useWebStore } from "./store";
 
 type UseStorageStatsOptions = {
   addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
+  settingsModalOpen?: boolean;
 };
 
-export function useStorageStats({ addNotificationHistory }: UseStorageStatsOptions) {
+export function useStorageStats({ addNotificationHistory, settingsModalOpen = false }: UseStorageStatsOptions) {
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats>(() => emptyStorageStats());
 
@@ -40,6 +41,10 @@ export function useStorageStats({ addNotificationHistory }: UseStorageStatsOptio
       setStorageBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (settingsModalOpen) void refreshStorageStats();
+  }, [settingsModalOpen]);
 
   return { clearMessageCache, refreshStorageStats, storageBusy, storageStats };
 }
