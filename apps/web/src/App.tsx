@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert,
   AppShell,
   Box,
-  Container,
   Loader,
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
+import { MessageBundle, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
 import { useAuth } from "./auth";
 import { PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -19,9 +17,6 @@ import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messa
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
-import { DevicePanel } from "./DevicePanel";
-import { ProjectPanel } from "./ProjectPanel";
-import { SessionList } from "./SessionList";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
@@ -30,12 +25,12 @@ import { ResourceShareModal } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
-import { ChatPanel } from "./ChatPanel";
+import { ConsoleLayout } from "./ConsoleLayout";
 import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
 import { messageBlocks } from "./messageRendering";
 import { mergeModels, modelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
-import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
+import { initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { sessionHasTerminalError, stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
@@ -727,6 +722,119 @@ export function App() {
     );
   }
 
+  const mobileDeviceListProps = {
+    devices,
+    refreshing: devicesRefreshing && busyAction !== "refreshDevices",
+    selectedDeviceId,
+    sharedDeviceIds,
+    onAddDevice: () => setDeviceModalOpen(true),
+    onRefresh: () => refreshDevices(),
+    onSelectDevice: selectDevice,
+  };
+  const baseProjectPanelProps = {
+    busy: busyAction === "loadSessions",
+    currentPath: projectPathInput,
+    onPathChange: setProjectPath,
+    onRefreshProjects: refreshProjectsAndResources,
+    onRestartServe: () => void restartCurrentServe(),
+    onSelectProject: handleOpenProject,
+    onShareProject: openProjectShare,
+    onProjectListMetricsChange: handleProjectListMetricsChange,
+    idleProjectPaths: recentIdleProjectPaths,
+    pendingCounts: projectPendingCounts,
+    projects: visibleProjects,
+    refreshing: projectsRefreshing,
+    projectResourcesByDirectory,
+    selectedDeviceId,
+    restartBusy: busyAction === "restartServe",
+  };
+  const mobileProjectPanelProps = {
+    ...baseProjectPanelProps,
+    onOpen: () => { setMobilePane("sessions"); loadSessions(); },
+  };
+  const desktopProjectPanelProps = {
+    ...baseProjectPanelProps,
+    onOpen: () => loadSessions(),
+  };
+  const sessionListProps = {
+    activeDirectory,
+    canCreateSession,
+    createSessionBusy: busyAction === "createSession",
+    devicePendingPermissions,
+    devicePendingQuestions,
+    loading: busyAction === "loadSessions",
+    refreshing: sessionsRefreshing && busyAction !== "loadSessions",
+    hasOlderSessions,
+    olderSessionsLoading,
+    onLoadMoreSessions: () => void loadMoreSessions(),
+    onLoadMessages: loadSessionMessages,
+    onCreateSession: () => void createSession(),
+    onShareSession: openSessionShare,
+    onVisibleSessionKeysChange: handleVisibleSessionKeysChange,
+    idleSessionIds: recentIdleSessionIds,
+    selectedDevice,
+    selectedSessionId,
+    sessionAccessRoles,
+    sessions: visibleSessions,
+  };
+  const chatPanelProps = {
+    busy: busyAction === "sendPrompt",
+    attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,
+    contextUsage: selectedContextUsage,
+    currentSessionPermissionCount: currentSessionPermissions.length,
+    currentSessionQuestionCount: currentSessionQuestions.length,
+    disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
+    eventState,
+    handlePromptKeyDown,
+    messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener),
+    messageViewport,
+    canPrintMessage,
+    hasOlderMessages,
+    messagesLoading,
+    messagesRefreshing,
+    messages,
+    models: modelOptions,
+    modelSelectDisabled: !selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt",
+    olderMessagesLoading,
+    onAgentChange: changePromptAgent,
+    onAttachmentsChange: setPromptAttachments,
+    onLoadOlderMessages: () => void loadOlderMessages(),
+    onModelChange: changeSessionModel,
+    onPrintMessage: printMessage,
+    onPromptChange: handlePromptChange,
+    onScrollMessagesToEnd: scrollMessagesToEnd,
+    onViewedSelectedSession: handleViewedSelectedSession,
+    onStopSession: () => void abortSelectedSession(),
+    onSubmit: sendPrompt,
+    prompt,
+    promptAttachments,
+    promptAgent: currentPromptAgent,
+    promptInputRef,
+    readOnlyNotice: selectedSessionViewOnly ? "You have view-only access to this session." : "",
+    selectedSession,
+    selectedModelKey,
+    sendShortcut,
+    sendShortcutLabel,
+    sessionStatus,
+    sessionStatusDetail,
+    sessionTerminalError: selectedSessionTerminalError,
+    stopSessionBusy: busyAction === "abortSession",
+    stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
+    todos: selectedSessionTodos,
+  };
+  const devicePanelProps = {
+    busy: busyAction === "refreshDevices",
+    refreshing: devicesRefreshing && busyAction !== "refreshDevices",
+    devices,
+    onAddDevice: () => setDeviceModalOpen(true),
+    onRefresh: () => refreshDevices(),
+    onShareDevice: openDeviceShare,
+    onSelectDevice: selectDevice,
+    shareDisabled: !canShareSelectedDevice,
+    sharedDeviceIds,
+    selectedDeviceId,
+  };
+
   return (
     <AppShell header={{ height: 72 }} className="page-shell console-shell">
       <ChangePasswordModal
@@ -836,37 +944,17 @@ export function App() {
         sharedProjects={sharedProjectsForNavbar}
         sharedSessions={sharedSessionsForNavbar}
       />
-      <AppShell.Main className="app-main">
-      <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
-      {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
-
-        {isMobileConsole ? (
-          <Box className="mobile-console-pane">
-            {mobilePane === "devices" && (
-              <MobileDeviceList devices={devices} refreshing={devicesRefreshing && busyAction !== "refreshDevices"} selectedDeviceId={selectedDeviceId} sharedDeviceIds={sharedDeviceIds} onAddDevice={() => setDeviceModalOpen(true)} onRefresh={() => refreshDevices()} onSelectDevice={selectDevice} />
-            )}
-            {mobilePane === "projects" && (
-              <ProjectPanel busy={busyAction === "loadSessions"} currentPath={projectPathInput} onOpen={() => { setMobilePane("sessions"); loadSessions(); }} onPathChange={setProjectPath} onRefreshProjects={refreshProjectsAndResources} onRestartServe={() => void restartCurrentServe()} onSelectProject={handleOpenProject} onShareProject={openProjectShare} onProjectListMetricsChange={handleProjectListMetricsChange} idleProjectPaths={recentIdleProjectPaths} pendingCounts={projectPendingCounts} projects={visibleProjects} refreshing={projectsRefreshing} projectResourcesByDirectory={projectResourcesByDirectory} selectedDeviceId={selectedDeviceId} restartBusy={busyAction === "restartServe"} />
-            )}
-            {mobilePane === "sessions" && (
-              <SessionList activeDirectory={activeDirectory} canCreateSession={canCreateSession} createSessionBusy={busyAction === "createSession"} devicePendingPermissions={devicePendingPermissions} devicePendingQuestions={devicePendingQuestions} loading={busyAction === "loadSessions"} refreshing={sessionsRefreshing && busyAction !== "loadSessions"} hasOlderSessions={hasOlderSessions} olderSessionsLoading={olderSessionsLoading} onLoadMoreSessions={() => void loadMoreSessions()} onLoadMessages={loadSessionMessages} onCreateSession={() => void createSession()} onShareSession={openSessionShare} onVisibleSessionKeysChange={handleVisibleSessionKeysChange} idleSessionIds={recentIdleSessionIds} selectedDevice={selectedDevice} selectedSessionId={selectedSessionId} sessionAccessRoles={sessionAccessRoles} sessions={visibleSessions} />
-            )}
-            {mobilePane === "messages" && (
-              <ChatPanel busy={busyAction === "sendPrompt"} attachmentsDisabled={!selectedSessionId || selectedSessionViewOnly} contextUsage={selectedContextUsage} currentSessionPermissionCount={currentSessionPermissions.length} currentSessionQuestionCount={currentSessionQuestions.length} disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly} eventState={eventState} handlePromptKeyDown={handlePromptKeyDown} messageBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener)} messageViewport={messageViewport} canPrintMessage={canPrintMessage} hasOlderMessages={hasOlderMessages} messagesLoading={messagesLoading} messagesRefreshing={messagesRefreshing} messages={messages} models={modelOptions} modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"} olderMessagesLoading={olderMessagesLoading} onAgentChange={changePromptAgent} onAttachmentsChange={setPromptAttachments} onLoadOlderMessages={() => void loadOlderMessages()} onModelChange={changeSessionModel} onPrintMessage={printMessage} onPromptChange={handlePromptChange} onScrollMessagesToEnd={scrollMessagesToEnd} onViewedSelectedSession={handleViewedSelectedSession} onStopSession={() => void abortSelectedSession()} onSubmit={sendPrompt} prompt={prompt} promptAttachments={promptAttachments} promptAgent={currentPromptAgent} promptInputRef={promptInputRef} readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""} selectedSession={selectedSession} selectedModelKey={selectedModelKey} sendShortcut={sendShortcut} sendShortcutLabel={sendShortcutLabel} sessionStatus={sessionStatus} sessionStatusDetail={sessionStatusDetail} sessionTerminalError={selectedSessionTerminalError} stopSessionBusy={busyAction === "abortSession"} stopSessionDisabled={!selectedSessionId || selectedSessionViewOnly} todos={selectedSessionTodos} />
-            )}
-          </Box>
-        ) : (
-          <Box className="console-grid">
-            <Box className="left-sidebar">
-              <DevicePanel busy={busyAction === "refreshDevices"} refreshing={devicesRefreshing && busyAction !== "refreshDevices"} devices={devices} onAddDevice={() => setDeviceModalOpen(true)} onRefresh={() => refreshDevices()} onShareDevice={openDeviceShare} onSelectDevice={selectDevice} shareDisabled={!canShareSelectedDevice} sharedDeviceIds={sharedDeviceIds} selectedDeviceId={selectedDeviceId} />
-              <ProjectPanel busy={busyAction === "loadSessions"} currentPath={projectPathInput} onOpen={() => loadSessions()} onPathChange={setProjectPath} onRefreshProjects={refreshProjectsAndResources} onRestartServe={() => void restartCurrentServe()} onSelectProject={handleOpenProject} onShareProject={openProjectShare} onProjectListMetricsChange={handleProjectListMetricsChange} idleProjectPaths={recentIdleProjectPaths} pendingCounts={projectPendingCounts} projects={visibleProjects} refreshing={projectsRefreshing} projectResourcesByDirectory={projectResourcesByDirectory} selectedDeviceId={selectedDeviceId} restartBusy={busyAction === "restartServe"} />
-            </Box>
-            <SessionList activeDirectory={activeDirectory} canCreateSession={canCreateSession} createSessionBusy={busyAction === "createSession"} devicePendingPermissions={devicePendingPermissions} devicePendingQuestions={devicePendingQuestions} loading={busyAction === "loadSessions"} refreshing={sessionsRefreshing && busyAction !== "loadSessions"} hasOlderSessions={hasOlderSessions} olderSessionsLoading={olderSessionsLoading} onLoadMoreSessions={() => void loadMoreSessions()} onLoadMessages={loadSessionMessages} onCreateSession={() => void createSession()} onShareSession={openSessionShare} onVisibleSessionKeysChange={handleVisibleSessionKeysChange} idleSessionIds={recentIdleSessionIds} selectedDevice={selectedDevice} selectedSessionId={selectedSessionId} sessionAccessRoles={sessionAccessRoles} sessions={visibleSessions} />
-            <ChatPanel busy={busyAction === "sendPrompt"} attachmentsDisabled={!selectedSessionId || selectedSessionViewOnly} contextUsage={selectedContextUsage} currentSessionPermissionCount={currentSessionPermissions.length} currentSessionQuestionCount={currentSessionQuestions.length} disabled={!selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly} eventState={eventState} handlePromptKeyDown={handlePromptKeyDown} messageBlocks={(message) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener)} messageViewport={messageViewport} canPrintMessage={canPrintMessage} hasOlderMessages={hasOlderMessages} messagesLoading={messagesLoading} messagesRefreshing={messagesRefreshing} messages={messages} models={modelOptions} modelSelectDisabled={!selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt"} olderMessagesLoading={olderMessagesLoading} onAgentChange={changePromptAgent} onAttachmentsChange={setPromptAttachments} onLoadOlderMessages={() => void loadOlderMessages()} onModelChange={changeSessionModel} onPrintMessage={printMessage} onPromptChange={handlePromptChange} onScrollMessagesToEnd={scrollMessagesToEnd} onViewedSelectedSession={handleViewedSelectedSession} onStopSession={() => void abortSelectedSession()} onSubmit={sendPrompt} prompt={prompt} promptAttachments={promptAttachments} promptAgent={currentPromptAgent} promptInputRef={promptInputRef} readOnlyNotice={selectedSessionViewOnly ? "You have view-only access to this session." : ""} selectedSession={selectedSession} selectedModelKey={selectedModelKey} sendShortcut={sendShortcut} sendShortcutLabel={sendShortcutLabel} sessionStatus={sessionStatus} sessionStatusDetail={sessionStatusDetail} sessionTerminalError={selectedSessionTerminalError} stopSessionBusy={busyAction === "abortSession"} stopSessionDisabled={!selectedSessionId || selectedSessionViewOnly} todos={selectedSessionTodos} />
-          </Box>
-        )}
-      </Container>
-      </AppShell.Main>
+      <ConsoleLayout
+        chatPanelProps={chatPanelProps}
+        desktopProjectPanelProps={desktopProjectPanelProps}
+        devicePanelProps={devicePanelProps}
+        error={error}
+        isMobileConsole={Boolean(isMobileConsole)}
+        mobileDeviceListProps={mobileDeviceListProps}
+        mobilePane={mobilePane}
+        mobileProjectPanelProps={mobileProjectPanelProps}
+        sessionListProps={sessionListProps}
+      />
     </AppShell>
   );
 }
