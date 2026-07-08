@@ -3,15 +3,8 @@ import {
   Alert,
   AppShell,
   Box,
-  Button,
-  Card,
   Container,
-  Group,
   Loader,
-  Modal,
-  PasswordInput,
-  Progress,
-  Stack,
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
@@ -35,6 +28,7 @@ import { SettingsModal } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
 import { ResourceShareModal } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
+import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
 import { contextUsage } from "./contextUsage";
@@ -64,10 +58,12 @@ import { useUnauthorizedReset } from "./useUnauthorizedReset";
 import { useMessageDiagnostics } from "./useMessageDiagnostics";
 import { useSubAgentMessageListeners } from "./useSubAgentMessageListeners";
 import { usePromptKeyboardShortcuts } from "./usePromptKeyboardShortcuts";
+import { useConsoleBootstrap } from "./useConsoleBootstrap";
+import { useProjectListMetrics } from "./useProjectListMetrics";
+import { useSessionStatusEffects } from "./useSessionStatusEffects";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
-import type { ProjectListMetrics } from "./ProjectList";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -199,7 +195,7 @@ export function App() {
   } = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
-  const [projectListMetrics, setProjectListMetrics] = useState<ProjectListMetrics>({ cardHeight: 0, viewportHeight: 0, visibleCount: 1 });
+  const { handleProjectListMetricsChange, projectListMetrics } = useProjectListMetrics();
   const { sessionStatus, sessionStatusDetail, setSessionStatus, setSessionStatusDetail, setSessionStatusDetailValue, setSessionStatusValue } = useSessionStatusState();
   const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } = useStorageStats({ addNotificationHistory, settingsModalOpen });
   const selectedDeviceIdRef = useRef(selectedDeviceId);
@@ -371,6 +367,19 @@ export function App() {
     submitResourceShare,
     updateResourceShareRole,
   } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
+  useConsoleBootstrap({
+    auth,
+    refreshDevices,
+    refreshMyShares,
+    refreshPendingPermissions,
+    refreshPendingQuestions,
+    refreshProjectResources,
+    refreshProjects,
+    refreshSessionResources,
+    selectedDeviceId,
+    sessionsLength: sessions.length,
+    setError,
+  });
   useUnauthorizedReset({
     resetAuthForms,
     resetPasswordForm,
@@ -625,10 +634,6 @@ export function App() {
     removeMessagePart,
   });
 
-  const handleProjectListMetricsChange = useCallback((metrics: ProjectListMetrics) => {
-    setProjectListMetrics((current) => current.cardHeight === metrics.cardHeight && current.viewportHeight === metrics.viewportHeight && current.visibleCount === metrics.visibleCount ? current : metrics);
-  }, []);
-
   const handleVisibleSessionKeysChange = useCallback((keys: string[]) => {
     visibleSessionKeysRef.current = new Set(keys);
   }, []);
@@ -643,30 +648,6 @@ export function App() {
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, activeOpencodeProjectId]);
-
-  useEffect(() => {
-    if (auth !== "authenticated") return;
-    void refreshDevices().catch((err) => setError(errorMessage(err)));
-  }, [auth]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId) return;
-    let cancelled = false;
-    void (async () => {
-      await refreshProjects(selectedDeviceId);
-      if (!cancelled) await refreshProjectResources();
-      if (!cancelled) await refreshSessionResources();
-      if (!cancelled) await refreshMyShares();
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [auth, selectedDeviceId]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || sessions.length === 0) return;
-    void refreshSessionResources();
-  }, [auth, selectedDeviceId, sessions.length]);
 
   useEffect(() => {
     sessionsRef.current = sessions;
@@ -692,30 +673,15 @@ export function App() {
     refreshSessionResources,
     refreshMyShares,
   });
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || !selectedSessionId) return;
-    void refreshSelectedSessionStatus("selected-session");
-  }, [auth, selectedDeviceId, selectedSessionId]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId || pendingTaskSessionIds.length === 0) return;
-    let cancelled = false;
-    const checkStatus = async () => {
-      if (!cancelled) await refreshPendingSessionStatuses("interval");
-    };
-    const interval = window.setInterval(checkStatus, 10000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(interval);
-    };
-  }, [auth, selectedDeviceId, selectedSessionId, activeDirectory, pendingTaskSessionIds]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId) return;
-    void refreshPendingPermissions();
-    void refreshPendingQuestions();
-  }, [auth, selectedDeviceId]);
+  useSessionStatusEffects({
+    activeDirectory,
+    auth,
+    pendingTaskSessionIds,
+    refreshPendingSessionStatuses,
+    refreshSelectedSessionStatus,
+    selectedDeviceId,
+    selectedSessionId,
+  });
 
   if (auth === "checking") {
     return (
@@ -763,20 +729,20 @@ export function App() {
 
   return (
     <AppShell header={{ height: 72 }} className="page-shell console-shell">
-      <Modal opened={passwordModalOpen} onClose={() => { setPasswordModalOpen(false); resetPasswordForm(); }} title="Change password" centered>
-        <form onSubmit={(event) => submitPasswordChange(event, () => setPasswordModalOpen(false))}>
-          <Stack gap="md">
-            <PasswordInput label="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.currentTarget.value)} autoComplete="current-password" />
-            <PasswordInput label="New password" value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" />
-            <PasswordInput label="Confirm new password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.currentTarget.value)} autoComplete="new-password" />
-            {passwordError && <Alert color="red" title="Password update failed">{passwordError}</Alert>}
-            <Group justify="flex-end" gap="xs">
-              <Button variant="light" onClick={() => { setPasswordModalOpen(false); resetPasswordForm(); }}>Cancel</Button>
-              <Button type="submit" loading={changingPassword}>Update password</Button>
-            </Group>
-          </Stack>
-        </form>
-      </Modal>
+      <ChangePasswordModal
+        changingPassword={changingPassword}
+        confirmPassword={confirmPassword}
+        currentPassword={currentPassword}
+        newPassword={newPassword}
+        onClose={() => setPasswordModalOpen(false)}
+        opened={passwordModalOpen}
+        passwordError={passwordError}
+        resetPasswordForm={resetPasswordForm}
+        setConfirmPassword={setConfirmPassword}
+        setCurrentPassword={setCurrentPassword}
+        setNewPassword={setNewPassword}
+        submitPasswordChange={submitPasswordChange}
+      />
       <SettingsModal
         desktopNotificationsEnabled={desktopNotificationsEnabled}
         notificationPermission={notificationPermission}
