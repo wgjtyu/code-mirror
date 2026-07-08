@@ -1947,6 +1947,11 @@ body {
     flex-direction: column;
   }
 
+  .mobile-console-pane .chat-panel {
+    min-height: 0;
+    overflow: hidden;
+  }
+
   .mobile-device-list {
     flex: 1 1 auto;
     min-height: 0;
@@ -2055,6 +2060,21 @@ body {
     height: auto !important;
     flex: 1 1 auto;
     min-height: 220px;
+  }
+
+  .mobile-console-pane .message-list-shell {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .mobile-console-pane .message-scroll-area {
+    min-height: 0;
+  }
+
+  .mobile-console-pane .message-scroll-area .mantine-ScrollArea-viewport {
+    height: 100% !important;
   }
 
   .session-header {
