@@ -39,10 +39,10 @@ import { ConsoleHeader } from "./ConsoleHeader";
 import { ChatPanel } from "./ChatPanel";
 import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
-import { messageBlocks, RegisterSubAgentMessageListener, SubAgentMessageListener, subAgentMessageListenerKey } from "./messageRendering";
+import { messageBlocks } from "./messageRendering";
 import { mergeModels, modelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
 import { MobileDeviceList, initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
-import { formatJSON, redactMessagePart, safeParts, sessionHasTerminalError, sessionTerminalErrorSummary, shouldLogUnsupportedPart, stringPartValue, truncateText } from "./messageUtils";
+import { sessionHasTerminalError, stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
@@ -61,9 +61,12 @@ import { usePermissionResponses } from "./usePermissionResponses";
 import { useSessionStatusState } from "./useSessionStatusState";
 import { useGlobalErrorLogging } from "./useGlobalErrorLogging";
 import { useUnauthorizedReset } from "./useUnauthorizedReset";
+import { useMessageDiagnostics } from "./useMessageDiagnostics";
+import { useSubAgentMessageListeners } from "./useSubAgentMessageListeners";
+import { usePromptKeyboardShortcuts } from "./usePromptKeyboardShortcuts";
 import { createSessionResolution } from "./sessionResolution";
-import { errorMessage, isEditableTarget, shouldFocusPromptFromKey, upsertSession } from "./appHelpers";
-import { accessRoleCounts, activeProjectOpencodeID, compactIDs, isSharedAccessRole, mergeProjectResources, mergeSessionResources, resourceOnlySessions } from "./resourceMerging";
+import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
+import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
 import type { ProjectListMetrics } from "./ProjectList";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
@@ -210,9 +213,6 @@ export function App() {
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
   const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
-  const subAgentMessageListenersRef = useRef<Map<string, Set<SubAgentMessageListener>>>(new Map());
-  const unsupportedPartLogKeysRef = useRef<Set<string>>(new Set());
-  const terminalErrorLogKeyRef = useRef("");
   const sseAuthCheckInFlightRef = useRef(false);
   const pendingTaskSessionsRef = useRef<Record<string, { title?: string; projectPath?: string; createdAt?: number }>>({});
   const sessionResourcesRef = useRef<SessionResource[]>([]);
@@ -224,6 +224,7 @@ export function App() {
     projectResourcesRef,
     loggedPermissionIdsRef,
   });
+  const { registerSubAgentMessageListener, subAgentMessageListenersRef } = useSubAgentMessageListeners();
   const { approvingPermissionAction, respondToPermission } = usePermissionResponses({
     activeDirectory,
     notifiedPermissionIdsRef,
@@ -568,42 +569,30 @@ export function App() {
     setPromptWithoutSession,
     setSessionStatus,
   });
-  useEffect(() => {
-    if (!selectedSessionTerminalError || !selectedSessionId) return;
-    const summary = sessionTerminalErrorSummary(messages);
-    const logKey = `${selectedDeviceId}:${selectedSessionId}:${summary.messageID}:${summary.lastStepReason}`;
-    if (terminalErrorLogKeyRef.current === logKey) return;
-    terminalErrorLogKeyRef.current = logKey;
-    void logFrontend("warn", "frontend session terminal error detected", {
-      deviceID: selectedDeviceId,
-      finish: summary.finish,
-      lastPartType: summary.lastPartType,
-      lastStepReason: summary.lastStepReason,
-      messageID: summary.messageID,
-      projectPath: selectedSession?.directory || activeDirectory || projectPathInput.trim(),
-      sessionID: selectedSessionId,
-      sessionStatus,
-    });
-  }, [activeDirectory, messages, projectPathInput, selectedDeviceId, selectedSession?.directory, selectedSessionId, selectedSessionTerminalError, sessionStatus]);
-  const sessionMergeDebug = {
-    selectedDeviceID: selectedDeviceId,
+  usePromptKeyboardShortcuts({
+    auth,
+    changePromptAgent,
+    promptInputRef,
+    selectedSessionIdRef,
+    setPromptDraft,
+    setPromptWithoutSession,
+  });
+  useMessageDiagnostics({
     activeDirectory,
     activeOpencodeProjectId,
-    rawSessionIDs: compactIDs(sessions.map((session) => session.id)),
-    rawSessionFirstIDs: compactIDs(sessions.slice(0, 5).map((session) => session.id)),
-    rawSessionLastIDs: compactIDs(sessions.slice(-5).map((session) => session.id)),
-    resourceOnlySessionAccessRoles: accessRoleCounts(resourceOnlySessions(visibleSessions, sessions, sessionResources)),
-    resourceOnlySessionIDs: compactIDs(resourceOnlySessions(visibleSessions, sessions, sessionResources).map((session) => session.id)),
-    resourceSessionIDs: compactIDs(sessionResources.filter((session) => session.deviceId === selectedDeviceId).map((session) => session.id)),
-    visibleSessionIDs: compactIDs(visibleSessions.map((session) => session.id)),
-    visibleSessionFirstIDs: compactIDs(visibleSessions.slice(0, 5).map((session) => session.id)),
-    visibleSessionLastIDs: compactIDs(visibleSessions.slice(-5).map((session) => session.id)),
-    rawSessionCount: sessions.length,
-    resourceSessionCount: sessionResources.filter((session) => session.deviceId === selectedDeviceId).length,
-    visibleSessionCount: visibleSessions.length,
-    sessionAccessRoleIDs: Object.keys(sessionAccessRoles),
-  };
-  const sessionMergeDebugKey = JSON.stringify(sessionMergeDebug);
+    auth,
+    messages,
+    projectPathInput,
+    selectedDeviceId,
+    selectedSession,
+    selectedSessionId,
+    selectedSessionTerminalError,
+    sessionAccessRoles,
+    sessionResources,
+    sessions,
+    sessionStatus,
+    visibleSessions,
+  });
   const { applyOpencodeEvent } = useOpencodeEvents({
     activeOpencodeProjectIdRef,
     activeProjectPathRef: activeDirectoryRef,
@@ -635,20 +624,6 @@ export function App() {
     upsertSession,
     removeMessagePart,
   });
-
-  const registerSubAgentMessageListener = useCallback<RegisterSubAgentMessageListener>((deviceId, sessionId, listener) => {
-    const key = subAgentMessageListenerKey(deviceId, sessionId);
-    if (!key) return () => undefined;
-    const listeners = subAgentMessageListenersRef.current.get(key) || new Set<SubAgentMessageListener>();
-    listeners.add(listener);
-    subAgentMessageListenersRef.current.set(key, listeners);
-    return () => {
-      const current = subAgentMessageListenersRef.current.get(key);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) subAgentMessageListenersRef.current.delete(key);
-    };
-  }, []);
 
   const handleProjectListMetricsChange = useCallback((metrics: ProjectListMetrics) => {
     setProjectListMetrics((current) => current.cardHeight === metrics.cardHeight && current.viewportHeight === metrics.viewportHeight && current.visibleCount === metrics.visibleCount ? current : metrics);
@@ -696,67 +671,6 @@ export function App() {
   useEffect(() => {
     sessionsRef.current = sessions;
   }, [sessions]);
-
-  useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId) return;
-    void logFrontend("info", "frontend visible sessions merged", sessionMergeDebug);
-  }, [auth, selectedDeviceId, sessionMergeDebugKey]);
-
-  useEffect(() => {
-    if (!selectedSessionId || messages.length === 0) return;
-    for (const message of messages) {
-      for (const [partIndex, part] of safeParts(message).entries()) {
-        if (!shouldLogUnsupportedPart(part)) continue;
-        const type = stringPartValue(part.type) || "unknown";
-        const messageID = message.info.id;
-        const partID = stringPartValue(part.id) || `part_${partIndex}`;
-        const logKey = `${selectedSessionId}:${messageID}:${partID}:${type}`;
-        if (unsupportedPartLogKeysRef.current.has(logKey)) continue;
-        unsupportedPartLogKeysRef.current.add(logKey);
-        void logFrontend("warn", "unsupported message part", {
-          sessionID: selectedSessionId,
-          messageID,
-          partID,
-          type,
-          keys: Object.keys(part),
-          preview: truncateText(formatJSON(redactMessagePart(part)), 3000),
-        });
-      }
-    }
-  }, [messages, selectedSessionId]);
-
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      const key = event.key.toLowerCase();
-      if (key !== "j" && key !== "k") return;
-      event.preventDefault();
-      const nextAgent: PromptAgent = key === "j" ? "plan" : "build";
-      changePromptAgent(nextAgent);
-      void logFrontend("info", "prompt agent switched by shortcut", { agent: nextAgent });
-    };
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [changePromptAgent]);
-
-  useEffect(() => {
-    if (auth !== "authenticated") return;
-    const handlePromptFocusKey = (event: KeyboardEvent) => {
-      if (!shouldFocusPromptFromKey(event)) return;
-      const input = promptInputRef.current;
-      if (!input) return;
-      event.preventDefault();
-      input.focus();
-      if (selectedSessionIdRef.current) {
-        const current = useWebStore.getState().promptDraftBySessionId[selectedSessionIdRef.current] || "";
-        setPromptDraft(selectedSessionIdRef.current, `${current}${event.key}`);
-      } else {
-        setPromptWithoutSession((current) => `${current}${event.key}`);
-      }
-    };
-    window.addEventListener("keydown", handlePromptFocusKey);
-    return () => window.removeEventListener("keydown", handlePromptFocusKey);
-  }, [auth, setPromptDraft]);
 
   useRealtimeEventStream({
     auth,
