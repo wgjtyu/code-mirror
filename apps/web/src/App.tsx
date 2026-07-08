@@ -6,7 +6,7 @@ import {
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { MessageBundle, ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
+import { ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { useAuth } from "./auth";
 import { PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -27,9 +27,9 @@ import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ConsoleLayout } from "./ConsoleLayout";
 import { contextUsage } from "./contextUsage";
-import { idleProjectActivityTimes, idleProjectPaths, promoteIdleProjects } from "./idleProjectPromotion";
+import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
 import { messageBlocks } from "./messageRendering";
-import { mergeModels, modelKey, sendShortcutLabel, sessionPromptModel } from "./modelUtils";
+import { mergeModels, modelKey, sessionPromptModel } from "./modelUtils";
 import { initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
 import { sessionHasTerminalError, stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
@@ -56,6 +56,9 @@ import { usePromptKeyboardShortcuts } from "./usePromptKeyboardShortcuts";
 import { useConsoleBootstrap } from "./useConsoleBootstrap";
 import { useProjectListMetrics } from "./useProjectListMetrics";
 import { useSessionStatusEffects } from "./useSessionStatusEffects";
+import { useConsoleLayoutProps } from "./useConsoleLayoutProps";
+import { useIdleProjectPromotion } from "./useIdleProjectPromotion";
+import { useMobilePaneAutoAdvance } from "./useMobilePaneAutoAdvance";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
@@ -498,24 +501,8 @@ export function App() {
   const mobileTitle = mobilePaneTitle(mobilePane, selectedDevice, activeDirectory, selectedSession);
   const mobileBackVisible = isMobileConsole && mobilePane !== initialMobilePane(devices.length);
 
-  useEffect(() => {
-    if (!selectedDeviceId || idleProjectTimes.size === 0 || recentProjects.length === 0) return;
-    const result = promoteIdleProjects(recentProjects, idleProjectTimes, projectListMetrics);
-    if (result.moves.length === 0) return;
-    setDeviceProjects(selectedDeviceId, result.projects);
-    for (const move of result.moves) {
-      void logFrontend("info", "frontend idle project promoted", move);
-    }
-  }, [idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects]);
-
-  useEffect(() => {
-    if (!isMobileConsole) return;
-    setMobilePane((current) => {
-      if (current === "devices" && devices.length === 1) return "projects";
-      if (current !== "devices" && devices.length !== 1 && !selectedDeviceId) return "devices";
-      return current;
-    });
-  }, [devices.length, isMobileConsole, selectedDeviceId]);
+  useIdleProjectPromotion({ idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
+  useMobilePaneAutoAdvance({ deviceCount: devices.length, isMobileConsole: Boolean(isMobileConsole), selectedDeviceId, setMobilePane });
   const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
   const { abortSelectedSession, changeSessionModel, createSession, restartCurrentServe } = useSessionCommands({
@@ -722,118 +709,87 @@ export function App() {
     );
   }
 
-  const mobileDeviceListProps = {
-    devices,
-    refreshing: devicesRefreshing && busyAction !== "refreshDevices",
-    selectedDeviceId,
-    sharedDeviceIds,
-    onAddDevice: () => setDeviceModalOpen(true),
-    onRefresh: () => refreshDevices(),
-    onSelectDevice: selectDevice,
-  };
-  const baseProjectPanelProps = {
-    busy: busyAction === "loadSessions",
-    currentPath: projectPathInput,
-    onPathChange: setProjectPath,
-    onRefreshProjects: refreshProjectsAndResources,
-    onRestartServe: () => void restartCurrentServe(),
-    onSelectProject: handleOpenProject,
-    onShareProject: openProjectShare,
-    onProjectListMetricsChange: handleProjectListMetricsChange,
-    idleProjectPaths: recentIdleProjectPaths,
-    pendingCounts: projectPendingCounts,
-    projects: visibleProjects,
-    refreshing: projectsRefreshing,
-    projectResourcesByDirectory,
-    selectedDeviceId,
-    restartBusy: busyAction === "restartServe",
-  };
-  const mobileProjectPanelProps = {
-    ...baseProjectPanelProps,
-    onOpen: () => { setMobilePane("sessions"); loadSessions(); },
-  };
-  const desktopProjectPanelProps = {
-    ...baseProjectPanelProps,
-    onOpen: () => loadSessions(),
-  };
-  const sessionListProps = {
+  const consoleLayoutProps = useConsoleLayoutProps({
+    abortSelectedSession,
     activeDirectory,
+    busyAction,
     canCreateSession,
-    createSessionBusy: busyAction === "createSession",
+    canPrintMessage,
+    canShareSelectedDevice,
+    changePromptAgent,
+    changeSessionModel,
+    createSession,
+    currentPromptAgent,
+    currentSessionPermissions,
+    currentSessionQuestions,
     devicePendingPermissions,
     devicePendingQuestions,
-    loading: busyAction === "loadSessions",
-    refreshing: sessionsRefreshing && busyAction !== "loadSessions",
-    hasOlderSessions,
-    olderSessionsLoading,
-    onLoadMoreSessions: () => void loadMoreSessions(),
-    onLoadMessages: loadSessionMessages,
-    onCreateSession: () => void createSession(),
-    onShareSession: openSessionShare,
-    onVisibleSessionKeysChange: handleVisibleSessionKeysChange,
-    idleSessionIds: recentIdleSessionIds,
-    selectedDevice,
-    selectedSessionId,
-    sessionAccessRoles,
-    sessions: visibleSessions,
-  };
-  const chatPanelProps = {
-    busy: busyAction === "sendPrompt",
-    attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,
-    contextUsage: selectedContextUsage,
-    currentSessionPermissionCount: currentSessionPermissions.length,
-    currentSessionQuestionCount: currentSessionQuestions.length,
-    disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
+    devices,
+    devicesRefreshing,
     eventState,
+    handleOpenProject,
+    handleProjectListMetricsChange,
+    handlePromptChange,
     handlePromptKeyDown,
-    messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener),
-    messageViewport,
-    canPrintMessage,
+    handleViewedSelectedSession,
+    handleVisibleSessionKeysChange,
     hasOlderMessages,
+    hasOlderSessions,
+    isMobileConsole: Boolean(isMobileConsole),
+    loadMoreSessions,
+    loadOlderMessages,
+    loadSessions,
+    loadSessionMessages,
+    messages,
     messagesLoading,
     messagesRefreshing,
-    messages,
-    models: modelOptions,
-    modelSelectDisabled: !selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt",
+    messageViewport,
+    mobilePane,
+    modelOptions,
     olderMessagesLoading,
-    onAgentChange: changePromptAgent,
-    onAttachmentsChange: setPromptAttachments,
-    onLoadOlderMessages: () => void loadOlderMessages(),
-    onModelChange: changeSessionModel,
-    onPrintMessage: printMessage,
-    onPromptChange: handlePromptChange,
-    onScrollMessagesToEnd: scrollMessagesToEnd,
-    onViewedSelectedSession: handleViewedSelectedSession,
-    onStopSession: () => void abortSelectedSession(),
-    onSubmit: sendPrompt,
+    olderSessionsLoading,
+    openDeviceShare,
+    openProjectShare,
+    openSessionShare,
+    printMessage,
+    projectPathInput,
+    projectPendingCounts,
+    projectResourcesByDirectory,
+    projectsRefreshing,
     prompt,
     promptAttachments,
-    promptAgent: currentPromptAgent,
     promptInputRef,
-    readOnlyNotice: selectedSessionViewOnly ? "You have view-only access to this session." : "",
-    selectedSession,
+    recentIdleProjectPaths,
+    recentIdleSessionIds,
+    refreshDevices,
+    refreshProjectsAndResources,
+    registerSubAgentMessageListener,
+    restartCurrentServe,
+    scrollMessagesToEnd,
+    selectDevice,
+    selectedContextUsage,
+    selectedDevice,
+    selectedDeviceId,
     selectedModelKey,
+    selectedSession,
+    selectedSessionId,
+    selectedSessionTerminalError,
+    selectedSessionTodos,
+    selectedSessionViewOnly,
+    sendPrompt,
     sendShortcut,
-    sendShortcutLabel,
+    sessionAccessRoles,
     sessionStatus,
     sessionStatusDetail,
-    sessionTerminalError: selectedSessionTerminalError,
-    stopSessionBusy: busyAction === "abortSession",
-    stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
-    todos: selectedSessionTodos,
-  };
-  const devicePanelProps = {
-    busy: busyAction === "refreshDevices",
-    refreshing: devicesRefreshing && busyAction !== "refreshDevices",
-    devices,
-    onAddDevice: () => setDeviceModalOpen(true),
-    onRefresh: () => refreshDevices(),
-    onShareDevice: openDeviceShare,
-    onSelectDevice: selectDevice,
-    shareDisabled: !canShareSelectedDevice,
+    sessionsRefreshing,
+    setDeviceModalOpen,
+    setMobilePane,
+    setProjectPath,
+    setPromptAttachments,
     sharedDeviceIds,
-    selectedDeviceId,
-  };
+    visibleProjects,
+    visibleSessions,
+  });
 
   return (
     <AppShell header={{ height: 72 }} className="page-shell console-shell">
@@ -945,15 +901,8 @@ export function App() {
         sharedSessions={sharedSessionsForNavbar}
       />
       <ConsoleLayout
-        chatPanelProps={chatPanelProps}
-        desktopProjectPanelProps={desktopProjectPanelProps}
-        devicePanelProps={devicePanelProps}
+        {...consoleLayoutProps}
         error={error}
-        isMobileConsole={Boolean(isMobileConsole)}
-        mobileDeviceListProps={mobileDeviceListProps}
-        mobilePane={mobilePane}
-        mobileProjectPanelProps={mobileProjectPanelProps}
-        sessionListProps={sessionListProps}
       />
     </AppShell>
   );

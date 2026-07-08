@@ -1,0 +1,292 @@
+import { RefObject } from "react";
+import { ContextUsage } from "./contextUsage";
+import { BusyAction } from "./appTypes";
+import { Device, MessageBundle, ModelInfo, OpencodeProject, ProjectResource, ResourceAccessRole, Session, Todo } from "./api";
+import { ConsoleLayoutProps } from "./ConsoleLayout";
+import { RegisterSubAgentMessageListener, messageBlocks } from "./messageRendering";
+import { ProjectListMetrics } from "./ProjectList";
+import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut } from "./store";
+import { SessionStatusDetail } from "./useOpencodeEvents";
+import { sendShortcutLabel } from "./modelUtils";
+
+type UseConsoleLayoutPropsOptions = {
+  abortSelectedSession: () => Promise<void> | void;
+  activeDirectory: string;
+  busyAction: BusyAction | null;
+  canCreateSession: boolean;
+  canPrintMessage: (message: MessageBundle) => boolean;
+  canShareSelectedDevice: boolean;
+  changePromptAgent: (agent: PromptAgent) => void;
+  changeSessionModel: (modelKey: string | null) => void;
+  createSession: () => Promise<void> | void;
+  currentPromptAgent: PromptAgent;
+  currentSessionPermissions: PendingPermission[];
+  currentSessionQuestions: PendingQuestion[];
+  devicePendingPermissions: PendingPermission[];
+  devicePendingQuestions: PendingQuestion[];
+  devices: Device[];
+  devicesRefreshing: boolean;
+  eventState: "offline" | "connecting" | "live" | "reconnecting";
+  handleOpenProject: (path: string) => void;
+  handleProjectListMetricsChange: (metrics: ProjectListMetrics) => void;
+  handlePromptChange: (prompt: string) => void;
+  handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+  handleViewedSelectedSession: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
+  handleVisibleSessionKeysChange: (keys: string[]) => void;
+  hasOlderMessages: boolean;
+  hasOlderSessions: boolean;
+  isMobileConsole: boolean;
+  loadMoreSessions: () => Promise<void> | void;
+  loadOlderMessages: () => Promise<void> | void;
+  loadSessions: () => Promise<void> | void;
+  loadSessionMessages: (session: Session) => void;
+  messages: MessageBundle[];
+  messagesLoading: boolean;
+  messagesRefreshing?: boolean;
+  messageViewport: RefObject<HTMLDivElement | null>;
+  mobilePane: ConsoleLayoutProps["mobilePane"];
+  modelOptions: ModelInfo[];
+  olderMessagesLoading: boolean;
+  olderSessionsLoading: boolean;
+  openDeviceShare: () => void;
+  openProjectShare: (project: ProjectResource) => void;
+  openSessionShare: (session: Session) => void;
+  printMessage: (message: MessageBundle, contentHTML: string) => void;
+  projectPathInput: string;
+  projectPendingCounts: Record<string, number>;
+  projectResourcesByDirectory: Record<string, ProjectResource>;
+  projectsRefreshing: boolean;
+  prompt: string;
+  promptAttachments: File[];
+  promptInputRef: RefObject<HTMLTextAreaElement | null>;
+  recentIdleProjectPaths: Set<string>;
+  recentIdleSessionIds: Set<string>;
+  refreshDevices: () => Promise<void>;
+  refreshProjectsAndResources: () => Promise<void>;
+  registerSubAgentMessageListener: RegisterSubAgentMessageListener;
+  restartCurrentServe: () => Promise<void> | void;
+  scrollMessagesToEnd: () => void;
+  selectDevice: (deviceId: string) => void;
+  selectedDevice?: Device;
+  selectedDeviceId: string;
+  selectedContextUsage: ContextUsage | null;
+  selectedModelKey: string;
+  selectedSession?: Session;
+  selectedSessionId: string;
+  selectedSessionTerminalError: boolean;
+  selectedSessionTodos: Todo[];
+  selectedSessionViewOnly: boolean;
+  sendPrompt: (event: React.FormEvent) => void;
+  sendShortcut: SendShortcut;
+  sessionAccessRoles: Record<string, ResourceAccessRole>;
+  sessionStatus: string;
+  sessionStatusDetail: SessionStatusDetail;
+  sessionsRefreshing: boolean;
+  setDeviceModalOpen: (open: boolean) => void;
+  setMobilePane: (pane: ConsoleLayoutProps["mobilePane"]) => void;
+  setProjectPath: (path: string) => void;
+  setPromptAttachments: (files: File[]) => void;
+  sharedDeviceIds: Set<string>;
+  visibleProjects: OpencodeProject[];
+  visibleSessions: Session[];
+};
+
+export function useConsoleLayoutProps({
+  abortSelectedSession,
+  activeDirectory,
+  busyAction,
+  canCreateSession,
+  canPrintMessage,
+  canShareSelectedDevice,
+  changePromptAgent,
+  changeSessionModel,
+  createSession,
+  currentPromptAgent,
+  currentSessionPermissions,
+  currentSessionQuestions,
+  devicePendingPermissions,
+  devicePendingQuestions,
+  devices,
+  devicesRefreshing,
+  eventState,
+  handleOpenProject,
+  handleProjectListMetricsChange,
+  handlePromptChange,
+  handlePromptKeyDown,
+  handleViewedSelectedSession,
+  handleVisibleSessionKeysChange,
+  hasOlderMessages,
+  hasOlderSessions,
+  isMobileConsole,
+  loadMoreSessions,
+  loadOlderMessages,
+  loadSessions,
+  loadSessionMessages,
+  messages,
+  messagesLoading,
+  messagesRefreshing,
+  messageViewport,
+  mobilePane,
+  modelOptions,
+  olderMessagesLoading,
+  olderSessionsLoading,
+  openDeviceShare,
+  openProjectShare,
+  openSessionShare,
+  printMessage,
+  projectPathInput,
+  projectPendingCounts,
+  projectResourcesByDirectory,
+  projectsRefreshing,
+  prompt,
+  promptAttachments,
+  promptInputRef,
+  recentIdleProjectPaths,
+  recentIdleSessionIds,
+  refreshDevices,
+  refreshProjectsAndResources,
+  registerSubAgentMessageListener,
+  restartCurrentServe,
+  scrollMessagesToEnd,
+  selectDevice,
+  selectedDevice,
+  selectedDeviceId,
+  selectedContextUsage,
+  selectedModelKey,
+  selectedSession,
+  selectedSessionId,
+  selectedSessionTerminalError,
+  selectedSessionTodos,
+  selectedSessionViewOnly,
+  sendPrompt,
+  sendShortcut,
+  sessionAccessRoles,
+  sessionStatus,
+  sessionStatusDetail,
+  sessionsRefreshing,
+  setDeviceModalOpen,
+  setMobilePane,
+  setProjectPath,
+  setPromptAttachments,
+  sharedDeviceIds,
+  visibleProjects,
+  visibleSessions,
+}: UseConsoleLayoutPropsOptions): Omit<ConsoleLayoutProps, "error"> {
+  const mobileDeviceListProps = {
+    devices,
+    refreshing: devicesRefreshing && busyAction !== "refreshDevices",
+    selectedDeviceId,
+    sharedDeviceIds,
+    onAddDevice: () => setDeviceModalOpen(true),
+    onRefresh: () => refreshDevices(),
+    onSelectDevice: selectDevice,
+  };
+  const baseProjectPanelProps = {
+    busy: busyAction === "loadSessions",
+    currentPath: projectPathInput,
+    onPathChange: setProjectPath,
+    onRefreshProjects: refreshProjectsAndResources,
+    onRestartServe: () => void restartCurrentServe(),
+    onSelectProject: handleOpenProject,
+    onShareProject: openProjectShare,
+    onProjectListMetricsChange: handleProjectListMetricsChange,
+    idleProjectPaths: recentIdleProjectPaths,
+    pendingCounts: projectPendingCounts,
+    projects: visibleProjects,
+    refreshing: projectsRefreshing,
+    projectResourcesByDirectory,
+    selectedDeviceId,
+    restartBusy: busyAction === "restartServe",
+  };
+  return {
+    isMobileConsole,
+    mobilePane,
+    mobileDeviceListProps,
+    mobileProjectPanelProps: {
+      ...baseProjectPanelProps,
+      onOpen: () => { setMobilePane("sessions"); void loadSessions(); },
+    },
+    desktopProjectPanelProps: {
+      ...baseProjectPanelProps,
+      onOpen: () => { void loadSessions(); },
+    },
+    sessionListProps: {
+      activeDirectory,
+      canCreateSession,
+      createSessionBusy: busyAction === "createSession",
+      devicePendingPermissions,
+      devicePendingQuestions,
+      loading: busyAction === "loadSessions",
+      refreshing: sessionsRefreshing && busyAction !== "loadSessions",
+      hasOlderSessions,
+      olderSessionsLoading,
+      onLoadMoreSessions: () => void loadMoreSessions(),
+      onLoadMessages: loadSessionMessages,
+      onCreateSession: () => void createSession(),
+      onShareSession: openSessionShare,
+      onVisibleSessionKeysChange: handleVisibleSessionKeysChange,
+      idleSessionIds: recentIdleSessionIds,
+      selectedDevice,
+      selectedSessionId,
+      sessionAccessRoles,
+      sessions: visibleSessions,
+    },
+    chatPanelProps: {
+      busy: busyAction === "sendPrompt",
+      attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,
+      contextUsage: selectedContextUsage,
+      currentSessionPermissionCount: currentSessionPermissions.length,
+      currentSessionQuestionCount: currentSessionQuestions.length,
+      disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
+      eventState,
+      handlePromptKeyDown,
+      messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener),
+      messageViewport,
+      canPrintMessage,
+      hasOlderMessages,
+      messagesLoading,
+      messagesRefreshing,
+      messages,
+      models: modelOptions,
+      modelSelectDisabled: !selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt",
+      olderMessagesLoading,
+      onAgentChange: changePromptAgent,
+      onAttachmentsChange: setPromptAttachments,
+      onLoadOlderMessages: () => void loadOlderMessages(),
+      onModelChange: changeSessionModel,
+      onPrintMessage: printMessage,
+      onPromptChange: handlePromptChange,
+      onScrollMessagesToEnd: scrollMessagesToEnd,
+      onViewedSelectedSession: handleViewedSelectedSession,
+      onStopSession: () => void abortSelectedSession(),
+      onSubmit: sendPrompt,
+      prompt,
+      promptAttachments,
+      promptAgent: currentPromptAgent,
+      promptInputRef,
+      readOnlyNotice: selectedSessionViewOnly ? "You have view-only access to this session." : "",
+      selectedSession,
+      selectedModelKey,
+      sendShortcut,
+      sendShortcutLabel,
+      sessionStatus,
+      sessionStatusDetail,
+      sessionTerminalError: selectedSessionTerminalError,
+      stopSessionBusy: busyAction === "abortSession",
+      stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
+      todos: selectedSessionTodos,
+    },
+    devicePanelProps: {
+      busy: busyAction === "refreshDevices",
+      refreshing: devicesRefreshing && busyAction !== "refreshDevices",
+      devices,
+      onAddDevice: () => setDeviceModalOpen(true),
+      onRefresh: () => refreshDevices(),
+      onShareDevice: openDeviceShare,
+      onSelectDevice: selectDevice,
+      shareDisabled: !canShareSelectedDevice,
+      sharedDeviceIds,
+      selectedDeviceId,
+    },
+  };
+}

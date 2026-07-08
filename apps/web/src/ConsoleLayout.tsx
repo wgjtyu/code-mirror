@@ -6,7 +6,7 @@ import { MobileDeviceList, MobilePane } from "./MobileDeviceList";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
 
-type ConsoleLayoutProps = {
+export type ConsoleLayoutProps = {
   chatPanelProps: ComponentProps<typeof ChatPanel>;
   desktopProjectPanelProps: ComponentProps<typeof ProjectPanel>;
   devicePanelProps: ComponentProps<typeof DevicePanel>;
