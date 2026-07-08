@@ -91,7 +91,7 @@ type UseConsoleLayoutPropsOptions = {
   visibleSessions: Session[];
 };
 
-export function useConsoleLayoutProps({
+export function buildConsoleLayoutProps({
   abortSelectedSession,
   activeDirectory,
   busyAction,

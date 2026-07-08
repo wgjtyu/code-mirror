@@ -6,9 +6,9 @@ import {
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { ProjectResource, Session, SessionResource } from "./api";
 import { useAuth } from "./auth";
-import { PendingQuestion, PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
+import { PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { useOpencodeEvents } from "./useOpencodeEvents";
@@ -16,7 +16,6 @@ import { normalizePermissionList, normalizeQuestionList, normalizeSession } from
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
-import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
@@ -26,12 +25,11 @@ import { AuthPage } from "./AuthPage";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
 import { ConsoleLayout } from "./ConsoleLayout";
-import { contextUsage } from "./contextUsage";
-import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
+import { useConsoleDerivedData } from "./useConsoleDerivedData";
 import { messageBlocks } from "./messageRendering";
-import { mergeModels, modelKey, sessionPromptModel } from "./modelUtils";
-import { initialMobilePane, mobilePaneTitle, MobilePane } from "./MobileDeviceList";
-import { sessionHasTerminalError, stringPartValue } from "./messageUtils";
+import { mergeModels } from "./modelUtils";
+import { MobilePane } from "./MobileDeviceList";
+import { stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
 import { useDeviceResources } from "./useDeviceResources";
@@ -56,12 +54,12 @@ import { usePromptKeyboardShortcuts } from "./usePromptKeyboardShortcuts";
 import { useConsoleBootstrap } from "./useConsoleBootstrap";
 import { useProjectListMetrics } from "./useProjectListMetrics";
 import { useSessionStatusEffects } from "./useSessionStatusEffects";
-import { useConsoleLayoutProps } from "./useConsoleLayoutProps";
+import { buildConsoleLayoutProps } from "./consoleLayoutProps";
 import { useIdleProjectPromotion } from "./useIdleProjectPromotion";
 import { useMobilePaneAutoAdvance } from "./useMobilePaneAutoAdvance";
+import { useAppStoreBindings } from "./useAppStoreBindings";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
-import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -75,37 +73,75 @@ export function App() {
   const isMobileConsole = useMediaQuery("(max-width: 48em)");
   const [mobilePane, setMobilePane] = useState<MobilePane>("devices");
   useGlobalErrorLogging();
-  const devices = useWebStore((state) => state.devices);
-  const setDevices = useWebStore((state) => state.setDevices);
-  const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
-  const setSelectedDeviceId = useWebStore((state) => state.setSelectedDeviceId);
-  const projectPathInput = useWebStore((state) => state.projectPath);
-  const setProjectPath = useWebStore((state) => state.setProjectPath);
-  const activeDirectory = useWebStore((state) => state.activeProjectPath);
-  const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
-  const sessions = useWebStore((state) => state.sessions);
-  const setSessions = useWebStore((state) => state.setSessions);
-  const setProjectSessionCache = useWebStore((state) => state.setProjectSessionCache);
-  const rememberSessionProjects = useWebStore((state) => state.rememberSessionProjects);
-  const selectedSessionId = useWebStore((state) => state.selectedSessionId);
-  const setSelectedSessionId = useWebStore((state) => state.setSelectedSessionId);
-  const messages = useWebStore((state) => state.messages);
-  const setMessages = useWebStore((state) => state.setMessages);
-  const setOlderMessagesAvailable = useWebStore((state) => state.setOlderMessagesAvailable);
-  const modelLimits = useWebStore((state) => state.modelLimits);
-  const setModelLimits = useWebStore((state) => state.setModelLimits);
-  const selectedModelBySessionId = useWebStore((state) => state.selectedModelBySessionId);
-  const setSelectedSessionModel = useWebStore((state) => state.setSelectedSessionModel);
-  const promptDraftBySessionId = useWebStore((state) => state.promptDraftBySessionId);
-  const setPromptDraft = useWebStore((state) => state.setPromptDraft);
-  const clearPromptDraft = useWebStore((state) => state.clearPromptDraft);
+  const {
+    activeDirectory,
+    addNotificationHistory,
+    addPendingTaskSession,
+    clearNotificationHistory,
+    clearPromptDraft,
+    clearSessionIdleNotice,
+    desktopNotificationsEnabled,
+    devices,
+    messages,
+    modelLimits,
+    markNotificationsRead,
+    notificationHistory,
+    notificationUnreadCount,
+    pendingTaskSessionIds,
+    pendingTaskSessions,
+    printCustomFontFamily,
+    printDebugEnabled,
+    printFontPreset,
+    printFontSizePt,
+    printMarginMm,
+    projectPathInput,
+    promptAgent,
+    promptAgentBySessionId,
+    promptDraftBySessionId,
+    recentIdleSessions,
+    rememberSessionProjects,
+    removePendingPermission,
+    removePendingQuestion,
+    resetWorkspaceState,
+    selectedDeviceId,
+    selectedModelBySessionId,
+    selectedSessionId,
+    sendShortcut,
+    sessions,
+    setActiveProjectPath,
+    setDesktopNotificationsEnabled,
+    setDeviceProjects,
+    setDevices,
+    setMessages,
+    setModelLimits,
+    setOlderMessagesAvailable,
+    setPrintCustomFontFamily,
+    setPrintDebugEnabled,
+    setPrintFontPreset,
+    setPrintFontSizePt,
+    setPrintMarginMm,
+    setProjectPath,
+    setProjectSessionCache,
+    setPromptAgent,
+    setPromptDraft,
+    setSelectedDeviceId,
+    setSelectedSessionId,
+    setSelectedSessionModel,
+    setSendShortcut,
+    setSessionPromptAgent,
+    setSessions,
+    setSoundAlertVolume,
+    setSoundAlertsEnabled,
+    setToastNotificationsEnabled,
+    soundAlertVolume,
+    soundAlertsEnabled,
+    toastNotificationsEnabled,
+    upsertPendingPermission,
+    upsertPendingQuestion,
+  } = useAppStoreBindings();
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
   const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : promptWithoutSession;
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
-  const promptAgentBySessionId = useWebStore((state) => state.promptAgentBySessionId);
-  const promptAgent = useWebStore((state) => state.promptAgent);
-  const setSessionPromptAgent = useWebStore((state) => state.setSessionPromptAgent);
-  const setPromptAgent = useWebStore((state) => state.setPromptAgent);
   const currentPromptAgent = selectedSessionId ? promptAgentBySessionId[selectedSessionId] || promptAgent : promptAgent;
   const changePromptAgent = useCallback((agent: PromptAgent) => {
     if (selectedSessionId) {
@@ -114,42 +150,6 @@ export function App() {
     }
     setPromptAgent(agent);
   }, [selectedSessionId, setPromptAgent, setSessionPromptAgent]);
-  const sendShortcut = useWebStore((state) => state.sendShortcut);
-  const setSendShortcut = useWebStore((state) => state.setSendShortcut);
-  const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
-  const setToastNotificationsEnabled = useWebStore((state) => state.setToastNotificationsEnabled);
-  const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
-  const setDesktopNotificationsEnabled = useWebStore((state) => state.setDesktopNotificationsEnabled);
-  const soundAlertsEnabled = useWebStore((state) => state.soundAlertsEnabled);
-  const setSoundAlertsEnabled = useWebStore((state) => state.setSoundAlertsEnabled);
-  const soundAlertVolume = useWebStore((state) => state.soundAlertVolume);
-  const setSoundAlertVolume = useWebStore((state) => state.setSoundAlertVolume);
-  const printMarginMm = useWebStore((state) => state.printMarginMm);
-  const setPrintMarginMm = useWebStore((state) => state.setPrintMarginMm);
-  const printDebugEnabled = useWebStore((state) => state.printDebugEnabled);
-  const setPrintDebugEnabled = useWebStore((state) => state.setPrintDebugEnabled);
-  const printFontPreset = useWebStore((state) => state.printFontPreset);
-  const setPrintFontPreset = useWebStore((state) => state.setPrintFontPreset);
-  const printCustomFontFamily = useWebStore((state) => state.printCustomFontFamily);
-  const setPrintCustomFontFamily = useWebStore((state) => state.setPrintCustomFontFamily);
-  const printFontSizePt = useWebStore((state) => state.printFontSizePt);
-  const setPrintFontSizePt = useWebStore((state) => state.setPrintFontSizePt);
-  const pendingTaskSessionIds = useWebStore((state) => state.pendingTaskSessionIds);
-  const pendingTaskSessions = useWebStore((state) => state.pendingTaskSessions);
-  const addPendingTaskSession = useWebStore((state) => state.addPendingTaskSession);
-  const recentIdleSessions = useWebStore((state) => state.recentIdleSessions);
-  const clearSessionIdleNotice = useWebStore((state) => state.clearSessionIdleNotice);
-  const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
-  const notificationHistory = useWebStore((state) => state.notificationHistory);
-  const notificationUnreadCount = useWebStore((state) => state.notificationUnreadCount);
-  const addNotificationHistory = useWebStore((state) => state.addNotificationHistory);
-  const clearNotificationHistory = useWebStore((state) => state.clearNotificationHistory);
-  const markNotificationsRead = useWebStore((state) => state.markNotificationsRead);
-  const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
-  const removePendingPermission = useWebStore((state) => state.removePendingPermission);
-  const upsertPendingQuestion = useWebStore((state) => state.upsertPendingQuestion);
-  const removePendingQuestion = useWebStore((state) => state.removePendingQuestion);
-  const resetWorkspaceState = useWebStore((state) => state.resetWorkspaceState);
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -250,13 +250,6 @@ export function App() {
     sessionsRef,
   });
 
-  const selectedDevice = devices.find((device) => device.id === selectedDeviceId);
-  const canShareSelectedDevice = Boolean(selectedDevice && currentUser && (currentUser.role === "admin" || !selectedDevice.ownerUserId || selectedDevice.ownerUserId === currentUser.id));
-  const sharedDeviceIds = new Set(devices.filter((device) => device.accessRole === "viewer" || device.accessRole === "operator" || (currentUser && currentUser.role !== "admin" && device.ownerUserId && device.ownerUserId !== currentUser.id)).map((device) => device.id));
-  const deviceNames = devices.reduce<Record<string, string>>((names, device) => {
-    names[device.id] = device.name;
-    return names;
-  }, {});
   const {
     currentSessionPermissions,
     currentSessionQuestions,
@@ -402,19 +395,53 @@ export function App() {
   pendingTaskSessionsRef.current = pendingTaskSessions;
   sessionResourcesRef.current = sessionResources;
   projectResourcesRef.current = projectResources;
-  const sharedProjectsForNavbar = projectResources.filter((project) => isSharedAccessRole(project.accessRole));
-  const sharedSessionsForNavbar = sessionResources.filter((session) => isSharedAccessRole(session.accessRole));
-  const ownedProjectsForNavbar = mySharedProjects;
-  const ownedSessionsForNavbar = mySharedSessions;
-  const projectResourcesByDirectory = projectResources.reduce<Record<string, ProjectResource>>((resources, project) => {
-    if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
-    return resources;
-  }, {});
-  const selectedProjectAccessRole = (activeDirectory && projectResourcesByDirectory[activeDirectory]?.accessRole) || undefined;
-  const sessionAccessRoles = sessionResources.reduce<Record<string, ResourceAccessRole>>((roles, session) => {
-    if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
-    return roles;
-  }, {});
+  const {
+    activeOpencodeProjectId,
+    canCreateSession,
+    canShareSelectedDevice,
+    deviceNames,
+    idleProjectTimes,
+    mobileBackVisible,
+    mobileTitle,
+    ownedProjectsForNavbar,
+    ownedSessionsForNavbar,
+    projectResourcesByDirectory,
+    recentIdleProjectPaths,
+    recentIdleSessionIds,
+    selectedContextUsage,
+    selectedDevice,
+    selectedModelKey,
+    selectedPromptModel,
+    selectedSession,
+    selectedSessionTerminalError,
+    selectedSessionViewOnly,
+    sessionAccessRoles,
+    sharedDeviceIds,
+    sharedProjectsForNavbar,
+    sharedSessionsForNavbar,
+    visibleProjects,
+    visibleSessions,
+  } = useConsoleDerivedData({
+    activeDirectory,
+    currentUser,
+    devices,
+    isMobileConsole: Boolean(isMobileConsole),
+    messages,
+    mobilePane,
+    modelLimits,
+    mySharedProjects,
+    mySharedSessions,
+    projectResources,
+    recentIdleSessions,
+    recentProjects,
+    selectedDeviceId,
+    selectedModelBySessionId,
+    selectedSessionId,
+    sessionProjectIndex,
+    sessionResources,
+    sessions,
+    sessionStatus,
+  });
   const { openDeviceShare, openProjectShare, openSessionResourceShare, openSessionShare } = useShareActions({
     activeDirectory,
     canShareSelectedDevice,
@@ -446,15 +473,6 @@ export function App() {
     selectedSessionIdRef,
     sessionsRef,
   });
-  const mergedProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
-  const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
-  const visibleProjects = mergedProjects;
-  const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
-  const mergedSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
-  const visibleSessions = mergedSessions;
-  const recentIdleSessionIds = new Set(Object.keys(recentIdleSessions));
-  const recentIdleProjectPaths = idleProjectPaths(recentIdleSessions, sessionProjectIndex, visibleSessions);
-  const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
   const { canPrintMessage, printMessage } = useMessagePrinting({
     activeDirectory,
     printCustomFontFamily,
@@ -487,24 +505,11 @@ export function App() {
     notifyTaskCompleted,
   });
   const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
-  const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
-  const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
-  const activeProjectOperateRole = effectiveAccessRole(undefined, selectedProjectAccessRole, selectedDevice?.accessRole);
-  const canCreateSession = Boolean(selectedDeviceId && activeDirectory && canOperate(activeProjectOperateRole));
-  const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
-  const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
-  const selectedSessionForContext = selectedSession && selectedPromptModel
-    ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
-    : selectedSession;
   const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession });
   const modelOptions = mergeModels(models, modelLimits);
-  const mobileTitle = mobilePaneTitle(mobilePane, selectedDevice, activeDirectory, selectedSession);
-  const mobileBackVisible = isMobileConsole && mobilePane !== initialMobilePane(devices.length);
 
   useIdleProjectPromotion({ idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
   useMobilePaneAutoAdvance({ deviceCount: devices.length, isMobileConsole: Boolean(isMobileConsole), selectedDeviceId, setMobilePane });
-  const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
-  const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
   const { abortSelectedSession, changeSessionModel, createSession, restartCurrentServe } = useSessionCommands({
     activeDirectory,
     addNotificationHistory,
@@ -709,7 +714,7 @@ export function App() {
     );
   }
 
-  const consoleLayoutProps = useConsoleLayoutProps({
+  const consoleLayoutProps = buildConsoleLayoutProps({
     abortSelectedSession,
     activeDirectory,
     busyAction,
