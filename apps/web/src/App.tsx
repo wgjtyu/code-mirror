@@ -6,7 +6,7 @@ import {
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
-import { ProjectResource, Session, SessionResource } from "./api";
+import { Session } from "./api";
 import { useAuth } from "./auth";
 import { PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
 import { pendingCountsByProject } from "./pending";
@@ -58,6 +58,10 @@ import { buildConsoleLayoutProps } from "./consoleLayoutProps";
 import { useIdleProjectPromotion } from "./useIdleProjectPromotion";
 import { useMobilePaneAutoAdvance } from "./useMobilePaneAutoAdvance";
 import { useAppStoreBindings } from "./useAppStoreBindings";
+import { buildAuthPageProps } from "./authPageProps";
+import { buildConsoleModalProps } from "./consoleModalProps";
+import { buildConsoleHeaderProps } from "./consoleHeaderProps";
+import { useAppRuntimeRefs } from "./useAppRuntimeRefs";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 
@@ -153,64 +157,31 @@ export function App() {
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
-  const {
-    authMode,
-    changingPassword,
-    confirmPassword,
-    currentPassword,
-    newPassword,
-    password,
-    passwordError,
-    registerCode,
-    registerConfirmPassword,
-    registerEmail,
-    registerInviteCode,
-    registerPassword,
-    registerStep,
-    registerUsername,
-    registrationSettings,
-    resetAuthForms,
-    resetPasswordForm,
-    resetRegisterForm,
-    setAuthMode,
-    setConfirmPassword,
-    setCurrentPassword,
-    setNewPassword,
-    setPassword,
-    setRegisterCode,
-    setRegisterConfirmPassword,
-    setRegisterEmail,
-    setRegisterInviteCode,
-    setRegisterPassword,
-    setRegisterUsername,
-    setTurnstileToken,
-    setUsername,
-    submitLogin,
-    submitPasswordChange,
-    submitRegisterStart,
-    submitRegisterVerify,
-    username,
-  } = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
+  const authForms = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
+  const { resetAuthForms, resetPasswordForm } = authForms;
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
   const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
   const { handleProjectListMetricsChange, projectListMetrics } = useProjectListMetrics();
   const { sessionStatus, sessionStatusDetail, setSessionStatus, setSessionStatusDetail, setSessionStatusDetailValue, setSessionStatusValue } = useSessionStatusState();
   const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } = useStorageStats({ addNotificationHistory, settingsModalOpen });
-  const selectedDeviceIdRef = useRef(selectedDeviceId);
-  const activeDirectoryRef = useRef(activeDirectory);
-  const activeOpencodeProjectIdRef = useRef("");
-  const selectedSessionIdRef = useRef(selectedSessionId);
-  const visibleSessionKeysRef = useRef<Set<string>>(new Set());
-  const sessionsRef = useRef<Session[]>([]);
+  const {
+    activeDirectoryRef,
+    activeOpencodeProjectIdRef,
+    handleVisibleSessionKeysChange,
+    pendingTaskSessionsRef,
+    projectResourcesRef,
+    selectedDeviceIdRef,
+    selectedSessionIdRef,
+    sessionResourcesRef,
+    sessionsRef,
+    visibleSessionKeysRef,
+  } = useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedSessionId, sessions });
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
   const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
   const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
   const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
   const sseAuthCheckInFlightRef = useRef(false);
-  const pendingTaskSessionsRef = useRef<Record<string, { title?: string; projectPath?: string; createdAt?: number }>>({});
-  const sessionResourcesRef = useRef<SessionResource[]>([]);
-  const projectResourcesRef = useRef<ProjectResource[]>([]);
   const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
     sessionsRef,
     pendingTaskSessionsRef,
@@ -621,24 +592,13 @@ export function App() {
     removeMessagePart,
   });
 
-  const handleVisibleSessionKeysChange = useCallback((keys: string[]) => {
-    visibleSessionKeysRef.current = new Set(keys);
-  }, []);
-
   useEffect(() => {
-    selectedDeviceIdRef.current = selectedDeviceId;
-    activeDirectoryRef.current = activeDirectory;
     activeOpencodeProjectIdRef.current = activeOpencodeProjectId;
-    selectedSessionIdRef.current = selectedSessionId;
-  }, [selectedDeviceId, activeDirectory, activeOpencodeProjectId, selectedSessionId]);
+  }, [activeOpencodeProjectId]);
 
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
   }, [selectedDeviceId, activeOpencodeProjectId]);
-
-  useEffect(() => {
-    sessionsRef.current = sessions;
-  }, [sessions]);
 
   useRealtimeEventStream({
     auth,
@@ -669,6 +629,12 @@ export function App() {
     selectedDeviceId,
     selectedSessionId,
   });
+  const authPageProps = buildAuthPageProps({
+    ...authForms,
+    busyAction,
+    error,
+    setError,
+  });
 
   if (auth === "checking") {
     return (
@@ -680,38 +646,7 @@ export function App() {
   }
 
   if (auth === "anonymous") {
-    return (
-      <AuthPage
-        authMode={authMode}
-        busyAction={busyAction}
-        error={error}
-        password={password}
-        registerCode={registerCode}
-        registerConfirmPassword={registerConfirmPassword}
-        registerEmail={registerEmail}
-        registerInviteCode={registerInviteCode}
-        registerPassword={registerPassword}
-        registerStep={registerStep}
-        registerUsername={registerUsername}
-        registrationSettings={registrationSettings}
-        resetRegisterForm={resetRegisterForm}
-        setAuthMode={setAuthMode}
-        setError={setError}
-        setPassword={setPassword}
-        setRegisterCode={setRegisterCode}
-        setRegisterConfirmPassword={setRegisterConfirmPassword}
-        setRegisterEmail={setRegisterEmail}
-        setRegisterInviteCode={setRegisterInviteCode}
-        setRegisterPassword={setRegisterPassword}
-        setRegisterUsername={setRegisterUsername}
-        setTurnstileToken={setTurnstileToken}
-        setUsername={setUsername}
-        submitLogin={submitLogin}
-        submitRegisterStart={submitRegisterStart}
-        submitRegisterVerify={submitRegisterVerify}
-        username={username}
-      />
-    );
+    return <AuthPage {...authPageProps} />;
   }
 
   const consoleLayoutProps = buildConsoleLayoutProps({
@@ -795,116 +730,128 @@ export function App() {
     visibleProjects,
     visibleSessions,
   });
+  const {
+    changePasswordModalProps,
+    deviceRegisterModalProps,
+    resourceShareModalProps,
+    settingsModalProps,
+  } = buildConsoleModalProps({
+    changePasswordModalProps: {
+      changingPassword: authForms.changingPassword,
+      confirmPassword: authForms.confirmPassword,
+      currentPassword: authForms.currentPassword,
+      newPassword: authForms.newPassword,
+      onClose: () => setPasswordModalOpen(false),
+      opened: passwordModalOpen,
+      passwordError: authForms.passwordError,
+      resetPasswordForm,
+      setConfirmPassword: authForms.setConfirmPassword,
+      setCurrentPassword: authForms.setCurrentPassword,
+      setNewPassword: authForms.setNewPassword,
+      submitPasswordChange: authForms.submitPasswordChange,
+    },
+    settingsModalProps: {
+      desktopNotificationsEnabled,
+      notificationPermission,
+      onClearMessageCache: () => { void clearMessageCache(); },
+      onClose: () => setSettingsModalOpen(false),
+      onDesktopNotificationsChange: setDesktopNotificationsEnabled,
+      onRequestNotifications: requestNotifications,
+      onRefreshStorageStats: () => { void refreshStorageStats(); },
+      onSendShortcutChange: setSendShortcut,
+      onSoundAlertVolumeChange: setSoundAlertVolume,
+      onSoundAlertsChange: setSoundAlertsEnabled,
+      onPreviewDoneSound: () => playAlertSound("done"),
+      onPreviewInputSound: () => playAlertSound("input"),
+      onPrintDebugChange: setPrintDebugEnabled,
+      onPrintCustomFontFamilyChange: setPrintCustomFontFamily,
+      onPrintFontPresetChange: setPrintFontPreset,
+      onPrintFontSizeChange: setPrintFontSizePt,
+      onPrintMarginChange: setPrintMarginMm,
+      onToastNotificationsChange: setToastNotificationsEnabled,
+      opened: settingsModalOpen,
+      printDebugEnabled,
+      printCustomFontFamily,
+      printFontPreset,
+      printFontSizePt,
+      printMarginMm,
+      sendShortcut,
+      soundAlertVolume,
+      soundAlertsEnabled,
+      storageBusy,
+      storageStats,
+      toastNotificationsEnabled,
+    },
+    deviceRegisterModalProps: {
+      busy: busyAction === "registerDevice",
+      deviceName,
+      newDeviceId,
+      newDeviceToken,
+      onClose: () => setDeviceModalOpen(false),
+      onDeviceNameChange: setDeviceName,
+      onSubmit: submitDevice,
+      opened: deviceModalOpen,
+    },
+    resourceShareModalProps: {
+      busy: shareBusy,
+      error: shareError,
+      onClose: () => setShareModalOpen(false),
+      onDeleteShare: removeResourceShare,
+      onRoleChange: setShareRole,
+      onSubmit: submitResourceShare,
+      onUpdateShareRole: updateResourceShareRole,
+      onUserChange: setShareUser,
+      opened: shareModalOpen,
+      role: shareRole,
+      shares: resourceShares,
+      target: shareTarget,
+      user: shareUser,
+    },
+  });
+  const consoleHeaderProps = buildConsoleHeaderProps({
+    answeringQuestionId,
+    approvingPermissionAction,
+    currentUser,
+    desktopPermission: notificationPermission,
+    notificationHistory,
+    notificationUnreadCount,
+    onChangePassword: () => setPasswordModalOpen(true),
+    onClearNotifications: clearNotificationHistory,
+    onLogout: submitLogout,
+    onOpenNotifications: markNotificationsRead,
+    onManageSharedProject: openProjectShare,
+    deviceNames,
+    onManageSharedSession: openSessionResourceShare,
+    onOpenSharedProject: openSharedProject,
+    onOpenSharedSession: openSharedSession,
+    onRejectQuestion: rejectQuestion,
+    onRequestNotifications: requestNotifications,
+    onRespondPermission: respondToPermission,
+    onRespondQuestion: respondToQuestion,
+    onSettings: () => setSettingsModalOpen(true),
+    onMobileBack: goBackMobilePane,
+    mobile: Boolean(isMobileConsole),
+    mobileBackVisible,
+    mobileTitle,
+    pendingInteractionCount,
+    permissions: devicePendingPermissions,
+    projectResources,
+    questions: devicePendingQuestions,
+    opencodeProjects: visibleProjects,
+    sessionProjectIndex,
+    ownedProjects: ownedProjectsForNavbar,
+    ownedSessions: ownedSessionsForNavbar,
+    sharedProjects: sharedProjectsForNavbar,
+    sharedSessions: sharedSessionsForNavbar,
+  });
 
   return (
     <AppShell header={{ height: 72 }} className="page-shell console-shell">
-      <ChangePasswordModal
-        changingPassword={changingPassword}
-        confirmPassword={confirmPassword}
-        currentPassword={currentPassword}
-        newPassword={newPassword}
-        onClose={() => setPasswordModalOpen(false)}
-        opened={passwordModalOpen}
-        passwordError={passwordError}
-        resetPasswordForm={resetPasswordForm}
-        setConfirmPassword={setConfirmPassword}
-        setCurrentPassword={setCurrentPassword}
-        setNewPassword={setNewPassword}
-        submitPasswordChange={submitPasswordChange}
-      />
-      <SettingsModal
-        desktopNotificationsEnabled={desktopNotificationsEnabled}
-        notificationPermission={notificationPermission}
-        onClearMessageCache={() => { void clearMessageCache(); }}
-        onClose={() => setSettingsModalOpen(false)}
-        onDesktopNotificationsChange={setDesktopNotificationsEnabled}
-        onRequestNotifications={requestNotifications}
-        onRefreshStorageStats={() => { void refreshStorageStats(); }}
-        onSendShortcutChange={setSendShortcut}
-        onSoundAlertVolumeChange={setSoundAlertVolume}
-        onSoundAlertsChange={setSoundAlertsEnabled}
-        onPreviewDoneSound={() => playAlertSound("done")}
-        onPreviewInputSound={() => playAlertSound("input")}
-        onPrintDebugChange={setPrintDebugEnabled}
-        onPrintCustomFontFamilyChange={setPrintCustomFontFamily}
-        onPrintFontPresetChange={setPrintFontPreset}
-        onPrintFontSizeChange={setPrintFontSizePt}
-        onPrintMarginChange={setPrintMarginMm}
-        onToastNotificationsChange={setToastNotificationsEnabled}
-        opened={settingsModalOpen}
-        printDebugEnabled={printDebugEnabled}
-        printCustomFontFamily={printCustomFontFamily}
-        printFontPreset={printFontPreset}
-        printFontSizePt={printFontSizePt}
-        printMarginMm={printMarginMm}
-        sendShortcut={sendShortcut}
-        soundAlertVolume={soundAlertVolume}
-        soundAlertsEnabled={soundAlertsEnabled}
-        storageBusy={storageBusy}
-        storageStats={storageStats}
-        toastNotificationsEnabled={toastNotificationsEnabled}
-      />
-      <DeviceRegisterModal
-        busy={busyAction === "registerDevice"}
-        deviceName={deviceName}
-        newDeviceId={newDeviceId}
-        newDeviceToken={newDeviceToken}
-        onClose={() => setDeviceModalOpen(false)}
-        onDeviceNameChange={setDeviceName}
-        onSubmit={submitDevice}
-        opened={deviceModalOpen}
-      />
-      <ResourceShareModal
-        busy={shareBusy}
-        error={shareError}
-        onClose={() => setShareModalOpen(false)}
-        onDeleteShare={removeResourceShare}
-        onRoleChange={setShareRole}
-        onSubmit={submitResourceShare}
-        onUpdateShareRole={updateResourceShareRole}
-        onUserChange={setShareUser}
-        opened={shareModalOpen}
-        role={shareRole}
-        shares={resourceShares}
-        target={shareTarget}
-        user={shareUser}
-      />
-      <ConsoleHeader
-        answeringQuestionId={answeringQuestionId}
-        approvingPermissionAction={approvingPermissionAction}
-        currentUser={currentUser}
-        desktopPermission={notificationPermission}
-        notificationHistory={notificationHistory}
-        notificationUnreadCount={notificationUnreadCount}
-        onChangePassword={() => setPasswordModalOpen(true)}
-        onClearNotifications={clearNotificationHistory}
-        onLogout={submitLogout}
-        onOpenNotifications={markNotificationsRead}
-        onManageSharedProject={openProjectShare}
-        deviceNames={deviceNames}
-        onManageSharedSession={openSessionResourceShare}
-        onOpenSharedProject={openSharedProject}
-        onOpenSharedSession={openSharedSession}
-        onRejectQuestion={rejectQuestion}
-        onRequestNotifications={requestNotifications}
-        onRespondPermission={respondToPermission}
-        onRespondQuestion={respondToQuestion}
-        onSettings={() => setSettingsModalOpen(true)}
-        onMobileBack={goBackMobilePane}
-        mobile={Boolean(isMobileConsole)}
-        mobileBackVisible={mobileBackVisible}
-        mobileTitle={mobileTitle}
-        pendingInteractionCount={pendingInteractionCount}
-        permissions={devicePendingPermissions}
-        projectResources={projectResources}
-        questions={devicePendingQuestions}
-        opencodeProjects={visibleProjects}
-        sessionProjectIndex={sessionProjectIndex}
-        ownedProjects={ownedProjectsForNavbar}
-        ownedSessions={ownedSessionsForNavbar}
-        sharedProjects={sharedProjectsForNavbar}
-        sharedSessions={sharedSessionsForNavbar}
-      />
+      <ChangePasswordModal {...changePasswordModalProps} />
+      <SettingsModal {...settingsModalProps} />
+      <DeviceRegisterModal {...deviceRegisterModalProps} />
+      <ResourceShareModal {...resourceShareModalProps} />
+      <ConsoleHeader {...consoleHeaderProps} />
       <ConsoleLayout
         {...consoleLayoutProps}
         error={error}
