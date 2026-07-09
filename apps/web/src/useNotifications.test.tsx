@@ -52,6 +52,7 @@ describe("useNotifications", () => {
       title: "app / Build checkout flow is idle",
       message: "",
       color: "green",
+      target: { projectPath: "/workspace/app", sessionID: "ses_1" },
     });
     expect(useWebStore.getState().notificationUnreadCount).toBe(1);
   });
@@ -83,10 +84,13 @@ describe("useNotifications", () => {
       sessionsRef: { current: [] },
     }));
 
-    result.current.notifyPermissionRequested({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve deploy", createdAt: 1 });
+    result.current.notifyPermissionRequested({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1", title: "Approve deploy", createdAt: 1 });
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Approve deploy needs approval." }));
-    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({ message: "app / Deploy session: Approve deploy needs approval." });
+    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
+      message: "app / Deploy session: Approve deploy needs approval.",
+      target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" },
+    });
   });
 
   it("includes project and session context in question notifications", () => {
@@ -104,10 +108,14 @@ describe("useNotifications", () => {
       deviceId: "dev_1",
       projectPath: "/workspace/app",
       sessionID: "ses_1",
+      tool: { messageID: "msg_2" },
       questions: [{ question: "Pick one", header: "Choice", options: [] }],
       createdAt: 1,
     });
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Choice needs your input." }));
+    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
+      target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_2" },
+    });
   });
 });

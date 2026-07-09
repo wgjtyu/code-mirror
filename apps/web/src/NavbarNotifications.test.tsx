@@ -47,4 +47,24 @@ describe("NavbarNotificationsPopover", () => {
 
     expect(screen.getByRole("button", { name: "Notifications (2)" })).toBeInTheDocument();
   });
+
+  it("opens notification targets when a history card is clicked", async () => {
+    const onOpenNotification = vi.fn();
+    render(
+      <MantineProvider>
+        <NavbarNotificationsPopover
+          notifications={[{ id: "n_1", title: "Target", message: "Open me", createdAt: 1, target: { projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" } }]}
+          unreadCount={0}
+          onClear={vi.fn()}
+          onOpen={vi.fn()}
+          onOpenNotification={onOpenNotification}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Notifications (1)" }));
+    await userEvent.click(await screen.findByText("Target"));
+
+    expect(onOpenNotification).toHaveBeenCalledWith(expect.objectContaining({ id: "n_1" }));
+  });
 });

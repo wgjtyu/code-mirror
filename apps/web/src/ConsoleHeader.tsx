@@ -18,6 +18,7 @@ export function ConsoleHeader({
   onClearNotifications,
   onLogout,
   onOpenNotifications,
+  onOpenNotification,
   onRejectQuestion,
   onRequestNotifications,
   onOpenSharedProject,
@@ -53,6 +54,7 @@ export function ConsoleHeader({
   onClearNotifications: () => void;
   onLogout: () => void;
   onOpenNotifications: () => void;
+  onOpenNotification?: (item: NotificationHistoryItem) => void;
   onManageSharedProject: (project: ProjectResource) => void;
   onManageSharedSession: (session: SessionResource) => void;
   onOpenSharedProject: (project: ProjectResource) => void;
@@ -104,7 +106,7 @@ export function ConsoleHeader({
                   <NavbarInboxPopover count={pendingInteractionCount} questions={questions} permissions={permissions} projectResources={projectResources} answeringQuestionId={answeringQuestionId} approvingPermissionAction={approvingPermissionAction} opencodeProjects={opencodeProjects} sessionProjectIndex={sessionProjectIndex} onRespondQuestion={onRespondQuestion} onRejectQuestion={onRejectQuestion} onRespondPermission={onRespondPermission} />
                   <NavbarSharedPopover ownedProjects={ownedProjects} ownedSessions={ownedSessions} deviceNames={deviceNames} projects={sharedProjects} sessions={sharedSessions} onManageProject={onManageSharedProject} onManageSession={onManageSharedSession} onOpenProject={onOpenSharedProject} onOpenSession={onOpenSharedSession} />
                   {desktopPermission === "default" && <Button fullWidth justify="flex-start" leftSection={<IconBell size={18} stroke={2.1} />} variant="light" onClick={onRequestNotifications}>Enable notifications</Button>}
-                  {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} />}
+                  {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} onOpenNotification={onOpenNotification} />}
                   {currentUser?.role === "admin" && <Button component={Link} fullWidth justify="flex-start" leftSection={<IconLayoutDashboard size={18} stroke={2.1} />} to="/admin" variant="light">Admin</Button>}
                 </Box>
                 {currentUser && (
@@ -124,7 +126,7 @@ export function ConsoleHeader({
             <NavbarInboxPopover count={pendingInteractionCount} questions={questions} permissions={permissions} projectResources={projectResources} answeringQuestionId={answeringQuestionId} approvingPermissionAction={approvingPermissionAction} opencodeProjects={opencodeProjects} sessionProjectIndex={sessionProjectIndex} onRespondQuestion={onRespondQuestion} onRejectQuestion={onRejectQuestion} onRespondPermission={onRespondPermission} />
             <NavbarSharedPopover ownedProjects={ownedProjects} ownedSessions={ownedSessions} deviceNames={deviceNames} projects={sharedProjects} sessions={sharedSessions} onManageProject={onManageSharedProject} onManageSession={onManageSharedSession} onOpenProject={onOpenSharedProject} onOpenSession={onOpenSharedSession} />
             {desktopPermission === "default" && <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>}
-            {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} />}
+            {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} onOpenNotification={onOpenNotification} />}
             {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
             {currentUser && (
               <Menu position="bottom-end" shadow="md" width={200}>

@@ -1,7 +1,7 @@
 import { RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { logFrontend, Session } from "./api";
-import { PendingPermission, PendingQuestion, useWebStore } from "./store";
+import { NotificationTarget, PendingPermission, PendingQuestion, useWebStore } from "./store";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
 
@@ -10,6 +10,7 @@ export function useNotifications({
   notifiedQuestionIdsRef,
   resolveNotificationContext,
   resolveSessionTitle,
+  openNotificationTarget,
   scrollMessagesToEnd,
   sessionsRef,
 }: {
@@ -17,6 +18,7 @@ export function useNotifications({
   notifiedQuestionIdsRef: RefObject<Set<string>>;
   resolveNotificationContext: (sessionID: string, explicitProjectPath?: string) => { projectName?: string; sessionName?: string };
   resolveSessionTitle: (sessionID: string) => string;
+  openNotificationTarget?: (target: NotificationTarget) => void;
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
 }) {
@@ -73,8 +75,9 @@ export function useNotifications({
     const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
     const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
     const notificationTitle = `${notificationSubject(context.projectName, title)} is idle`;
+    const target = notificationTarget({ sessionID, projectPath: pendingTask?.projectPath });
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
-    store.addNotificationHistory({ title: notificationTitle, message: "", color: "green" });
+    store.addNotificationHistory({ title: notificationTitle, message: "", color: "green", target });
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -115,7 +118,8 @@ export function useNotifications({
     void logFrontend("info", "desktop notification shown", { sessionID, visibilityState: document.visibilityState, pageFocused });
     notification.onclick = () => {
       window.focus();
-      scrollMessagesToEnd();
+      if (target && openNotificationTarget) openNotificationTarget(target);
+      else scrollMessagesToEnd();
       notification.close();
     };
   }
@@ -136,7 +140,8 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const title = permission.title || permission.type || "Permission requested";
     const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
-    useWebStore.getState().addNotificationHistory({ title: "opencode needs approval", message, color: "orange" });
+    const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
+    useWebStore.getState().addNotificationHistory({ title: "opencode needs approval", message, color: "orange", target });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode needs approval", message, color: "orange" });
     }
@@ -150,6 +155,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const notification = new window.Notification("opencode needs approval", { body: message });
     notification.onclick = () => {
       window.focus();
+      if (target && openNotificationTarget) openNotificationTarget(target);
       notification.close();
     };
   }
@@ -160,7 +166,8 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const title = question.questions[0]?.header || "Question requested";
     const context = resolveNotificationContext(question.sessionID, question.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
-    useWebStore.getState().addNotificationHistory({ title: "opencode needs input", message, color: "orange" });
+    const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
+    useWebStore.getState().addNotificationHistory({ title: "opencode needs input", message, color: "orange", target });
     if (toastNotificationsEnabled) {
       notifications.show({ title: "opencode needs input", message, color: "orange" });
     }
@@ -174,6 +181,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const notification = new window.Notification("opencode needs input", { body: message });
     notification.onclick = () => {
       window.focus();
+      if (target && openNotificationTarget) openNotificationTarget(target);
       notification.close();
     };
   }
@@ -240,4 +248,8 @@ function notificationSubject(projectName?: string, sessionName?: string) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : "unknown error";
+}
+
+function notificationTarget(target: NotificationTarget): NotificationTarget | undefined {
+  return Object.values(target).some(Boolean) ? target : undefined;
 }

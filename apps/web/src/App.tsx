@@ -8,7 +8,7 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import { Session } from "./api";
 import { useAuth } from "./auth";
-import { PendingQuestion, SendShortcut } from "./store";
+import { NotificationHistoryItem, NotificationTarget, PendingQuestion, SendShortcut } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { useOpencodeEvents } from "./useOpencodeEvents";
@@ -166,6 +166,7 @@ export function App() {
     visibleSessionKeysRef,
   } = useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedSessionId, sessions });
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const openNotificationTargetRef = useRef<(target: NotificationTarget) => void>(() => undefined);
   const { loggedPermissionIdsRef, notifiedPermissionIdsRef, notifiedQuestionIdsRef, resolvingSessionProjectIdsRef } = useInteractionRefs();
   const sseAuthCheckInFlightRef = useRef(false);
   const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
@@ -201,6 +202,7 @@ export function App() {
   } = useNotifications({
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
+    openNotificationTarget: (target) => openNotificationTargetRef.current(target),
     resolveNotificationContext,
     resolveSessionTitle,
     scrollMessagesToEnd,
@@ -396,6 +398,25 @@ export function App() {
     setProjectPath,
     setSelectedDeviceId,
   });
+  async function openNotificationTarget(target: NotificationTarget) {
+    const deviceId = target.deviceId || selectedDeviceIdRef.current;
+    if (target.deviceId && target.deviceId !== selectedDeviceIdRef.current) {
+      clearDeviceWorkspaceState();
+      setSelectedDeviceId(target.deviceId);
+    }
+    if (target.projectPath) await loadSessions(target.projectPath, { deviceId });
+    if (target.sessionID) {
+      await loadMessages(target.sessionID, { deviceId, requestDirectory: target.projectPath, scrollToEnd: !target.messageID, force: true });
+    }
+    if (isMobileConsole) setMobilePane("messages");
+    if (target.messageID) scrollMessageIntoView(target.messageID);
+    else if (!target.sessionID) scrollMessagesToEnd();
+  }
+  openNotificationTargetRef.current = (target) => { void openNotificationTarget(target); };
+  const handleOpenNotification = (item: NotificationHistoryItem) => {
+    markNotificationsRead();
+    if (item.target) void openNotificationTarget(item.target);
+  };
   const { handleViewedSelectedSession, scheduleIdleMessageRefresh } = useIdleSessionHandling({
     activeDirectoryRef,
     clearSessionIdleNotice,
@@ -779,6 +800,7 @@ export function App() {
     onChangePassword: () => setPasswordModalOpen(true),
     onClearNotifications: clearNotificationHistory,
     onLogout: submitLogout,
+    onOpenNotification: handleOpenNotification,
     onOpenNotifications: markNotificationsRead,
     onManageSharedProject: openProjectShare,
     deviceNames: derived.deviceNames,
@@ -819,6 +841,13 @@ export function App() {
       />
     </AppShell>
   );
+}
+
+function scrollMessageIntoView(messageID: string) {
+  window.setTimeout(() => {
+    const element = Array.from(document.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === messageID);
+    element?.scrollIntoView({ block: "center" });
+  }, 0);
 }
 
 export { Root } from "./AppRoot";

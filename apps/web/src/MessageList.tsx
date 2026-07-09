@@ -80,7 +80,7 @@ export function MessageList({
             const blocks = renderBlocks(message);
             if (blocks.length === 0) return null;
             return (
-              <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
+              <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} data-message-id={message.info.id} withBorder>
                 <Group justify="space-between" align="center" mb="xs">
                   <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light">{message.info.role || "message"}</Badge>
                   {onPrintMessage && (!canPrintMessage || canPrintMessage(message)) && (

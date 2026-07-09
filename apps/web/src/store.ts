@@ -69,7 +69,15 @@ export type NotificationHistoryItem = {
   title: string;
   message: string;
   color?: string;
+  target?: NotificationTarget;
   createdAt: number;
+};
+
+export type NotificationTarget = {
+  deviceId?: string;
+  projectPath?: string;
+  sessionID?: string;
+  messageID?: string;
 };
 
 export type SessionProjectInfo = {
@@ -153,7 +161,7 @@ type WebState = {
   removePendingTaskSession: (sessionID: string) => void;
   markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   clearSessionIdleNotice: (sessionID: string) => void;
-  addNotificationHistory: (item: { title: string; message: string; color?: string }) => void;
+  addNotificationHistory: (item: { title: string; message: string; color?: string; target?: NotificationTarget }) => void;
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -345,6 +353,7 @@ export const useWebStore = create<WebState>()(
             title: item.title,
             message: item.message,
             color: item.color,
+            target: normalizeNotificationTarget(item.target),
             createdAt: Date.now(),
           },
           ...state.notificationHistory,
@@ -624,9 +633,21 @@ function normalizeNotificationHistory(value: unknown): NotificationHistoryItem[]
       title: title || "Notification",
       message,
       color: typeof candidate.color === "string" ? candidate.color : undefined,
+      target: normalizeNotificationTarget(candidate.target),
       createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
     }];
   }).slice(0, NOTIFICATION_HISTORY_LIMIT);
+}
+
+function normalizeNotificationTarget(value: unknown): NotificationTarget | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const target = value as Partial<NotificationTarget>;
+  const normalized: NotificationTarget = {};
+  if (typeof target.deviceId === "string" && target.deviceId) normalized.deviceId = target.deviceId;
+  if (typeof target.projectPath === "string" && target.projectPath) normalized.projectPath = target.projectPath;
+  if (typeof target.sessionID === "string" && target.sessionID) normalized.sessionID = target.sessionID;
+  if (typeof target.messageID === "string" && target.messageID) normalized.messageID = target.messageID;
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
 function normalizeNotificationUnreadCount(value: unknown, history: unknown) {

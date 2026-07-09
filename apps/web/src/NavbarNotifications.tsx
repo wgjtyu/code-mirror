@@ -7,12 +7,14 @@ export function NavbarNotificationsPopover({
   unreadCount,
   onClear,
   onOpen,
+  onOpenNotification,
   compact = false,
 }: {
   notifications: NotificationHistoryItem[];
   unreadCount: number;
   onClear: () => void;
   onOpen: () => void;
+  onOpenNotification?: (item: NotificationHistoryItem) => void;
   compact?: boolean;
 }) {
   const count = notifications.length;
@@ -46,7 +48,14 @@ export function NavbarNotificationsPopover({
           <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
             <Stack gap="xs">
               {notifications.map((item) => (
-                <Card key={item.id} className={`notification-history-card ${notificationToneClass(item.color)}`} withBorder>
+                <Card
+                  key={item.id}
+                  className={`notification-history-card ${notificationToneClass(item.color)}`}
+                  component={item.target && onOpenNotification ? "button" : "div"}
+                  onClick={item.target && onOpenNotification ? () => onOpenNotification(item) : undefined}
+                  style={item.target && onOpenNotification ? { cursor: "pointer", textAlign: "left", width: "100%" } : undefined}
+                  withBorder
+                >
                   <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
                     <Box>
                       <Text fw={800} size="sm" mb={4}>{item.title}</Text>
