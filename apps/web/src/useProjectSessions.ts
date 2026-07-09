@@ -327,7 +327,7 @@ export function useProjectSessions({
       silent: Boolean(options.silent),
     });
     rememberSelectedSessionForProject(requestDeviceId, requestDirectory, sessionId);
-    const hadCache = !options.force && await restoreCachedMessages(requestDeviceId, sessionId);
+    const hadCache = await restoreCachedMessages(requestDeviceId, sessionId);
     const cachedMessages = safeMessages(useWebStore.getState().messagesBySessionKey[sessionKey(requestDeviceId, sessionId)]);
     void logFrontend("info", "frontend session messages cache restored", {
       cacheCount: cachedMessages.length,

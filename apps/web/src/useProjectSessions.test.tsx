@@ -177,6 +177,52 @@ describe("useProjectSessions cache handling", () => {
     expect(setMessagesLoading).not.toHaveBeenCalledWith(true);
   });
 
+  it("shows cached target messages during forced refreshes", async () => {
+    let resolveMessages: (() => void) | undefined;
+    const setMessagesLoading = vi.fn();
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_live/message",
+        delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+        body: { ok: true, status: 200, body: [{ info: { id: "msg_fresh", role: "assistant" }, parts: [] }] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedSessionId: "ses_live",
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "msg_cached" }, parts: [] }] },
+    });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading,
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    let loadMessagesPromise: Promise<void>;
+    await act(async () => {
+      loadMessagesPromise = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", force: true, scrollToEnd: false });
+    });
+
+    expect(setMessagesLoading).not.toHaveBeenCalledWith(true);
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_cached"]);
+
+    await act(async () => {
+      resolveMessages?.();
+      await loadMessagesPromise!;
+    });
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_fresh"]);
+  });
+
   it("merges stale message loads with live SSE updates", async () => {
     let resolveMessages: (() => void) | undefined;
     mockFetch([
