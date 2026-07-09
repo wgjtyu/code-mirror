@@ -54,6 +54,24 @@ describe("opencodeEventParser", () => {
     expect(event).toMatchObject({ type: "message.updated", projectID: "proj_app", projectPath: "/repo", sessionID: "s1", messageID: "msg1" });
   });
 
+  it("parses permission tool message and call ids", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
+      projectPath: "/repo",
+      body: JSON.stringify({
+        payload: {
+          type: "permission.asked",
+          properties: {
+            id: "per_1",
+            sessionID: "ses_1",
+            tool: { messageID: "msg_1", callID: "call_1", name: "bash" },
+          },
+        },
+      }),
+    }));
+
+    expect(event?.permission).toMatchObject({ id: "per_1", sessionID: "ses_1", messageID: "msg_1", callID: "call_1" });
+  });
+
   it("normalizes question lists and sessions", () => {
     expect(normalizeQuestionList([{
       requestID: "q2",

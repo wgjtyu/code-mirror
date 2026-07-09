@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { IconInbox } from "@tabler/icons-react";
-import { logFrontend, OpencodeProject, ProjectResource } from "./api";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo } from "./store";
+import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./api";
+import { getCachedSessionMessages } from "./messageCacheDb";
+import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
+import { sessionKey } from "./sessionKeys";
+import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 
 export type PermissionResponse = "once" | "always" | "reject";
 export type ApprovingPermissionAction = { id: string; response: PermissionResponse } | null;
+
+const EMPTY_MESSAGES: MessageBundle[] = [];
 
 export function NavbarInboxPopover({
   count,
@@ -245,6 +250,7 @@ function PermissionCard({
   permission: PendingPermission;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
 }) {
+  const toolCall = usePermissionToolCall(permission);
   return (
     <Card className="permission-card" withBorder>
       <Group justify="space-between" align="flex-start" gap="sm">
@@ -271,6 +277,7 @@ function PermissionCard({
         <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
       )}
       <PermissionRequestSummary permission={permission} />
+      {toolCall && <PermissionToolCallSummary toolCall={toolCall} />}
       {permission.metadata && Object.keys(permission.metadata).length > 0 && (
         <details className="permission-metadata">
           <summary>Details</summary>
@@ -284,6 +291,85 @@ function PermissionCard({
       </Group>
     </Card>
   );
+}
+
+type PermissionToolCall = {
+  input?: unknown;
+  output: string;
+  status: string;
+  title: string;
+  tool: string;
+};
+
+function usePermissionToolCall(permission: PendingPermission): PermissionToolCall | null {
+  const [cachedMessages, setCachedMessages] = useState<MessageBundle[]>([]);
+  const key = permission.deviceId && permission.sessionID ? sessionKey(permission.deviceId, permission.sessionID) : "";
+  const runtimeMessages = useWebStore((state) => (key ? state.messagesBySessionKey[key] || EMPTY_MESSAGES : EMPTY_MESSAGES));
+  const messages = runtimeMessages.length > 0 ? runtimeMessages : cachedMessages;
+
+  useEffect(() => {
+    let cancelled = false;
+    setCachedMessages([]);
+    if (!key || runtimeMessages.length > 0 || !permission.messageID || !permission.callID) return;
+    void getCachedSessionMessages(key).then((messages) => {
+      if (!cancelled) setCachedMessages(messages);
+    });
+    return () => { cancelled = true; };
+  }, [key, permission.callID, permission.messageID, runtimeMessages.length]);
+
+  if (!permission.messageID || !permission.callID) return null;
+  const message = messages.find((message) => message.info?.id === permission.messageID);
+  const part = message?.parts?.find((part) => stringPartValue(part.type) === "tool" && toolCallID(part) === permission.callID);
+  if (!part) return null;
+
+  const state = isObject(part.state) ? part.state : undefined;
+  const input = state?.input ?? part.input;
+  const output = formattedPartValue(state?.output ?? part.output ?? part.result ?? partText(part));
+  return {
+    input,
+    output,
+    status: stringPartValue(state?.status) || stringPartValue(part.status),
+    title: firstStringValue(state?.title, part.title, part.name, part.tool),
+    tool: firstStringValue(part.tool, part.name, state?.tool, state?.name, state?.title) || "tool",
+  };
+}
+
+function PermissionToolCallSummary({ toolCall }: { toolCall: PermissionToolCall }) {
+  const input = toolCall.input === undefined ? "" : formatJSON(redactMessagePart(toolCall.input));
+  return (
+    <Card className="permission-tool-call" mt="sm" withBorder>
+      <Group gap="xs" mb={6}>
+        <Badge color="violet" variant="light">tool call</Badge>
+        <Badge color="blue" variant="light">{toolCall.tool}</Badge>
+        {toolCall.status && <Badge color={toolCall.status === "error" ? "red" : "gray"} variant="light">{toolCall.status}</Badge>}
+      </Group>
+      {toolCall.title && <Text size="sm" fw={700}>{toolCall.title}</Text>}
+      {input && (
+        <details className="permission-metadata">
+          <summary>Tool input</summary>
+          <Code block>{truncateLongText(input, 2000)}</Code>
+        </details>
+      )}
+      {toolCall.output && (
+        <details className="permission-metadata">
+          <summary>Tool output</summary>
+          <Code block>{truncateLongText(toolCall.output, 1600)}</Code>
+        </details>
+      )}
+    </Card>
+  );
+}
+
+function toolCallID(part: MessageBundle["parts"][number]) {
+  const state = isObject(part.state) ? part.state : undefined;
+  const input = isObject(state?.input) ? state.input : undefined;
+  return stringPartValue(part.callID)
+    || stringPartValue(part.callId)
+    || stringPartValue(part.call_id)
+    || stringPartValue(state?.callID)
+    || stringPartValue(state?.callId)
+    || stringPartValue(input?.callID)
+    || stringPartValue(input?.callId);
 }
 
 function permissionDisplayContext(permission: PendingPermission, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): PermissionDisplayContext {
@@ -411,16 +497,6 @@ function basename(path: string) {
 function shortID(value: string) {
   if (!value) return "";
   return value.length <= 12 ? value : `${value.slice(0, 8)}...${value.slice(-4)}`;
-}
-
-function redactMessagePart(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactMessagePart);
-  if (!isObject(value)) return value;
-  const redacted: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) {
-    redacted[key] = /token|secret|password|authorization|cookie/i.test(key) ? "[redacted]" : redactMessagePart(entry);
-  }
-  return redacted;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

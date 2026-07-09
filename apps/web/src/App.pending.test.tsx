@@ -70,6 +70,87 @@ describe("App pending interactions", () => {
     expect(screen.getByText("Deploy session")).toBeInTheDocument();
   });
 
+  it("shows permission tool call context when message and call ids match", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      messagesBySessionKey: {
+        "dev_1:ses_1": [{
+          info: { id: "msg_1", role: "assistant" },
+          parts: [{
+            type: "tool",
+            tool: "bash",
+            callID: "call_match",
+            state: { status: "completed", title: "Run tests", input: { command: "npm test" }, output: "tests passed" },
+          }],
+        }],
+      },
+      pendingPermissions: [{
+        id: "perm_1",
+        deviceId: "dev_1",
+        projectPath: "/Users/alice/work/app",
+        sessionID: "ses_1",
+        messageID: "msg_1",
+        callID: "call_match",
+        title: "Approve command",
+        createdAt: 1,
+      }],
+      sessionProjectIndex: { ses_1: { projectPath: "/Users/alice/work/app", title: "Build session" } },
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("Inbox(1)"));
+    expect(await screen.findByText("tool call")).toBeInTheDocument();
+    expect(screen.getByText("bash")).toBeInTheDocument();
+    expect(screen.getByText("completed")).toBeInTheDocument();
+    expect(screen.getByText("Run tests")).toBeInTheDocument();
+    expect(screen.getByText(/npm test/)).toBeInTheDocument();
+    expect(screen.getByText(/tests passed/)).toBeInTheDocument();
+  });
+
+  it("does not guess permission tool call context when call id is missing from message parts", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      messagesBySessionKey: {
+        "dev_1:ses_1": [{
+          info: { id: "msg_1", role: "assistant" },
+          parts: [{ type: "tool", tool: "bash", callID: "other_call", state: { title: "Wrong tool", input: { command: "rm -rf tmp" } } }],
+        }],
+      },
+      pendingPermissions: [{
+        id: "perm_1",
+        deviceId: "dev_1",
+        projectPath: "/Users/alice/work/app",
+        sessionID: "ses_1",
+        messageID: "msg_1",
+        callID: "call_missing",
+        title: "Approve command",
+        createdAt: 1,
+      }],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByText("Inbox(1)"));
+    expect(screen.queryByText("tool call")).not.toBeInTheDocument();
+    expect(screen.queryByText("Wrong tool")).not.toBeInTheDocument();
+    expect(screen.queryByText(/rm -rf tmp/)).not.toBeInTheDocument();
+  });
+
   it("shows global inbox count and project pending badge across projects", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",

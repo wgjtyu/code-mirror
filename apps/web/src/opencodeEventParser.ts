@@ -184,14 +184,36 @@ function normalizePermission(properties: Record<string, unknown>, context: Recor
     deviceId: stringPartValue(context.deviceId),
     projectPath: stringPartValue(context.projectPath) || stringPartValue(context.directory),
     sessionID,
-    messageID: stringPartValue(source.messageID) || stringPartValue(source.messageId),
-    callID: stringPartValue(source.callID) || stringPartValue(source.callId),
+    messageID: permissionMessageID(source, properties),
+    callID: permissionCallID(source, properties),
     type: stringPartValue(source.type) || eventType,
     title: stringPartValue(source.title) || "opencode requests permission",
     pattern,
     metadata: Object.keys(metadataInfo.metadata).length > 0 ? metadataInfo.metadata : undefined,
     createdAt: numberValue(isObject(source.time) ? source.time.created : undefined) || Date.now(),
   };
+}
+
+function permissionMessageID(source: Record<string, unknown>, properties: Record<string, unknown>) {
+  const sourceTool = isObject(source.tool) ? source.tool : undefined;
+  const propertiesTool = isObject(properties.tool) ? properties.tool : undefined;
+  return stringPartValue(source.messageID)
+    || stringPartValue(source.messageId)
+    || stringPartValue(sourceTool?.messageID)
+    || stringPartValue(sourceTool?.messageId)
+    || stringPartValue(propertiesTool?.messageID)
+    || stringPartValue(propertiesTool?.messageId);
+}
+
+function permissionCallID(source: Record<string, unknown>, properties: Record<string, unknown>) {
+  const sourceTool = isObject(source.tool) ? source.tool : undefined;
+  const propertiesTool = isObject(properties.tool) ? properties.tool : undefined;
+  return stringPartValue(source.callID)
+    || stringPartValue(source.callId)
+    || stringPartValue(sourceTool?.callID)
+    || stringPartValue(sourceTool?.callId)
+    || stringPartValue(propertiesTool?.callID)
+    || stringPartValue(propertiesTool?.callId);
 }
 
 function permissionMetadata(source: Record<string, unknown>, properties: Record<string, unknown>) {

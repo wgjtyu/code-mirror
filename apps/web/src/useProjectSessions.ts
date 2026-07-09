@@ -7,6 +7,7 @@ import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
 import { mergeMessageBundles } from "./messageReducers";
+import { sessionKey } from "./sessionKeys";
 
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
@@ -544,10 +545,6 @@ function appendUniqueSessions(currentSessions: Session[], nextSessions: Session[
 
 function projectKey(deviceId: string, projectPath: string) {
   return `${deviceId}:${projectPath}`;
-}
-
-function sessionKey(deviceId: string, sessionId: string) {
-  return `${deviceId}:${sessionId}`;
 }
 
 function safeSessions(value: Session[] | undefined) {
