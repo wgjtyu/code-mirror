@@ -366,33 +366,7 @@ export function App() {
   pendingTaskSessionsRef.current = pendingTaskSessions;
   sessionResourcesRef.current = sessionResources;
   projectResourcesRef.current = projectResources;
-  const {
-    activeOpencodeProjectId,
-    canCreateSession,
-    canShareSelectedDevice,
-    deviceNames,
-    idleProjectTimes,
-    mobileBackVisible,
-    mobileTitle,
-    ownedProjectsForNavbar,
-    ownedSessionsForNavbar,
-    projectResourcesByDirectory,
-    recentIdleProjectPaths,
-    recentIdleSessionIds,
-    selectedContextUsage,
-    selectedDevice,
-    selectedModelKey,
-    selectedPromptModel,
-    selectedSession,
-    selectedSessionTerminalError,
-    selectedSessionViewOnly,
-    sessionAccessRoles,
-    sharedDeviceIds,
-    sharedProjectsForNavbar,
-    sharedSessionsForNavbar,
-    visibleProjects,
-    visibleSessions,
-  } = useConsoleDerivedData({
+  const derived = useConsoleDerivedData({
     activeDirectory,
     currentUser,
     devices,
@@ -415,10 +389,10 @@ export function App() {
   });
   const { openDeviceShare, openProjectShare, openSessionResourceShare, openSessionShare } = useShareActions({
     activeDirectory,
-    canShareSelectedDevice,
+    canShareSelectedDevice: derived.canShareSelectedDevice,
     openResourceShare,
-    selectedDevice,
-    sessionAccessRoles,
+    selectedDevice: derived.selectedDevice,
+    sessionAccessRoles: derived.sessionAccessRoles,
   });
   const { handleOpenProject, loadSessionMessages, openSharedProject, openSharedSession } = useNavigationActions({
     activeDirectory,
@@ -429,7 +403,7 @@ export function App() {
     openProject,
     projectPathInput,
     selectedDeviceId,
-    sessionAccessRoles,
+    sessionAccessRoles: derived.sessionAccessRoles,
     setActiveProjectPath,
     setMobilePane,
     setProjectPath,
@@ -452,9 +426,9 @@ export function App() {
     printFontSizePt,
     printMarginMm,
     projectPathInput,
-    projectResourcesByDirectory,
+    projectResourcesByDirectory: derived.projectResourcesByDirectory,
     resolveSessionTitle,
-    selectedSession,
+    selectedSession: derived.selectedSession,
     selectedSessionId,
     setError,
   });
@@ -467,7 +441,7 @@ export function App() {
     selectedDeviceIdRef,
     selectedSessionIdRef,
     activeDirectoryRef,
-    selectedSession,
+    selectedSession: derived.selectedSession,
     projectPathInput,
     pendingTaskSessionIds,
     pendingTaskSessions,
@@ -476,16 +450,16 @@ export function App() {
     notifyTaskCompleted,
   });
   const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
-  const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession });
+  const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(derived.selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession: derived.selectedSession });
   const modelOptions = mergeModels(models, modelLimits);
 
-  useIdleProjectPromotion({ idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
+  useIdleProjectPromotion({ idleProjectTimes: derived.idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
   useMobilePaneAutoAdvance({ deviceCount: devices.length, isMobileConsole: Boolean(isMobileConsole), selectedDeviceId, setMobilePane });
   const { abortSelectedSession, changeSessionModel, createSession, restartCurrentServe } = useSessionCommands({
     activeDirectory,
     addNotificationHistory,
     busyAction,
-    canCreateSession,
+    canCreateSession: derived.canCreateSession,
     isMobileConsole,
     loadSessions,
     promptWithoutSession,
@@ -496,7 +470,7 @@ export function App() {
     rememberSessionProjects,
     selectedDeviceId,
     selectedSessionId,
-    selectedSessionViewOnly,
+    selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sessions,
     setBusyAction,
     setError,
@@ -524,10 +498,10 @@ export function App() {
     resolveSessionTitle,
     scrollMessagesToEnd,
     selectedDeviceId,
-    selectedPromptModel,
-    selectedSession,
+    selectedPromptModel: derived.selectedPromptModel,
+    selectedSession: derived.selectedSession,
     selectedSessionId,
-    selectedSessionViewOnly,
+    selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sendShortcut,
     setBusyAction,
     setError,
@@ -546,19 +520,19 @@ export function App() {
   });
   useMessageDiagnostics({
     activeDirectory,
-    activeOpencodeProjectId,
+    activeOpencodeProjectId: derived.activeOpencodeProjectId,
     auth,
     messages,
     projectPathInput,
     selectedDeviceId,
-    selectedSession,
+    selectedSession: derived.selectedSession,
     selectedSessionId,
-    selectedSessionTerminalError,
-    sessionAccessRoles,
+    selectedSessionTerminalError: derived.selectedSessionTerminalError,
+    sessionAccessRoles: derived.sessionAccessRoles,
     sessionResources,
     sessions,
     sessionStatus,
-    visibleSessions,
+    visibleSessions: derived.visibleSessions,
   });
   const { applyOpencodeEvent } = useOpencodeEvents({
     activeOpencodeProjectIdRef,
@@ -593,12 +567,12 @@ export function App() {
   });
 
   useEffect(() => {
-    activeOpencodeProjectIdRef.current = activeOpencodeProjectId;
-  }, [activeOpencodeProjectId]);
+    activeOpencodeProjectIdRef.current = derived.activeOpencodeProjectId;
+  }, [derived.activeOpencodeProjectId]);
 
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();
-  }, [selectedDeviceId, activeOpencodeProjectId]);
+  }, [selectedDeviceId, derived.activeOpencodeProjectId]);
 
   useRealtimeEventStream({
     auth,
@@ -653,9 +627,9 @@ export function App() {
     abortSelectedSession,
     activeDirectory,
     busyAction,
-    canCreateSession,
+    canCreateSession: derived.canCreateSession,
     canPrintMessage,
-    canShareSelectedDevice,
+    canShareSelectedDevice: derived.canShareSelectedDevice,
     changePromptAgent,
     changeSessionModel,
     createSession,
@@ -694,31 +668,31 @@ export function App() {
     printMessage,
     projectPathInput,
     projectPendingCounts,
-    projectResourcesByDirectory,
+    projectResourcesByDirectory: derived.projectResourcesByDirectory,
     projectsRefreshing,
     prompt,
     promptAttachments,
     promptInputRef,
-    recentIdleProjectPaths,
-    recentIdleSessionIds,
+    recentIdleProjectPaths: derived.recentIdleProjectPaths,
+    recentIdleSessionIds: derived.recentIdleSessionIds,
     refreshDevices,
     refreshProjectsAndResources,
     registerSubAgentMessageListener,
     restartCurrentServe,
     scrollMessagesToEnd,
     selectDevice,
-    selectedContextUsage,
-    selectedDevice,
+    selectedContextUsage: derived.selectedContextUsage,
+    selectedDevice: derived.selectedDevice,
     selectedDeviceId,
-    selectedModelKey,
-    selectedSession,
+    selectedModelKey: derived.selectedModelKey,
+    selectedSession: derived.selectedSession,
     selectedSessionId,
-    selectedSessionTerminalError,
+    selectedSessionTerminalError: derived.selectedSessionTerminalError,
     selectedSessionTodos,
-    selectedSessionViewOnly,
+    selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sendPrompt,
     sendShortcut,
-    sessionAccessRoles,
+    sessionAccessRoles: derived.sessionAccessRoles,
     sessionStatus,
     sessionStatusDetail,
     sessionsRefreshing,
@@ -726,9 +700,9 @@ export function App() {
     setMobilePane,
     setProjectPath,
     setPromptAttachments,
-    sharedDeviceIds,
-    visibleProjects,
-    visibleSessions,
+    sharedDeviceIds: derived.sharedDeviceIds,
+    visibleProjects: derived.visibleProjects,
+    visibleSessions: derived.visibleSessions,
   });
   const {
     changePasswordModalProps,
@@ -820,7 +794,7 @@ export function App() {
     onLogout: submitLogout,
     onOpenNotifications: markNotificationsRead,
     onManageSharedProject: openProjectShare,
-    deviceNames,
+    deviceNames: derived.deviceNames,
     onManageSharedSession: openSessionResourceShare,
     onOpenSharedProject: openSharedProject,
     onOpenSharedSession: openSharedSession,
@@ -831,18 +805,18 @@ export function App() {
     onSettings: () => setSettingsModalOpen(true),
     onMobileBack: goBackMobilePane,
     mobile: Boolean(isMobileConsole),
-    mobileBackVisible,
-    mobileTitle,
+    mobileBackVisible: derived.mobileBackVisible,
+    mobileTitle: derived.mobileTitle,
     pendingInteractionCount,
     permissions: devicePendingPermissions,
     projectResources,
     questions: devicePendingQuestions,
-    opencodeProjects: visibleProjects,
+    opencodeProjects: derived.visibleProjects,
     sessionProjectIndex,
-    ownedProjects: ownedProjectsForNavbar,
-    ownedSessions: ownedSessionsForNavbar,
-    sharedProjects: sharedProjectsForNavbar,
-    sharedSessions: sharedSessionsForNavbar,
+    ownedProjects: derived.ownedProjectsForNavbar,
+    ownedSessions: derived.ownedSessionsForNavbar,
+    sharedProjects: derived.sharedProjectsForNavbar,
+    sharedSessions: derived.sharedSessionsForNavbar,
   });
 
   return (
