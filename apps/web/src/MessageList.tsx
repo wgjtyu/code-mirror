@@ -78,32 +78,36 @@ export function MessageList({
           )}
           {!loading && safeMessages.map((message) => {
             const blocks = renderBlocks(message);
+            const timestamp = formatMessageTimestamp(message.info.time);
             if (blocks.length === 0) return null;
             return (
               <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} data-message-id={message.info.id} withBorder>
                 <Group justify="space-between" align="center" mb="xs">
                   <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light">{message.info.role || "message"}</Badge>
-                  {onPrintMessage && (!canPrintMessage || canPrintMessage(message)) && (
-                    <Tooltip label="Print markdown" openDelay={400} withArrow>
-                      <ActionIcon
-                        aria-label="Print markdown"
-                        className="message-print-button"
-                        size="sm"
-                        variant="subtle"
-                        color="gray"
-                        onClick={(event) => {
-                          const card = event.currentTarget.closest(".message-card");
-                          const content = Array.from(card?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
-                            .map((node) => node.innerHTML.trim())
-                            .filter(Boolean)
-                            .join("<hr />");
-                          onPrintMessage(message, content);
-                        }}
-                      >
-                        <IconPrinter size={15} stroke={1.8} />
-                      </ActionIcon>
-                    </Tooltip>
-                  )}
+                  <Group gap="xs" wrap="nowrap">
+                    {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
+                    {onPrintMessage && (!canPrintMessage || canPrintMessage(message)) && (
+                      <Tooltip label="Print markdown" openDelay={400} withArrow>
+                        <ActionIcon
+                          aria-label="Print markdown"
+                          className="message-print-button"
+                          size="sm"
+                          variant="subtle"
+                          color="gray"
+                          onClick={(event) => {
+                            const card = event.currentTarget.closest(".message-card");
+                            const content = Array.from(card?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
+                              .map((node) => node.innerHTML.trim())
+                              .filter(Boolean)
+                              .join("<hr />");
+                            onPrintMessage(message, content);
+                          }}
+                        >
+                          <IconPrinter size={15} stroke={1.8} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                  </Group>
                 </Group>
                 <Stack gap="xs">{blocks}</Stack>
               </Card>
@@ -131,4 +135,20 @@ export function MessageList({
       )}
     </div>
   );
+}
+
+export function formatMessageTimestamp(value?: number) {
+  if (!value || !Number.isFinite(value)) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const year = String(date.getFullYear()).slice(-2);
+  const month = pad2(date.getMonth() + 1);
+  const day = pad2(date.getDate());
+  const hours = pad2(date.getHours());
+  const minutes = pad2(date.getMinutes());
+  return `${year}-${month}-${day} ${hours}:${minutes}`;
+}
+
+function pad2(value: number) {
+  return String(value).padStart(2, "0");
 }

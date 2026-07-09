@@ -106,6 +106,25 @@ describe("MessageList", () => {
     expect(onViewportScroll).toHaveBeenCalledTimes(1);
   });
 
+  it("shows message timestamps as yy-MM-dd HH:mm", () => {
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[
+            { info: { id: "msg_1", role: "assistant", time: new Date(2026, 6, 9, 18, 23).getTime() }, parts: [{ type: "text", text: "Timed" }] },
+            { info: { id: "msg_2", role: "user" }, parts: [{ type: "text", text: "Untimed" }] },
+          ]}
+          viewportRef={createRef<HTMLDivElement>()}
+          renderBlocks={(message) => [<span key="text">{message.parts[0]?.text as string}</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("26-07-09 18:23")).toBeInTheDocument();
+    expect(screen.queryByText("Invalid Date")).not.toBeInTheDocument();
+  });
+
   it("shows a scroll-to-bottom button when the viewport is away from the bottom", () => {
     const viewportRef = createRef<HTMLDivElement>();
     const onScrollToBottom = vi.fn();
