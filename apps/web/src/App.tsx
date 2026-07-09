@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AppShell,
   Box,
@@ -8,7 +8,7 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import { Session } from "./api";
 import { useAuth } from "./auth";
-import { PendingQuestion, PromptAgent, SendShortcut, useWebStore } from "./store";
+import { PendingQuestion, SendShortcut } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { useOpencodeEvents } from "./useOpencodeEvents";
@@ -62,12 +62,13 @@ import { buildAuthPageProps } from "./authPageProps";
 import { buildConsoleModalProps } from "./consoleModalProps";
 import { buildConsoleHeaderProps } from "./consoleHeaderProps";
 import { useAppRuntimeRefs } from "./useAppRuntimeRefs";
+import { usePromptAgentSelection } from "./usePromptAgentSelection";
+import { useSelectedSessionTodos } from "./useSelectedSessionTodos";
+import { useInteractionRefs } from "./useInteractionRefs";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
-
-const EMPTY_TODOS: [] = [];
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
@@ -146,14 +147,7 @@ export function App() {
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
   const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : promptWithoutSession;
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
-  const currentPromptAgent = selectedSessionId ? promptAgentBySessionId[selectedSessionId] || promptAgent : promptAgent;
-  const changePromptAgent = useCallback((agent: PromptAgent) => {
-    if (selectedSessionId) {
-      setSessionPromptAgent(selectedSessionId, agent);
-      return;
-    }
-    setPromptAgent(agent);
-  }, [selectedSessionId, setPromptAgent, setSessionPromptAgent]);
+  const { changePromptAgent, currentPromptAgent } = usePromptAgentSelection({ promptAgent, promptAgentBySessionId, selectedSessionId, setPromptAgent, setSessionPromptAgent });
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -177,10 +171,7 @@ export function App() {
     visibleSessionKeysRef,
   } = useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedSessionId, sessions });
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const notifiedPermissionIdsRef = useRef<Set<string>>(new Set());
-  const notifiedQuestionIdsRef = useRef<Set<string>>(new Set());
-  const loggedPermissionIdsRef = useRef<Set<string>>(new Set());
-  const resolvingSessionProjectIdsRef = useRef<Set<string>>(new Set());
+  const { loggedPermissionIdsRef, notifiedPermissionIdsRef, notifiedQuestionIdsRef, resolvingSessionProjectIdsRef } = useInteractionRefs();
   const sseAuthCheckInFlightRef = useRef(false);
   const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
     sessionsRef,
@@ -449,7 +440,7 @@ export function App() {
     hasPendingInteractionForSession,
     notifyTaskCompleted,
   });
-  const selectedSessionTodos = useWebStore((state) => state.todosBySessionKey[`${selectedDeviceId}:${selectedSessionId}`] || EMPTY_TODOS);
+  const selectedSessionTodos = useSelectedSessionTodos(selectedDeviceId, selectedSessionId);
   const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(derived.selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession: derived.selectedSession });
   const modelOptions = mergeModels(models, modelLimits);
 
