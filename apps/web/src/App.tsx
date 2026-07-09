@@ -399,6 +399,12 @@ export function App() {
     setSelectedDeviceId,
   });
   async function openNotificationTarget(target: NotificationTarget) {
+    if (isCurrentNotificationTarget(target, selectedDeviceIdRef.current, activeDirectoryRef.current, selectedSessionIdRef.current)) {
+      if (isMobileConsole) setMobilePane("messages");
+      if (target.messageID) scrollMessageIntoView(target.messageID);
+      else if (!target.sessionID) scrollMessagesToEnd();
+      return;
+    }
     const deviceId = target.deviceId || selectedDeviceIdRef.current;
     if (target.deviceId && target.deviceId !== selectedDeviceIdRef.current) {
       clearDeviceWorkspaceState();
@@ -848,6 +854,13 @@ function scrollMessageIntoView(messageID: string) {
     const element = Array.from(document.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === messageID);
     element?.scrollIntoView({ block: "center" });
   }, 0);
+}
+
+export function isCurrentNotificationTarget(target: NotificationTarget, currentDeviceId: string, currentProjectPath: string, currentSessionId: string) {
+  const sameDevice = !target.deviceId || target.deviceId === currentDeviceId;
+  const sameProject = !target.projectPath || target.projectPath === currentProjectPath;
+  const sameSession = !target.sessionID || target.sessionID === currentSessionId;
+  return sameDevice && sameProject && sameSession;
 }
 
 export { Root } from "./AppRoot";
