@@ -394,5 +394,10 @@ describe("App pending interactions", () => {
       resolvePermission?.();
     });
     await waitFor(() => expect(useWebStore.getState().pendingPermissions).toEqual([]));
+    expect(useWebStore.getState().inboxHistory[0]).toMatchObject({
+      kind: "permission",
+      response: "reject",
+      item: { id: "per_1", title: "Approve write" },
+    });
   });
 });

@@ -50,6 +50,23 @@ export type PendingQuestion = {
   createdAt: number;
 };
 
+export type InboxHistoryItem =
+  | {
+      id: string;
+      kind: "permission";
+      item: PendingPermission;
+      response: "once" | "always" | "reject";
+      respondedAt: number;
+    }
+  | {
+      id: string;
+      kind: "question";
+      item: PendingQuestion;
+      answers?: string[][];
+      rejected?: boolean;
+      respondedAt: number;
+    };
+
 export type PendingTaskSession = {
   sessionID: string;
   title?: string;
@@ -127,6 +144,7 @@ type WebState = {
   notificationUnreadCount: number;
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
+  inboxHistory: InboxHistoryItem[];
   setDevices: (value: Updater<Device[]>) => void;
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
@@ -168,6 +186,8 @@ type WebState = {
   removePendingPermission: (permissionID: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
   removePendingQuestion: (questionID: string) => void;
+  recordInboxPermissionResponse: (permission: PendingPermission, response: "once" | "always" | "reject") => void;
+  recordInboxQuestionResponse: (question: PendingQuestion, answers: string[][], rejected?: boolean) => void;
   resetWorkspaceState: () => void;
 };
 
@@ -176,6 +196,8 @@ const PERSISTED_MESSAGE_LIMIT = PERSISTED_SESSION_MESSAGE_LIMIT;
 const SESSION_CACHE_LIMIT = 30;
 const PROJECT_CACHE_LIMIT = 50;
 const NOTIFICATION_HISTORY_LIMIT = 200;
+const INBOX_HISTORY_KEEP_LIMIT = 200;
+const INBOX_HISTORY_PRUNE_LIMIT = 300;
 const PROMPT_DRAFT_LIMIT = 100;
 
 export const useWebStore = create<WebState>()(
@@ -219,6 +241,7 @@ export const useWebStore = create<WebState>()(
       notificationUnreadCount: 0,
       pendingPermissions: [],
       pendingQuestions: [],
+      inboxHistory: [],
       setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
@@ -374,6 +397,18 @@ export const useWebStore = create<WebState>()(
       removePendingQuestion: (questionID) => set((state) => ({
         pendingQuestions: state.pendingQuestions.filter((question) => question.id !== questionID),
       })),
+      recordInboxPermissionResponse: (permission, response) => set((state) => ({
+        inboxHistory: pruneInboxHistory([
+          { id: `permission:${permission.id}`, kind: "permission", item: permission, response, respondedAt: Date.now() },
+          ...state.inboxHistory.filter((item) => item.id !== `permission:${permission.id}`),
+        ]),
+      })),
+      recordInboxQuestionResponse: (question, answers, rejected = false) => set((state) => ({
+        inboxHistory: pruneInboxHistory([
+          { id: `question:${question.id}`, kind: "question", item: question, answers, rejected, respondedAt: Date.now() },
+          ...state.inboxHistory.filter((item) => item.id !== `question:${question.id}`),
+        ]),
+      })),
       resetWorkspaceState: () => set({
         devices: [],
         selectedDeviceId: "",
@@ -402,6 +437,7 @@ export const useWebStore = create<WebState>()(
         notificationUnreadCount: 0,
         pendingPermissions: [],
         pendingQuestions: [],
+        inboxHistory: [],
       }),
     }),
     {
@@ -448,6 +484,7 @@ export const useWebStore = create<WebState>()(
         notificationUnreadCount: normalizeNotificationUnreadCount(state.notificationUnreadCount, state.notificationHistory),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
+        inboxHistory: normalizeInboxHistory(state.inboxHistory),
       }),
     },
   ),
@@ -502,6 +539,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     notificationUnreadCount: normalizeNotificationUnreadCount(state.notificationUnreadCount, state.notificationHistory),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
+    inboxHistory: normalizeInboxHistory(state.inboxHistory),
   };
 }
 
@@ -659,4 +697,43 @@ function normalizeNotificationUnreadCount(value: unknown, history: unknown) {
 function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {
   if (!Array.isArray(items)) return [];
   return items.filter((item) => item && item.id && item.sessionID && item.deviceId);
+}
+
+function pruneInboxHistory(items: InboxHistoryItem[]) {
+  return items.length > INBOX_HISTORY_PRUNE_LIMIT ? items.slice(0, INBOX_HISTORY_KEEP_LIMIT) : items;
+}
+
+function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
+  if (!Array.isArray(value)) return [];
+  return pruneInboxHistory(value.flatMap((item): InboxHistoryItem[] => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const candidate = item as Partial<InboxHistoryItem>;
+    if (candidate.kind === "permission") {
+      const permission = normalizePendingItems([candidate.item as PendingPermission])[0];
+      if (!permission || (candidate.response !== "once" && candidate.response !== "always" && candidate.response !== "reject")) return [];
+      return [{
+        id: typeof candidate.id === "string" && candidate.id ? candidate.id : `permission:${permission.id}`,
+        kind: "permission",
+        item: permission,
+        response: candidate.response,
+        respondedAt: typeof candidate.respondedAt === "number" && Number.isFinite(candidate.respondedAt) ? candidate.respondedAt : Date.now(),
+      }];
+    }
+    if (candidate.kind === "question") {
+      const question = normalizePendingItems([candidate.item as PendingQuestion])[0];
+      if (!question) return [];
+      const answers = Array.isArray(candidate.answers)
+        ? candidate.answers.map((answer) => Array.isArray(answer) ? answer.filter((value): value is string => typeof value === "string") : []).filter((answer) => answer.length > 0)
+        : undefined;
+      return [{
+        id: typeof candidate.id === "string" && candidate.id ? candidate.id : `question:${question.id}`,
+        kind: "question",
+        item: question,
+        answers,
+        rejected: candidate.rejected === true,
+        respondedAt: typeof candidate.respondedAt === "number" && Number.isFinite(candidate.respondedAt) ? candidate.respondedAt : Date.now(),
+      }];
+    }
+    return [];
+  }));
 }

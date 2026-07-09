@@ -19,6 +19,7 @@ type UsePendingInteractionsOptions = {
   normalizeQuestionList: (value: unknown, deviceId: string, projectPath: string) => PendingQuestion[];
   logPermissionRequested: (permission: PendingPermission) => void;
   notifyPermissionRequested: (permission: PendingPermission) => void;
+  recordInboxQuestionResponse: (question: PendingQuestion, answers: string[][], rejected?: boolean) => void;
   errorMessage: (error: unknown) => string;
 };
 
@@ -148,6 +149,7 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         projectPath: question.projectPath || options.activeProjectPath || options.projectPath.trim(),
         body: { answers },
       });
+      options.recordInboxQuestionResponse(question, answers);
       removePendingQuestion(question.id);
       options.notifiedQuestionIdsRef.current.delete(question.id);
       void logFrontend("info", "question response sent", { questionID: question.id, sessionID: question.sessionID });
@@ -170,6 +172,7 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         query: questionDirectoryQuery(question.projectPath),
         projectPath: question.projectPath || options.activeProjectPath || options.projectPath.trim(),
       });
+      options.recordInboxQuestionResponse(question, [], true);
       removePendingQuestion(question.id);
       options.notifiedQuestionIdsRef.current.delete(question.id);
       void logFrontend("info", "question rejected", { questionID: question.id, sessionID: question.sessionID });

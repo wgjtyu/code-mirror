@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
 import { CurrentUser, OpencodeProject, ProjectResource, SessionResource } from "./api";
-import { NotificationHistoryItem, PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
+import { InboxHistoryItem, NotificationHistoryItem, PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
@@ -43,6 +43,7 @@ export function ConsoleHeader({
   sharedProjects,
   sharedSessions,
   notificationHistory,
+  inboxHistory,
   notificationUnreadCount,
 }: {
   answeringQuestionId: string;
@@ -75,6 +76,7 @@ export function ConsoleHeader({
   opencodeProjects: OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   notificationHistory: NotificationHistoryItem[];
+  inboxHistory: InboxHistoryItem[];
   notificationUnreadCount: number;
   ownedProjects: ProjectResource[];
   ownedSessions: SessionResource[];
@@ -103,7 +105,7 @@ export function ConsoleHeader({
               </Menu.Target>
               <Menu.Dropdown className="mobile-header-menu-dropdown">
                 <Box className="mobile-header-menu-popovers">
-                  <NavbarInboxPopover count={pendingInteractionCount} questions={questions} permissions={permissions} projectResources={projectResources} answeringQuestionId={answeringQuestionId} approvingPermissionAction={approvingPermissionAction} opencodeProjects={opencodeProjects} sessionProjectIndex={sessionProjectIndex} onRespondQuestion={onRespondQuestion} onRejectQuestion={onRejectQuestion} onRespondPermission={onRespondPermission} />
+                  <NavbarInboxPopover count={pendingInteractionCount} questions={questions} permissions={permissions} inboxHistory={inboxHistory} projectResources={projectResources} answeringQuestionId={answeringQuestionId} approvingPermissionAction={approvingPermissionAction} opencodeProjects={opencodeProjects} sessionProjectIndex={sessionProjectIndex} onRespondQuestion={onRespondQuestion} onRejectQuestion={onRejectQuestion} onRespondPermission={onRespondPermission} />
                   <NavbarSharedPopover ownedProjects={ownedProjects} ownedSessions={ownedSessions} deviceNames={deviceNames} projects={sharedProjects} sessions={sharedSessions} onManageProject={onManageSharedProject} onManageSession={onManageSharedSession} onOpenProject={onOpenSharedProject} onOpenSession={onOpenSharedSession} />
                   {desktopPermission === "default" && <Button fullWidth justify="flex-start" leftSection={<IconBell size={18} stroke={2.1} />} variant="light" onClick={onRequestNotifications}>Enable notifications</Button>}
                   {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} onOpenNotification={onOpenNotification} />}
@@ -123,7 +125,7 @@ export function ConsoleHeader({
           </Group>
         ) : (
           <Group gap="xs" className="topbar-actions">
-            <NavbarInboxPopover count={pendingInteractionCount} questions={questions} permissions={permissions} projectResources={projectResources} answeringQuestionId={answeringQuestionId} approvingPermissionAction={approvingPermissionAction} opencodeProjects={opencodeProjects} sessionProjectIndex={sessionProjectIndex} onRespondQuestion={onRespondQuestion} onRejectQuestion={onRejectQuestion} onRespondPermission={onRespondPermission} />
+            <NavbarInboxPopover count={pendingInteractionCount} questions={questions} permissions={permissions} inboxHistory={inboxHistory} projectResources={projectResources} answeringQuestionId={answeringQuestionId} approvingPermissionAction={approvingPermissionAction} opencodeProjects={opencodeProjects} sessionProjectIndex={sessionProjectIndex} onRespondQuestion={onRespondQuestion} onRejectQuestion={onRejectQuestion} onRespondPermission={onRespondPermission} />
             <NavbarSharedPopover ownedProjects={ownedProjects} ownedSessions={ownedSessions} deviceNames={deviceNames} projects={sharedProjects} sessions={sharedSessions} onManageProject={onManageSharedProject} onManageSession={onManageSharedSession} onOpenProject={onOpenSharedProject} onOpenSession={onOpenSharedSession} />
             {desktopPermission === "default" && <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>}
             {desktopPermission === "granted" && <NavbarNotificationsPopover notifications={notificationHistory} unreadCount={notificationUnreadCount} onClear={onClearNotifications} onOpen={onOpenNotifications} onOpenNotification={onOpenNotification} />}

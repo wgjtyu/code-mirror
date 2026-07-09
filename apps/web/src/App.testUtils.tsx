@@ -126,5 +126,6 @@ export function resetStore() {
     notificationUnreadCount: 0,
     pendingPermissions: [],
     pendingQuestions: [],
+    inboxHistory: [],
   });
 }

@@ -8,6 +8,7 @@ type UsePermissionResponsesOptions = {
   activeDirectory: string;
   notifiedPermissionIdsRef: MutableRefObject<Set<string>>;
   projectPathInput: string;
+  recordInboxPermissionResponse: (permission: PendingPermission, response: PermissionResponse) => void;
   removePendingPermission: (permissionID: string) => void;
   selectedDeviceId: string;
   setError: (error: string) => void;
@@ -17,6 +18,7 @@ export function usePermissionResponses({
   activeDirectory,
   notifiedPermissionIdsRef,
   projectPathInput,
+  recordInboxPermissionResponse,
   removePendingPermission,
   selectedDeviceId,
   setError,
@@ -34,6 +36,7 @@ export function usePermissionResponses({
         projectPath: permission.projectPath || activeDirectory || projectPathInput.trim(),
         body: { response },
       });
+      recordInboxPermissionResponse(permission, response);
       removePendingPermission(permission.id);
       notifiedPermissionIdsRef.current.delete(permission.id);
       void logFrontend("info", "permission response sent", { permissionID: permission.id, sessionID: permission.sessionID, response });

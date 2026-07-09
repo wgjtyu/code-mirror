@@ -5,17 +5,24 @@ import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
 import { sessionKey } from "./sessionKeys";
-import { PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
+import { InboxHistoryItem, PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 
 export type PermissionResponse = "once" | "always" | "reject";
 export type ApprovingPermissionAction = { id: string; response: PermissionResponse } | null;
 
 const EMPTY_MESSAGES: MessageBundle[] = [];
 
+function permissionResponseLabel(response: PermissionResponse) {
+  if (response === "once") return "Allowed once";
+  if (response === "always") return "Always allowed";
+  return "Rejected";
+}
+
 export function NavbarInboxPopover({
   count,
   questions,
   permissions,
+  inboxHistory,
   projectResources,
   answeringQuestionId,
   approvingPermissionAction,
@@ -29,6 +36,7 @@ export function NavbarInboxPopover({
   count: number;
   questions: PendingQuestion[];
   permissions: PendingPermission[];
+  inboxHistory: InboxHistoryItem[];
   projectResources: ProjectResource[];
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
@@ -39,6 +47,9 @@ export function NavbarInboxPopover({
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
   compact?: boolean;
 }) {
+  const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${question.id}`), ...permissions.map((permission) => `permission:${permission.id}`)]), [permissions, questions]);
+  const visibleHistory = inboxHistory.filter((item) => !pendingIds.has(item.id));
+  const hasContent = count > 0 || visibleHistory.length > 0;
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow>
       <Popover.Target>
@@ -54,7 +65,7 @@ export function NavbarInboxPopover({
         )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-inbox-dropdown">
-        {count === 0 ? (
+        {!hasContent ? (
           <div className="empty-state compact">
             <strong>No pending interactions</strong>
             <span>Questions and permission requests will appear here.</span>
@@ -70,10 +81,88 @@ export function NavbarInboxPopover({
               sessionProjectIndex={sessionProjectIndex}
               onRespond={onRespondPermission}
             />
+            <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} />
           </ScrollArea.Autosize>
         )}
       </Popover.Dropdown>
     </Popover>
+  );
+}
+
+function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex }: { history: InboxHistoryItem[]; opencodeProjects: OpencodeProject[]; projectResources: ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo> }) {
+  const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
+  const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
+  if (history.length === 0) return null;
+  return (
+    <Stack gap="sm" mb="md">
+      <Text size="xs" c="dimmed" fw={800} tt="uppercase">Recent interactions</Text>
+      {history.map((item) => item.kind === "permission" ? (
+        <PermissionHistoryCard
+          key={item.id}
+          context={permissionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          item={item}
+        />
+      ) : (
+        <QuestionHistoryCard key={item.id} item={item} />
+      ))}
+    </Stack>
+  );
+}
+
+function QuestionHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kind: "question" }> }) {
+  return (
+    <Card className="question-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="gray" variant="filled">question</Badge>
+            <Badge color={item.rejected ? "red" : "green"} variant="light">{item.rejected ? "Rejected" : "Answered"}</Badge>
+          </Group>
+          <Text fw={800}>opencode input handled</Text>
+          <Text size="xs" c="dimmed">Session <Code>{item.item.sessionID}</Code></Text>
+        </Box>
+        <Text size="xs" c="dimmed">{formatTime(item.respondedAt)}</Text>
+      </Group>
+      <Stack gap="sm" mt="md">
+        {item.item.questions.map((question, index) => (
+          <Card key={`${item.id}_${index}`} className="question-item" withBorder>
+            <Group gap="xs" mb="xs">
+              <Badge color="blue" variant="light">{question.header || `Question ${index + 1}`}</Badge>
+            </Group>
+            <Text fw={700} size="sm">{question.question}</Text>
+            <Text size="sm" mt="xs">
+              {item.rejected ? "Rejected" : (item.answers?.[index] || []).join(", ") || "No answer recorded"}
+            </Text>
+          </Card>
+        ))}
+      </Stack>
+    </Card>
+  );
+}
+
+function PermissionHistoryCard({ context, item }: { context: PermissionDisplayContext; item: Extract<InboxHistoryItem, { kind: "permission" }> }) {
+  const permission = item.item;
+  return (
+    <Card className="permission-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="gray" variant="filled">approval</Badge>
+            <Badge color={item.response === "reject" ? "red" : "green"} variant="light">{permissionResponseLabel(item.response)}</Badge>
+          </Group>
+          <Text fw={800}>{permission.title || "opencode permission handled"}</Text>
+          <Stack gap={2} mt={4}>
+            <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
+            <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
+          </Stack>
+        </Box>
+        <Text size="xs" c="dimmed">{formatTime(item.respondedAt)}</Text>
+      </Group>
+      {permission.pattern && (
+        <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
+      )}
+      <PermissionRequestSummary permission={permission} />
+    </Card>
   );
 }
 

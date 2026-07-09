@@ -65,6 +65,9 @@ export function useAppStoreBindings() {
     removePendingPermission: useWebStore((state) => state.removePendingPermission),
     upsertPendingQuestion: useWebStore((state) => state.upsertPendingQuestion),
     removePendingQuestion: useWebStore((state) => state.removePendingQuestion),
+    inboxHistory: useWebStore((state) => state.inboxHistory),
+    recordInboxPermissionResponse: useWebStore((state) => state.recordInboxPermissionResponse),
+    recordInboxQuestionResponse: useWebStore((state) => state.recordInboxQuestionResponse),
     resetWorkspaceState: useWebStore((state) => state.resetWorkspaceState),
   };
 }

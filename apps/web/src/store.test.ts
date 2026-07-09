@@ -43,6 +43,7 @@ afterEach(() => {
     notificationUnreadCount: 0,
     pendingPermissions: [],
     pendingQuestions: [],
+    inboxHistory: [],
   });
 });
 
@@ -87,6 +88,7 @@ describe("web store", () => {
       notificationUnreadCount: 1,
       pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
       pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
+      inboxHistory: [{ id: "permission:perm_done", kind: "permission", item: { id: "perm_done", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Done", createdAt: 1 }, response: "once", respondedAt: 2 }],
     });
 
     useWebStore.getState().resetWorkspaceState();
@@ -130,7 +132,26 @@ describe("web store", () => {
       notificationUnreadCount: 0,
       pendingPermissions: [],
       pendingQuestions: [],
+      inboxHistory: [],
     });
+  });
+
+  it("keeps recent inbox history and prunes from 300 to 200", () => {
+    for (let index = 0; index < 301; index += 1) {
+      useWebStore.getState().recordInboxPermissionResponse({
+        id: `perm_${index}`,
+        deviceId: "dev_1",
+        projectPath: "/workspace/project",
+        sessionID: "ses_1",
+        title: `Approve ${index}`,
+        createdAt: index,
+      }, "once");
+    }
+
+    const history = useWebStore.getState().inboxHistory;
+    expect(history).toHaveLength(200);
+    expect(history[0]?.id).toBe("permission:perm_300");
+    expect(history.at(-1)?.id).toBe("permission:perm_101");
   });
 
   it("remembers prompt agents per session", () => {
