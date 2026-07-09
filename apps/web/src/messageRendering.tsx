@@ -6,7 +6,7 @@ import { MessageBundle, attachmentPreviewURL, opencode } from "./api";
 import { formatTokenCount } from "./contextUsage";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { booleanPartValue, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, redactMessagePart, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
+import { booleanPartValue, formatJSON, formattedPartValue, messageTimeValue, normalizeTokens, numberValue, optionalNumberValue, partText, redactMessagePart, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
 import { useWebStore } from "./store";
 import { OpencodeEvent } from "./useOpencodeEvents";
 
@@ -300,7 +300,7 @@ function normalizeSubAgentMessages(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isObject(item) || !isObject(item.info)) return [];
-    return [{ info: { id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`, role: stringPartValue(item.info.role), time: numberValue(item.info.time) }, parts: Array.isArray(item.parts) ? item.parts : [] }];
+    return [{ info: { id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`, role: stringPartValue(item.info.role), time: messageTimeValue(item.info.time) }, parts: Array.isArray(item.parts) ? item.parts : [] }];
   });
 }
 

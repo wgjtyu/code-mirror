@@ -12,6 +12,13 @@ describe("messageReducers", () => {
     expect(messages[0]?.info.role).toBe("user");
   });
 
+  it("normalizes object-shaped message time from opencode events", () => {
+    const created = new Date(2026, 6, 9, 18, 23).getTime();
+    const next = upsertMessageInfo([], { id: "m1", role: "assistant", time: { created } });
+
+    expect(next[0]?.info).toMatchObject({ id: "m1", role: "assistant", time: created });
+  });
+
   it("creates missing messages and appends parts", () => {
     const next = upsertMessagePart([], { id: "p1", messageID: "m1", type: "text", text: "hello" });
 

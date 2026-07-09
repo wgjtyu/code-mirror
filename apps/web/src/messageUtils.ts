@@ -88,6 +88,14 @@ export function optionalNumberValue(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+export function messageTimeValue(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (!isObject(value)) return undefined;
+  return optionalNumberValue(value.updated)
+    ?? optionalNumberValue(value.created)
+    ?? optionalNumberValue(value.initialized);
+}
+
 export function tokenTotal(tokens?: TokenUsage) {
   if (!tokens) return 0;
   if (tokens.total && tokens.total > 0) return tokens.total;

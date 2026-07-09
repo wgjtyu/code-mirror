@@ -113,6 +113,7 @@ describe("MessageList", () => {
           loading={false}
           messages={[
             { info: { id: "msg_1", role: "assistant", time: new Date(2026, 6, 9, 18, 23).getTime() }, parts: [{ type: "text", text: "Timed" }] },
+            { info: { id: "msg_3", role: "assistant", time: { created: new Date(2026, 6, 8, 9, 5).getTime() } as never }, parts: [{ type: "text", text: "Timed object" }] },
             { info: { id: "msg_2", role: "user" }, parts: [{ type: "text", text: "Untimed" }] },
           ]}
           viewportRef={createRef<HTMLDivElement>()}
@@ -122,6 +123,7 @@ describe("MessageList", () => {
     );
 
     expect(screen.getByText("26-07-09 18:23")).toBeInTheDocument();
+    expect(screen.getByText("26-07-08 09:05")).toBeInTheDocument();
     expect(screen.queryByText("Invalid Date")).not.toBeInTheDocument();
   });
 

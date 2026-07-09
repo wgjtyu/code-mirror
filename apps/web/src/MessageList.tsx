@@ -2,7 +2,7 @@ import { ReactNode, RefObject, useCallback, useEffect, useState } from "react";
 import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconArrowDown, IconCheck, IconCopy, IconPrinter } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
-import { printableMessageMarkdown } from "./messageUtils";
+import { messageTimeValue, printableMessageMarkdown } from "./messageUtils";
 
 const SCROLL_TO_BOTTOM_THRESHOLD = 160;
 
@@ -157,9 +157,10 @@ export function MessageList({
   );
 }
 
-export function formatMessageTimestamp(value?: number) {
-  if (!value || !Number.isFinite(value)) return "";
-  const date = new Date(value);
+export function formatMessageTimestamp(value: unknown) {
+  const time = messageTimeValue(value);
+  if (!time) return "";
+  const date = new Date(time);
   if (!Number.isFinite(date.getTime())) return "";
   const year = String(date.getFullYear()).slice(-2);
   const month = pad2(date.getMonth() + 1);

@@ -1,4 +1,5 @@
 import { MessageBundle } from "./api";
+import { messageTimeValue } from "./messageUtils";
 
 export function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
   const id = stringPartValue(info.id);
@@ -55,7 +56,7 @@ function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string)
   return {
     id: stringValue(info.id, fallbackId),
     role: typeof info.role === "string" ? info.role : undefined,
-    time: typeof info.time === "number" ? info.time : undefined,
+    time: messageTimeValue(info.time),
   };
 }
 

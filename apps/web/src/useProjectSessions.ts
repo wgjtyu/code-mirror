@@ -7,6 +7,7 @@ import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
 import { mergeMessageBundles } from "./messageReducers";
+import { messageTimeValue } from "./messageUtils";
 import { sessionKey } from "./sessionKeys";
 
 const MESSAGE_TAIL_LIMIT = 30;
@@ -630,7 +631,7 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
       info: {
         id: stringValue(info.id, `message_${index}`),
         role: typeof info.role === "string" ? info.role : undefined,
-        time: typeof info.time === "number" ? info.time : undefined,
+        time: messageTimeValue(info.time),
       },
       parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
     };
