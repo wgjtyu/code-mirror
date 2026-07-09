@@ -165,6 +165,53 @@ describe("MessageList", () => {
     expect(onPrintMessage).toHaveBeenCalledWith(expect.objectContaining({ info: expect.objectContaining({ id: "msg_1" }) }), "<p>Printable</p>");
   });
 
+  it("groups assistant messages by parentID and copies the last message markdown", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[
+            { info: { id: "user_1", role: "user" }, parts: [{ type: "text", text: "Ask" }] },
+            { info: { id: "assistant_1", parentID: "user_1", role: "assistant" }, parts: [{ type: "text", text: "First" }] },
+            { info: { id: "assistant_2", parentID: "user_1", role: "assistant" }, parts: [{ type: "text", text: "Last" }] },
+          ]}
+          viewportRef={createRef<HTMLDivElement>()}
+          renderBlocks={(message) => [<div key={message.info.id} className="markdown-content"><p>{message.parts[0]?.text as string}</p></div>]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(document.querySelectorAll(".message-card")).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Copy markdown" }).at(-1)!);
+
+    expect(writeText).toHaveBeenCalledWith("Last");
+  });
+
+  it("prints only the last message in an assistant parentID group", () => {
+    const onPrintMessage = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[
+            { info: { id: "assistant_1", parentID: "user_1", role: "assistant" }, parts: [{ type: "text", text: "First" }] },
+            { info: { id: "assistant_2", parentID: "user_1", role: "assistant" }, parts: [{ type: "text", text: "Last" }] },
+          ]}
+          onPrintMessage={onPrintMessage}
+          viewportRef={createRef<HTMLDivElement>()}
+          renderBlocks={(message) => [<div key={message.info.id} className="markdown-content"><p>{message.parts[0]?.text as string}</p></div>]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(document.querySelectorAll(".message-card")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Print markdown" }));
+
+    expect(onPrintMessage).toHaveBeenCalledWith(expect.objectContaining({ info: expect.objectContaining({ id: "assistant_2" }) }), "<p>Last</p>");
+  });
+
   it("shows a scroll-to-bottom button when the viewport is away from the bottom", () => {
     const viewportRef = createRef<HTMLDivElement>();
     const onScrollToBottom = vi.fn();

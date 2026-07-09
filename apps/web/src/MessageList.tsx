@@ -34,6 +34,7 @@ export function MessageList({
   renderBlocks: (message: MessageBundle) => ReactNode[];
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
+  const messageGroups = groupMessages(safeMessages);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState("");
   const updateScrollToBottomVisibility = useCallback(() => {
@@ -78,32 +79,39 @@ export function MessageList({
               <span>Select a session to load its latest messages.</span>
             </div>
           )}
-          {!loading && safeMessages.map((message) => {
-            const blocks = renderBlocks(message);
-            const timestamp = formatMessageTimestamp(message.info.time);
-            const markdown = printableMessageMarkdown(message);
-            const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(message)));
-            if (blocks.length === 0) return null;
+          {!loading && messageGroups.map((group) => {
+            const lastMessage = group.messages[group.messages.length - 1];
+            const renderedMessages = group.messages.map((message) => ({ message, blocks: renderBlocks(message) })).filter((item) => item.blocks.length > 0);
+            if (!lastMessage || renderedMessages.length === 0) return null;
+            const timestamp = formatMessageTimestamp(lastMessage.info.time);
+            const markdown = printableMessageMarkdown(lastMessage);
+            const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(lastMessage)));
             return (
-              <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} data-message-id={message.info.id} withBorder>
+              <Card key={group.id} className={`message-card role-${group.role || "message"}`} data-message-id={lastMessage.info.id} withBorder>
                 <Group justify="space-between" align="center" mb="xs">
-                  <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light">{message.info.role || "message"}</Badge>
+                  <Badge className="message-role-badge" color={group.role === "assistant" ? "blue" : "cyan"} variant="light">{group.role || "message"}</Badge>
                   {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
                 </Group>
-                <Stack gap="xs">{blocks}</Stack>
+                <Stack gap="xs">
+                  {renderedMessages.map(({ message, blocks }) => (
+                    <Stack key={message.info.id} data-message-id={message.info.id} data-group-message-id={message.info.id} gap="xs">
+                      {blocks}
+                    </Stack>
+                  ))}
+                </Stack>
                 {(markdown || canPrint) && (
                   <Group justify="flex-end" gap="xs" mt="xs">
                     {markdown && (
-                      <Tooltip label={copiedMessageId === message.info.id ? "Copied" : "Copy markdown"} openDelay={400} withArrow>
+                      <Tooltip label={copiedMessageId === lastMessage.info.id ? "Copied" : "Copy markdown"} openDelay={400} withArrow>
                         <ActionIcon
                           aria-label="Copy markdown"
                           className="message-copy-button"
                           size="sm"
                           variant="subtle"
-                          color={copiedMessageId === message.info.id ? "green" : "gray"}
-                          onClick={() => void copyMarkdown(message.info.id, markdown, setCopiedMessageId)}
+                          color={copiedMessageId === lastMessage.info.id ? "green" : "gray"}
+                          onClick={() => void copyMarkdown(lastMessage.info.id, markdown, setCopiedMessageId)}
                         >
-                          {copiedMessageId === message.info.id ? <IconCheck size={15} stroke={1.9} /> : <IconCopy size={15} stroke={1.8} />}
+                          {copiedMessageId === lastMessage.info.id ? <IconCheck size={15} stroke={1.9} /> : <IconCopy size={15} stroke={1.8} />}
                         </ActionIcon>
                       </Tooltip>
                     )}
@@ -116,12 +124,12 @@ export function MessageList({
                           variant="subtle"
                           color="gray"
                           onClick={(event) => {
-                            const card = event.currentTarget.closest(".message-card");
-                            const content = Array.from(card?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
+                            const lastMessageElement = event.currentTarget.closest(".message-card")?.querySelector(`[data-group-message-id="${cssEscape(lastMessage.info.id)}"]`);
+                            const content = Array.from(lastMessageElement?.querySelectorAll(".markdown-content:not(.reasoning-text)") || [])
                               .map((node) => node.innerHTML.trim())
                               .filter(Boolean)
                               .join("<hr />");
-                            onPrintMessage?.(message, content);
+                            onPrintMessage?.(lastMessage, content);
                           }}
                         >
                           <IconPrinter size={15} stroke={1.8} />
@@ -172,6 +180,38 @@ export function formatMessageTimestamp(value: unknown) {
 
 function pad2(value: number) {
   return String(value).padStart(2, "0");
+}
+
+type MessageGroup = {
+  id: string;
+  role?: string;
+  messages: MessageBundle[];
+};
+
+export function groupMessages(messages: MessageBundle[]): MessageGroup[] {
+  const groups: MessageGroup[] = [];
+  for (const message of messages) {
+    const parentID = message.info.parentID;
+    const lastGroup = groups[groups.length - 1];
+    if (message.info.role === "assistant" && parentID && lastGroup?.id === assistantGroupId(parentID)) {
+      lastGroup.messages.push(message);
+      continue;
+    }
+    groups.push({
+      id: message.info.role === "assistant" && parentID ? assistantGroupId(parentID) : message.info.id,
+      role: message.info.role,
+      messages: [message],
+    });
+  }
+  return groups;
+}
+
+function assistantGroupId(parentID: string) {
+  return `assistant:${parentID}`;
+}
+
+function cssEscape(value: string) {
+  return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
 }
 
 async function copyMarkdown(messageId: string, markdown: string, setCopiedMessageId: (messageId: string) => void) {

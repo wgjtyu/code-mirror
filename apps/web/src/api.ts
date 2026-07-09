@@ -169,7 +169,7 @@ export type SessionResource = {
 };
 
 export type MessageBundle = {
-  info: { id: string; role?: string; time?: number };
+  info: { id: string; parentID?: string; role?: string; time?: number };
   parts: Array<Record<string, unknown>>;
 };
 

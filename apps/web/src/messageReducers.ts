@@ -55,6 +55,7 @@ export function mergeMessageBundles(current: MessageBundle[], next: MessageBundl
 function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
   return {
     id: stringValue(info.id, fallbackId),
+    parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
     role: typeof info.role === "string" ? info.role : undefined,
     time: messageTimeValue(info.time),
   };

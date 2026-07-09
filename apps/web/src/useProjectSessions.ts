@@ -630,6 +630,7 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
     return {
       info: {
         id: stringValue(info.id, `message_${index}`),
+        parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
         role: typeof info.role === "string" ? info.role : undefined,
         time: messageTimeValue(info.time),
       },

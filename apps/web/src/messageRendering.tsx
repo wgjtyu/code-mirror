@@ -300,7 +300,7 @@ function normalizeSubAgentMessages(value: unknown) {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isObject(item) || !isObject(item.info)) return [];
-    return [{ info: { id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`, role: stringPartValue(item.info.role), time: messageTimeValue(item.info.time) }, parts: Array.isArray(item.parts) ? item.parts : [] }];
+    return [{ info: { id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`, parentID: stringPartValue(item.info.parentID) || stringPartValue(item.info.parentId) || stringPartValue(item.info.parent_id) || undefined, role: stringPartValue(item.info.role), time: messageTimeValue(item.info.time) }, parts: Array.isArray(item.parts) ? item.parts : [] }];
   });
 }
 
