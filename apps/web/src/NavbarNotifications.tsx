@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
 import { IconBell } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
@@ -17,18 +18,37 @@ export function NavbarNotificationsPopover({
   onOpenNotification?: (item: NotificationHistoryItem) => void;
   compact?: boolean;
 }) {
+  const [opened, setOpened] = useState(false);
   const count = notifications.length;
   const displayCount = unreadCount > 0 ? unreadCount : count;
+  function toggleOpened() {
+    setOpened((current) => {
+      const next = !current;
+      if (next) onOpen();
+      return next;
+    });
+  }
   return (
-    <Popover width={420} position="bottom-end" shadow="xl" withArrow transitionProps={{ duration: 0 }} onChange={(opened) => { if (opened) onOpen(); }}>
+    <Popover
+      width={420}
+      position="bottom-end"
+      shadow="xl"
+      withArrow
+      transitionProps={{ duration: 0 }}
+      opened={opened}
+      onChange={(nextOpened) => {
+        setOpened(nextOpened);
+        if (nextOpened) onOpen();
+      }}
+    >
       <Popover.Target>
         {compact ? (
-          <ActionIcon aria-label={`Notifications (${displayCount})`} className="navbar-icon-button" variant="light" color={unreadCount > 0 ? "orange" : "green"} size="lg">
+          <ActionIcon aria-label={`Notifications (${displayCount})`} className="navbar-icon-button" variant="light" color={unreadCount > 0 ? "orange" : "green"} size="lg" onClick={toggleOpened}>
             <IconBell size={20} stroke={2.2} />
             {displayCount > 0 && <Badge className="navbar-icon-badge" color={unreadCount > 0 ? "orange" : "green"} size="xs" variant="filled">{displayCount}</Badge>}
           </ActionIcon>
         ) : (
-          <Button variant="light" color={unreadCount > 0 ? "orange" : "green"}>Notifications ({displayCount})</Button>
+          <Button variant="light" color={unreadCount > 0 ? "orange" : "green"} onClick={toggleOpened}>Notifications ({displayCount})</Button>
         )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-notifications-dropdown">
@@ -52,7 +72,7 @@ export function NavbarNotificationsPopover({
                   key={item.id}
                   className={`notification-history-card ${notificationToneClass(item.color)}`}
                   component={item.target && onOpenNotification ? "button" : "div"}
-                  onClick={item.target && onOpenNotification ? () => onOpenNotification(item) : undefined}
+                  onClick={item.target && onOpenNotification ? () => { onOpenNotification(item); setOpened(false); } : undefined}
                   style={item.target && onOpenNotification ? { cursor: "pointer", textAlign: "left", width: "100%" } : undefined}
                   withBorder
                 >

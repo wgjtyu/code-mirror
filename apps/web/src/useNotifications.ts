@@ -95,7 +95,7 @@ export function useNotifications({
       visibilityState: document.visibilityState,
     });
     if (toastNotificationsEnabled) {
-      notifications.show({ title: notificationTitle, message: "", color: "green" });
+      showToast({ title: notificationTitle, message: "", color: "green", target });
     }
     playAlertSound("done");
     if (!desktopNotificationsEnabled) {
@@ -143,7 +143,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
     useWebStore.getState().addNotificationHistory({ title: "opencode needs approval", message, color: "orange", target });
     if (toastNotificationsEnabled) {
-      notifications.show({ title: "opencode needs approval", message, color: "orange" });
+      showToast({ title: "opencode needs approval", message, color: "orange", target });
     }
     playAlertSound("input");
     if (!desktopNotificationsEnabled) {
@@ -169,7 +169,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
     useWebStore.getState().addNotificationHistory({ title: "opencode needs input", message, color: "orange", target });
     if (toastNotificationsEnabled) {
-      notifications.show({ title: "opencode needs input", message, color: "orange" });
+      showToast({ title: "opencode needs input", message, color: "orange", target });
     }
     playAlertSound("input");
     if (!desktopNotificationsEnabled) {
@@ -234,6 +234,16 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     if (!AudioContextClass) return null;
     if (!audioContextRef.current) audioContextRef.current = new AudioContextClass();
     return audioContextRef.current;
+  }
+
+  function showToast({ title, message, color, target }: { title: string; message: string; color: string; target?: NotificationTarget }) {
+    notifications.show({
+      title,
+      message,
+      color,
+      onClick: target && openNotificationTarget ? () => openNotificationTarget(target) : undefined,
+      style: target && openNotificationTarget ? { cursor: "pointer" } : undefined,
+    });
   }
 
   return {

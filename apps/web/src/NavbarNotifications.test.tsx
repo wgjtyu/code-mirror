@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
@@ -66,5 +66,6 @@ describe("NavbarNotificationsPopover", () => {
     await userEvent.click(await screen.findByText("Target"));
 
     expect(onOpenNotification).toHaveBeenCalledWith(expect.objectContaining({ id: "n_1" }));
+    await waitFor(() => expect(screen.queryByText("Target")).not.toBeInTheDocument());
   });
 });

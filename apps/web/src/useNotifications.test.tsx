@@ -75,9 +75,11 @@ describe("useNotifications", () => {
   });
 
   it("includes project and session context in permission notifications", () => {
+    const openNotificationTarget = vi.fn();
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
+      openNotificationTarget,
       resolveNotificationContext: () => ({ projectName: "app", sessionName: "Deploy session" }),
       resolveSessionTitle: () => "Deploy session",
       scrollMessagesToEnd: vi.fn(),
@@ -87,6 +89,9 @@ describe("useNotifications", () => {
     result.current.notifyPermissionRequested({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1", title: "Approve deploy", createdAt: 1 });
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Approve deploy needs approval." }));
+    const toastOptions = showNotification.mock.calls[0]?.[0] as { onClick?: () => void };
+    toastOptions.onClick?.();
+    expect(openNotificationTarget).toHaveBeenCalledWith({ deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" });
     expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
       message: "app / Deploy session: Approve deploy needs approval.",
       target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" },
