@@ -105,6 +105,67 @@ describe("App pending interactions", () => {
     expect(screen.queryByText("1 input")).not.toBeInTheDocument();
   });
 
+  it("refreshes pending permissions for the opened project", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_app", worktree: "/Users/alice/work/app" },
+        { id: "proj_other", worktree: "/Users/alice/work/other" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "per_other", sessionID: "ses_other", title: "Approve deploy" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_other", title: "Other session", directory: "/Users/alice/work/other" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_other/message", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /other/ }));
+
+    await waitFor(() => expect(useWebStore.getState().pendingPermissions[0]).toMatchObject({
+      id: "per_other",
+      projectPath: "/Users/alice/work/other",
+    }));
+    const permissionCall = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")))
+      .find((body) => body.path === "/permission" && body.projectPath === "/Users/alice/work/other");
+    expect(permissionCall).toBeDefined();
+  });
+
+  it("does not remove other project permissions when refreshing one project", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [
+        { id: "per_app", deviceId: "dev_1", projectPath: "/Users/alice/work/app", sessionID: "ses_app", title: "Approve app", createdAt: 1 },
+        { id: "per_other", deviceId: "dev_1", projectPath: "/Users/alice/work/other", sessionID: "ses_other", title: "Approve other", createdAt: 2 },
+      ],
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_app", worktree: "/Users/alice/work/app" },
+        { id: "proj_other", worktree: "/Users/alice/work/other" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await userEvent.click(await screen.findByRole("button", { name: /other/ }));
+
+    await waitFor(() => expect(useWebStore.getState().pendingPermissions.map((permission) => permission.id)).toEqual(["per_app"]));
+  });
+
   it("resolves pending question project from session detail", async () => {
     useWebStore.setState({ selectedDeviceId: "dev_1" });
     mockFetch([

@@ -251,6 +251,7 @@ export function App() {
     setError,
     setMessagesLoading,
     setSessionStatus,
+    refreshPendingPermissions,
   });
   const {
     clearDeviceWorkspaceState,

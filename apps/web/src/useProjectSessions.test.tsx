@@ -167,6 +167,7 @@ describe("useProjectSessions cache handling", () => {
       setError: vi.fn(),
       setMessagesLoading,
       setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
     }));
 
     await act(async () => {
@@ -259,5 +260,6 @@ function projectSessionsHook(selectedSessionId = "") {
     setError: vi.fn(),
     setMessagesLoading: vi.fn(),
     setSessionStatus: vi.fn(),
+    refreshPendingPermissions: vi.fn(),
   });
 }

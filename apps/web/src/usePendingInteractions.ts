@@ -22,6 +22,11 @@ type UsePendingInteractionsOptions = {
   errorMessage: (error: unknown) => string;
 };
 
+export type RefreshPendingPermissionsOptions = {
+  projectPath?: string;
+  reason?: string;
+};
+
 export function usePendingInteractions(options: UsePendingInteractionsOptions) {
   const pendingPermissions = useWebStore((state) => state.pendingPermissions);
   const upsertPendingPermission = useWebStore((state) => state.upsertPendingPermission);
@@ -90,15 +95,28 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
     }
   }
 
-  async function refreshPendingPermissions() {
+  async function refreshPendingPermissions(refreshOptions: RefreshPendingPermissionsOptions = {}) {
     if (!options.selectedDeviceId) return;
-    const projectPath = options.activeProjectPath || options.projectPath.trim();
+    const projectPath = (refreshOptions.projectPath || options.activeProjectPath || options.projectPath).trim();
+    if (!projectPath) return;
     try {
+      void logFrontend("info", "pending permission refresh started", {
+        deviceID: options.selectedDeviceId,
+        projectPath,
+        reason: refreshOptions.reason || "manual",
+      });
       const data = await opencode<unknown[]>(options.selectedDeviceId, { method: "GET", path: "/permission", projectPath });
       const permissions = options.normalizePermissionList(data, options.selectedDeviceId, projectPath).map((permission) => ({
         ...permission,
         projectPath: resolvePendingProjectPath(permission.sessionID, permission.projectPath || projectPath),
       }));
+      void logFrontend("info", "pending permission refresh loaded", {
+        count: permissions.length,
+        deviceID: options.selectedDeviceId,
+        permissionIDs: permissions.map((permission) => permission.id),
+        projectPath,
+        reason: refreshOptions.reason || "manual",
+      });
       const currentIds = new Set(permissions.map((permission) => permission.id));
       for (const permission of permissions) {
         const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
@@ -107,16 +125,14 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         if (!permission.projectPath) void resolvePendingSessionProject(permission.sessionID);
         if (!alreadyPending) options.notifyPermissionRequested(permission);
       }
-      if (projectPath) {
-        for (const permission of useWebStore.getState().pendingPermissions) {
-          if (permission.deviceId !== options.selectedDeviceId || currentIds.has(permission.id)) continue;
-          if (permission.projectPath && permission.projectPath !== projectPath) continue;
-          removePendingPermission(permission.id);
-        }
+      for (const permission of useWebStore.getState().pendingPermissions) {
+        if (permission.deviceId !== options.selectedDeviceId || currentIds.has(permission.id)) continue;
+        if (permission.projectPath && permission.projectPath !== projectPath) continue;
+        removePendingPermission(permission.id);
       }
       if (permissions.some((permission) => permission.sessionID === options.selectedSessionId)) options.setSessionAttention();
     } catch (err) {
-      void logFrontend("warn", "pending permission refresh failed", { error: options.errorMessage(err) });
+      void logFrontend("warn", "pending permission refresh failed", { deviceID: options.selectedDeviceId, projectPath, reason: refreshOptions.reason || "manual", error: options.errorMessage(err) });
     }
   }
 

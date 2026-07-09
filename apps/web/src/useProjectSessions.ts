@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MessageBundle, ModelLimits, OpencodeProject, Session, Todo, logFrontend, opencode, opencodeWithMeta } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
+import type { RefreshPendingPermissionsOptions } from "./usePendingInteractions";
 import { useWebStore } from "./store";
 import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
@@ -24,6 +25,7 @@ export function useProjectSessions({
   setError,
   setMessagesLoading,
   setSessionStatus,
+  refreshPendingPermissions,
 }: {
   activeProjectPath: string;
   projectPath: string;
@@ -35,6 +37,7 @@ export function useProjectSessions({
   setError: (value: string) => void;
   setMessagesLoading: (value: boolean) => void;
   setSessionStatus: (value: SessionStatusType) => void;
+  refreshPendingPermissions: (options?: RefreshPendingPermissionsOptions) => Promise<void>;
 }) {
   const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
   const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);
@@ -99,6 +102,7 @@ export function useProjectSessions({
     if (!requestDeviceId) return;
     const requestDirectory = (pathOverride ?? projectPathInput).trim();
     if (!requestDirectory) return;
+    void refreshPendingPermissions({ projectPath: requestDirectory, reason: "project_open" });
     if (pathOverride !== undefined) setProjectPath(requestDirectory);
     const key = projectKey(requestDeviceId, requestDirectory);
     const store = useWebStore.getState();
