@@ -28,7 +28,6 @@ import { ConsoleLayout } from "./ConsoleLayout";
 import { useConsoleDerivedData } from "./useConsoleDerivedData";
 import { messageBlocks } from "./messageRendering";
 import { mergeModels } from "./modelUtils";
-import { MobilePane } from "./MobileDeviceList";
 import { stringPartValue } from "./messageUtils";
 import { useMessageScroll } from "./useMessageScroll";
 import { useResourceSharing } from "./useResourceSharing";
@@ -65,6 +64,7 @@ import { useAppRuntimeRefs } from "./useAppRuntimeRefs";
 import { usePromptAgentSelection } from "./usePromptAgentSelection";
 import { useSelectedSessionTodos } from "./useSelectedSessionTodos";
 import { useInteractionRefs } from "./useInteractionRefs";
+import { useConsoleUiState } from "./useConsoleUiState";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 
@@ -72,11 +72,8 @@ export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
-  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
-  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
-  const [deviceModalOpen, setDeviceModalOpen] = useState(false);
   const isMobileConsole = useMediaQuery("(max-width: 48em)");
-  const [mobilePane, setMobilePane] = useState<MobilePane>("devices");
+  const { deviceModalOpen, error, messagesLoading, mobilePane, passwordModalOpen, settingsModalOpen, setDeviceModalOpen, setError, setMessagesLoading, setMobilePane, setPasswordModalOpen, setSettingsModalOpen } = useConsoleUiState();
   useGlobalErrorLogging();
   const {
     activeDirectory,
@@ -148,9 +145,7 @@ export function App() {
   const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : promptWithoutSession;
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
   const { changePromptAgent, currentPromptAgent } = usePromptAgentSelection({ promptAgent, promptAgentBySessionId, selectedSessionId, setPromptAgent, setSessionPromptAgent });
-  const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
-  const [messagesLoading, setMessagesLoading] = useState(false);
   const authForms = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
   const { resetAuthForms, resetPasswordForm } = authForms;
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
