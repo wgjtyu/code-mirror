@@ -141,11 +141,6 @@ export function ChatPanel({
             </Button>
           </Tooltip>
           <Badge className="chat-loaded-count" color="gray" variant="light">{safeMessages.length} loaded</Badge>
-          {hasOlderMessages && (
-            <Button className="chat-load-older" size="xs" variant="subtle" color="gray" loading={olderMessagesLoading} onClick={onLoadOlderMessages}>
-              Load older
-            </Button>
-          )}
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             <TodoProgressPopover interrupted={Boolean(sessionTerminalError)} todos={todos} />
             <ContextUsageBadge usage={contextUsage} />
@@ -284,7 +279,7 @@ function SessionStatusControl({ detail, disabled, loading, onStop, status, termi
             size="sm"
             variant="light"
           >
-            <IconPlayerStopFilled size={13} />
+            <IconPlayerStopFilled size={11} />
           </ActionIcon>
         </Tooltip>
       )}
@@ -293,19 +288,19 @@ function SessionStatusControl({ detail, disabled, loading, onStop, status, termi
 }
 
 function eventStatusIcon(eventState: "offline" | "connecting" | "live" | "reconnecting") {
-  if (eventState === "live") return { color: "green", icon: <IconPlugConnected size={17} stroke={2} />, label: "Live" };
-  if (eventState === "reconnecting") return { color: "yellow", icon: <IconRefresh size={17} stroke={2} />, label: "Reconnecting" };
-  if (eventState === "connecting") return { color: "blue", icon: <IconLoader2 size={17} stroke={2} />, label: "Connecting" };
-  return { color: "gray", icon: <IconPlugConnectedX size={17} stroke={2} />, label: "Offline" };
+  if (eventState === "live") return { color: "green", icon: <IconPlugConnected size={15} stroke={2} />, label: "Live" };
+  if (eventState === "reconnecting") return { color: "yellow", icon: <IconRefresh size={15} stroke={2} />, label: "Reconnecting" };
+  if (eventState === "connecting") return { color: "blue", icon: <IconLoader2 size={15} stroke={2} />, label: "Connecting" };
+  return { color: "gray", icon: <IconPlugConnectedX size={15} stroke={2} />, label: "Offline" };
 }
 
 function sessionStatusIcon(sessionStatus: string, detail: SessionStatusDetail, terminalError: boolean) {
-  if (terminalError) return { color: "red", icon: <IconAlertTriangle size={17} stroke={2} />, label: "Error" };
-  if (sessionStatus === "idle") return { color: "green", icon: <IconCircleCheck size={17} stroke={2} />, label: "Idle" };
-  if (sessionStatus === "busy") return { color: "yellow", icon: <IconLoader2 size={17} stroke={2} />, label: "Busy" };
-  if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={17} stroke={2} />, label: "Needs input" };
-  if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={17} stroke={2} />, label: retryStatusLabel(detail) };
-  return { color: "gray", icon: <IconCircleDashed size={17} stroke={2} />, label: "Unknown" };
+  if (terminalError) return { color: "red", icon: <IconAlertTriangle size={15} stroke={2} />, label: "Error" };
+  if (sessionStatus === "idle") return { color: "green", icon: <IconCircleCheck size={15} stroke={2} />, label: "Idle" };
+  if (sessionStatus === "busy") return { color: "yellow", icon: <IconLoader2 size={15} stroke={2} />, label: "Busy" };
+  if (sessionStatus === "attention") return { color: "orange", icon: <IconAlertTriangle size={15} stroke={2} />, label: "Needs input" };
+  if (sessionStatus === "retry") return { color: "orange", icon: <IconRefresh size={15} stroke={2} />, label: retryStatusLabel(detail) };
+  return { color: "gray", icon: <IconCircleDashed size={15} stroke={2} />, label: "Unknown" };
 }
 
 function retryStatusLabel(detail: SessionStatusDetail) {

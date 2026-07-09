@@ -148,18 +148,18 @@ body {
 
 .mobile-back-button {
   flex: 0 0 auto;
-  width: 38px !important;
-  height: 38px !important;
-  border-radius: 14px !important;
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 13px !important;
 }
 
 .mobile-header-menu-button {
   position: relative;
   flex: 0 0 auto;
-  width: 44px !important;
-  min-width: 44px !important;
-  height: 44px !important;
-  border-radius: 16px !important;
+  width: 40px !important;
+  min-width: 40px !important;
+  height: 40px !important;
+  border-radius: 14px !important;
 }
 
 .mobile-header-menu-badge {
@@ -378,12 +378,12 @@ body {
 }
 
 .model-select {
-  min-width: 104px;
-  max-width: 132px;
-  min-height: 36px;
+  min-width: 82px;
+  max-width: 108px;
+  min-height: 30px;
   border: 1px solid rgba(37, 99, 235, 0.18) !important;
   background: linear-gradient(180deg, rgba(239, 246, 255, 0.96), rgba(219, 234, 254, 0.78)) !important;
-  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.08);
+  box-shadow: 0 6px 14px rgba(37, 99, 235, 0.07);
 }
 
 .model-trigger-content {
@@ -394,8 +394,9 @@ body {
 
 .model-trigger-label {
   display: block;
-  max-width: 104px;
+  max-width: 86px;
   overflow: hidden;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1082,24 +1083,14 @@ body {
   letter-spacing: -0.01em;
 }
 
-.chat-load-older {
-  color: rgba(71, 85, 105, 0.7) !important;
-  font-weight: 700 !important;
-}
-
-.chat-load-older:hover {
-  background: rgba(239, 246, 255, 0.72) !important;
-  color: #1d4ed8 !important;
-}
-
 .chat-status-icons {
   flex: 0 0 auto;
 }
 
 .todo-progress-trigger {
   position: relative;
-  width: 58px;
-  min-width: 58px;
+  width: 50px;
+  min-width: 50px;
   cursor: pointer;
   outline: none;
 }
@@ -1135,11 +1126,11 @@ body {
 
 .session-status-control {
   position: relative;
-  min-width: 32px;
+  min-width: 28px;
 }
 
 .session-status-control.stoppable {
-  min-width: 32px;
+  min-width: 28px;
 }
 
 @keyframes session-status-spin {
@@ -1180,8 +1171,8 @@ body {
 
 .context-usage-ring {
   display: inline-flex;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   align-items: center;
   justify-content: center;
   border-radius: 999px;
@@ -1189,14 +1180,14 @@ body {
 }
 
 .context-usage-ring .mantine-RingProgress-root {
-  width: 32px !important;
-  height: 32px !important;
+  width: 28px !important;
+  height: 28px !important;
 }
 
 .chat-status-icon {
-  width: 32px !important;
-  height: 32px !important;
-  min-width: 32px !important;
+  width: 28px !important;
+  height: 28px !important;
+  min-width: 28px !important;
 }
 
 .panel-form {
@@ -1224,8 +1215,8 @@ body {
 }
 
 .composer-send {
-  min-width: 88px;
-  height: 38px;
+  min-width: 78px;
+  height: 34px;
 }
 
 .composer-actions {
@@ -1234,7 +1225,7 @@ body {
 
 .composer-image-button {
   flex: 0 0 auto;
-  height: 38px;
+  height: 34px;
   border: 1px solid rgba(147, 197, 253, 0.24) !important;
   background: rgba(248, 251, 255, 0.78) !important;
   color: #1d4ed8 !important;
@@ -1248,6 +1239,8 @@ body {
 
 .composer-action-icon {
   flex: 0 0 auto;
+  width: 16px !important;
+  height: 16px !important;
 }
 
 .composer-action-icon + .composer-action-text {
@@ -1374,11 +1367,17 @@ body {
   box-shadow: 0 16px 38px rgba(37, 99, 235, 0.28) !important;
 }
 
+.message-copy-button,
 .message-print-button {
+  width: 26px !important;
+  min-width: 26px !important;
+  height: 26px !important;
   opacity: 0.62;
   transition: opacity 140ms ease, background 140ms ease;
 }
 
+.message-card:hover .message-copy-button,
+.message-copy-button:focus-visible,
 .message-card:hover .message-print-button,
 .message-print-button:focus-visible {
   opacity: 1;
@@ -2080,7 +2079,7 @@ body {
   .session-header {
     align-items: stretch !important;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .chat-title-group {
@@ -2098,6 +2097,7 @@ body {
   .chat-header-actions {
     width: 100%;
     flex: 1 1 auto;
+    gap: 4px !important;
     justify-content: flex-start;
     overflow-x: auto;
     padding: 1px 2px 6px;
@@ -2119,17 +2119,40 @@ body {
   }
 
   .model-select,
-  .chat-load-older,
   .chat-status-icon,
   .session-status-control,
   .context-usage-ring,
   .todo-progress-trigger {
-    min-height: 36px !important;
+    min-height: 28px !important;
+  }
+
+  .model-select {
+    min-width: 72px !important;
+    max-width: 96px !important;
+    padding-inline: 8px !important;
+  }
+
+  .model-trigger-label {
+    max-width: 74px;
+    font-size: 10.5px;
+  }
+
+  .chat-status-icon,
+  .context-usage-ring,
+  .context-usage-ring .mantine-RingProgress-root {
+    width: 26px !important;
+    min-width: 26px !important;
+    height: 26px !important;
+  }
+
+  .session-status-control,
+  .session-status-control.stoppable {
+    min-width: 26px;
   }
 
   .todo-progress-trigger {
-    width: 64px;
-    min-width: 64px;
+    width: 52px;
+    min-width: 52px;
   }
 
   .topbar-actions {
@@ -2165,9 +2188,9 @@ body {
   }
 
   .topbar-actions .navbar-icon-button {
-    width: 40px !important;
-    min-width: 40px !important;
-    height: 40px !important;
+    width: 36px !important;
+    min-width: 36px !important;
+    height: 36px !important;
   }
 
   .hero-title {

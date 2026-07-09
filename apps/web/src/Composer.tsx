@@ -89,7 +89,7 @@ export function Composer({
       <Group className="composer-actions" justify="space-between" align="center" wrap="nowrap">
         <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
         <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
-          <IconPhotoPlus className="composer-action-icon" size={18} stroke={2.2} />
+          <IconPhotoPlus className="composer-action-icon" size={16} stroke={2.2} />
           <span className="composer-action-text">Image</span>
         </Button>
         <Group className="composer-submit-group" gap="xs" align="center" wrap="nowrap">
@@ -107,7 +107,7 @@ export function Composer({
           <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
             <span>
               <Button className="composer-send" type="submit" disabled={disabled} loading={busy} aria-label="Send prompt">
-                <IconSend2 className="composer-action-icon" size={18} stroke={2.2} />
+                <IconSend2 className="composer-action-icon" size={16} stroke={2.2} />
                 <span className="composer-action-text">Send</span>
               </Button>
             </span>

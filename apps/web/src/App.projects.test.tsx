@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
@@ -514,11 +514,13 @@ describe("App project interactions", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_old", role: "assistant" }, parts: [{ id: "part_old", type: "text", text: "Older message" }] }] } },
     ], { matchByPath: true });
 
-    renderApp();
+    const { container } = renderApp();
 
     await userEvent.click(await screen.findByText("code-mirror"));
     expect(await screen.findByText("Message 0")).toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("button", { name: "Load older" }));
+    const viewport = container.querySelector<HTMLDivElement>(".message-scroll-area .mantine-ScrollArea-viewport");
+    expect(viewport).not.toBeNull();
+    fireEvent.scroll(viewport!, { target: { scrollTop: 0 } });
 
     expect(await screen.findByText("Older message")).toBeInTheDocument();
     const olderCall = fetchMock.mock.calls
