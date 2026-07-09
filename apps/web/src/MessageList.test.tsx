@@ -125,6 +125,44 @@ describe("MessageList", () => {
     expect(screen.queryByText("Invalid Date")).not.toBeInTheDocument();
   });
 
+  it("copies markdown source from text parts", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "# Title\n\n**Bold**" }] }]}
+          viewportRef={createRef<HTMLDivElement>()}
+          renderBlocks={() => [<div key="text" className="markdown-content"><h1>Title</h1><strong>Bold</strong></div>]}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy markdown" }));
+
+    expect(writeText).toHaveBeenCalledWith("# Title\n\n**Bold**");
+  });
+
+  it("prints markdown content from the bottom action button", () => {
+    const onPrintMessage = vi.fn();
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={[{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "Printable" }] }]}
+          onPrintMessage={onPrintMessage}
+          viewportRef={createRef<HTMLDivElement>()}
+          renderBlocks={() => [<div key="text" className="markdown-content"><p>Printable</p></div>]}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Print markdown" }));
+
+    expect(onPrintMessage).toHaveBeenCalledWith(expect.objectContaining({ info: expect.objectContaining({ id: "msg_1" }) }), "<p>Printable</p>");
+  });
+
   it("shows a scroll-to-bottom button when the viewport is away from the bottom", () => {
     const viewportRef = createRef<HTMLDivElement>();
     const onScrollToBottom = vi.fn();

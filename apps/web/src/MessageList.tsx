@@ -1,7 +1,8 @@
 import { ReactNode, RefObject, useCallback, useEffect, useState } from "react";
 import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
-import { IconArrowDown, IconPrinter } from "@tabler/icons-react";
+import { IconArrowDown, IconCheck, IconCopy, IconPrinter } from "@tabler/icons-react";
 import { MessageBundle } from "./api";
+import { printableMessageMarkdown } from "./messageUtils";
 
 const SCROLL_TO_BOTTOM_THRESHOLD = 160;
 
@@ -34,6 +35,7 @@ export function MessageList({
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [copiedMessageId, setCopiedMessageId] = useState("");
   const updateScrollToBottomVisibility = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport || safeMessages.length === 0) {
@@ -79,14 +81,33 @@ export function MessageList({
           {!loading && safeMessages.map((message) => {
             const blocks = renderBlocks(message);
             const timestamp = formatMessageTimestamp(message.info.time);
+            const markdown = printableMessageMarkdown(message);
+            const canPrint = Boolean(onPrintMessage && (!canPrintMessage || canPrintMessage(message)));
             if (blocks.length === 0) return null;
             return (
               <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} data-message-id={message.info.id} withBorder>
                 <Group justify="space-between" align="center" mb="xs">
                   <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} variant="light">{message.info.role || "message"}</Badge>
-                  <Group gap="xs" wrap="nowrap">
-                    {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
-                    {onPrintMessage && (!canPrintMessage || canPrintMessage(message)) && (
+                  {timestamp && <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{timestamp}</Text>}
+                </Group>
+                <Stack gap="xs">{blocks}</Stack>
+                {(markdown || canPrint) && (
+                  <Group justify="flex-end" gap="xs" mt="xs">
+                    {markdown && (
+                      <Tooltip label={copiedMessageId === message.info.id ? "Copied" : "Copy markdown"} openDelay={400} withArrow>
+                        <ActionIcon
+                          aria-label="Copy markdown"
+                          className="message-copy-button"
+                          size="sm"
+                          variant="subtle"
+                          color={copiedMessageId === message.info.id ? "green" : "gray"}
+                          onClick={() => void copyMarkdown(message.info.id, markdown, setCopiedMessageId)}
+                        >
+                          {copiedMessageId === message.info.id ? <IconCheck size={15} stroke={1.9} /> : <IconCopy size={15} stroke={1.8} />}
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                    {canPrint && (
                       <Tooltip label="Print markdown" openDelay={400} withArrow>
                         <ActionIcon
                           aria-label="Print markdown"
@@ -100,7 +121,7 @@ export function MessageList({
                               .map((node) => node.innerHTML.trim())
                               .filter(Boolean)
                               .join("<hr />");
-                            onPrintMessage(message, content);
+                            onPrintMessage?.(message, content);
                           }}
                         >
                           <IconPrinter size={15} stroke={1.8} />
@@ -108,8 +129,7 @@ export function MessageList({
                       </Tooltip>
                     )}
                   </Group>
-                </Group>
-                <Stack gap="xs">{blocks}</Stack>
+                )}
               </Card>
             );
           })}
@@ -151,4 +171,15 @@ export function formatMessageTimestamp(value?: number) {
 
 function pad2(value: number) {
   return String(value).padStart(2, "0");
+}
+
+async function copyMarkdown(messageId: string, markdown: string, setCopiedMessageId: (messageId: string) => void) {
+  if (!navigator.clipboard?.writeText) return;
+  try {
+    await navigator.clipboard.writeText(markdown);
+    setCopiedMessageId(messageId);
+    window.setTimeout(() => setCopiedMessageId(""), 1200);
+  } catch {
+    // Clipboard access can be denied outside a user-activation context.
+  }
 }
