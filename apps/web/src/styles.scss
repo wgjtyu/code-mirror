@@ -1088,11 +1088,17 @@ body {
 }
 
 .todo-progress-trigger {
+  display: flex;
+  align-items: center;
   position: relative;
   width: 50px;
   min-width: 50px;
   cursor: pointer;
   outline: none;
+}
+
+.todo-progress-trigger .mantine-Progress-root {
+  width: 100%;
 }
 
 .todo-progress-trigger:focus-visible {
