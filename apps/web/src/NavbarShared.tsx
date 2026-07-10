@@ -3,6 +3,73 @@ import { ActionIcon, Badge, Box, Button, Card, Code, Group, Popover, ScrollArea,
 import { IconShare3 } from "@tabler/icons-react";
 import { ProjectResource, SessionResource } from "./api";
 
+export type NavbarSharedContentProps = {
+  deviceNames: Record<string, string>;
+  onOpenProject: (project: ProjectResource) => void;
+  onOpenSession: (session: SessionResource) => void;
+  onManageProject: (project: ProjectResource) => void;
+  onManageSession: (session: SessionResource) => void;
+  ownedProjects: ProjectResource[];
+  ownedSessions: SessionResource[];
+  projects: ProjectResource[];
+  sessions: SessionResource[];
+  onItemActivated?: () => void;
+};
+
+export function NavbarSharedContent({
+  deviceNames,
+  onOpenProject,
+  onOpenSession,
+  onManageProject,
+  onManageSession,
+  ownedProjects,
+  ownedSessions,
+  projects,
+  sessions,
+  onItemActivated,
+}: NavbarSharedContentProps) {
+  const [tab, setTab] = useState<"with-me" | "by-me">("with-me");
+  const count = projects.length + sessions.length;
+  const ownedCount = ownedProjects.length + ownedSessions.length;
+  return (
+    <Stack gap="md" className="shared-content-stack">
+      <Group grow gap="xs">
+        <Button size="xs" variant={tab === "with-me" ? "filled" : "light"} onClick={() => setTab("with-me")}>With me ({count})</Button>
+        <Button size="xs" variant={tab === "by-me" ? "filled" : "light"} onClick={() => setTab("by-me")}>By me ({ownedCount})</Button>
+      </Group>
+      {tab === "with-me" ? (
+        count === 0 ? (
+          <div className="empty-state compact">
+            <strong>No shared resources</strong>
+            <span>Projects and sessions shared with you will appear here.</span>
+          </div>
+        ) : (
+          <ResourceGroups
+            deviceNames={deviceNames}
+            projects={projects}
+            sessions={sessions}
+            onOpenProject={(project) => { onOpenProject(project); onItemActivated?.(); }}
+            onOpenSession={(session) => { onOpenSession(session); onItemActivated?.(); }}
+          />
+        )
+      ) : ownedCount === 0 ? (
+        <div className="empty-state compact">
+          <strong>No shared-by-you resources</strong>
+          <span>Resources you share with others will appear here.</span>
+        </div>
+      ) : (
+        <OwnedResourceGroups
+          deviceNames={deviceNames}
+          projects={ownedProjects}
+          sessions={ownedSessions}
+          onManageProject={(project) => { onManageProject(project); onItemActivated?.(); }}
+          onManageSession={(session) => { onManageSession(session); onItemActivated?.(); }}
+        />
+      )}
+    </Stack>
+  );
+}
+
 export function NavbarSharedPopover({
   deviceNames,
   onOpenProject,
@@ -14,22 +81,9 @@ export function NavbarSharedPopover({
   projects,
   sessions,
   compact = false,
-}: {
-  deviceNames: Record<string, string>;
-  onOpenProject: (project: ProjectResource) => void;
-  onOpenSession: (session: SessionResource) => void;
-  onManageProject: (project: ProjectResource) => void;
-  onManageSession: (session: SessionResource) => void;
-  ownedProjects: ProjectResource[];
-  ownedSessions: SessionResource[];
-  projects: ProjectResource[];
-  sessions: SessionResource[];
-  compact?: boolean;
-}) {
-  const [tab, setTab] = useState<"with-me" | "by-me">("with-me");
+}: NavbarSharedContentProps & { compact?: boolean }) {
   const [opened, setOpened] = useState(false);
   const count = projects.length + sessions.length;
-  const ownedCount = ownedProjects.length + ownedSessions.length;
   const close = () => setOpened(false);
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow opened={opened} onChange={setOpened} transitionProps={{ duration: 0 }}>
@@ -46,41 +100,20 @@ export function NavbarSharedPopover({
         )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-shared-dropdown">
-        <Group grow gap="xs" mb="md">
-          <Button size="xs" variant={tab === "with-me" ? "filled" : "light"} onClick={() => setTab("with-me")}>With me ({count})</Button>
-          <Button size="xs" variant={tab === "by-me" ? "filled" : "light"} onClick={() => setTab("by-me")}>By me ({ownedCount})</Button>
-        </Group>
-        {tab === "with-me" ? (
-          <>
-            {count === 0 ? (
-              <div className="empty-state compact">
-                <strong>No shared resources</strong>
-                <span>Projects and sessions shared with you will appear here.</span>
-              </div>
-            ) : (
-              <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-                <Stack gap="md">
-                  <ResourceGroups deviceNames={deviceNames} projects={projects} sessions={sessions} onOpenProject={(project) => { onOpenProject(project); close(); }} onOpenSession={(session) => { onOpenSession(session); close(); }} />
-                </Stack>
-              </ScrollArea.Autosize>
-            )}
-          </>
-        ) : (
-          <>
-            {ownedCount === 0 ? (
-              <div className="empty-state compact">
-                <strong>No shared-by-you resources</strong>
-                <span>Resources you share with others will appear here.</span>
-              </div>
-            ) : (
-              <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-                <Stack gap="md">
-                  <OwnedResourceGroups deviceNames={deviceNames} projects={ownedProjects} sessions={ownedSessions} onManageProject={(project) => { onManageProject(project); close(); }} onManageSession={(session) => { onManageSession(session); close(); }} />
-                </Stack>
-              </ScrollArea.Autosize>
-            )}
-          </>
-        )}
+        <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
+          <NavbarSharedContent
+            deviceNames={deviceNames}
+            projects={projects}
+            sessions={sessions}
+            ownedProjects={ownedProjects}
+            ownedSessions={ownedSessions}
+            onOpenProject={onOpenProject}
+            onOpenSession={onOpenSession}
+            onManageProject={onManageProject}
+            onManageSession={onManageSession}
+            onItemActivated={close}
+          />
+        </ScrollArea.Autosize>
       </Popover.Dropdown>
     </Popover>
   );

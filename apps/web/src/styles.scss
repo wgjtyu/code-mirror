@@ -2423,3 +2423,121 @@ body {
     transform: none;
   }
 }
+
+.mobile-bottom-sheet-content {
+  max-width: 100vw !important;
+  border-bottom-left-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  border-top-left-radius: 22px !important;
+  border-top-right-radius: 22px !important;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.985) 0%, rgba(248, 251, 255, 0.985) 100%) !important;
+  box-shadow: 0 -22px 60px rgba(15, 23, 42, 0.18) !important;
+  padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+}
+
+.mobile-bottom-sheet-mantine-header {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.mobile-bottom-sheet-body {
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.mobile-bottom-sheet-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  padding: 14px 14px 0;
+}
+
+.mobile-bottom-sheet-header {
+  flex: 0 0 auto;
+  padding: 4px 2px 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.78) 100%);
+  border-bottom: 1px solid rgba(191, 219, 254, 0.7);
+}
+
+.mobile-bottom-sheet-heading {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mobile-bottom-sheet-title {
+  color: var(--cm-ink) !important;
+  letter-spacing: -0.02em;
+}
+
+.mobile-bottom-sheet-header-actions {
+  flex: 0 0 auto;
+}
+
+.mobile-bottom-sheet-close {
+  width: 40px !important;
+  min-width: 40px !important;
+  height: 40px !important;
+  border-radius: 14px !important;
+}
+
+.mobile-bottom-sheet-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 2px 6px;
+}
+
+.mobile-bottom-sheet-body-inner {
+  padding-bottom: max(18px, env(safe-area-inset-bottom));
+}
+
+.mobile-bottom-sheet-body-inner .empty-state.compact {
+  min-height: 140px;
+  place-content: center;
+}
+
+.notifications-content-stack,
+.inbox-content-stack,
+.shared-content-stack {
+  padding-bottom: 6px;
+}
+
+.notifications-content-list {
+  padding-top: 2px;
+}
+
+@media (max-width: 48em) {
+  .mobile-bottom-sheet-content {
+    border-top-left-radius: 20px !important;
+    border-top-right-radius: 20px !important;
+  }
+
+  .mobile-bottom-sheet-shell {
+    padding: 12px 12px 0;
+  }
+
+  .mobile-bottom-sheet-body-inner .notification-history-card {
+    padding: 11px 12px !important;
+  }
+
+  .mobile-bottom-sheet-body-inner .notification-history-card .mantine-Text-root[data-size="xs"] {
+    font-size: 11px !important;
+  }
+
+  .mobile-bottom-sheet-body-inner .shared-resource-card,
+  .mobile-bottom-sheet-body-inner .question-card,
+  .mobile-bottom-sheet-body-inner .permission-card {
+    padding: 11px 12px !important;
+  }
+}

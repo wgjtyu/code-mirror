@@ -18,6 +18,62 @@ function permissionResponseLabel(response: PermissionResponse) {
   return "Rejected";
 }
 
+export type NavbarInboxContentProps = {
+  count: number;
+  questions: PendingQuestion[];
+  permissions: PendingPermission[];
+  inboxHistory: InboxHistoryItem[];
+  projectResources: ProjectResource[];
+  answeringQuestionId: string;
+  approvingPermissionAction: ApprovingPermissionAction;
+  opencodeProjects: OpencodeProject[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
+  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
+  onRejectQuestion: (question: PendingQuestion) => void;
+  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+};
+
+export function NavbarInboxContent({
+  count,
+  questions,
+  permissions,
+  inboxHistory,
+  projectResources,
+  answeringQuestionId,
+  approvingPermissionAction,
+  opencodeProjects,
+  sessionProjectIndex,
+  onRespondQuestion,
+  onRejectQuestion,
+  onRespondPermission,
+}: NavbarInboxContentProps) {
+  const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${question.id}`), ...permissions.map((permission) => `permission:${permission.id}`)]), [permissions, questions]);
+  const visibleHistory = inboxHistory.filter((item) => !pendingIds.has(item.id));
+  const hasContent = count > 0 || visibleHistory.length > 0;
+  if (!hasContent) {
+    return (
+      <div className="empty-state compact">
+        <strong>No pending interactions</strong>
+        <span>Questions and permission requests will appear here.</span>
+      </div>
+    );
+  }
+  return (
+    <Stack gap="md" className="inbox-content-stack">
+      <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
+      <PermissionInbox
+        permissions={permissions}
+        approvingPermissionAction={approvingPermissionAction}
+        opencodeProjects={opencodeProjects}
+        projectResources={projectResources}
+        sessionProjectIndex={sessionProjectIndex}
+        onRespond={onRespondPermission}
+      />
+      <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} />
+    </Stack>
+  );
+}
+
 export function NavbarInboxPopover({
   count,
   questions,
@@ -32,24 +88,7 @@ export function NavbarInboxPopover({
   onRejectQuestion,
   onRespondPermission,
   compact = false,
-}: {
-  count: number;
-  questions: PendingQuestion[];
-  permissions: PendingPermission[];
-  inboxHistory: InboxHistoryItem[];
-  projectResources: ProjectResource[];
-  answeringQuestionId: string;
-  approvingPermissionAction: ApprovingPermissionAction;
-  opencodeProjects: OpencodeProject[];
-  sessionProjectIndex: Record<string, SessionProjectInfo>;
-  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
-  onRejectQuestion: (question: PendingQuestion) => void;
-  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
-  compact?: boolean;
-}) {
-  const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${question.id}`), ...permissions.map((permission) => `permission:${permission.id}`)]), [permissions, questions]);
-  const visibleHistory = inboxHistory.filter((item) => !pendingIds.has(item.id));
-  const hasContent = count > 0 || visibleHistory.length > 0;
+}: NavbarInboxContentProps & { compact?: boolean }) {
   return (
     <Popover width={420} position="bottom-end" shadow="xl" withArrow>
       <Popover.Target>
@@ -65,25 +104,22 @@ export function NavbarInboxPopover({
         )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-inbox-dropdown">
-        {!hasContent ? (
-          <div className="empty-state compact">
-            <strong>No pending interactions</strong>
-            <span>Questions and permission requests will appear here.</span>
-          </div>
-        ) : (
-          <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-            <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
-            <PermissionInbox
-              permissions={permissions}
-              approvingPermissionAction={approvingPermissionAction}
-              opencodeProjects={opencodeProjects}
-              projectResources={projectResources}
-              sessionProjectIndex={sessionProjectIndex}
-              onRespond={onRespondPermission}
-            />
-            <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} />
-          </ScrollArea.Autosize>
-        )}
+        <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
+          <NavbarInboxContent
+            count={count}
+            questions={questions}
+            permissions={permissions}
+            inboxHistory={inboxHistory}
+            projectResources={projectResources}
+            answeringQuestionId={answeringQuestionId}
+            approvingPermissionAction={approvingPermissionAction}
+            opencodeProjects={opencodeProjects}
+            sessionProjectIndex={sessionProjectIndex}
+            onRespondQuestion={onRespondQuestion}
+            onRejectQuestion={onRejectQuestion}
+            onRespondPermission={onRespondPermission}
+          />
+        </ScrollArea.Autosize>
       </Popover.Dropdown>
     </Popover>
   );

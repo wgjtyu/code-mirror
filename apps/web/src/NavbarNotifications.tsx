@@ -3,6 +3,68 @@ import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack
 import { IconBell } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
 
+export type NavbarNotificationsContentProps = {
+  notifications: NotificationHistoryItem[];
+  unreadCount: number;
+  onClear: () => void;
+  onOpen: () => void;
+  onOpenNotification?: (item: NotificationHistoryItem) => void;
+  onItemActivated?: () => void;
+  showHeader?: boolean;
+};
+
+export function NavbarNotificationsContent({
+  notifications,
+  unreadCount,
+  onClear,
+  onOpen,
+  onOpenNotification,
+  onItemActivated,
+  showHeader = true,
+}: NavbarNotificationsContentProps) {
+  const count = notifications.length;
+  return (
+    <Stack gap="md" className="notifications-content-stack">
+      {showHeader && (
+        <Group justify="space-between" gap="xs" className="notifications-content-header">
+          <Box>
+            <Text fw={900}>Notifications ({count})</Text>
+            <Text size="xs" c="dimmed">Latest local notification history</Text>
+          </Box>
+          <Button size="xs" variant="light" disabled={count === 0} onClick={onClear}>Clear</Button>
+        </Group>
+      )}
+      {count === 0 ? (
+        <div className="empty-state compact">
+          <strong>No notifications yet</strong>
+          <span>Task, permission, and system notices will appear here.</span>
+        </div>
+      ) : (
+        <Stack gap="xs" className="notifications-content-list">
+          {notifications.map((item) => (
+            <Card
+              key={item.id}
+              className={`notification-history-card ${notificationToneClass(item.color)}`}
+              component={item.target && onOpenNotification ? "button" : "div"}
+              onClick={item.target && onOpenNotification ? () => { onOpenNotification(item); onItemActivated?.(); } : undefined}
+              style={item.target && onOpenNotification ? { cursor: "pointer", textAlign: "left", width: "100%" } : undefined}
+              withBorder
+            >
+              <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+                <Box>
+                  <Text fw={800} size="sm" mb={4}>{item.title}</Text>
+                  {item.message && <Text size="sm">{item.message}</Text>}
+                </Box>
+                <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
+              </Group>
+            </Card>
+          ))}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
 export function NavbarNotificationsPopover({
   notifications,
   unreadCount,
@@ -10,14 +72,7 @@ export function NavbarNotificationsPopover({
   onOpen,
   onOpenNotification,
   compact = false,
-}: {
-  notifications: NotificationHistoryItem[];
-  unreadCount: number;
-  onClear: () => void;
-  onOpen: () => void;
-  onOpenNotification?: (item: NotificationHistoryItem) => void;
-  compact?: boolean;
-}) {
+}: NavbarNotificationsContentProps & { compact?: boolean }) {
   const [opened, setOpened] = useState(false);
   const count = notifications.length;
   const displayCount = unreadCount > 0 ? unreadCount : count;
@@ -52,42 +107,16 @@ export function NavbarNotificationsPopover({
         )}
       </Popover.Target>
       <Popover.Dropdown className="navbar-notifications-dropdown">
-        <Group justify="space-between" mb="md" gap="xs">
-          <Box>
-            <Text fw={900}>Notifications</Text>
-            <Text size="xs" c="dimmed">Latest local notification history</Text>
-          </Box>
-          <Button size="xs" variant="light" disabled={count === 0} onClick={onClear}>Clear</Button>
-        </Group>
-        {count === 0 ? (
-          <div className="empty-state compact">
-            <strong>No notifications yet</strong>
-            <span>Task, permission, and system notices will appear here.</span>
-          </div>
-        ) : (
-          <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
-            <Stack gap="xs">
-              {notifications.map((item) => (
-                <Card
-                  key={item.id}
-                  className={`notification-history-card ${notificationToneClass(item.color)}`}
-                  component={item.target && onOpenNotification ? "button" : "div"}
-                  onClick={item.target && onOpenNotification ? () => { onOpenNotification(item); setOpened(false); } : undefined}
-                  style={item.target && onOpenNotification ? { cursor: "pointer", textAlign: "left", width: "100%" } : undefined}
-                  withBorder
-                >
-                  <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
-                    <Box>
-                      <Text fw={800} size="sm" mb={4}>{item.title}</Text>
-                      {item.message && <Text size="sm">{item.message}</Text>}
-                    </Box>
-                    <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
-                  </Group>
-                </Card>
-              ))}
-            </Stack>
-          </ScrollArea.Autosize>
-        )}
+        <ScrollArea.Autosize mah={520} type="auto" offsetScrollbars>
+          <NavbarNotificationsContent
+            notifications={notifications}
+            unreadCount={unreadCount}
+            onClear={onClear}
+            onOpen={onOpen}
+            onOpenNotification={onOpenNotification}
+            onItemActivated={() => setOpened(false)}
+          />
+        </ScrollArea.Autosize>
       </Popover.Dropdown>
     </Popover>
   );
