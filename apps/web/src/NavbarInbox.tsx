@@ -306,7 +306,10 @@ function QuestionCard({
                 size="xs"
                 label="Custom answer"
                 value={custom[index] || ""}
-                onChange={(event) => setCustom((current) => ({ ...current, [index]: event.currentTarget.value }))}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setCustom((current) => ({ ...current, [index]: value }));
+                }}
                 placeholder="Type your answer"
               />
             )}
