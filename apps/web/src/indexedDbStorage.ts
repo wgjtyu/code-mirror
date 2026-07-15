@@ -3,7 +3,8 @@ import { StateStorage } from "zustand/middleware";
 const DB_NAME = "code-mirror-web-state";
 const STORE_NAME = "kv";
 const SESSION_MESSAGES_STORE_NAME = "sessionMessages";
-const DB_VERSION = 2;
+export const SESSION_MESSAGES_UPDATED_AT_INDEX = "updatedAt";
+const DB_VERSION = 3;
 
 export function createIndexedDbStorage(): StateStorage {
   return {
@@ -54,33 +55,53 @@ export function canUseIndexedDB() {
 export function openCodeMirrorDB() {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) db.createObjectStore(STORE_NAME);
-      if (!db.objectStoreNames.contains(SESSION_MESSAGES_STORE_NAME)) db.createObjectStore(SESSION_MESSAGES_STORE_NAME, { keyPath: "key" });
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(SESSION_MESSAGES_STORE_NAME)) {
+        const sessionStore = db.createObjectStore(SESSION_MESSAGES_STORE_NAME, { keyPath: "key" });
+        sessionStore.createIndex(SESSION_MESSAGES_UPDATED_AT_INDEX, "updatedAt");
+      } else {
+        const upgradeTransaction = (event.target as IDBOpenDBRequest).transaction;
+        const existingStore = upgradeTransaction?.objectStore(SESSION_MESSAGES_STORE_NAME);
+        if (existingStore && !existingStore.indexNames.contains(SESSION_MESSAGES_UPDATED_AT_INDEX)) {
+          existingStore.createIndex(SESSION_MESSAGES_UPDATED_AT_INDEX, "updatedAt");
+        }
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-export async function withCodeMirrorStore<T>(storeName: string, mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
+export async function withCodeMirrorStore<T>(storeName: string, mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const db = await openCodeMirrorDB();
   return new Promise<T>((resolve, reject) => {
     const transaction = db.transaction(storeName, mode);
     const store = transaction.objectStore(storeName);
-    const request = action(store);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-    transaction.oncomplete = () => db.close();
-    transaction.onerror = () => {
+    let savedResult: T | undefined;
+    let settled = false;
+    const settle = (error?: Error) => {
+      if (settled) return;
+      settled = true;
       db.close();
-      reject(transaction.error);
+      if (error) reject(error);
+      else resolve(savedResult as T);
     };
-    transaction.onabort = () => {
-      db.close();
-      reject(transaction.error);
-    };
+    try {
+      const request = action(store);
+      // Defer resolve to transaction.oncomplete so callers (e.g. the message cache writer
+      // chain) see a fully committed store before the next operation runs.
+      request.onsuccess = () => { savedResult = request.result; };
+      request.onerror = () => settle(request.error || new Error("IndexedDB request failed"));
+      transaction.oncomplete = () => settle();
+      transaction.onerror = () => settle(transaction.error || new Error("IndexedDB transaction error"));
+      transaction.onabort = () => settle(transaction.error || new Error("IndexedDB transaction aborted"));
+    } catch (err) {
+      settle(err as Error);
+    }
   });
 }
 
