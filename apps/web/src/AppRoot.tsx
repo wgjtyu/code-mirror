@@ -1,11 +1,15 @@
 import { Component, ErrorInfo, lazy, ReactNode, Suspense } from "react";
-import { BrowserRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import { Box, Loader, Text } from "@mantine/core";
 import { logFrontend } from "./api";
 import { AuthProvider, RequireAdmin } from "./auth";
 import { App } from "./App";
 
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
+const IndexPage = lazy(() => import("./IndexPage").then((module) => ({ default: module.IndexPage })));
+const InboxPage = lazy(() => import("./InboxPage").then((module) => ({ default: module.InboxPage })));
+const SharesPage = lazy(() => import("./SharesPage").then((module) => ({ default: module.SharesPage })));
+const NotificationsPage = lazy(() => import("./NotificationsPage").then((module) => ({ default: module.NotificationsPage })));
 
 type ErrorBoundaryState = { error: Error | null };
 
@@ -57,8 +61,14 @@ export function Root() {
       <AuthProvider>
         <BrowserRouter>
           <Routes>
-            <Route path="/" element={<App />} />
+            <Route path="/" element={<App />}>
+              <Route index element={<Suspense fallback={<RouteLoader label="Loading..." />}><IndexPage /></Suspense>} />
+              <Route path="inbox" element={<Suspense fallback={<RouteLoader label="Loading..." />}><InboxPage /></Suspense>} />
+              <Route path="shares" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SharesPage /></Suspense>} />
+              <Route path="notifications" element={<Suspense fallback={<RouteLoader label="Loading..." />}><NotificationsPage /></Suspense>} />
+            </Route>
             <Route path="/admin" element={<RequireAdmin><Suspense fallback={<RouteLoader label="Loading admin..." />}><AdminPage /></Suspense></RequireAdmin>} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </BrowserRouter>
       </AuthProvider>

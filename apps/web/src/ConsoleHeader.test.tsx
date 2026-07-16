@@ -1,25 +1,24 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AppShell, MantineProvider } from "@mantine/core";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { ConsoleHeader } from "./ConsoleHeader";
-import { NotificationHistoryItem } from "./store";
 
 const noop = () => {};
 
 function renderHeader(overrides: Partial<{
   mobile: boolean;
   onOpenNotifications: () => void;
-  onOpenNotification: (item: NotificationHistoryItem) => void;
   onClearNotifications: () => void;
-  notificationHistory: NotificationHistoryItem[];
+  notificationHistory: any[];
   notificationUnreadCount: number;
   onOpenSharedProject: (project: any) => void;
   onOpenSharedSession: (session: any) => void;
-  onManageSharedProject: (project: any) => void;
-  onManageSharedSession: (session: any) => void;
   sharedProjects: any[];
   sharedSessions: any[];
+  pendingInteractionCount: number;
+  initialRoute: string;
 }> = {}) {
   const props = {
     answeringQuestionId: "",
@@ -31,9 +30,8 @@ function renderHeader(overrides: Partial<{
     onClearNotifications: overrides.onClearNotifications ?? noop,
     onLogout: noop,
     onOpenNotifications: overrides.onOpenNotifications ?? noop,
-    onOpenNotification: overrides.onOpenNotification,
-    onManageSharedProject: overrides.onManageSharedProject ?? noop,
-    onManageSharedSession: overrides.onManageSharedSession ?? noop,
+    onManageSharedProject: noop,
+    onManageSharedSession: noop,
     onOpenSharedProject: overrides.onOpenSharedProject ?? noop,
     onOpenSharedSession: overrides.onOpenSharedSession ?? noop,
     onRejectQuestion: noop,
@@ -43,8 +41,8 @@ function renderHeader(overrides: Partial<{
     onSettings: noop,
     mobileBackVisible: false,
     mobileTitle: "Code Mirror",
-    mobile: true,
-    pendingInteractionCount: 0,
+    mobile: overrides.mobile ?? true,
+    pendingInteractionCount: overrides.pendingInteractionCount ?? 0,
     permissions: [],
     projectResources: [],
     questions: [],
@@ -60,130 +58,77 @@ function renderHeader(overrides: Partial<{
   };
   return render(
     <MantineProvider env="test">
-      <AppShell>
-        <ConsoleHeader {...props} />
-      </AppShell>
+      <MemoryRouter initialEntries={[overrides.initialRoute ?? "/"]}>
+        <AppShell>
+          <ConsoleHeader {...props} />
+        </AppShell>
+      </MemoryRouter>
     </MantineProvider>,
   );
 }
 
-describe("ConsoleHeader mobile bottom sheets", () => {
-  it("opens the notifications drawer from the menu and keeps notifications in order", async () => {
-    const onOpen = vi.fn();
-    const onOpenNotification = vi.fn();
-    const onClear = vi.fn();
-    renderHeader({
-      notificationHistory: [
-        { id: "n_1", title: "Build flow is idle", message: "first", color: "green", createdAt: 1, target: { projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" } },
-        { id: "n_2", title: "Permission requested", message: "second", color: "orange", createdAt: 2 },
-      ],
-      notificationUnreadCount: 1,
-      onOpenNotifications: onOpen,
-      onOpenNotification,
-      onClearNotifications: onClear,
-    });
+describe("ConsoleHeader mobile menu navigation", () => {
+  it("navigates to /inbox when clicking the Inbox button", async () => {
+    renderHeader({ pendingInteractionCount: 1 });
 
     await userEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    const inboxLink = await screen.findByRole("link", { name: /Inbox \(1\)/ });
+    expect(inboxLink).toHaveAttribute("href", "/inbox");
 
-    const notificationsButton = await screen.findByRole("button", { name: /Notifications \(1\)/ });
-
-    await userEvent.click(notificationsButton);
-
-    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
-    expect(onOpen).toHaveBeenCalledOnce();
-    expect(await screen.findByRole("dialog", { name: /Notifications/ })).toBeInTheDocument();
-
-    const items = screen.getAllByText(/Build flow is idle|Permission requested/);
-    expect(items[0]).toHaveTextContent("Build flow is idle");
-    expect(items[1]).toHaveTextContent("Permission requested");
-
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(onClear).toHaveBeenCalledOnce();
-
-    await userEvent.click(items[0]);
-    expect(onOpenNotification).toHaveBeenCalledWith(expect.objectContaining({ id: "n_1" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Notifications" })).not.toBeInTheDocument());
+    await userEvent.click(inboxLink);
   });
 
-  it("opens the inbox drawer from the menu", async () => {
-    const onRespond = vi.fn();
-    const onReject = vi.fn();
-    const onRespondPermission = vi.fn();
-    render(
-      <MantineProvider env="test">
-        <AppShell>
-        <ConsoleHeader
-          answeringQuestionId=""
-          approvingPermissionAction={null}
-          currentUser={{ id: "u_1", username: "demo", role: "member" }}
-          desktopPermission="granted"
-          deviceNames={{}}
-          onChangePassword={noop}
-          onClearNotifications={noop}
-          onLogout={noop}
-          onOpenNotifications={noop}
-          onManageSharedProject={noop}
-          onManageSharedSession={noop}
-          onOpenSharedProject={noop}
-          onOpenSharedSession={noop}
-          onRejectQuestion={onReject}
-          onRequestNotifications={noop}
-          onRespondPermission={onRespondPermission}
-          onRespondQuestion={onRespond}
-          onSettings={noop}
-          mobile
-          pendingInteractionCount={1}
-          permissions={[]}
-          projectResources={[]}
-          questions={[
-            {
-              id: "q_1",
-              deviceId: "dev_1",
-              projectPath: "/workspace/app",
-              sessionID: "ses_1",
-              questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "Alpha" }] }],
-              createdAt: 1,
-            },
-          ]}
-          opencodeProjects={[]}
-          sessionProjectIndex={{}}
-          notificationHistory={[]}
-          inboxHistory={[]}
-          notificationUnreadCount={0}
-          ownedProjects={[]}
-          ownedSessions={[]}
-          sharedProjects={[]}
-          sharedSessions={[]}
-        />
-        </AppShell>
-      </MantineProvider>,
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Open menu" }));
-    const inboxButton = await screen.findByRole("button", { name: /Inbox \(1\)/ });
-    await userEvent.click(inboxButton);
-
-    expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeInTheDocument();
-    expect(screen.getByText("opencode needs input")).toBeInTheDocument();
-  });
-
-  it("opens the shares drawer and triggers onOpenProject then closes itself", async () => {
-    const onOpenProject = vi.fn();
+  it("navigates to /shares when clicking the Shares button", async () => {
     renderHeader({
       sharedProjects: [
         { id: "p_1", deviceId: "dev_1", ownerUserId: "u_1", directory: "/workspace/app", title: "App", createdAt: "1", updatedAt: "1" },
       ],
-      onOpenSharedProject: onOpenProject,
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Open menu" }));
-    const sharesButton = await screen.findByRole("button", { name: /Shares \(1\)/ });
-    await userEvent.click(sharesButton);
+    const sharesLink = await screen.findByRole("link", { name: /Shares \(1\)/ });
+    expect(sharesLink).toHaveAttribute("href", "/shares");
 
-    expect(await screen.findByRole("dialog", { name: "Shares" })).toBeInTheDocument();
+    await userEvent.click(sharesLink);
+  });
 
-    await userEvent.click(screen.getByRole("button", { name: "App" }));
-    expect(onOpenProject).toHaveBeenCalledWith(expect.objectContaining({ id: "p_1" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Shares" })).not.toBeInTheDocument());
+  it("navigates to /notifications without calling onOpenNotifications when clicking Notifications", async () => {
+    const onOpen = vi.fn();
+    renderHeader({
+      notificationHistory: [
+        { id: "n_1", title: "Build flow is idle", message: "first", color: "green", createdAt: 1 },
+      ],
+      notificationUnreadCount: 1,
+      onOpenNotifications: onOpen,
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    const notificationsLink = await screen.findByRole("link", { name: /Notifications \(1\)/ });
+    expect(notificationsLink).toHaveAttribute("href", "/notifications");
+
+    await userEvent.click(notificationsLink);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("does not render drawer/dialog elements for inbox/shares/notifications", () => {
+    renderHeader({ pendingInteractionCount: 1 });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("ConsoleHeader desktop popovers", () => {
+  it("renders the inbox popover button on desktop", () => {
+    renderHeader({ mobile: false, pendingInteractionCount: 2 });
+    expect(screen.getByRole("button", { name: /Inbox\(2\)/ })).toBeInTheDocument();
+  });
+
+  it("renders the shares popover button on desktop", () => {
+    renderHeader({ mobile: false });
+    expect(screen.getByRole("button", { name: /Shares\(0\)/ })).toBeInTheDocument();
+  });
+
+  it("renders the notifications popover button on desktop", () => {
+    renderHeader({ mobile: false, notificationHistory: [], notificationUnreadCount: 0 });
+    expect(screen.getByRole("button", { name: /Notifications \(0\)/ })).toBeInTheDocument();
   });
 });

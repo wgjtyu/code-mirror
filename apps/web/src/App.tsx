@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Outlet } from "react-router";
 import {
   AppShell,
   Box,
@@ -8,6 +9,7 @@ import {
 import { useMediaQuery } from "@mantine/hooks";
 import { Session } from "./api";
 import { useAuth } from "./auth";
+import { ConsoleProvider } from "./ConsoleContext";
 import { NotificationHistoryItem, NotificationTarget, PendingQuestion, SendShortcut } from "./store";
 import { pendingCountsByProject } from "./pending";
 import { usePendingInteractions } from "./usePendingInteractions";
@@ -24,7 +26,6 @@ import { ResourceShareModal } from "./ResourceShareModal";
 import { AuthPage } from "./AuthPage";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
-import { ConsoleLayout } from "./ConsoleLayout";
 import { useConsoleDerivedData } from "./useConsoleDerivedData";
 import { messageBlocks } from "./messageRendering";
 import { mergeModels } from "./modelUtils";
@@ -840,18 +841,62 @@ export function App() {
     sharedSessions: derived.sharedSessionsForNavbar,
   });
 
+  const inboxProps = {
+    count: pendingInteractionCount,
+    questions: devicePendingQuestions,
+    permissions: devicePendingPermissions,
+    inboxHistory,
+    projectResources,
+    answeringQuestionId,
+    approvingPermissionAction,
+    opencodeProjects: derived.visibleProjects,
+    sessionProjectIndex,
+    onRespondQuestion: respondToQuestion,
+    onRejectQuestion: rejectQuestion,
+    onRespondPermission: respondToPermission,
+  };
+
+  const sharedProps = {
+    deviceNames: derived.deviceNames,
+    projects: derived.sharedProjectsForNavbar,
+    sessions: derived.sharedSessionsForNavbar,
+    ownedProjects: derived.ownedProjectsForNavbar,
+    ownedSessions: derived.ownedSessionsForNavbar,
+    onOpenProject: openSharedProject,
+    onOpenSession: openSharedSession,
+    onManageProject: openProjectShare,
+    onManageSession: openSessionResourceShare,
+  };
+
+  const notificationProps = {
+    notifications: notificationHistory,
+    unreadCount: notificationUnreadCount,
+    onClear: clearNotificationHistory,
+    onOpen: markNotificationsRead,
+    onOpenNotification: handleOpenNotification,
+  };
+
+  const consoleContextValue = {
+    error,
+    isMobileConsole: Boolean(isMobileConsole),
+    consoleLayoutProps,
+    headerProps: { ...consoleHeaderProps, mobile: Boolean(isMobileConsole) },
+    inboxProps,
+    sharedProps,
+    notificationProps,
+  };
+
   return (
-    <AppShell header={{ height: 72 }} className="page-shell console-shell">
-      <ChangePasswordModal {...changePasswordModalProps} />
-      <SettingsModal {...settingsModalProps} />
-      <DeviceRegisterModal {...deviceRegisterModalProps} />
-      <ResourceShareModal {...resourceShareModalProps} />
-      <ConsoleHeader {...consoleHeaderProps} />
-      <ConsoleLayout
-        {...consoleLayoutProps}
-        error={error}
-      />
-    </AppShell>
+    <ConsoleProvider value={consoleContextValue}>
+      <AppShell header={{ height: 72 }} className="page-shell console-shell">
+        <ChangePasswordModal {...changePasswordModalProps} />
+        <SettingsModal {...settingsModalProps} />
+        <DeviceRegisterModal {...deviceRegisterModalProps} />
+        <ResourceShareModal {...resourceShareModalProps} />
+        <ConsoleHeader {...consoleHeaderProps} />
+        <Outlet />
+      </AppShell>
+    </ConsoleProvider>
   );
 }
 

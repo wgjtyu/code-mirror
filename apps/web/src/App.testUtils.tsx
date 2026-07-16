@@ -2,19 +2,30 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { expect, vi } from "vitest";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
 import { useWebStore } from "./store";
+import { IndexPage } from "./IndexPage";
+import { InboxPage } from "./InboxPage";
+import { SharesPage } from "./SharesPage";
+import { NotificationsPage } from "./NotificationsPage";
 
-export function renderApp() {
+export function renderApp(initialRoute = "/") {
   return render(
     <MantineProvider>
       <Notifications />
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[initialRoute]}>
         <AuthProvider>
-          <App />
+          <Routes>
+            <Route path="/" element={<App />}>
+              <Route index element={<IndexPage />} />
+              <Route path="inbox" element={<InboxPage />} />
+              <Route path="shares" element={<SharesPage />} />
+              <Route path="notifications" element={<NotificationsPage />} />
+            </Route>
+          </Routes>
         </AuthProvider>
       </MemoryRouter>
     </MantineProvider>,

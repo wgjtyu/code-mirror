@@ -2677,3 +2677,96 @@ body {
     padding: 11px 12px !important;
   }
 }
+
+.standalone-page-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: calc(100vh - 72px);
+  padding: 0 !important;
+}
+
+.standalone-page-nav {
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  border-bottom: 1px solid rgba(191, 219, 254, 0.7);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(248, 251, 255, 0.96) 100%);
+}
+
+.standalone-page-back-button {
+  width: 40px !important;
+  min-width: 40px !important;
+  height: 40px !important;
+  border-radius: 14px !important;
+  flex: 0 0 auto;
+}
+
+.standalone-page-title {
+  font-size: 1.25rem !important;
+  font-weight: 900 !important;
+  letter-spacing: -0.02em;
+  color: var(--cm-ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.standalone-page-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.standalone-page-content {
+  padding: 16px 16px max(20px, env(safe-area-inset-bottom));
+}
+
+.standalone-page-content .notifications-content-stack,
+.standalone-page-content .inbox-content-stack,
+.standalone-page-content .shared-content-stack {
+  padding-bottom: 6px;
+}
+
+@media (max-width: 48em) {
+  .standalone-page-main {
+    height: calc(100dvh - 72px);
+  }
+
+  .standalone-page-nav {
+    padding: 10px 12px;
+  }
+
+  .standalone-page-content {
+    padding: 12px 12px max(18px, env(safe-area-inset-bottom));
+  }
+
+  .standalone-page-content .notification-history-card {
+    padding: 11px 12px !important;
+  }
+
+  .standalone-page-content .notification-history-card .mantine-Text-root[data-size="xs"] {
+    font-size: 11px !important;
+  }
+
+  .standalone-page-content .shared-resource-card,
+  .standalone-page-content .question-card,
+  .standalone-page-content .permission-card {
+    padding: 11px 12px !important;
+  }
+}
+
+@media (min-width: 48.0625em) {
+  .standalone-page-main {
+    height: calc(100vh - 72px);
+  }
+
+  .standalone-page-nav {
+    padding: 16px 24px;
+  }
+
+  .standalone-page-content {
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 24px 24px max(24px, env(safe-area-inset-bottom));
+  }
+}
