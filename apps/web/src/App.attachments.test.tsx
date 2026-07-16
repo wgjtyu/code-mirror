@@ -75,7 +75,7 @@ describe("App attachments", () => {
 
     renderApp();
 
-    await screen.findByRole("button", { name: "Image" });
+    await screen.findByRole("button", { name: "Attach image" });
     const input = document.querySelector<HTMLInputElement>('input[type="file"]');
     expect(input).toBeTruthy();
     await userEvent.upload(input!, new File(["png-data"], "shot.png", { type: "image/png" }));

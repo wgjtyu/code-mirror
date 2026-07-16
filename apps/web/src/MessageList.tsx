@@ -66,7 +66,7 @@ export function MessageList({
 
   return (
     <div className="message-list-shell">
-      <ScrollArea className="message-scroll-area" h={{ base: 420, lg: "58vh" }} offsetScrollbars viewportRef={viewportRef}>
+      <ScrollArea className="message-scroll-area" offsetScrollbars viewportRef={viewportRef}>
         <Stack gap="sm" pr="xs">
           {loading ? (
             <div className="empty-state">

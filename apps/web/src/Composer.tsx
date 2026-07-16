@@ -65,7 +65,7 @@ export function Composer({
       <Box className="composer-main">
         <Textarea
           ref={promptInputRef}
-          minRows={4}
+          minRows={2}
           value={prompt}
           onBlur={onPromptBlur}
           onChange={(event) => {
@@ -86,34 +86,34 @@ export function Composer({
           </Group>
         )}
       </Box>
-      <Group className="composer-actions" justify="space-between" align="center" wrap="nowrap">
-        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
-        <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
-          <IconPhotoPlus className="composer-action-icon" size={16} stroke={2.2} />
-          <span className="composer-action-text">Image</span>
-        </Button>
-        <Group className="composer-submit-group" gap="xs" align="center" wrap="nowrap">
-          <Box className="composer-mode" data-mode={promptAgent}>
-            <SegmentedControl
-              size="xs"
-              value={promptAgent}
-              onChange={(value) => onAgentChange(value as PromptAgent)}
-              data={[
-                { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
-                { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
-              ]}
-            />
-          </Box>
+      <div className="composer-side-controls">
+        <Box className="composer-mode" data-mode={promptAgent}>
+          <SegmentedControl
+            size="xs"
+            value={promptAgent}
+            onChange={(value) => onAgentChange(value as PromptAgent)}
+            data={[
+              { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
+              { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
+            ]}
+          />
+        </Box>
+        <div className="composer-bottom-row">
+          <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
+          <Tooltip label="Attach image" withArrow>
+            <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
+              <IconPhotoPlus className="composer-action-icon" size={20} stroke={2.2} />
+            </Button>
+          </Tooltip>
           <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
             <span>
               <Button className="composer-send" type="submit" disabled={disabled} loading={busy} aria-label="Send prompt">
-                <IconSend2 className="composer-action-icon" size={16} stroke={2.2} />
-                <span className="composer-action-text">Send</span>
+                <IconSend2 className="composer-action-icon" size={20} stroke={2.2} />
               </Button>
             </span>
           </Tooltip>
-        </Group>
-      </Group>
+        </div>
+      </div>
     </form>
   );
 }
