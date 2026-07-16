@@ -181,14 +181,17 @@ export function SessionList({
             const accessRole = sessionAccessRoles[session.id];
             const className = ["select-card", "session-card", session.id === selectedSessionId ? "active" : "", accessRole ? `role-${accessRole}` : ""].filter(Boolean).join(" ");
             return (
-              <Card key={session.id} data-session-key={sessionKey(session)} role="button" tabIndex={0} className={className} onClick={() => onLoadMessages(session)} onKeyDown={(event) => { if (event.key === "Enter") onLoadMessages(session); }} withBorder>
+              <Card key={session.id} data-session-key={sessionKey(session)} className={className} withBorder>
                 {accessRole && <span className="session-role-watermark" aria-hidden="true">{accessRole}</span>}
                 <Group justify="space-between" gap="xs" wrap="nowrap">
-                  <Group gap={6} wrap="nowrap" className="session-card-title-group">
-                    <Text className="session-card-title" fw={700}>{session.title || "Untitled session"}</Text>
-                    {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
-                  </Group>
-                  <Group gap="xs" justify="flex-end">
+                  <button type="button" className="session-card-main-button" onClick={() => onLoadMessages(session)}>
+                    <Group gap={6} wrap="nowrap" className="session-card-title-group">
+                      <Text className="session-card-title" fw={700}>{session.title || "Untitled session"}</Text>
+                      {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
+                    </Group>
+                    <Code className="wrap-code">{session.id}</Code>
+                  </button>
+                  <Group gap="xs" justify="flex-end" className="session-card-side-actions">
                     {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
                     {canShare(accessRole) && (
                       <Tooltip label="Share session" openDelay={300} withArrow>
@@ -199,7 +202,6 @@ export function SessionList({
                     )}
                   </Group>
                 </Group>
-                <Code className="wrap-code">{session.id}</Code>
               </Card>
             );
           })}

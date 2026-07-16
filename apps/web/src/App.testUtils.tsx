@@ -11,6 +11,9 @@ import { IndexPage } from "./IndexPage";
 import { InboxPage } from "./InboxPage";
 import { SharesPage } from "./SharesPage";
 import { NotificationsPage } from "./NotificationsPage";
+import { SessionTodosPage } from "./SessionTodosPage";
+import { ToolDetailPage } from "./ToolDetailPage";
+import { SubAgentPage } from "./SubAgentPage";
 
 export function renderApp(initialRoute = "/") {
   return render(
@@ -24,6 +27,9 @@ export function renderApp(initialRoute = "/") {
               <Route path="inbox" element={<InboxPage />} />
               <Route path="shares" element={<SharesPage />} />
               <Route path="notifications" element={<NotificationsPage />} />
+              <Route path="sessions/:sessionId/todos" element={<SessionTodosPage />} />
+              <Route path="sessions/:sessionId/tools/:messageId/:partId" element={<ToolDetailPage />} />
+              <Route path="sessions/:sessionId/subagents/:subAgentSessionId" element={<SubAgentPage />} />
             </Route>
           </Routes>
         </AuthProvider>

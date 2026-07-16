@@ -5,6 +5,7 @@ import { ConsoleLayout } from "./ConsoleLayout";
 import { NavbarInboxContent } from "./NavbarInbox";
 import { NavbarSharedContent } from "./NavbarShared";
 import { NavbarNotificationsContent } from "./NavbarNotifications";
+import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 
 export type ConsoleContextValue = {
   error: string;
@@ -14,6 +15,9 @@ export type ConsoleContextValue = {
   inboxProps: ComponentProps<typeof NavbarInboxContent>;
   sharedProps: ComponentProps<typeof NavbarSharedContent>;
   notificationProps: ComponentProps<typeof NavbarNotificationsContent>;
+  registerSubAgentMessageListener: RegisterSubAgentMessageListener;
+  selectedDeviceId: string;
+  activeDirectory: string;
 };
 
 const ConsoleContext = createContext<ConsoleContextValue | null>(null);

@@ -68,12 +68,13 @@ import { useInteractionRefs } from "./useInteractionRefs";
 import { useConsoleUiState } from "./useConsoleUiState";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
+import { MobileOverlayProvider } from "./useMobileOverlayHistory";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
 export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
-  const isMobileConsole = useMediaQuery("(max-width: 48em)");
+  const isMobileConsole = useMediaQuery("(max-width: 48em), (max-height: 500px) and (pointer: coarse)");
   const { deviceModalOpen, error, messagesLoading, mobilePane, passwordModalOpen, settingsModalOpen, setDeviceModalOpen, setError, setMessagesLoading, setMobilePane, setPasswordModalOpen, setSettingsModalOpen } = useConsoleUiState();
   useGlobalErrorLogging();
   const {
@@ -884,18 +885,23 @@ export function App() {
     inboxProps,
     sharedProps,
     notificationProps,
+    registerSubAgentMessageListener,
+    selectedDeviceId,
+    activeDirectory,
   };
 
   return (
     <ConsoleProvider value={consoleContextValue}>
-      <AppShell header={{ height: 72 }} className="page-shell console-shell">
-        <ChangePasswordModal {...changePasswordModalProps} />
-        <SettingsModal {...settingsModalProps} />
-        <DeviceRegisterModal {...deviceRegisterModalProps} />
-        <ResourceShareModal {...resourceShareModalProps} />
-        <ConsoleHeader {...consoleHeaderProps} />
-        <Outlet />
-      </AppShell>
+      <MobileOverlayProvider isMobile={Boolean(isMobileConsole)}>
+        <AppShell header={{ height: 72 }} className="page-shell console-shell">
+          <ChangePasswordModal {...changePasswordModalProps} />
+          <SettingsModal {...settingsModalProps} />
+          <DeviceRegisterModal {...deviceRegisterModalProps} />
+          <ResourceShareModal {...resourceShareModalProps} />
+          <ConsoleHeader {...consoleHeaderProps} />
+          <Outlet />
+        </AppShell>
+      </MobileOverlayProvider>
     </ConsoleProvider>
   );
 }

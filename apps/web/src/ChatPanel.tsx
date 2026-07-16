@@ -1,4 +1,5 @@
 import { RefObject, useState } from "react";
+import { Link } from "react-router";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, Session, Todo } from "./api";
@@ -53,6 +54,7 @@ export function ChatPanel({
   stopSessionBusy,
   stopSessionDisabled,
   todos = [],
+  isMobileConsole = false,
 }: {
   busy: boolean;
   canPrintMessage: (message: MessageBundle) => boolean;
@@ -97,6 +99,7 @@ export function ChatPanel({
   stopSessionBusy: boolean;
   stopSessionDisabled: boolean;
   todos?: Todo[];
+  isMobileConsole?: boolean;
 }) {
   const safeMessages = Array.isArray(messages) ? messages : [];
   const [modelModalOpen, setModelModalOpen] = useState(false);
@@ -142,7 +145,7 @@ export function ChatPanel({
           </Tooltip>
           <Badge className="chat-loaded-count" color="gray" variant="light">{safeMessages.length} loaded</Badge>
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
-            <TodoProgressPopover interrupted={Boolean(sessionTerminalError)} todos={todos} />
+            <TodoProgressPopover interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} sessionId={selectedSession?.id || ""} todos={todos} />
             <ContextUsageBadge usage={contextUsage} />
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
@@ -197,20 +200,42 @@ export function ChatPanel({
   );
 }
 
-function TodoProgressPopover({ interrupted, todos }: { interrupted: boolean; todos: Todo[] }) {
+function TodoProgressPopover({ interrupted, isMobileConsole, sessionId, todos }: { interrupted: boolean; isMobileConsole: boolean; sessionId: string; todos: Todo[] }) {
   const safeTodos = Array.isArray(todos) ? todos : [];
   if (safeTodos.length === 0) return null;
   const completed = safeTodos.filter((todo) => todo.status === "completed").length;
   const hasInterruptedTodo = interrupted && safeTodos.some((todo) => todo.status === "in_progress");
   const value = Math.round((completed / safeTodos.length) * 100);
   const progressColor = hasInterruptedTodo ? "red" : value === 100 ? "green" : "blue";
+  const ariaLabel = `Todo progress ${completed}/${safeTodos.length}`;
+
+  if (isMobileConsole && sessionId) {
+    return (
+      <Link
+        to={`/sessions/${encodeURIComponent(sessionId)}/todos`}
+        className="todo-progress-trigger"
+        aria-label={ariaLabel}
+        role="button"
+      >
+        <Progress aria-hidden="true" color={progressColor} radius="xl" size="lg" value={value} />
+        <Text className="todo-progress-label" fw={700} size="xs">{completed}/{safeTodos.length}</Text>
+      </Link>
+    );
+  }
+
   return (
     <Popover position="bottom-end" shadow="md" width={340} withArrow>
       <Popover.Target>
-        <Box aria-label={`Todo progress ${completed}/${safeTodos.length}`} className="todo-progress-trigger" role="button" tabIndex={0}>
+        <Button
+          aria-label={ariaLabel}
+          className="todo-progress-trigger"
+          variant="subtle"
+          color="gray"
+          px={0}
+        >
           <Progress aria-hidden="true" color={progressColor} radius="xl" size="lg" value={value} />
           <Text className="todo-progress-label" fw={700} size="xs">{completed}/{safeTodos.length}</Text>
-        </Box>
+        </Button>
       </Popover.Target>
       <Popover.Dropdown>
         <Group justify="space-between" mb="xs">

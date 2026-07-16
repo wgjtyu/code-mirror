@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
 import { IconBell } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
+
+const NOTIFICATION_PAGE_SIZE = 50;
 
 export type NavbarNotificationsContentProps = {
   notifications: NotificationHistoryItem[];
@@ -22,7 +24,19 @@ export function NavbarNotificationsContent({
   onItemActivated,
   showHeader = true,
 }: NavbarNotificationsContentProps) {
+  const [visibleCount, setVisibleCount] = useState(NOTIFICATION_PAGE_SIZE);
+  const isPriority = (item: NotificationHistoryItem) => item.color === "orange" || item.color === "red";
+  const visibleNotifications = useMemo(() => {
+    const priorityIds = new Set(notifications.filter(isPriority).map((item) => item.id));
+    const visibleRegularIds = new Set(notifications.filter((item) => !isPriority(item)).slice(0, visibleCount).map((item) => item.id));
+    return notifications.filter((item) => priorityIds.has(item.id) || visibleRegularIds.has(item.id));
+  }, [notifications, visibleCount]);
+  const totalRegular = notifications.filter((item) => !isPriority(item)).length;
+  const visibleRegular = visibleNotifications.filter((item) => !isPriority(item)).length;
+  const hiddenRegularCount = totalRegular - visibleRegular;
+  const hasMore = hiddenRegularCount > 0;
   const count = notifications.length;
+
   return (
     <Stack gap="md" className="notifications-content-stack">
       {showHeader && (
@@ -41,7 +55,7 @@ export function NavbarNotificationsContent({
         </div>
       ) : (
         <Stack gap="xs" className="notifications-content-list">
-          {notifications.map((item) => (
+          {visibleNotifications.map((item) => (
             <Card
               key={item.id}
               className={`notification-history-card ${notificationToneClass(item.color)}`}
@@ -59,6 +73,16 @@ export function NavbarNotificationsContent({
               </Group>
             </Card>
           ))}
+          {hasMore && (
+            <Button
+              variant="light"
+              size="xs"
+              onClick={() => setVisibleCount((current) => current + NOTIFICATION_PAGE_SIZE)}
+              aria-label={`Load ${Math.min(NOTIFICATION_PAGE_SIZE, hiddenRegularCount)} more notifications`}
+            >
+              Load more ({hiddenRegularCount} remaining)
+            </Button>
+          )}
         </Stack>
       )}
     </Stack>

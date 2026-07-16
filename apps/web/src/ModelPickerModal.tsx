@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, Divider, Group, Modal, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
 import { ModelInfo } from "./api";
+import { useMobileOverlay } from "./useMobileOverlayHistory";
 
 export function ModelPickerModal({
   disabled,
@@ -20,6 +21,7 @@ export function ModelPickerModal({
   const [query, setQuery] = useState("");
   const [activeProviderID, setActiveProviderID] = useState("");
   const [draftModelKey, setDraftModelKey] = useState(selectedModelKey);
+  const { handleClose, isMobile } = useMobileOverlay("model-picker", opened, onClose);
   const providers = groupedProviders(models);
   const visibleModels = filterModels(models, query, activeProviderID);
   const selectedModel = models.find((model) => model.key === selectedModelKey);
@@ -35,21 +37,117 @@ export function ModelPickerModal({
 
   function confirmSelection() {
     if (!draftModelKey || draftModelKey === selectedModelKey) {
-      onClose();
+      handleClose();
       return;
     }
     onChange(draftModelKey);
+  }
+
+  const title = <ModelPickerTitle selectedModel={selectedModel} totalModels={models.length} />;
+  const closeButtonProps = { "aria-label": "Close model picker" };
+
+  if (isMobile) {
+    return (
+      <Modal
+        classNames={{
+          content: "model-picker-modal model-picker-modal-mobile",
+          header: "model-picker-header model-picker-header-mobile",
+          body: "model-picker-body model-picker-body-mobile",
+        }}
+        opened={opened}
+        onClose={handleClose}
+        title={title}
+        fullScreen
+        closeButtonProps={closeButtonProps}
+      >
+        <div className="model-picker-mobile-shell">
+          <div className="model-picker-mobile-top">
+            <TextInput
+              aria-label="Search models"
+              className="model-search"
+              placeholder="Search by model, provider, or key"
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+            />
+            {providers.length > 0 && (
+              <div className="model-provider-rail-mobile" role="list" aria-label="Model providers">
+                <ProviderButton
+                  active={!activeProviderID}
+                  count={models.length}
+                  label="All models"
+                  onClick={() => setActiveProviderID("")}
+                />
+                {providers.map((provider) => (
+                  <ProviderButton
+                    key={provider.id}
+                    active={provider.id === activeProviderID}
+                    count={provider.models.length}
+                    label={provider.name || provider.id}
+                    meta={provider.id}
+                    onClick={() => setActiveProviderID(provider.id)}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {providers.length === 0 ? (
+            <ScrollArea.Autosize type="auto" className="model-picker-mobile-scroll" scrollbarSize={6}>
+              <div className="model-picker-mobile-list">
+                <div className="model-empty-state">
+                  <Text fw={800}>No models found</Text>
+                  <Text size="sm" c="dimmed">The Agent has not returned safe model metadata for this project yet.</Text>
+                </div>
+              </div>
+            </ScrollArea.Autosize>
+          ) : (
+            <ScrollArea.Autosize type="auto" className="model-picker-mobile-scroll" scrollbarSize={6}>
+              <Stack gap="xs" className="model-picker-mobile-list">
+                {visibleModels.length === 0 && (
+                  <div className="model-empty-state compact">
+                    <Text fw={800}>No matching models</Text>
+                    <Text size="sm" c="dimmed">Try a different provider or search term.</Text>
+                  </div>
+                )}
+                {visibleModels.map((model) => (
+                  <ModelRow
+                    key={model.key}
+                    active={model.key === draftModelKey}
+                    current={model.key === selectedModelKey}
+                    model={model}
+                    onClick={() => setDraftModelKey(model.key)}
+                  />
+                ))}
+              </Stack>
+            </ScrollArea.Autosize>
+          )}
+
+          <div className="model-picker-footer model-picker-footer-mobile">
+            <div className="model-selected-summary">
+              <Text size="xs" c="dimmed" tt="uppercase" fw={800}>Selected model</Text>
+              <Text fw={900}>{draftModel ? modelLabel(draftModel) : "None"}</Text>
+              {draftModel && <Text size="xs" c="dimmed" className="model-key-text">{draftModel.key}</Text>}
+            </div>
+            <Group gap="xs" wrap="nowrap" className="model-picker-footer-actions">
+              <Button variant="subtle" color="gray" onClick={handleClose}>Cancel</Button>
+              <Button disabled={disabled || !draftModelKey} onClick={confirmSelection}>Use selected model</Button>
+            </Group>
+          </div>
+        </div>
+      </Modal>
+    );
   }
 
   return (
     <Modal
       classNames={{ content: "model-picker-modal", header: "model-picker-header", body: "model-picker-body" }}
       opened={opened}
-      onClose={onClose}
-      title={<ModelPickerTitle selectedModel={selectedModel} totalModels={models.length} />}
+      onClose={handleClose}
+      title={title}
       size="min(1040px, calc(100vw - 24px))"
       radius="xl"
       centered
+      closeButtonProps={closeButtonProps}
     >
       <Stack gap="md">
         <TextInput
@@ -118,7 +216,7 @@ export function ModelPickerModal({
             {draftModel && <Text size="xs" c="dimmed" className="model-key-text">{draftModel.key}</Text>}
           </div>
           <Group gap="xs" wrap="nowrap">
-            <Button variant="subtle" color="gray" onClick={onClose}>Cancel</Button>
+            <Button variant="subtle" color="gray" onClick={handleClose}>Cancel</Button>
             <Button disabled={disabled || !draftModelKey} onClick={confirmSelection}>Use selected model</Button>
           </Group>
         </div>

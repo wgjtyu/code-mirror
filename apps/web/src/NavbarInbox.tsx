@@ -7,6 +7,8 @@ import { formattedPartValue, partText, redactMessagePart, truncateText as trunca
 import { sessionKey } from "./sessionKeys";
 import { InboxHistoryItem, PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 
+const INBOX_HISTORY_PAGE_SIZE = 50;
+
 export type PermissionResponse = "once" | "always" | "reject";
 export type ApprovingPermissionAction = { id: string; response: PermissionResponse } | null;
 
@@ -126,13 +128,16 @@ export function NavbarInboxPopover({
 }
 
 function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex }: { history: InboxHistoryItem[]; opencodeProjects: OpencodeProject[]; projectResources: ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo> }) {
+  const [visibleCount, setVisibleCount] = useState(INBOX_HISTORY_PAGE_SIZE);
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
+  const visibleHistory = history.slice(0, visibleCount);
+  const hasMore = visibleHistory.length < history.length;
   if (history.length === 0) return null;
   return (
     <Stack gap="sm" mb="md">
       <Text size="xs" c="dimmed" fw={800} tt="uppercase">Recent interactions</Text>
-      {history.map((item) => item.kind === "permission" ? (
+      {visibleHistory.map((item) => item.kind === "permission" ? (
         <PermissionHistoryCard
           key={item.id}
           context={permissionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
@@ -141,6 +146,16 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
       ) : (
         <QuestionHistoryCard key={item.id} item={item} />
       ))}
+      {hasMore && (
+        <Button
+          variant="light"
+          size="xs"
+          onClick={() => setVisibleCount((current) => current + INBOX_HISTORY_PAGE_SIZE)}
+          aria-label={`Load ${Math.min(INBOX_HISTORY_PAGE_SIZE, history.length - visibleHistory.length)} more past interactions`}
+        >
+          Load more ({history.length - visibleHistory.length} remaining)
+        </Button>
+      )}
     </Stack>
   );
 }

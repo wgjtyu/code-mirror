@@ -1,5 +1,6 @@
 import { Alert, Button, Code, Modal, Stack, Text, TextInput } from "@mantine/core";
 import { FormEvent } from "react";
+import { useMobileOverlay } from "./useMobileOverlayHistory";
 
 export function DeviceRegisterModal({
   busy,
@@ -20,8 +21,9 @@ export function DeviceRegisterModal({
   onSubmit: (event: FormEvent) => void;
   opened: boolean;
 }) {
+  const { handleClose } = useMobileOverlay("device-register", opened, onClose);
   return (
-    <Modal opened={opened} onClose={onClose} title="Add device" centered>
+    <Modal opened={opened} onClose={handleClose} title="Add device" centered closeButtonProps={{ "aria-label": "Close add device dialog" }}>
       <Stack gap="md">
         {newDeviceToken && (
           <Alert color="cyan" title="Device registered">

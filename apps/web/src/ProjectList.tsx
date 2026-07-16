@@ -53,19 +53,26 @@ export function RecentProjectsList({
             const name = projectDisplayName(project.worktree);
             const className = ["recent-project", active ? "active" : "", role ? `role-${role}` : ""].filter(Boolean).join(" ");
             return (
-              <div key={project.id || project.worktree} data-project-key={projectKey(project)} role="button" tabIndex={0} className={className} onClick={() => onSelect(project.worktree)} onKeyDown={(event) => { if (event.key === "Enter") onSelect(project.worktree); }}>
+              <div key={project.id || project.worktree} data-project-key={projectKey(project)} className={className}>
                 {role && <span className="project-role-watermark" aria-hidden="true">{role}</span>}
                 <div className="recent-project-topline">
-                  <span className="recent-project-title-group">
-                    {project.vcs && (
-                      <Tooltip label={`${project.vcs} repository`} openDelay={300} withArrow>
-                        <span className="project-git-icon" aria-label={`${project.vcs} repository`}><IconGitBranch size={16} stroke={2} /></span>
+                  <button type="button" className="recent-project-main-button" onClick={() => onSelect(project.worktree)}>
+                    <span className="recent-project-title-group">
+                      {project.vcs && (
+                        <Tooltip label={`${project.vcs} repository`} openDelay={300} withArrow>
+                          <span className="project-git-icon" aria-label={`${project.vcs} repository`}><IconGitBranch size={16} stroke={2} /></span>
+                        </Tooltip>
+                      )}
+                      <strong className="recent-project-name">{name}</strong>
+                      {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
+                      {pendingCount > 0 && <span className="project-pending-chip">{pendingCount}</span>}
+                    </span>
+                    <span className="recent-project-path-row">
+                      <Tooltip label={project.worktree} openDelay={400} withArrow>
+                        <small className="recent-project-path">{project.worktree}</small>
                       </Tooltip>
-                    )}
-                    <strong className="recent-project-name">{name}</strong>
-                    {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
-                    {pendingCount > 0 && <span className="project-pending-chip">{pendingCount}</span>}
-                  </span>
+                    </span>
+                  </button>
                   <span className="recent-project-actions">
                     <small className="recent-project-date">{formatProjectTime(project)}</small>
                     {canShare(role) && (
@@ -76,11 +83,6 @@ export function RecentProjectsList({
                       </Tooltip>
                     )}
                   </span>
-                </div>
-                <div className="recent-project-path-row">
-                  <Tooltip label={project.worktree} openDelay={400} withArrow>
-                    <small className="recent-project-path">{project.worktree}</small>
-                  </Tooltip>
                 </div>
               </div>
             );

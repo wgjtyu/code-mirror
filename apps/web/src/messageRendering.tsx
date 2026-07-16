@@ -1,23 +1,24 @@
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Alert, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text } from "@mantine/core";
-import { MessageBundle, attachmentPreviewURL, opencode } from "./api";
+import { MessageBundle, attachmentPreviewURL } from "./api";
 import { formatTokenCount } from "./contextUsage";
-import { getCachedSessionMessages } from "./messageCacheDb";
-import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { booleanPartValue, formatJSON, formattedPartValue, messageTimeValue, normalizeTokens, numberValue, optionalNumberValue, partText, redactMessagePart, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
-import { useWebStore } from "./store";
-import { OpencodeEvent } from "./useOpencodeEvents";
+import { booleanPartValue, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
+import { useConsoleContext } from "./ConsoleContext";
+import { useSubAgentMessages } from "./useSubAgentMessages";
+import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
+import { subAgentMessageListenerKey } from "./messagePartLookup";
 
-export type SubAgentMessageListener = (event: OpencodeEvent) => void;
-export type RegisterSubAgentMessageListener = (deviceId: string, sessionId: string, listener: SubAgentMessageListener) => () => void;
+export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
+export { subAgentMessageListenerKey };
 
-export function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener) {
-  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true, registerSubAgentMessageListener)).filter(Boolean);
+export function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, parentSessionId = "") {
+  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true, registerSubAgentMessageListener, message.info.id, parentSessionId)).filter(Boolean);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener?: RegisterSubAgentMessageListener) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, parentSessionId: string) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
@@ -27,9 +28,9 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
     const tool = stringPartValue(part.tool);
     const subAgentSessionId = subAgentTaskSessionId(part);
     if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
-      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} />;
+      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={parentSessionId} />;
     }
-    return <ToolBlock key={partKey(part, index)} part={part} />;
+    return <ToolBlock key={partKey(part, index)} part={part} messageId={messageId} parentSessionId={parentSessionId} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -52,7 +53,7 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
   );
 }
 
-function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
+function ToolBlock({ part, messageId, parentSessionId }: { part: MessageBundle["parts"][number]; messageId: string; parentSessionId: string }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
@@ -62,6 +63,17 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
   const failed = status === "failed" || status === "error";
   const hasDetails = Boolean(output) || Object.keys(input).length > 0;
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const { isMobileConsole } = useConsoleContext();
+  const navigate = useNavigate();
+  const partId = stringPartValue(part.id);
+
+  const handleDetails = () => {
+    if (isMobileConsole && parentSessionId && messageId && partId) {
+      navigate(`/sessions/${encodeURIComponent(parentSessionId)}/tools/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`);
+      return;
+    }
+    setDetailsOpen(true);
+  };
 
   return (
     <>
@@ -72,14 +84,23 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
             <Text size="xs" c="dimmed">{tool}</Text>
           </Box>
           <Group gap="xs" wrap="nowrap">
-            {hasDetails && <Button size="xs" variant="subtle" color="gray" onClick={() => setDetailsOpen(true)}>Details</Button>}
+            {hasDetails && (
+              <Button
+                size="xs"
+                variant="subtle"
+                color="gray"
+                onClick={handleDetails}
+              >
+                Details
+              </Button>
+            )}
             <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
           </Group>
         </Group>
       </Card>
       <ToolDetailsModal
         input={input}
-        opened={detailsOpen}
+        opened={detailsOpen && !isMobileConsole}
         onClose={() => setDetailsOpen(false)}
         output={output}
         status={status}
@@ -93,7 +114,7 @@ function ToolBlock({ part }: { part: MessageBundle["parts"][number] }) {
 function ToolDetailsModal({ input, opened, onClose, output, status, title, tool }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string }) {
   const hasInput = Object.keys(input).length > 0;
   return (
-    <Modal opened={opened} onClose={onClose} title={title} size="xl" centered>
+    <Modal opened={opened} onClose={onClose} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title} details` }}>
       <Stack gap="sm">
         <Group gap="xs">
           <Badge color="gray" variant="light">{tool}</Badge>
@@ -116,7 +137,7 @@ function ToolDetailsModal({ input, opened, onClose, output, status, title, tool 
   );
 }
 
-function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessageListener }: { deviceId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener }) {
+function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessageListener, messageId, parentSessionId }: { deviceId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener; messageId: string; parentSessionId: string }) {
   const state = isObject(part.state) ? part.state : {};
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
   const metadata = isObject(state.metadata) ? state.metadata : {};
@@ -125,16 +146,25 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
   const title = stringPartValue(state.title) || stringPartValue(input.description) || "Sub-agent task";
   const subagentType = stringPartValue(input.subagent_type) || stringPartValue(input.subagentType) || "sub-agent";
   const sessionId = subAgentTaskSessionId(part);
-  const parentSessionId = stringPartValue(metadata.parentSessionId) || stringPartValue(metadata.parentSessionID) || stringPartValue(metadata.parent_session_id);
+  const parentSessionIdFromMetadata = stringPartValue(metadata.parentSessionId) || stringPartValue(metadata.parentSessionID) || stringPartValue(metadata.parent_session_id);
+  const effectiveParentSessionId = parentSessionId || parentSessionIdFromMetadata;
   const model = isObject(metadata.model) ? metadata.model : {};
   const modelLabel = [stringPartValue(model.providerID), stringPartValue(model.modelID) || stringPartValue(model.id)].filter(Boolean).join(" / ");
   const failed = status === "failed" || status === "error";
   const completed = status === "completed";
-  const [opened, setOpened] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [subMessages, setSubMessages] = useState<MessageBundle[]>([]);
+  const { isMobileConsole } = useConsoleContext();
+  const navigate = useNavigate();
+  const partId = stringPartValue(part.id);
+
+  const [modalOpened, setModalOpened] = useState(false);
+  const { messages: subMessages, loading, error } = useSubAgentMessages({
+    active: !isMobileConsole && modalOpened,
+    deviceId,
+    projectPath,
+    sessionId: sessionId || "",
+    registerSubAgentMessageListener,
+  });
   const subAgentViewportRef = useRef<HTMLDivElement | null>(null);
   const subAgentStickToBottomRef = useRef(true);
   const subAgentScrollFrameRef = useRef<number | null>(null);
@@ -152,79 +182,33 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
     });
   }
 
-  async function openMessages() {
-    setOpened(true);
-    subAgentStickToBottomRef.current = true;
-    const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
-    if (!requestDeviceId || !sessionId || loading) return;
-    const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
-    const runtimeCachedMessages = cacheKey ? useWebStore.getState().messagesBySessionKey[cacheKey] || [] : [];
-    if (runtimeCachedMessages.length > 0) setSubMessages(runtimeCachedMessages);
-    setLoading(true);
-    setError("");
-    try {
-      if (runtimeCachedMessages.length === 0 && cacheKey) {
-        const cachedMessages = await getCachedSessionMessages(cacheKey);
-        if (cachedMessages.length > 0) setSubMessages(cachedMessages);
-      }
-      const data = await opencode<MessageBundle[]>(requestDeviceId, {
-        method: "GET",
-        path: `/session/${sessionId}/message`,
-        query: "cmTail=30",
-        projectPath,
-      });
-      const fetchedMessages = normalizeSubAgentMessages(data);
-      markSubAgentStickToBottom();
-      setSubMessages((current) => {
-        const nextMessages = mergeMessageBundles(current, fetchedMessages);
-        if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
-        return nextMessages;
-      });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }
+  useEffect(() => {
+    if (modalOpened) markSubAgentStickToBottom();
+  }, [modalOpened]);
 
   useEffect(() => {
-    const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
-    if (!opened || !requestDeviceId || !sessionId || !registerSubAgentMessageListener) return;
-    const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
-    const updateSubMessages = (updater: (messages: MessageBundle[]) => MessageBundle[]) => {
-      markSubAgentStickToBottom();
-      setSubMessages((current) => {
-        const nextMessages = updater(current);
-        if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
-        return nextMessages;
-      });
-    };
-    return registerSubAgentMessageListener(requestDeviceId, sessionId, (event) => {
-      if (event.type === "message.updated" && event.messageInfo) {
-        updateSubMessages((current) => upsertMessageInfo(current, event.messageInfo!));
-        return;
-      }
-      if (event.type === "message.part.updated" && event.part) {
-        updateSubMessages((current) => upsertMessagePart(current, normalizedSubAgentMessagePart(event), event.delta));
-        return;
-      }
-      if (event.type === "message.part.removed" && event.messageID && event.partID) {
-        updateSubMessages((current) => removeMessagePart(current, event.messageID!, event.partID!));
-        return;
-      }
-      if (event.type === "message.removed" && event.messageID) {
-        updateSubMessages((current) => current.filter((message) => message.info.id !== event.messageID));
-      }
-    });
-  }, [deviceId, opened, registerSubAgentMessageListener, sessionId]);
-
-  useEffect(() => {
-    if (opened && subAgentStickToBottomRef.current) scrollSubAgentToBottom();
-  }, [opened, subMessages]);
+    if (modalOpened && subAgentStickToBottomRef.current) scrollSubAgentToBottom();
+  }, [modalOpened, subMessages]);
 
   useEffect(() => () => {
     if (subAgentScrollFrameRef.current !== null) window.cancelAnimationFrame(subAgentScrollFrameRef.current);
   }, []);
+
+  const handleViewMessages = () => {
+    if (isMobileConsole && effectiveParentSessionId && sessionId) {
+      navigate(`/sessions/${encodeURIComponent(effectiveParentSessionId)}/subagents/${encodeURIComponent(sessionId)}`);
+      return;
+    }
+    setModalOpened(true);
+  };
+
+  const handleDetails = () => {
+    if (isMobileConsole && effectiveParentSessionId && messageId && partId) {
+      navigate(`/sessions/${encodeURIComponent(effectiveParentSessionId)}/tools/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`);
+      return;
+    }
+    setDetailsOpen(true);
+  };
 
   return (
     <Card className="tool-card sub-agent-task-card" withBorder>
@@ -237,23 +221,23 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
       </Group>
       <Stack gap={4} mt="xs">
         {modelLabel && <Text size="xs" c="dimmed">Model {modelLabel}</Text>}
-        {parentSessionId && <Text size="xs" c="dimmed">Parent {shortSessionID(parentSessionId)}</Text>}
+        {parentSessionIdFromMetadata && <Text size="xs" c="dimmed">Parent {shortSessionID(parentSessionIdFromMetadata)}</Text>}
       </Stack>
       {!completed && !failed && <Progress aria-label="Sub-agent task running" animated color="blue" mt="sm" radius="xl" size="xs" striped value={100} />}
       <Group gap="xs" mt="sm">
-        <Button size="xs" variant="light" onClick={openMessages}>View sub-agent messages</Button>
-        {(output || Object.keys(input).length > 0) && <Button size="xs" variant="subtle" color="gray" onClick={() => setDetailsOpen(true)}>Details</Button>}
+        <Button size="xs" variant="light" onClick={handleViewMessages}>View sub-agent messages</Button>
+        {(output || Object.keys(input).length > 0) && <Button size="xs" variant="subtle" color="gray" onClick={handleDetails}>Details</Button>}
       </Group>
       <ToolDetailsModal
         input={input}
-        opened={detailsOpen}
+        opened={detailsOpen && !isMobileConsole}
         onClose={() => setDetailsOpen(false)}
         output={output}
         status={status}
         title={title}
         tool={subagentType}
       />
-      <Modal opened={opened} onClose={() => setOpened(false)} title={title} size="xl" centered>
+      <Modal opened={modalOpened && !isMobileConsole} onClose={() => setModalOpened(false)} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title}` }}>
         <Stack gap="sm">
           <Group justify="space-between" gap="xs">
             <Text size="xs" c="dimmed">Sub-agent session {shortSessionID(sessionId)}</Text>
@@ -272,7 +256,7 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
             <Box ref={subAgentViewportRef} className="sub-agent-message-viewport">
               <Stack gap="sm">
               {subMessages.map((message) => {
-                const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectPath, false)).filter(Boolean);
+                const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean);
                 if (blocks.length === 0) return null;
                 return (
                   <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
@@ -294,14 +278,6 @@ function subAgentTaskSessionId(part: MessageBundle["parts"][number]) {
   const state = isObject(part.state) ? part.state : {};
   const metadata = isObject(state.metadata) ? state.metadata : {};
   return stringPartValue(metadata.sessionId) || stringPartValue(metadata.sessionID) || stringPartValue(metadata.session_id);
-}
-
-function normalizeSubAgentMessages(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (!isObject(item) || !isObject(item.info)) return [];
-    return [{ info: { id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`, parentID: stringPartValue(item.info.parentID) || stringPartValue(item.info.parentId) || stringPartValue(item.info.parent_id) || undefined, role: stringPartValue(item.info.role), time: messageTimeValue(item.info.time) }, parts: Array.isArray(item.parts) ? item.parts : [] }];
-  });
 }
 
 function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
@@ -451,18 +427,6 @@ function UnknownPartBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-export function subAgentMessageListenerKey(deviceId: string, sessionId: string) {
-  return deviceId && sessionId ? `${deviceId}:${sessionId}` : "";
-}
-
-function normalizedSubAgentMessagePart(event: OpencodeEvent) {
-  const part = { ...(event.part || {}) };
-  if (!stringPartValue(part.sessionID) && event.sessionID) part.sessionID = event.sessionID;
-  if (!stringPartValue(part.messageID) && event.messageID) part.messageID = event.messageID;
-  if (!stringPartValue(part.id) && event.partID) part.id = event.partID;
-  return part;
-}
-
 function partKey(part: MessageBundle["parts"][number], index: number) {
   return stringPartValue(part.id) || `part_${index}`;
 }
@@ -470,7 +434,7 @@ function partKey(part: MessageBundle["parts"][number], index: number) {
 function toolTitle(tool: string, input: Record<string, unknown>) {
   if (tool === "read") return `Read ${shortPath(stringPartValue(input.filePath))}`;
   if (tool === "apply_patch") return "Edited files";
-  if (tool === "bash") return stringPartValue(input.description) || `Ran ${truncateText(stringPartValue(input.command), 90)}`;
+  if (tool === "bash") return stringPartValue(input.description) || truncateText(stringPartValue(input.command), 90);
   if (tool === "todowrite") return "Updated task list";
   if (tool === "skill") return `Loaded ${stringPartValue(input.name) || "skill"}`;
   if (tool === "task") return stringPartValue(input.description) || "Ran subagent task";
@@ -494,6 +458,20 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : "unknown error";
+function redactMessagePart(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactMessagePart);
+  if (!isObject(value)) return value;
+  const redacted: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (/password|passwd|secret|token|api[_-]?key|authorization|credential/i.test(key)) {
+      redacted[key] = typeof item === "string" ? `[redacted, ${item.length} chars]` : "[redacted]";
+      continue;
+    }
+    if (key === "reasoningEncryptedContent") {
+      redacted[key] = typeof item === "string" ? `[redacted encrypted reasoning, ${item.length} chars]` : "[redacted encrypted reasoning]";
+      continue;
+    }
+    redacted[key] = redactMessagePart(item);
+  }
+  return redacted;
 }

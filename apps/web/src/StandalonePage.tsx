@@ -7,11 +7,7 @@ export function StandalonePage({ title, children }: { title: string; children: R
   const navigate = useNavigate();
 
   const handleBack = () => {
-    if (window.history.length > 1) {
-      navigate(-1);
-    } else {
-      navigate("/");
-    }
+    navigate("/");
   };
 
   return (

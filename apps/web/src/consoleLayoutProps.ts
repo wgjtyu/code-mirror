@@ -240,7 +240,7 @@ export function buildConsoleLayoutProps({
       disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
       eventState,
       handlePromptKeyDown,
-      messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener),
+      messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener, selectedSessionId),
       messageViewport,
       canPrintMessage,
       hasOlderMessages,
@@ -275,6 +275,7 @@ export function buildConsoleLayoutProps({
       stopSessionBusy: busyAction === "abortSession",
       stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
       todos: selectedSessionTodos,
+      isMobileConsole,
     },
     devicePanelProps: {
       busy: busyAction === "refreshDevices",

@@ -1,5 +1,6 @@
 import { FormEvent } from "react";
 import { Alert, Button, Group, Modal, PasswordInput, Stack } from "@mantine/core";
+import { useMobileOverlay } from "./useMobileOverlayHistory";
 
 type ChangePasswordModalProps = {
   changingPassword: boolean;
@@ -30,14 +31,15 @@ export function ChangePasswordModal({
   setNewPassword,
   submitPasswordChange,
 }: ChangePasswordModalProps) {
+  const { handleClose } = useMobileOverlay("change-password", opened, onClose);
   const close = () => {
-    onClose();
+    handleClose();
     resetPasswordForm();
   };
 
   return (
-    <Modal opened={opened} onClose={close} title="Change password" centered>
-      <form onSubmit={(event) => submitPasswordChange(event, onClose)}>
+    <Modal opened={opened} onClose={close} title="Change password" centered closeButtonProps={{ "aria-label": "Close change password dialog" }}>
+      <form onSubmit={(event) => submitPasswordChange(event, close)}>
         <Stack gap="md">
           <PasswordInput label="Current password" value={currentPassword} onChange={(event) => setCurrentPassword(event.currentTarget.value)} autoComplete="current-password" />
           <PasswordInput label="New password" value={newPassword} onChange={(event) => setNewPassword(event.currentTarget.value)} autoComplete="new-password" />

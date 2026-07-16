@@ -3,6 +3,7 @@ import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
+import { useMobileOverlay } from "./useMobileOverlayHistory";
 
 export function SettingsModal({
   desktopNotificationsEnabled,
@@ -67,8 +68,9 @@ export function SettingsModal({
   storageStats: StorageStats;
   toastNotificationsEnabled: boolean;
 }) {
+  const { handleClose } = useMobileOverlay("settings", opened, onClose);
   return (
-    <Modal opened={opened} onClose={onClose} title="Settings" centered size="lg">
+    <Modal opened={opened} onClose={handleClose} title="Settings" centered size="lg" closeButtonProps={{ "aria-label": "Close settings" }}>
       <Tabs defaultValue="general" keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="general">General</Tabs.Tab>
@@ -219,7 +221,11 @@ export function SettingsModal({
             {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {new Date(storageStats.messageCacheUpdatedAt).toLocaleString()}</Text>}
             <Group gap="xs">
               <Button variant="light" loading={storageBusy} onClick={onRefreshStorageStats}>Refresh storage stats</Button>
-              <Button color="red" variant="light" loading={storageBusy} onClick={onClearMessageCache}>Clear message cache</Button>
+              <Button color="red" variant="light" loading={storageBusy} onClick={() => {
+                if (window.confirm("Clear cached messages? This will remove all locally cached message content for all sessions. The cache will be rebuilt as you view sessions. This cannot be undone.")) {
+                  onClearMessageCache();
+                }
+              }}>Clear message cache</Button>
             </Group>
           </Stack>
         </Tabs.Panel>

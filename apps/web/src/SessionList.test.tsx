@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionList } from "./SessionList";
@@ -39,6 +40,7 @@ describe("SessionList", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("loads more sessions when the bottom sentinel is visible", () => {
@@ -103,5 +105,59 @@ describe("SessionList", () => {
     );
 
     expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
+  });
+
+  it("triggers onLoadMessages when clicking session main button", async () => {
+    const onLoadMessages = vi.fn();
+    const onShareSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onLoadMessages={onLoadMessages}
+          onShareSession={onShareSession}
+          sessionAccessRoles={{ ses_1: "owner" }}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByText("First session"));
+    expect(onLoadMessages).toHaveBeenCalledTimes(1);
+    expect(onLoadMessages.mock.calls[0][0].id).toBe("ses_1");
+    expect(onShareSession).not.toHaveBeenCalled();
+  });
+
+  it("triggers onShareSession when clicking share button without bubbling", async () => {
+    const onLoadMessages = vi.fn();
+    const onShareSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onLoadMessages={onLoadMessages}
+          onShareSession={onShareSession}
+          sessionAccessRoles={{ ses_1: "owner" }}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Share session First session" }));
+    expect(onShareSession).toHaveBeenCalledTimes(1);
+    expect(onLoadMessages).not.toHaveBeenCalled();
+  });
+
+  it("triggers onLoadMessages on Enter key press on main button", async () => {
+    const onLoadMessages = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} onLoadMessages={onLoadMessages} />
+      </MantineProvider>,
+    );
+
+    const button = screen.getByText("First session").closest("button");
+    expect(button).toBeTruthy();
+    button!.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onLoadMessages).toHaveBeenCalledTimes(1);
   });
 });

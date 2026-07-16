@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { NavbarInboxPopover } from "./NavbarInbox";
+import { NavbarInboxContent, NavbarInboxPopover } from "./NavbarInbox";
 
 describe("NavbarInboxPopover", () => {
   it("shows recent handled interactions as read-only history", async () => {
@@ -109,5 +109,89 @@ describe("NavbarInboxPopover", () => {
       expect.objectContaining({ id: "q_custom_1" }),
       [["my custom text"]],
     );
+  });
+});
+
+describe("NavbarInboxContent history pagination", () => {
+  function manyHistoryItems(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `permission:perm_${i}`,
+      kind: "permission" as const,
+      item: { id: `perm_${i}`, deviceId: "dev_1", projectPath: "/workspace/app", sessionID: `ses_${i}`, title: `Permission ${i}`, createdAt: count - i },
+      response: "once" as const,
+      respondedAt: count - i + 1,
+    }));
+  }
+
+  const baseProps = {
+    count: 0,
+    questions: [],
+    permissions: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    sessionProjectIndex: {},
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("shows only 50 history items initially with Load more button", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent {...baseProps} inboxHistory={manyHistoryItems(120)} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Recent interactions")).toBeInTheDocument();
+    expect(screen.getByText("Permission 0")).toBeInTheDocument();
+    expect(screen.queryByText("Permission 60")).not.toBeInTheDocument();
+    expect(screen.getByText("Load more (70 remaining)")).toBeInTheDocument();
+  });
+
+  it("loads more history items when Load more is clicked", async () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent {...baseProps} inboxHistory={manyHistoryItems(120)} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByText("Load more (70 remaining)"));
+    expect(screen.getByText("Permission 99")).toBeInTheDocument();
+    expect(screen.getByText("Load more (20 remaining)")).toBeInTheDocument();
+  });
+
+  it("does not show Load more when all history fits in one page", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent {...baseProps} inboxHistory={manyHistoryItems(30)} />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByText(/Load more/)).not.toBeInTheDocument();
+  });
+
+  it("always shows pending questions and permissions regardless of history count", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          count={1}
+          questions={[{
+            id: "q_active",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_active",
+            questions: [{ question: "Answer me", header: "Active", options: [{ label: "Yes", description: "" }] }],
+            createdAt: 999,
+          }]}
+          inboxHistory={manyHistoryItems(120)}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Answer me")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit answer" })).toBeInTheDocument();
   });
 });

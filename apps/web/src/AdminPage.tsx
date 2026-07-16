@@ -289,7 +289,7 @@ export function AdminPage() {
       navbar={{ width: 252, breakpoint: "sm", collapsed: { mobile: !mobileNavOpen } }}
       className="page-shell admin-shell"
     >
-      <Modal opened={Boolean(resetTarget)} onClose={() => setResetTarget(null)} title={`Reset ${resetTarget?.username || "user"} password`} centered>
+      <Modal opened={Boolean(resetTarget)} onClose={() => setResetTarget(null)} title={`Reset ${resetTarget?.username || "user"} password`} centered closeButtonProps={{ "aria-label": "Close reset password dialog" }}>
         <form onSubmit={submitResetPassword}>
           <Stack gap="md">
             <PasswordInput label="New password" value={resetPassword} onChange={(event) => setResetPassword(event.currentTarget.value)} autoComplete="new-password" />
@@ -303,7 +303,7 @@ export function AdminPage() {
         </form>
       </Modal>
 
-      <Modal opened={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit ${editTarget?.username || "user"}`} centered>
+      <Modal opened={Boolean(editTarget)} onClose={() => setEditTarget(null)} title={`Edit ${editTarget?.username || "user"}`} centered closeButtonProps={{ "aria-label": "Close edit user dialog" }}>
         <form onSubmit={submitEditUser}>
           <Stack gap="md">
             <TextInput label="Username" value={editUsername} onChange={(event) => setEditUsername(event.currentTarget.value)} />
@@ -324,7 +324,7 @@ export function AdminPage() {
         </form>
       </Modal>
 
-      <Modal opened={Boolean(disableTarget)} onClose={() => setDisableTarget(null)} title="Disable user" centered>
+      <Modal opened={Boolean(disableTarget)} onClose={() => setDisableTarget(null)} title="Disable user" centered closeButtonProps={{ "aria-label": "Close disable user dialog" }}>
         <Stack gap="md">
           <Text c="dimmed">
             Disable <strong>{disableTarget?.username}</strong>? This will clear active sessions and prevent this user from signing in.
@@ -336,7 +336,7 @@ export function AdminPage() {
         </Stack>
       </Modal>
 
-      <Modal opened={Boolean(createdInviteCode)} onClose={() => setCreatedInviteCode("")} title="Invite code created" centered>
+      <Modal opened={Boolean(createdInviteCode)} onClose={() => setCreatedInviteCode("")} title="Invite code created" centered closeButtonProps={{ "aria-label": "Close invite code dialog" }}>
         <Stack gap="md">
           <Alert color="blue" title="Copy this code now">The full invite code is only shown once.</Alert>
           <Code className="wrap-code">{createdInviteCode}</Code>
