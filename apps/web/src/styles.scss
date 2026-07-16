@@ -1250,25 +1250,46 @@ body {
 .composer-main {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.composer-main .mantine-Textarea-root {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.composer-main .mantine-Textarea-wrapper {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .composer-side-controls {
-  flex: 0 0 auto;
+  flex: 0 0 132px;
+  width: 132px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  align-items: flex-end;
+  align-items: stretch;
 }
 
 .composer-bottom-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
-  align-items: center;
+  width: 100%;
+}
+
+.composer-bottom-row > span {
+  display: flex;
+  min-width: 0;
 }
 
 .composer .mantine-Textarea-input {
-  height: 58px;
-  min-height: 58px;
+  height: 90px;
+  min-height: 90px;
   padding: 6px 10px;
   line-height: 1.35;
   border-color: rgba(191, 219, 254, 0.72) !important;
@@ -1277,24 +1298,31 @@ body {
 }
 
 .composer-send {
-  width: 44px;
+  width: 100%;
   min-width: 44px;
   height: 44px;
+  box-sizing: border-box;
   padding-inline: 0 !important;
   border-radius: 14px !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
 }
 
 .composer-image-button {
-  flex: 0 0 44px;
-  width: 44px;
+  width: 100%;
   min-width: 44px;
   height: 44px;
+  box-sizing: border-box;
   padding-inline: 0 !important;
   border-radius: 14px !important;
   border: 1px solid rgba(147, 197, 253, 0.24) !important;
   background: rgba(248, 251, 255, 0.78) !important;
   color: #1d4ed8 !important;
   box-shadow: none !important;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
 }
 
 .composer-image-button:hover {
@@ -1310,32 +1338,6 @@ body {
 
 .composer-action-text {
   display: none;
-}
-
-.composer-mode .mantine-SegmentedControl-root {
-  height: 38px;
-  padding: 3px;
-  width: 132px;
-  border: 1px solid rgba(191, 219, 254, 0.62);
-  background: rgba(239, 246, 255, 0.58);
-}
-
-.composer-mode .mantine-SegmentedControl-control {
-  height: 32px;
-}
-
-.composer-mode .mantine-SegmentedControl-label {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  padding: 0 6px;
-  font-size: 12px;
-  line-height: 1;
-}
-
-.composer-mode .mantine-SegmentedControl-indicator {
-  height: 32px !important;
 }
 
 .attachment-remove {
@@ -1360,7 +1362,7 @@ body {
 .composer-mode .mantine-SegmentedControl-root {
   height: 40px;
   padding: 3px;
-  width: 132px;
+  width: 100%;
   border: 1px solid rgba(191, 219, 254, 0.62);
   background: rgba(239, 246, 255, 0.58);
 }
@@ -2388,7 +2390,6 @@ body {
 
   .composer-mode .mantine-SegmentedControl-root {
     height: 44px;
-    width: 132px;
   }
 
   .composer-mode .mantine-SegmentedControl-control,
@@ -2399,10 +2400,13 @@ body {
 
   .composer-image-button,
   .composer-send {
-    width: 44px;
-    min-width: 44px;
     height: 44px;
     border-radius: 14px !important;
+  }
+
+  .composer .mantine-Textarea-input {
+    height: 94px;
+    min-height: 94px;
   }
 
   .composer-shortcut {
@@ -2461,8 +2465,19 @@ body {
     padding: 6px;
   }
 
-  .composer-mode .mantine-SegmentedControl-root {
+  .composer-side-controls {
+    flex: 0 0 108px;
     width: 108px;
+  }
+
+  .composer-mode .mantine-SegmentedControl-root {
+    height: 40px;
+  }
+
+  .composer-mode .mantine-SegmentedControl-control,
+  .composer-mode .mantine-SegmentedControl-label,
+  .composer-mode .mantine-SegmentedControl-indicator {
+    height: 34px !important;
   }
 
   .composer-mode .mantine-SegmentedControl-label {
@@ -2472,12 +2487,17 @@ body {
 
   .composer-image-button,
   .composer-send {
-    width: 40px;
-    min-width: 40px;
     height: 40px;
+    min-width: 0;
+  }
+
+  .composer-bottom-row > span {
+    min-width: 0;
   }
 
   .composer .mantine-Textarea-input {
+    height: 86px;
+    min-height: 86px;
     padding: 4px 8px;
   }
 }
