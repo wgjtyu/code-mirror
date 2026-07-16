@@ -4,8 +4,8 @@ import { BusyAction } from "./appTypes";
 import { Device, MessageBundle, ModelInfo, OpencodeProject, ProjectResource, ResourceAccessRole, Session, Todo } from "./api";
 import { ConsoleLayoutProps } from "./ConsoleLayout";
 import { RegisterSubAgentMessageListener, messageBlocks } from "./messageRendering";
-import { ProjectListMetrics } from "./ProjectList";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut } from "./store";
+import { ProjectListMetrics } from "./ProjectList";
 import { SessionStatusDetail } from "./useOpencodeEvents";
 import { sendShortcutLabel } from "./modelUtils";
 

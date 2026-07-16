@@ -463,7 +463,7 @@ describe("App project interactions", () => {
   });
 
   it("keeps stored project order when recently idle projects are inside the measured visible range", async () => {
-    const restoreMeasurements = mockProjectListMeasurements({ viewportHeight: 240, cardHeight: 80 });
+    const restoreMeasurements = mockProjectListMeasurements({ viewportHeight: 320, cardHeight: 80 });
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -481,7 +481,7 @@ describe("App project interactions", () => {
     const { container } = renderApp();
 
     await screen.findByText("llmgateway");
-    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_llm", "proj_perf"]));
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_perf", "proj_llm"]));
 
     act(() => {
       useWebStore.setState({
@@ -491,9 +491,52 @@ describe("App project interactions", () => {
       });
     });
 
-    await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.id).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_llm", "proj_perf"]));
+    await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.id).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_perf", "proj_llm"]));
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend idle project promoted"'))).toBe(false);
     restoreMeasurements();
+  });
+
+  it("orders projects by activity time descending regardless of the order returned by the backend", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+        { id: "proj_jdp", worktree: "/workspace/jdp", vcs: "git", lastActivityAt: "2026-06-24T12:32:36.796Z" },
+        { id: "proj_llm", worktree: "/workspace/llmgateway", vcs: "git", lastActivityAt: "2026-06-23T07:24:16.828Z" },
+        { id: "proj_perf", worktree: "/workspace/perf-mini", vcs: "git", lastActivityAt: "2026-06-24T12:06:04.727Z" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp();
+
+    await screen.findByText("llmgateway");
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_perf", "proj_llm"]));
+  });
+
+  it("appends resource-only projects sorted by activity after backend projects preserving backend order", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+        { id: "proj_old", worktree: "/workspace/old", vcs: "git", lastActivityAt: "2026-06-20T08:00:00.000Z" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [
+        { id: "res_mid", deviceId: "dev_1", ownerUserId: "alice", directory: "/workspace/shared-mid", vcs: "git", accessRole: "viewer", createdAt: "2026-06-01T00:00:00Z", updatedAt: "2026-06-01T00:00:00Z", lastSessionAt: "2026-06-22T09:00:00.000Z" },
+        { id: "res_top", deviceId: "dev_1", ownerUserId: "bob", directory: "/workspace/shared-top", vcs: "git", accessRole: "operator", createdAt: "2026-06-01T00:00:00Z", updatedAt: "2026-06-01T00:00:00Z", lastSessionAt: "2026-06-25T09:00:00.000Z" },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp();
+
+    await screen.findByText("old");
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_old", "res_top", "res_mid"]));
   });
 
   it("loads older messages before the current oldest message", async () => {

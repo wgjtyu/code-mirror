@@ -21,8 +21,22 @@ export function mergeProjectResources(projects: OpencodeProject[], resources: Pr
       },
     });
   }
-  resourceOnlyProjects.sort((left, right) => projectLatestActivityTime(right) - projectLatestActivityTime(left) || left.worktree.localeCompare(right.worktree));
+  resourceOnlyProjects.sort((left, right) => projectActivityTime(right) - projectActivityTime(left) || left.worktree.localeCompare(right.worktree));
   return [...merged.values(), ...resourceOnlyProjects];
+}
+
+export function projectActivityTime(project: OpencodeProject) {
+  return Date.parse(project.lastActivityAt || "")
+    || project.lastActivityTime
+    || opencodeProjectTime(project)
+    || 0;
+}
+
+export function sortProjectsByActivity(projects: OpencodeProject[]) {
+  return [...projects].sort((left, right) => (
+    projectActivityTime(right) - projectActivityTime(left)
+      || left.worktree.localeCompare(right.worktree)
+  ));
 }
 
 export function activeProjectOpencodeID(projects: OpencodeProject[], activeDirectory: string) {
@@ -88,13 +102,6 @@ export function mergeSessionResources(sessions: Session[], resources: SessionRes
 
 export function isSharedAccessRole(role: ResourceAccessRole | undefined) {
   return role === "viewer" || role === "operator";
-}
-
-function projectLatestActivityTime(project: OpencodeProject) {
-  return Date.parse(project.lastActivityAt || "")
-    || project.lastActivityTime
-    || opencodeProjectTime(project)
-    || 0;
 }
 
 function opencodeProjectTime(project: OpencodeProject) {

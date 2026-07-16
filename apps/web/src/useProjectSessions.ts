@@ -9,6 +9,7 @@ import { displaySessions } from "./sessionFilters";
 import { mergeMessageBundles } from "./messageReducers";
 import { messageTimeValue } from "./messageUtils";
 import { sessionKey } from "./sessionKeys";
+import { sortProjectsByActivity } from "./resourceMerging";
 
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
@@ -84,7 +85,7 @@ export function useProjectSessions({
     setProjectsRefreshing(true);
     try {
       const projects = await opencode<unknown>(deviceId, { method: "GET", path: "/project" });
-      const nextProjects = normalizeProjects(projects);
+      const nextProjects = sortProjectsByActivity(normalizeProjects(projects));
       setDeviceProjects(deviceId, nextProjects);
       void logFrontend("info", "frontend projects loaded", {
         count: nextProjects.length,

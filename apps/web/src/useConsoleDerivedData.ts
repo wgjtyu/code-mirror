@@ -73,8 +73,8 @@ export function useConsoleDerivedData({
     return roles;
   }, {});
 
-  const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const idleProjectTimes = idleProjectActivityTimes(recentIdleSessions, sessionProjectIndex);
+  const visibleProjects = mergeProjectResources(recentProjects, projectResources, selectedDeviceId);
   const activeOpencodeProjectId = activeProjectOpencodeID(visibleProjects, activeDirectory);
   const visibleSessions = mergeSessionResources(sessions, sessionResources, selectedDeviceId, activeOpencodeProjectId);
   const recentIdleSessionIds = new Set(Object.keys(recentIdleSessions));
