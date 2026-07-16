@@ -1,0 +1,12 @@
+const STANDALONE_ROUTE_PATTERNS: RegExp[] = [
+  /^\/inbox$/,
+  /^\/shares$/,
+  /^\/notifications$/,
+  /^\/sessions\/[^/]+\/todos$/,
+  /^\/sessions\/[^/]+\/tools\/.+$/,
+  /^\/sessions\/[^/]+\/subagents\/.+$/,
+];
+
+export function isStandaloneRoute(pathname: string): boolean {
+  return STANDALONE_ROUTE_PATTERNS.some((pattern) => pattern.test(pathname));
+}

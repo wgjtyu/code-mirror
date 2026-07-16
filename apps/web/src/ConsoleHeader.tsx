@@ -1,4 +1,4 @@
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
@@ -8,6 +8,7 @@ import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } fro
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
+import { isStandaloneRoute } from "./standaloneRoutes";
 
 export function ConsoleHeader({
   answeringQuestionId,
@@ -85,6 +86,10 @@ export function ConsoleHeader({
   sharedSessions: SessionResource[];
 }) {
   const [menuOpened, menuHandlers] = useDisclosure(false);
+  const location = useLocation();
+  const isStandalone = isStandaloneRoute(location.pathname);
+  const showMobileBack = mobile && mobileBackVisible && !isStandalone;
+  const headerTitle = mobile ? (isStandalone ? "Code Mirror" : mobileTitle) : "Code Mirror";
 
   const inboxProps = {
     count: pendingInteractionCount,
@@ -123,12 +128,12 @@ export function ConsoleHeader({
     <AppShell.Header className="app-navbar">
       <Box className="app-navbar-inner">
         <Box className="navbar-brand">
-          {mobile && mobileBackVisible && (
+          {showMobileBack && (
             <ActionIcon aria-label="Back" className="mobile-back-button" color="blue" variant="light" onClick={onMobileBack}>
               <IconArrowLeft size={20} stroke={2.3} />
             </ActionIcon>
           )}
-          <Title order={1} className="navbar-title">{mobile ? mobileTitle : "Code Mirror"}</Title>
+          <Title order={1} className="navbar-title">{headerTitle}</Title>
         </Box>
         {mobile ? (
           <Group gap="xs" className="topbar-actions mobile-topbar-actions">

@@ -264,3 +264,47 @@ describe("Session-scoped mobile route pages", () => {
     expect(screen.queryByRole("heading", { name: "Todos", level: 1 })).not.toBeInTheDocument();
   });
 });
+
+describe("Mobile standalone route double-back fix", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  });
+
+  it("shows only one back button at /notifications on mobile (direct access)", async () => {
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/notifications");
+
+    expect(await screen.findByRole("heading", { name: "Notifications", level: 1 })).toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+  });
+
+  it("shows only one back button at /inbox on mobile", async () => {
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/inbox");
+
+    expect(await screen.findByRole("heading", { name: "Inbox", level: 1 })).toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+    expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+  });
+
+  it("shows the global mobile back button at root route on mobile when not on initial pane", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/");
+
+    await screen.findByRole("button", { name: /app/ });
+    expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+  });
+});
