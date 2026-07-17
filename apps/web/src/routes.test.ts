@@ -1,0 +1,174 @@
+import { describe, it, expect } from "vitest";
+import {
+  parseRoute,
+  routeToPath,
+  parentRoute,
+  routeTitle,
+  projectDirectoryName,
+  projectListPath,
+  sessionListPath,
+  chatPath,
+  todosPath,
+  toolDetailPath,
+  subAgentPath,
+  deviceListPath,
+} from "./routes";
+
+describe("route codecs", () => {
+  it("builds device list path", () => {
+    expect(deviceListPath).toBe("/");
+  });
+
+  it("builds project list path", () => {
+    expect(projectListPath("dev_123")).toBe("/devices/dev_123/projects");
+  });
+
+  it("builds session list path", () => {
+    expect(sessionListPath("dev_123", "proj_456")).toBe("/devices/dev_123/projects/proj_456/sessions");
+  });
+
+  it("builds chat path", () => {
+    expect(chatPath("dev_123", "proj_456", "ses_789")).toBe("/devices/dev_123/projects/proj_456/sessions/ses_789");
+  });
+
+  it("builds todos path", () => {
+    expect(todosPath("dev_123", "proj_456", "ses_789")).toBe("/devices/dev_123/projects/proj_456/sessions/ses_789/todos");
+  });
+
+  it("builds tool detail path", () => {
+    expect(toolDetailPath("dev_123", "proj_456", "ses_789", "msg_1", "part_2")).toBe(
+      "/devices/dev_123/projects/proj_456/sessions/ses_789/tools/msg_1/part_2"
+    );
+  });
+
+  it("builds subagent path", () => {
+    expect(subAgentPath("dev_123", "proj_456", "ses_789", "ses_child")).toBe(
+      "/devices/dev_123/projects/proj_456/sessions/ses_789/subagents/ses_child"
+    );
+  });
+
+  it("parses root path", () => {
+    expect(parseRoute("/")).toEqual({ name: "devices" });
+  });
+
+  it("parses project list path", () => {
+    expect(parseRoute("/devices/dev_123/projects")).toEqual({ name: "projects", deviceId: "dev_123" });
+  });
+
+  it("parses session list path", () => {
+    expect(parseRoute("/devices/dev_123/projects/proj_456/sessions")).toEqual({
+      name: "sessions",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+    });
+  });
+
+  it("parses chat path", () => {
+    expect(parseRoute("/devices/dev_123/projects/proj_456/sessions/ses_789")).toEqual({
+      name: "chat",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+    });
+  });
+
+  it("parses todos path", () => {
+    expect(parseRoute("/devices/dev_123/projects/proj_456/sessions/ses_789/todos")).toEqual({
+      name: "todos",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+    });
+  });
+
+  it("parses tool detail path", () => {
+    expect(parseRoute("/devices/dev_123/projects/proj_456/sessions/ses_789/tools/msg_1/part_2")).toEqual({
+      name: "toolDetail",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+      messageId: "msg_1",
+      partId: "part_2",
+    });
+  });
+
+  it("parses subagent path", () => {
+    expect(parseRoute("/devices/dev_123/projects/proj_456/sessions/ses_789/subagents/ses_child")).toEqual({
+      name: "subAgent",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+      subAgentSessionId: "ses_child",
+    });
+  });
+
+  it("parses utility routes", () => {
+    expect(parseRoute("/inbox")).toEqual({ name: "inbox" });
+    expect(parseRoute("/shares")).toEqual({ name: "shares" });
+    expect(parseRoute("/notifications")).toEqual({ name: "notifications" });
+    expect(parseRoute("/admin")).toEqual({ name: "admin" });
+  });
+
+  it("returns null for invalid paths", () => {
+    expect(parseRoute("/invalid/path")).toBeNull();
+    expect(parseRoute("/devices/dev_123")).toBeNull();
+  });
+
+  it("round-trips all route types", () => {
+    const routes = [
+      { name: "devices" as const },
+      { name: "projects" as const, deviceId: "dev_123" },
+      { name: "sessions" as const, deviceId: "dev_123", projectId: "proj_456" },
+      { name: "chat" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" },
+      { name: "todos" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" },
+      { name: "toolDetail" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" },
+      { name: "subAgent" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "ses_child" },
+      { name: "inbox" as const },
+      { name: "shares" as const },
+      { name: "notifications" as const },
+    ];
+
+    for (const route of routes) {
+      const path = routeToPath(route);
+      const parsed = parseRoute(path);
+      expect(parsed).toEqual(route);
+    }
+  });
+
+  it("returns correct parent routes", () => {
+    expect(parentRoute({ name: "projects", deviceId: "dev_123" })).toEqual({ name: "devices" });
+    expect(parentRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" })).toEqual({
+      name: "projects",
+      deviceId: "dev_123",
+    });
+    expect(parentRoute({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({
+      name: "sessions",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+    });
+    expect(parentRoute({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({
+      name: "sessions",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+    });
+    expect(parentRoute({ name: "toolDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" })).toEqual({
+      name: "chat",
+      deviceId: "dev_123",
+      projectId: "proj_456",
+      sessionId: "ses_789",
+    });
+  });
+
+  it("generates correct titles", () => {
+    expect(routeTitle({ name: "devices" })).toBe("Code Mirror");
+    expect(routeTitle({ name: "projects", deviceId: "dev_123" }, "My Device")).toBe("My Device");
+    expect(routeTitle({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, undefined, "my-project")).toBe("my-project");
+    expect(routeTitle({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, undefined, undefined, "My Session")).toBe("My Session");
+  });
+
+  it("extracts project directory name", () => {
+    expect(projectDirectoryName("/home/user/projects/my-app")).toBe("my-app");
+    expect(projectDirectoryName("/")).toBe("project");
+    expect(projectDirectoryName("")).toBe("project");
+  });
+});

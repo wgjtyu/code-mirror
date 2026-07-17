@@ -2,15 +2,12 @@ import { useState } from "react";
 import { ProjectResource, SessionResource, listDevices, listMyShares, listResourceProjects, listResourceSessions, logFrontend } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
-import { MobilePane } from "./MobileDeviceList";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 import { useWebStore } from "./store";
 
 type UseDeviceResourcesOptions = {
   selectedDeviceId: string;
-  isMobileConsole: boolean;
   setBusyAction: (action: BusyAction | null) => void;
-  setMobilePane: (pane: MobilePane | ((current: MobilePane) => MobilePane)) => void;
   setSessionStatusValue: (status: SessionStatusType) => void;
   setSessionStatusDetailValue: (detail: SessionStatusDetail) => void;
   refreshProjects: () => Promise<void>;
@@ -18,9 +15,7 @@ type UseDeviceResourcesOptions = {
 
 export function useDeviceResources({
   selectedDeviceId,
-  isMobileConsole,
   setBusyAction,
-  setMobilePane,
   setSessionStatusValue,
   setSessionStatusDetailValue,
   refreshProjects,
@@ -130,22 +125,11 @@ export function useDeviceResources({
       clearDeviceWorkspaceState();
     }
     setSelectedDeviceId(deviceId);
-    if (isMobileConsole) setMobilePane("projects");
-  }
-
-  function goBackMobilePane() {
-    setMobilePane((current) => {
-      if (current === "messages") return "sessions";
-      if (current === "sessions") return "projects";
-      if (current === "projects" && devices.length !== 1) return "devices";
-      return current;
-    });
   }
 
   return {
     clearDeviceWorkspaceState,
     devicesRefreshing,
-    goBackMobilePane,
     mySharedProjects,
     mySharedSessions,
     projectResources,

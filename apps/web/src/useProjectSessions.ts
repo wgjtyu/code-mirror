@@ -177,13 +177,14 @@ export function useProjectSessions({
       setSessionStatus("unknown");
       setOlderMessagesAvailable(firstSessionId, false);
       setSelectedSessionId(firstSessionId);
+      setBusyAction(null);
+      setSessionsRefreshing(false);
       if (firstSessionId) {
-        await loadMessages(firstSessionId, { deviceId: requestDeviceId, requestDirectory, silent: true, scrollToEnd: cachedSessions.length === 0 });
+        void loadMessages(firstSessionId, { deviceId: requestDeviceId, requestDirectory, silent: true, scrollToEnd: cachedSessions.length === 0 });
       }
-      await refreshModelLimits(requestDirectory, { deviceId: requestDeviceId });
+      void refreshModelLimits(requestDirectory, { deviceId: requestDeviceId });
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
       setSessionsRefreshing(false);
       setBusyAction(null);
     }

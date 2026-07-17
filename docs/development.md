@@ -27,6 +27,8 @@ By default, Cloud stores persistent device records in `code-mirror.db` in the cu
 CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
 ```
 
+In development mode, `CODE_MIRROR_RESOURCE_SECRET` defaults to a deterministic fallback so that resource URLs remain stable across local restarts. In production you must set it to a long random string; the server refuses to start if it is missing or set to the development default.
+
 Health endpoints:
 
 ```sh

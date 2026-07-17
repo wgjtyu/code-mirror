@@ -43,8 +43,12 @@ After=network.target
 Type=simple
 User=code-mirror
 Group=code-mirror
+Environment=CODE_MIRROR_ENV=production
 Environment=CODE_MIRROR_CLOUD_SOCKET=/run/code-mirror/cloud.sock
 Environment=CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
+Environment=CODE_MIRROR_PUBLIC_URL=https://code-mirror.example.com
+Environment=CODE_MIRROR_CLOUD_PASSWORD=replace-with-a-long-password
+Environment=CODE_MIRROR_RESOURCE_SECRET=replace-with-a-long-random-secret
 ExecStart=/usr/local/bin/code-mirror-cloud
 Restart=always
 RestartSec=5

@@ -25,7 +25,6 @@ type UseSessionCommandsOptions = {
   setBusyAction: (action: BusyAction | null) => void;
   setError: (error: string) => void;
   setMessages: (messages: []) => void;
-  setMobilePane: (pane: "devices" | "projects" | "sessions" | "messages") => void;
   setOlderMessagesAvailable: (sessionID: string, available: boolean) => void;
   setProjectSessionCache: (key: string, sessions: Session[], selectedSessionId: string, hasOlderSessions: boolean) => void;
   setPromptDraft: (sessionID: string, draft: string) => void;
@@ -35,6 +34,7 @@ type UseSessionCommandsOptions = {
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
   setSessions: (updater: Session[] | ((current: Session[]) => Session[])) => void;
   statusRequestDirectory: () => string;
+  onSessionCreated?: (session: Session) => void;
 };
 
 export function useSessionCommands({
@@ -57,7 +57,6 @@ export function useSessionCommands({
   setBusyAction,
   setError,
   setMessages,
-  setMobilePane,
   setOlderMessagesAvailable,
   setProjectSessionCache,
   setPromptDraft,
@@ -67,6 +66,7 @@ export function useSessionCommands({
   setSessionStatus,
   setSessions,
   statusRequestDirectory,
+  onSessionCreated,
 }: UseSessionCommandsOptions) {
   async function abortSelectedSession() {
     if (!selectedDeviceId || !selectedSessionId || selectedSessionViewOnly || busyAction === "abortSession") return;
@@ -131,7 +131,6 @@ export function useSessionCommands({
       setSessions(nextSessions);
       setProjectSessionCache(`${selectedDeviceId}:${requestDirectory}`, nextSessions, nextSession.id, useWebStore.getState().hasOlderSessionsByProjectKey[`${selectedDeviceId}:${requestDirectory}`] || false);
       setSelectedSessionId(nextSession.id);
-      if (isMobileConsole) setMobilePane("messages");
       setMessages([]);
       setSessionStatus("unknown");
       setOlderMessagesAvailable(nextSession.id, false);
@@ -140,6 +139,9 @@ export function useSessionCommands({
         setPromptWithoutSession("");
       }
       void logFrontend("info", "frontend session created", { deviceID: selectedDeviceId, requestDirectory, sessionID: nextSession.id });
+      if (onSessionCreated) {
+        onSessionCreated(nextSession);
+      }
     } catch (err) {
       setError(errorMessage(err));
       void logFrontend("warn", "frontend session create failed", { deviceID: selectedDeviceId, requestDirectory, error: errorMessage(err) });

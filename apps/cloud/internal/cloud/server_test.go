@@ -2,12 +2,15 @@ package cloud
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -392,7 +395,7 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	projectID := projectMetadataID(device.ID, projectDir)
+	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 	sessionID := "ses_project_1"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
@@ -511,7 +514,7 @@ func TestLimitedOpencodeResponsesAreFilteredToSharedResources(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	sharedDir := "/workspace/app"
 	privateDir := "/workspace/private"
-	sharedProjectID := projectMetadataID(device.ID, sharedDir)
+	sharedProjectID := projectMetadataIDWithSecret(device.ID, sharedDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"},{"id":"proj_private","worktree":"/workspace/private","vcs":"git"}]`)})
@@ -544,7 +547,7 @@ func TestLimitedOpencodeMetadataCacheDoesNotChangeOwner(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	sharedDir := "/workspace/app"
 	privateDir := "/workspace/private"
-	sharedProjectID := projectMetadataID(device.ID, sharedDir)
+	sharedProjectID := projectMetadataIDWithSecret(device.ID, sharedDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"}]`)})
@@ -558,7 +561,7 @@ func TestLimitedOpencodeMetadataCacheDoesNotChangeOwner(t *testing.T) {
 	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", sharedProjectID).Scan(&sharedOwner); err != nil {
 		t.Fatalf("query shared project owner: %v", err)
 	}
-	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", projectMetadataID(device.ID, privateDir)).Scan(&privateOwner); err != nil {
+	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", projectMetadataIDWithSecret(device.ID, privateDir, "code-mirror-default-resource-secret")).Scan(&privateOwner); err != nil {
 		t.Fatalf("query private project owner: %v", err)
 	}
 	if sharedOwner != admin.ID || privateOwner != admin.ID {
@@ -585,7 +588,7 @@ func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	sessionCookie := loginWithCredentials(t, server, "sessionuser", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	projectID := projectMetadataID(device.ID, projectDir)
+	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 	sessionID := "ses_resource_1"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
@@ -653,7 +656,7 @@ func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	sharedProjectID := projectMetadataID(device.ID, projectDir)
+	sharedProjectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared_1"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
@@ -1327,4 +1330,192 @@ type failingTurnstile struct {
 
 func (v failingTurnstile) Verify(token string, remoteIP string) error {
 	return v.err
+}
+
+func TestResolveProjectReturnsProjectForAuthorizedUser(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTest(t, server, adminCookie, "test-device")
+
+	projectID := projectMetadataIDWithSecret(device.Device.ID, "/home/user/project", "code-mirror-default-resource-secret")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := server.resources.db.Exec(`
+INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
+		projectID, device.Device.ID, admin.ID, now, now)
+	if err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+projectID, nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+
+	var project projectResource
+	if err := json.NewDecoder(recorder.Body).Decode(&project); err != nil {
+		t.Fatalf("decode project: %v", err)
+	}
+
+	if project.ID != projectID {
+		t.Fatalf("expected project ID %s, got %s", projectID, project.ID)
+	}
+	if project.Directory != "/home/user/project" {
+		t.Fatalf("expected directory /home/user/project, got %s", project.Directory)
+	}
+	if project.DeviceID != device.Device.ID {
+		t.Fatalf("expected device ID %s, got %s", device.Device.ID, project.DeviceID)
+	}
+	if project.AccessRole != "owner" {
+		t.Fatalf("expected owner access role, got %s", project.AccessRole)
+	}
+}
+
+func TestResolveProjectReturns404ForNonexistentProject(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/projects/projmeta_nonexistent", nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusNotFound, recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestResolveSessionReturnsSessionForAuthorizedUser(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTest(t, server, adminCookie, "test-device")
+
+	projectID := projectMetadataIDWithSecret(device.Device.ID, "/home/user/project", "code-mirror-default-resource-secret")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := server.resources.db.Exec(`
+INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
+		projectID, device.Device.ID, admin.ID, now, now)
+	if err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	sessionID := "ses_abc123"
+	_, err = server.resources.db.Exec(`
+INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, seen_at)
+VALUES (?, ?, ?, ?, '/home/user/project', 'Test Session', ?, ?)`,
+		sessionID, device.Device.ID, projectID, admin.ID, now, now)
+	if err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/sessions/"+sessionID, nil)
+	request.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusOK, recorder.Code, recorder.Body.String())
+	}
+
+	var session sessionResource
+	if err := json.NewDecoder(recorder.Body).Decode(&session); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+
+	if session.ID != sessionID {
+		t.Fatalf("expected session ID %s, got %s", sessionID, session.ID)
+	}
+	if session.ProjectID != projectID {
+		t.Fatalf("expected project ID %s, got %s", projectID, session.ProjectID)
+	}
+	if session.Directory != "/home/user/project" {
+		t.Fatalf("expected directory /home/user/project, got %s", session.Directory)
+	}
+	if session.AccessRole != "owner" {
+		t.Fatalf("expected owner access role, got %s", session.AccessRole)
+	}
+}
+
+func TestResolveSessionReturns404ForUnauthorizedUser(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTest(t, server, adminCookie, "test-device")
+
+	projectID := projectMetadataIDWithSecret(device.Device.ID, "/home/user/project", "code-mirror-default-resource-secret")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := server.resources.db.Exec(`
+INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
+		projectID, device.Device.ID, admin.ID, now, now)
+	if err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	sessionID := "ses_abc123"
+	_, err = server.resources.db.Exec(`
+INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, seen_at)
+VALUES (?, ?, ?, ?, '/home/user/project', 'Test Session', ?, ?)`,
+		sessionID, device.Device.ID, projectID, admin.ID, now, now)
+	if err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+
+	createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	aliceCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
+
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/resources/sessions/"+sessionID, nil)
+	request.AddCookie(aliceCookie)
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d for unauthorized user, got %d: %s", http.StatusNotFound, recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestProjectMetadataIDIsStableAndOpaque(t *testing.T) {
+	deviceID := "dev_abc123"
+	directory := "/home/user/my-project"
+
+	id1 := projectMetadataIDWithSecret(deviceID, directory, "code-mirror-default-resource-secret")
+	id2 := projectMetadataIDWithSecret(deviceID, directory, "code-mirror-default-resource-secret")
+
+	if id1 != id2 {
+		t.Fatalf("expected same ID for same device+directory, got %s and %s", id1, id2)
+	}
+
+	if !strings.HasPrefix(id1, "projmeta_") {
+		t.Fatalf("expected ID to start with projmeta_, got %s", id1)
+	}
+
+	if strings.Contains(id1, directory) {
+		t.Fatalf("ID should not contain raw directory path: %s", id1)
+	}
+
+	id3 := projectMetadataIDWithSecret(deviceID, "/home/user/other-project", "code-mirror-default-resource-secret")
+	if id1 == id3 {
+		t.Fatalf("expected different IDs for different directories")
+	}
+
+	idWithDifferentSecret := projectMetadataIDWithSecret(deviceID, directory, "different-secret-key")
+	if id1 == idWithDifferentSecret {
+		t.Fatalf("expected different IDs for different HMAC secrets")
+	}
+
+	rawShaID := "projmeta_" + func() string {
+		// Verify HMAC differs from plain SHA-256
+		sum := sha256.Sum256([]byte(deviceID + "\x00" + directory))
+		return hex.EncodeToString(sum[:16])
+	}()
+	if id1 == rawShaID {
+		t.Fatalf("HMAC ID should differ from plain SHA-256 without key")
+	}
 }

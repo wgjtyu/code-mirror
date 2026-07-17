@@ -1,7 +1,8 @@
-import { ConsoleLayout } from "./ConsoleLayout";
 import { useConsoleContext } from "./ConsoleContext";
+import { MobileDeviceList } from "./MobileDeviceList";
 
 export function IndexPage() {
-  const { consoleLayoutProps, error } = useConsoleContext();
-  return <ConsoleLayout {...consoleLayoutProps} error={error} />;
+  const { consoleLayoutProps, isMobileConsole } = useConsoleContext();
+  if (!isMobileConsole) return null;
+  return <MobileDeviceList {...consoleLayoutProps.mobileDeviceListProps} />;
 }

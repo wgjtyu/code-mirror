@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -40,7 +41,8 @@ type createShareRequest struct {
 }
 
 type resourceStore struct {
-	db *sql.DB
+	db         *sql.DB
+	hmacSecret string
 }
 
 type projectResource struct {
@@ -70,8 +72,11 @@ type sessionResource struct {
 	SeenAt            time.Time `json:"seenAt"`
 }
 
-func newResourceStore(db *sql.DB) *resourceStore {
-	return &resourceStore{db: db}
+func newResourceStore(db *sql.DB, hmacSecret string) *resourceStore {
+	if hmacSecret == "" {
+		hmacSecret = "code-mirror-default-resource-secret"
+	}
+	return &resourceStore{db: db, hmacSecret: hmacSecret}
 }
 
 func (s *resourceStore) listGrants(resourceType string, resourceID string) ([]ResourceGrant, error) {
@@ -466,7 +471,7 @@ func (s *resourceStore) projectByDirectory(deviceID string, directory string) (p
 	if s == nil || s.db == nil || deviceID == "" || directory == "" {
 		return projectResource{}, sql.ErrNoRows
 	}
-	return s.projectByID(projectMetadataID(deviceID, cleanDirectory(directory)))
+	return s.projectByID(s.projectMetadataID(deviceID, cleanDirectory(directory)))
 }
 
 func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
@@ -502,7 +507,7 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 		if directory == "" {
 			continue
 		}
-		id := projectMetadataID(deviceID, directory)
+		id := s.projectMetadataID(deviceID, directory)
 		title := filepath.Base(directory)
 		_, _ = s.db.Exec(`
 INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
@@ -540,7 +545,7 @@ func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fall
 		}
 		projectID := ""
 		if directory != "" {
-			projectID = projectMetadataID(deviceID, directory)
+			projectID = s.projectMetadataID(deviceID, directory)
 		}
 		_, _ = s.db.Exec(`
 INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, seen_at)
@@ -564,8 +569,14 @@ type sessionMetadata struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
-func projectMetadataID(deviceID string, directory string) string {
-	sum := sha256.Sum256([]byte(deviceID + "\x00" + directory))
+func (s *resourceStore) projectMetadataID(deviceID string, directory string) string {
+	return projectMetadataIDWithSecret(deviceID, directory, s.hmacSecret)
+}
+
+func projectMetadataIDWithSecret(deviceID string, directory string, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(deviceID + "\x00" + directory))
+	sum := mac.Sum(nil)
 	return "projmeta_" + hex.EncodeToString(sum[:16])
 }
 

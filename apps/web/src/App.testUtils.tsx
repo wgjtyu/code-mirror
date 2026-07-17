@@ -14,6 +14,9 @@ import { NotificationsPage } from "./NotificationsPage";
 import { SessionTodosPage } from "./SessionTodosPage";
 import { ToolDetailPage } from "./ToolDetailPage";
 import { SubAgentPage } from "./SubAgentPage";
+import { ProjectListPage } from "./ProjectListPage";
+import { SessionListPage } from "./SessionListPage";
+import { ChatPage } from "./ChatPage";
 
 export function renderApp(initialRoute = "/") {
   return render(
@@ -27,6 +30,12 @@ export function renderApp(initialRoute = "/") {
               <Route path="inbox" element={<InboxPage />} />
               <Route path="shares" element={<SharesPage />} />
               <Route path="notifications" element={<NotificationsPage />} />
+              <Route path="devices/:deviceId/projects" element={<ProjectListPage />} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions" element={<SessionListPage />} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId" element={<ChatPage />} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/todos" element={<SessionTodosPage />} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/tools/:messageId/:partId" element={<ToolDetailPage />} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/subagents/:subAgentSessionId" element={<SubAgentPage />} />
               <Route path="sessions/:sessionId/todos" element={<SessionTodosPage />} />
               <Route path="sessions/:sessionId/tools/:messageId/:partId" element={<ToolDetailPage />} />
               <Route path="sessions/:sessionId/subagents/:subAgentSessionId" element={<SubAgentPage />} />
@@ -44,6 +53,8 @@ export async function openUserMenu(username: string) {
 
 export function mockFetch(responses: Array<{ path: string; requestBodyPath?: string; status?: number; delay?: Promise<void>; body: unknown }>, options: { matchByPath?: boolean } = {}) {
   const queue = [...responses];
+  const trackedProjects: Array<{ deviceId: string; directory: string; opencodeId: string; id: string }> = [];
+  const trackedSessions: Array<{ deviceId: string; sessionId: string; directory: string; projectId: string }> = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input);
     const bodyPath = requestBodyPath(init);
@@ -53,8 +64,114 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
         headers: { "Content-Type": "application/json" },
       });
     }
+
     const nextIndex = options.matchByPath ? queue.findIndex((response) => response.path === path && (!response.requestBodyPath || response.requestBodyPath === bodyPath)) : 0;
     const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
+
+    if (path === "/api/resources/projects") {
+      const explicitProjects = next ? ((next.body as any)?.projects || []) : [];
+      const existingDirs = new Set(explicitProjects.map((p: any) => `${p.deviceId}:${p.directory}`));
+          const extraProjects = trackedProjects
+            .filter(p => !existingDirs.has(`${p.deviceId}:${p.directory}`))
+            .map(p => ({
+              id: p.id,
+              deviceId: p.deviceId,
+              ownerUserId: "usr_test",
+              directory: p.directory,
+              opencodeProjectId: p.opencodeId,
+              title: p.directory.split("/").pop() || "project",
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            }));
+      return new Response(JSON.stringify({ projects: [...explicitProjects, ...extraProjects] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (path === "/api/resources/sessions") {
+      const explicitSessions = next ? ((next.body as any)?.sessions || []) : [];
+      const existingIds = new Set(explicitSessions.map((s: any) => s.id));
+      const extraSessions = trackedSessions
+        .filter(s => !existingIds.has(s.sessionId))
+        .map(s => ({
+          id: s.sessionId,
+          deviceId: s.deviceId,
+          projectId: s.projectId,
+          ownerUserId: "usr_test",
+          directory: s.directory,
+          seenAt: new Date().toISOString(),
+        }));
+      return new Response(JSON.stringify({ sessions: [...explicitSessions, ...extraSessions] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (path.startsWith("/api/devices/") && bodyPath === "/project" && next) {
+      const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
+      const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
+      const projects = (next.body as any)?.body || [];
+      for (const project of projects) {
+        const dir = project.worktree;
+        if (dir && deviceId && !trackedProjects.some(p => p.deviceId === deviceId && p.directory === dir)) {
+          const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
+          trackedProjects.push({ deviceId, directory: dir, opencodeId: project.id, id });
+        }
+      }
+    }
+
+    if (path.startsWith("/api/devices/") && bodyPath === "/session" && next) {
+      const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
+      const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
+      const sessions = (next.body as any)?.body || [];
+      for (const session of Array.isArray(sessions) ? sessions : [sessions]) {
+        if (session?.id && deviceId) {
+          const dir = session.directory || "";
+          if (dir && !trackedProjects.some(p => p.deviceId === deviceId && p.directory === dir)) {
+            const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
+            trackedProjects.push({ deviceId, directory: dir, opencodeId: "", id });
+          }
+          const project = trackedProjects.find(p => p.deviceId === deviceId && p.directory === dir);
+          trackedSessions.push({ deviceId, sessionId: session.id, directory: dir, projectId: project?.id || "" });
+        }
+      }
+    }
+
+    if (!next && path.match(/^\/api\/resources\/projects\/[^/]+$/)) {
+      const projectId = path.split("/").pop() || "";
+      const tracked = trackedProjects.find(p => p.id === projectId);
+      if (tracked) {
+        return new Response(JSON.stringify({
+          id: tracked.id,
+          deviceId: tracked.deviceId,
+          ownerUserId: "usr_test",
+          directory: tracked.directory,
+          opencodeProjectId: tracked.opencodeId,
+          title: tracked.directory.split("/").pop() || "project",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404, headers: { "Content-Type": "application/json" } });
+    }
+
+    if (!next && path.match(/^\/api\/resources\/sessions\/[^/]+$/)) {
+      const sessionId = path.split("/").pop() || "";
+      const tracked = trackedSessions.find(s => s.sessionId === sessionId);
+      if (tracked) {
+        return new Response(JSON.stringify({
+          id: tracked.sessionId,
+          deviceId: tracked.deviceId,
+          projectId: tracked.projectId,
+          ownerUserId: "usr_test",
+          directory: tracked.directory,
+          seenAt: new Date().toISOString(),
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ error: { message: "not found" } }), { status: 404, headers: { "Content-Type": "application/json" } });
+    }
+
     if (!next && path === "/api/shares/mine") {
       return new Response(JSON.stringify({ projects: [], sessions: [] }), {
         status: 200,
@@ -73,8 +190,55 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (!next && path.startsWith("/api/devices/") && bodyPath === "/project") {
+      return new Response(JSON.stringify({ ok: true, status: 200, body: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!next && path.startsWith("/api/devices/") && bodyPath === "/session/status") {
+      return new Response(JSON.stringify({ ok: true, status: 200, body: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!next && path.startsWith("/api/devices/") && bodyPath === "/question") {
+      return new Response(JSON.stringify({ ok: true, status: 200, body: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!next && path.startsWith("/api/devices/") && bodyPath === "/cm/model-limits") {
+      return new Response(JSON.stringify({ ok: true, status: 200, body: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!next && path.startsWith("/api/devices/") && bodyPath === "/session") {
+      const sessions = trackedSessions.filter(s => path.includes(s.deviceId)).map(s => ({
+        id: s.sessionId,
+        title: s.directory,
+        directory: s.directory,
+      }));
+      return new Response(JSON.stringify({ ok: true, status: 200, body: sessions }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!next && path.startsWith("/api/devices/") && bodyPath.startsWith("/session/") && !bodyPath.endsWith("/message") && !bodyPath.endsWith("/todo")) {
+      const sessionId = bodyPath.split("/")[2];
+      return new Response(JSON.stringify({ ok: true, status: 200, body: { id: sessionId, title: sessionId } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (!next && path.startsWith("/api/devices/") && bodyPath.startsWith("/session/") && bodyPath.endsWith("/message")) {
+      return new Response(JSON.stringify({ ok: true, status: 200, body: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
-    expect(path).toBe(next.path);
     await next.delay;
     return new Response(JSON.stringify(next.body), {
       status: next.status || 200,

@@ -337,6 +337,14 @@ export async function listResourceSessions() {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions");
 }
 
+export async function resolveProject(projectId: string) {
+  return request<ProjectResource>(`/api/resources/projects/${encodeURIComponent(projectId)}`);
+}
+
+export async function resolveSession(sessionId: string) {
+  return request<SessionResource>(`/api/resources/sessions/${encodeURIComponent(sessionId)}`);
+}
+
 export async function listMyShares() {
   return request<{ projects: ProjectResource[]; sessions: SessionResource[] }>("/api/shares/mine");
 }

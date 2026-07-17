@@ -22,12 +22,15 @@ type Config struct {
 	EmailVerificationTTL time.Duration
 	TurnstileSecretKey   string
 	TurnstileVerifyURL   string
+	ResourceHMACSecret   string
 	LogEnabled           bool
 	LogBackend           string
 	LogProjectID         uint
 	LogKey               string
 	LogLevel             string
 }
+
+const defaultResourceHMACSecret = "code-mirror-default-resource-secret-change-in-production"
 
 func LoadConfig() Config {
 	addr := os.Getenv("CODE_MIRROR_CLOUD_ADDR")
@@ -40,12 +43,18 @@ func LoadConfig() Config {
 		username = "admin"
 	}
 
+	production := os.Getenv("CODE_MIRROR_ENV") == "production"
+	resourceHMACSecret := os.Getenv("CODE_MIRROR_RESOURCE_SECRET")
+	if !production && resourceHMACSecret == "" {
+		resourceHMACSecret = defaultResourceHMACSecret
+	}
+
 	return Config{
 		Addr:                 addr,
 		SocketPath:           os.Getenv("CODE_MIRROR_CLOUD_SOCKET"),
 		DBPath:               getenv("CODE_MIRROR_DB_PATH", "code-mirror.db"),
 		PublicURL:            os.Getenv("CODE_MIRROR_PUBLIC_URL"),
-		Production:           os.Getenv("CODE_MIRROR_ENV") == "production",
+		Production:           production,
 		Username:             username,
 		Password:             os.Getenv("CODE_MIRROR_CLOUD_PASSWORD"),
 		SessionTTL:           getenvDuration("CODE_MIRROR_SESSION_TTL", 30*24*time.Hour),
@@ -54,6 +63,7 @@ func LoadConfig() Config {
 		EmailVerificationTTL: getenvDuration("CODE_MIRROR_EMAIL_VERIFICATION_TTL", 10*time.Minute),
 		TurnstileSecretKey:   os.Getenv("CODE_MIRROR_TURNSTILE_SECRET_KEY"),
 		TurnstileVerifyURL:   getenv("CODE_MIRROR_TURNSTILE_VERIFY_URL", "https://challenges.cloudflare.com/turnstile/v0/siteverify"),
+		ResourceHMACSecret:   resourceHMACSecret,
 		LogEnabled:           getenvBool("CODE_MIRROR_LOG_ENABLED", true),
 		LogBackend:           os.Getenv("CODE_MIRROR_LOG_BACKEND"),
 		LogProjectID:         getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
@@ -84,6 +94,14 @@ func (c Config) Validate() error {
 		publicURL, err := url.Parse(c.PublicURL)
 		if err != nil || publicURL.Scheme != "https" || publicURL.Host == "" {
 			return fmt.Errorf("CODE_MIRROR_PUBLIC_URL must be an https URL in production")
+		}
+	}
+	if c.Production {
+		if c.ResourceHMACSecret == "" {
+			return fmt.Errorf("CODE_MIRROR_RESOURCE_SECRET is required in production: set it to a long random string")
+		}
+		if c.ResourceHMACSecret == defaultResourceHMACSecret {
+			return fmt.Errorf("CODE_MIRROR_RESOURCE_SECRET must not use the development default in production")
 		}
 	}
 	return nil

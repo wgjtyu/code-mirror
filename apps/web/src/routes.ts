@@ -1,0 +1,222 @@
+export type DeviceListRoute = { name: "devices" };
+export type ProjectListRoute = { name: "projects"; deviceId: string };
+export type SessionListRoute = { name: "sessions"; deviceId: string; projectId: string };
+export type ChatRoute = { name: "chat"; deviceId: string; projectId: string; sessionId: string };
+export type TodosRoute = { name: "todos"; deviceId: string; projectId: string; sessionId: string };
+export type ToolDetailRoute = { name: "toolDetail"; deviceId: string; projectId: string; sessionId: string; messageId: string; partId: string };
+export type SubAgentRoute = { name: "subAgent"; deviceId: string; projectId: string; sessionId: string; subAgentSessionId: string };
+export type InboxRoute = { name: "inbox" };
+export type SharesRoute = { name: "shares" };
+export type NotificationsRoute = { name: "notifications" };
+export type AdminRoute = { name: "admin" };
+
+export type WorkspaceRoute =
+  | DeviceListRoute
+  | ProjectListRoute
+  | SessionListRoute
+  | ChatRoute
+  | TodosRoute
+  | ToolDetailRoute
+  | SubAgentRoute;
+
+export type AppRoute = WorkspaceRoute | InboxRoute | SharesRoute | NotificationsRoute | AdminRoute;
+
+export const deviceListPath = "/";
+
+export function projectListPath(deviceId: string): string {
+  return `/devices/${encodeURIComponent(deviceId)}/projects`;
+}
+
+export function sessionListPath(deviceId: string, projectId: string): string {
+  return `/devices/${encodeURIComponent(deviceId)}/projects/${encodeURIComponent(projectId)}/sessions`;
+}
+
+export function chatPath(deviceId: string, projectId: string, sessionId: string): string {
+  return `/devices/${encodeURIComponent(deviceId)}/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`;
+}
+
+export function todosPath(deviceId: string, projectId: string, sessionId: string): string {
+  return `${chatPath(deviceId, projectId, sessionId)}/todos`;
+}
+
+export function toolDetailPath(deviceId: string, projectId: string, sessionId: string, messageId: string, partId: string): string {
+  return `${chatPath(deviceId, projectId, sessionId)}/tools/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`;
+}
+
+export function subAgentPath(deviceId: string, projectId: string, sessionId: string, subAgentSessionId: string): string {
+  return `${chatPath(deviceId, projectId, sessionId)}/subagents/${encodeURIComponent(subAgentSessionId)}`;
+}
+
+export const inboxPath = "/inbox";
+export const sharesPath = "/shares";
+export const notificationsPath = "/notifications";
+export const adminPath = "/admin";
+
+type ParsedRoute =
+  | { route: AppRoute; remainingPath: string }
+  | null;
+
+function matchPrefix(pathname: string, prefix: string): string | null {
+  if (pathname === prefix) return "";
+  if (pathname.startsWith(prefix + "/")) return pathname.slice(prefix.length + 1);
+  return null;
+}
+
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+export function parseRoute(pathname: string): AppRoute | null {
+  if (pathname === "/" || pathname === "") {
+    return { name: "devices" };
+  }
+  if (pathname === "/inbox") return { name: "inbox" };
+  if (pathname === "/shares") return { name: "shares" };
+  if (pathname === "/notifications") return { name: "notifications" };
+  if (pathname === "/admin") return { name: "admin" };
+
+  const legacySessionMatch = pathname.match(/^\/sessions\/([^/]+)(?:\/(.*))?$/);
+  if (legacySessionMatch) {
+    return null;
+  }
+
+  const devicesMatch = pathname.match(/^\/devices\/([^/]+)(?:\/(.*))?$/);
+  if (devicesMatch) {
+    const deviceId = decodeSegment(devicesMatch[1]);
+    if (!deviceId) return null;
+    const rest = devicesMatch[2] || "";
+
+    if (rest === "projects" || rest === "projects/") {
+      return { name: "projects", deviceId };
+    }
+
+    const projectsMatch = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/);
+    if (projectsMatch) {
+      const projectId = decodeSegment(projectsMatch[1]);
+      if (!projectId) return null;
+      const projectRest = projectsMatch[2] || "";
+
+      if (projectRest === "sessions" || projectRest === "sessions/") {
+        return { name: "sessions", deviceId, projectId };
+      }
+
+      const sessionsMatch = projectRest.match(/^sessions\/([^/]+)(?:\/(.*))?$/);
+      if (sessionsMatch) {
+        const sessionId = decodeSegment(sessionsMatch[1]);
+        if (!sessionId) return null;
+        const sessionRest = sessionsMatch[2] || "";
+
+        if (sessionRest === "" || sessionRest === "/") {
+          return { name: "chat", deviceId, projectId, sessionId };
+        }
+        if (sessionRest === "todos" || sessionRest === "todos/") {
+          return { name: "todos", deviceId, projectId, sessionId };
+        }
+
+        const toolsMatch = sessionRest.match(/^tools\/([^/]+)\/([^/]+)\/?$/);
+        if (toolsMatch) {
+          const messageId = decodeSegment(toolsMatch[1]);
+          const partId = decodeSegment(toolsMatch[2]);
+          if (messageId && partId) {
+            return { name: "toolDetail", deviceId, projectId, sessionId, messageId, partId };
+          }
+        }
+
+        const subagentsMatch = sessionRest.match(/^subagents\/([^/]+)\/?$/);
+        if (subagentsMatch) {
+          const subAgentSessionId = decodeSegment(subagentsMatch[1]);
+          if (subAgentSessionId) {
+            return { name: "subAgent", deviceId, projectId, sessionId, subAgentSessionId };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+export function routeToPath(route: AppRoute): string {
+  switch (route.name) {
+    case "devices":
+      return deviceListPath;
+    case "projects":
+      return projectListPath(route.deviceId);
+    case "sessions":
+      return sessionListPath(route.deviceId, route.projectId);
+    case "chat":
+      return chatPath(route.deviceId, route.projectId, route.sessionId);
+    case "todos":
+      return todosPath(route.deviceId, route.projectId, route.sessionId);
+    case "toolDetail":
+      return toolDetailPath(route.deviceId, route.projectId, route.sessionId, route.messageId, route.partId);
+    case "subAgent":
+      return subAgentPath(route.deviceId, route.projectId, route.sessionId, route.subAgentSessionId);
+    case "inbox":
+      return inboxPath;
+    case "shares":
+      return sharesPath;
+    case "notifications":
+      return notificationsPath;
+    case "admin":
+      return adminPath;
+  }
+}
+
+export function parentRoute(route: WorkspaceRoute): AppRoute {
+  switch (route.name) {
+    case "devices":
+      return { name: "devices" };
+    case "projects":
+      return { name: "devices" };
+    case "sessions":
+      return { name: "projects", deviceId: route.deviceId };
+    case "chat":
+    case "todos":
+    case "toolDetail":
+    case "subAgent":
+      if (route.name === "toolDetail" || route.name === "subAgent") {
+        return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
+      }
+      return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };
+  }
+}
+
+export function routeTitle(route: AppRoute, deviceName?: string, projectName?: string, sessionTitle?: string): string {
+  switch (route.name) {
+    case "devices":
+      return "Code Mirror";
+    case "projects":
+      return deviceName || "Projects";
+    case "sessions":
+      return projectName || "Sessions";
+    case "chat":
+    case "todos":
+      return sessionTitle || "Messages";
+    case "toolDetail":
+      return "Tool Details";
+    case "subAgent":
+      return "Sub-agent";
+    case "inbox":
+      return "Inbox";
+    case "shares":
+      return "Shared";
+    case "notifications":
+      return "Notifications";
+    case "admin":
+      return "Admin";
+  }
+}
+
+export function isWorkspaceRoute(route: AppRoute): route is WorkspaceRoute {
+  return route.name !== "inbox" && route.name !== "shares" && route.name !== "notifications" && route.name !== "admin";
+}
+
+export function projectDirectoryName(directory: string): string {
+  const parts = directory.split("/").filter(Boolean);
+  return parts.pop() || "project";
+}

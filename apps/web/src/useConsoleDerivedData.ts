@@ -4,7 +4,6 @@ import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
 import { sessionHasTerminalError } from "./messageUtils";
 import { modelKey, sessionPromptModel } from "./modelUtils";
-import { initialMobilePane, MobilePane, mobilePaneTitle } from "./MobileDeviceList";
 import { activeProjectOpencodeID, isSharedAccessRole, mergeProjectResources, mergeSessionResources } from "./resourceMerging";
 import { RecentIdleSession, SelectedModel, SessionProjectInfo } from "./store";
 
@@ -14,7 +13,6 @@ type UseConsoleDerivedDataOptions = {
   devices: Device[];
   isMobileConsole: boolean;
   messages: Parameters<typeof contextUsage>[1];
-  mobilePane: MobilePane;
   modelLimits: Parameters<typeof contextUsage>[2];
   mySharedProjects: ProjectResource[];
   mySharedSessions: SessionResource[];
@@ -36,7 +34,6 @@ export function useConsoleDerivedData({
   devices,
   isMobileConsole,
   messages,
-  mobilePane,
   modelLimits,
   mySharedProjects,
   mySharedSessions,
@@ -90,8 +87,6 @@ export function useConsoleDerivedData({
   const selectedSessionForContext = selectedSession && selectedPromptModel
     ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }
     : selectedSession;
-  const mobileTitle = mobilePaneTitle(mobilePane, selectedDevice, activeDirectory, selectedSession);
-  const mobileBackVisible = isMobileConsole && mobilePane !== initialMobilePane(devices.length);
   const selectedContextUsage = contextUsage(selectedSessionForContext, messages, modelLimits);
   const selectedSessionTerminalError = sessionHasTerminalError(messages) && sessionStatus !== "busy" && sessionStatus !== "retry";
 
@@ -101,8 +96,6 @@ export function useConsoleDerivedData({
     canShareSelectedDevice,
     deviceNames,
     idleProjectTimes,
-    mobileBackVisible,
-    mobileTitle,
     ownedProjectsForNavbar,
     ownedSessionsForNavbar,
     projectResourcesByDirectory,

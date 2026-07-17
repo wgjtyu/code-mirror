@@ -1,11 +1,12 @@
+import { useNavigate } from "react-router";
 import { ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
+import { chatPath, projectListPath, sessionListPath } from "./routes";
 
 type LoadMessages = (sessionId?: string, options?: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean }) => Promise<void>;
 type OpenProject = (path: string, options?: { deviceId?: string }) => void;
 
 type UseNavigationActionsOptions = {
   activeDirectory: string;
-  clearDeviceWorkspaceState: () => void;
   clearSessionIdleNotice: (sessionID: string) => void;
   isMobileConsole: boolean;
   loadMessages: LoadMessages;
@@ -14,65 +15,73 @@ type UseNavigationActionsOptions = {
   selectedDeviceId: string;
   sessionAccessRoles: Record<string, ResourceAccessRole>;
   setActiveProjectPath: (path: string) => void;
-  setMobilePane: (pane: "devices" | "projects" | "sessions" | "messages") => void;
   setProjectPath: (path: string) => void;
-  setSelectedDeviceId: (deviceID: string) => void;
 };
 
 export function useNavigationActions({
   activeDirectory,
-  clearDeviceWorkspaceState,
   clearSessionIdleNotice,
-  isMobileConsole,
   loadMessages,
   openProject,
   projectPathInput,
   selectedDeviceId,
   sessionAccessRoles,
   setActiveProjectPath,
-  setMobilePane,
   setProjectPath,
-  setSelectedDeviceId,
 }: UseNavigationActionsOptions) {
-  function loadSessionMessages(session: Session) {
+  const navigate = useNavigate();
+
+  function loadSessionMessages(session: Session, projectId: string) {
     clearSessionIdleNotice(session.id);
+    const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
     void logFrontend("info", "frontend session message load requested", {
       deviceID: selectedDeviceId,
       sessionID: session.id,
-      requestDirectory: session.directory || activeDirectory || projectPathInput.trim(),
+      requestDirectory,
       knownAccessRole: sessionAccessRoles[session.id],
     });
-    if (isMobileConsole) setMobilePane("messages");
-    void loadMessages(session.id, { requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
+    if (projectId) {
+      navigate(chatPath(selectedDeviceId, projectId, session.id));
+    }
+    void loadMessages(session.id, { deviceId: selectedDeviceId, requestDirectory, scrollToEnd: true, force: true });
   }
 
-  function handleOpenProject(projectPath: string) {
-    if (isMobileConsole) setMobilePane("sessions");
+  function handleOpenProject(projectPath: string, projectId: string) {
     openProject(projectPath);
+    if (projectId) {
+      navigate(sessionListPath(selectedDeviceId, projectId));
+    }
+  }
+
+  function handleSelectDevice(deviceId: string) {
+    navigate(projectListPath(deviceId));
   }
 
   function openSharedProject(project: ProjectResource) {
-    if (project.deviceId !== selectedDeviceId) {
-      clearDeviceWorkspaceState();
-      setSelectedDeviceId(project.deviceId);
-    }
-    if (isMobileConsole) setMobilePane("sessions");
+    setProjectPath(project.directory);
+    setActiveProjectPath(project.directory);
     openProject(project.directory, { deviceId: project.deviceId });
+    navigate(sessionListPath(project.deviceId, project.id));
   }
 
   function openSharedSession(session: SessionResource) {
-    if (session.deviceId !== selectedDeviceId) {
-      clearDeviceWorkspaceState();
-      setSelectedDeviceId(session.deviceId);
-    }
     if (session.directory) {
       setProjectPath(session.directory);
       setActiveProjectPath(session.directory);
     }
     clearSessionIdleNotice(session.id);
-    if (isMobileConsole) setMobilePane("messages");
-    void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true });
+    const projectId = session.projectId || "";
+    navigate(chatPath(session.deviceId, projectId, session.id));
+    void loadMessages(session.id, { deviceId: session.deviceId, requestDirectory: session.directory || activeDirectory || projectPathInput.trim(), scrollToEnd: true, force: true });
   }
 
-  return { handleOpenProject, loadSessionMessages, openSharedProject, openSharedSession };
+  function goToSessionsList(deviceId: string, projectId: string) {
+    navigate(sessionListPath(deviceId, projectId));
+  }
+
+  function goToProjectList(deviceId: string) {
+    navigate(projectListPath(deviceId));
+  }
+
+  return { handleOpenProject, handleSelectDevice, loadSessionMessages, openSharedProject, openSharedSession, goToSessionsList, goToProjectList };
 }

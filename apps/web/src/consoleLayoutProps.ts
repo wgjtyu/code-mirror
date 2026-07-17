@@ -83,7 +83,6 @@ type UseConsoleLayoutPropsOptions = {
   sessionStatusDetail: SessionStatusDetail;
   sessionsRefreshing: boolean;
   setDeviceModalOpen: (open: boolean) => void;
-  setMobilePane: (pane: ConsoleLayoutProps["mobilePane"]) => void;
   setProjectPath: (path: string) => void;
   setPromptAttachments: (files: File[]) => void;
   sharedDeviceIds: Set<string>;
@@ -165,7 +164,6 @@ export function buildConsoleLayoutProps({
   sessionStatusDetail,
   sessionsRefreshing,
   setDeviceModalOpen,
-  setMobilePane,
   setProjectPath,
   setPromptAttachments,
   sharedDeviceIds,
@@ -204,7 +202,7 @@ export function buildConsoleLayoutProps({
     mobileDeviceListProps,
     mobileProjectPanelProps: {
       ...baseProjectPanelProps,
-      onOpen: () => { setMobilePane("sessions"); void loadSessions(); },
+      onOpen: () => { void loadSessions(); },
     },
     desktopProjectPanelProps: {
       ...baseProjectPanelProps,

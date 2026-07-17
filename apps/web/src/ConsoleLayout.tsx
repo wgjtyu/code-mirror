@@ -1,10 +1,12 @@
-import { ComponentProps } from "react";
+import { ComponentProps, ReactNode } from "react";
 import { Alert, AppShell, Box, Container } from "@mantine/core";
+import { useLocation } from "react-router";
 import { ChatPanel } from "./ChatPanel";
 import { DevicePanel } from "./DevicePanel";
 import { MobileDeviceList, MobilePane } from "./MobileDeviceList";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
+import { isStandaloneRoute } from "./standaloneRoutes";
 
 export type ConsoleLayoutProps = {
   chatPanelProps: ComponentProps<typeof ChatPanel>;
@@ -13,9 +15,10 @@ export type ConsoleLayoutProps = {
   error: string;
   isMobileConsole: boolean;
   mobileDeviceListProps: ComponentProps<typeof MobileDeviceList>;
-  mobilePane: MobilePane;
+  mobilePane?: MobilePane;
   mobileProjectPanelProps: ComponentProps<typeof ProjectPanel>;
   sessionListProps: ComponentProps<typeof SessionList>;
+  children?: ReactNode;
 };
 
 export function ConsoleLayout({
@@ -28,7 +31,15 @@ export function ConsoleLayout({
   mobilePane,
   mobileProjectPanelProps,
   sessionListProps,
+  children,
 }: ConsoleLayoutProps) {
+  const location = useLocation();
+  const isStandalone = isStandaloneRoute(location.pathname);
+
+  if (isStandalone) {
+    return <>{children}</>;
+  }
+
   return (
     <AppShell.Main className="app-main">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
@@ -36,10 +47,7 @@ export function ConsoleLayout({
 
         {isMobileConsole ? (
           <Box className="mobile-console-pane">
-            {mobilePane === "devices" && <MobileDeviceList {...mobileDeviceListProps} />}
-            {mobilePane === "projects" && <ProjectPanel {...mobileProjectPanelProps} />}
-            {mobilePane === "sessions" && <SessionList {...sessionListProps} />}
-            {mobilePane === "messages" && <ChatPanel {...chatPanelProps} />}
+            {children}
           </Box>
         ) : (
           <Box className="console-grid">

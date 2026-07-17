@@ -24,6 +24,64 @@ func TestProductionConfigRequiresHTTPSPublicURL(t *testing.T) {
 	}
 }
 
+func TestProductionConfigRequiresResourceSecret(t *testing.T) {
+	config := Config{Production: true, Password: "secret", PublicURL: "https://code-mirror.example.com"}
+	if err := config.Validate(); err == nil {
+		t.Fatal("expected production config without resource secret to fail")
+	}
+}
+
+func TestProductionConfigRejectsDefaultResourceSecret(t *testing.T) {
+	config := Config{
+		Production:         true,
+		Password:           "secret",
+		PublicURL:          "https://code-mirror.example.com",
+		ResourceHMACSecret: "code-mirror-default-resource-secret-change-in-production",
+	}
+	if err := config.Validate(); err == nil {
+		t.Fatal("expected production config with default resource secret to fail")
+	}
+}
+
+func TestProductionConfigAcceptsCustomResourceSecret(t *testing.T) {
+	config := Config{
+		Production:         true,
+		Password:           "secret",
+		PublicURL:          "https://code-mirror.example.com",
+		ResourceHMACSecret: "a-long-random-secret-value-for-production-only",
+	}
+	if err := config.Validate(); err != nil {
+		t.Fatalf("expected production config with custom resource secret to pass, got %v", err)
+	}
+}
+
+func TestLoadConfigDevelopmentUsesFallbackResourceSecret(t *testing.T) {
+	t.Setenv("CODE_MIRROR_ENV", "development")
+	t.Setenv("CODE_MIRROR_RESOURCE_SECRET", "")
+	config := LoadConfig()
+	if config.ResourceHMACSecret != "code-mirror-default-resource-secret-change-in-production" {
+		t.Fatalf("expected development fallback for resource secret, got %q", config.ResourceHMACSecret)
+	}
+}
+
+func TestLoadConfigProductionDoesNotUseFallbackResourceSecret(t *testing.T) {
+	t.Setenv("CODE_MIRROR_ENV", "production")
+	t.Setenv("CODE_MIRROR_RESOURCE_SECRET", "")
+	config := LoadConfig()
+	if config.ResourceHMACSecret != "" {
+		t.Fatalf("expected production to not set fallback resource secret, got %q", config.ResourceHMACSecret)
+	}
+}
+
+func TestLoadConfigProductionAcceptsExplicitResourceSecret(t *testing.T) {
+	t.Setenv("CODE_MIRROR_ENV", "production")
+	t.Setenv("CODE_MIRROR_RESOURCE_SECRET", "explicit-production-secret")
+	config := LoadConfig()
+	if config.ResourceHMACSecret != "explicit-production-secret" {
+		t.Fatalf("expected explicit production resource secret, got %q", config.ResourceHMACSecret)
+	}
+}
+
 func TestSecureCookies(t *testing.T) {
 	if !(Config{Production: true}).SecureCookies() {
 		t.Fatal("expected production cookies to be secure")

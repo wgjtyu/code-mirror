@@ -16,7 +16,9 @@
           - code_mirror_public_url is match('^https://')
           - code_mirror_cloud_password is defined
           - code_mirror_cloud_password | length > 0
-        fail_msg: "Set code_mirror_domain, https code_mirror_public_url, and code_mirror_cloud_password in inventory or vault."
+          - code_mirror_resource_secret is defined
+          - code_mirror_resource_secret | length > 0
+        fail_msg: "Set code_mirror_domain, https code_mirror_public_url, code_mirror_cloud_password, and code_mirror_resource_secret (a long random string) in inventory or vault."
 
     - name: Update apt cache
       ansible.builtin.apt:

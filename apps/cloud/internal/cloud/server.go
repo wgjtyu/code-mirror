@@ -57,7 +57,7 @@ func NewServer(config Config) *Server {
 		mailer:       newMailsDevMailer(config),
 		turnstile:    newTurnstileVerifier(config),
 		devices:      devices,
-		resources:    newResourceStore(db),
+		resources:    newResourceStore(db, config.ResourceHMACSecret),
 		tunnels:      newTunnelRegistry(),
 		events:       newEventHub(),
 		grantEvents:  newGrantEventHub(),
@@ -115,6 +115,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
 	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
 	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
+	s.mux.HandleFunc("GET /api/resources/projects/{id}", s.requireAuth(s.handleResolveProject))
+	s.mux.HandleFunc("GET /api/resources/sessions/{id}", s.requireAuth(s.handleResolveSession))
 	s.mux.HandleFunc("GET /api/shares/mine", s.requireAuth(s.handleListMyShares))
 	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))
 	s.mux.HandleFunc("POST /api/shares", s.requireAuth(s.handleCreateShare))
@@ -489,6 +491,46 @@ func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": visible})
+}
+
+func (s *Server) handleResolveProject(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	projectID := r.PathValue("id")
+	project, err := s.resources.projectByID(projectID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+		return
+	}
+	project.AccessRole = s.projectAccessRole(user, project)
+	if project.AccessRole == "" {
+		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, project)
+}
+
+func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	sessionID := r.PathValue("id")
+	session, err := s.resources.sessionByID(sessionID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	session.AccessRole = s.sessionAccessRole(user, session)
+	if session.AccessRole == "" {
+		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, session)
 }
 
 func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Request) {

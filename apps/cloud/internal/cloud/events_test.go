@@ -41,7 +41,7 @@ func TestProjectShareCanOpenOpencodeEventsWhenAgentOffline(t *testing.T) {
 	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	projectID := projectMetadataID(device.ID, projectDir)
+	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
@@ -63,7 +63,7 @@ func TestOpencodeEventScopeFiltersProjectShare(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
 	otherDir := "/workspace/other"
-	projectID := projectMetadataID(device.ID, projectDir)
+	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_app","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_app","title":"App","directory":"/workspace/app"}]`)})

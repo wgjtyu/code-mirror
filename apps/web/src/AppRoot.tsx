@@ -1,9 +1,10 @@
-import { Component, ErrorInfo, lazy, ReactNode, Suspense } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { Component, ErrorInfo, lazy, ReactNode, Suspense, useEffect, useRef } from "react";
+import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { Box, Loader, Text } from "@mantine/core";
-import { logFrontend } from "./api";
+import { logFrontend, resolveSession } from "./api";
 import { AuthProvider, RequireAdmin } from "./auth";
 import { App } from "./App";
+import { chatPath } from "./routes";
 
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 const IndexPage = lazy(() => import("./IndexPage").then((module) => ({ default: module.IndexPage })));
@@ -13,6 +14,9 @@ const NotificationsPage = lazy(() => import("./NotificationsPage").then((module)
 const SessionTodosPage = lazy(() => import("./SessionTodosPage").then((module) => ({ default: module.SessionTodosPage })));
 const ToolDetailPage = lazy(() => import("./ToolDetailPage").then((module) => ({ default: module.ToolDetailPage })));
 const SubAgentPage = lazy(() => import("./SubAgentPage").then((module) => ({ default: module.SubAgentPage })));
+const ProjectListPage = lazy(() => import("./ProjectListPage").then((module) => ({ default: module.ProjectListPage })));
+const SessionListPage = lazy(() => import("./SessionListPage").then((module) => ({ default: module.SessionListPage })));
+const ChatPage = lazy(() => import("./ChatPage").then((module) => ({ default: module.ChatPage })));
 
 type ErrorBoundaryState = { error: Error | null };
 
@@ -69,9 +73,13 @@ export function Root() {
               <Route path="inbox" element={<Suspense fallback={<RouteLoader label="Loading..." />}><InboxPage /></Suspense>} />
               <Route path="shares" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SharesPage /></Suspense>} />
               <Route path="notifications" element={<Suspense fallback={<RouteLoader label="Loading..." />}><NotificationsPage /></Suspense>} />
-              <Route path="sessions/:sessionId/todos" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SessionTodosPage /></Suspense>} />
-              <Route path="sessions/:sessionId/tools/:messageId/:partId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><ToolDetailPage /></Suspense>} />
-              <Route path="sessions/:sessionId/subagents/:subAgentSessionId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SubAgentPage /></Suspense>} />
+              <Route path="devices/:deviceId/projects" element={<Suspense fallback={<RouteLoader label="Loading projects..." />}><ProjectListPage /></Suspense>} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions" element={<Suspense fallback={<RouteLoader label="Loading sessions..." />}><SessionListPage /></Suspense>} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId" element={<Suspense fallback={<RouteLoader label="Loading messages..." />}><ChatPage /></Suspense>} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/todos" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SessionTodosPage /></Suspense>} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/tools/:messageId/:partId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><ToolDetailPage /></Suspense>} />
+              <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/subagents/:subAgentSessionId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SubAgentPage /></Suspense>} />
+              <Route path="sessions/:sessionId/*" element={<LegacySessionRedirect />} />
             </Route>
             <Route path="/admin" element={<RequireAdmin><Suspense fallback={<RouteLoader label="Loading admin..." />}><AdminPage /></Suspense></RequireAdmin>} />
             <Route path="*" element={<Navigate to="/" replace />} />
@@ -80,4 +88,29 @@ export function Root() {
       </AuthProvider>
     </AppErrorBoundary>
   );
+}
+
+function LegacySessionRedirect() {
+  const { sessionId } = useParams();
+  const navigate = useNavigate();
+  const resolvedRef = useRef(false);
+
+  useEffect(() => {
+    if (resolvedRef.current || !sessionId) return;
+    resolvedRef.current = true;
+    resolveSession(sessionId)
+      .then((session) => {
+        const projectId = session.projectId;
+        if (!projectId) {
+          navigate("/", { replace: true });
+          return;
+        }
+        navigate(chatPath(session.deviceId, projectId, session.id), { replace: true });
+      })
+      .catch(() => {
+        navigate("/", { replace: true });
+      });
+  }, [sessionId, navigate]);
+
+  return <RouteLoader label="Redirecting..." />;
 }

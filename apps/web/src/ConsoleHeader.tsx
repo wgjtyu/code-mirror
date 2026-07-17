@@ -89,7 +89,8 @@ export function ConsoleHeader({
   const location = useLocation();
   const isStandalone = isStandaloneRoute(location.pathname);
   const showMobileBack = mobile && mobileBackVisible && !isStandalone;
-  const headerTitle = mobile ? (isStandalone ? "Code Mirror" : mobileTitle) : "Code Mirror";
+  const isRootRoute = location.pathname === "/" || location.pathname === "";
+  const headerTitle = mobile && !isStandalone && isRootRoute && mobileBackVisible ? mobileTitle : "Code Mirror";
 
   const inboxProps = {
     count: pendingInteractionCount,
