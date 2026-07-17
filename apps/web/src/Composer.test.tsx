@@ -29,7 +29,9 @@ describe("Composer", () => {
       </MantineProvider>,
     );
 
-    expect(screen.getByPlaceholderText("Ask opencode to work in the selected project...")).toBeInTheDocument();
+    const textarea = screen.getByPlaceholderText("Ask opencode to work in the selected project...");
+    expect(textarea).toBeInTheDocument();
+    expect(textarea).toHaveAttribute("enterKeyHint", "send");
     expect(screen.getByLabelText("Attach image")).toBeInTheDocument();
     expect(screen.getByLabelText("Send prompt")).toBeInTheDocument();
     expect(screen.getByText("Plan")).toBeInTheDocument();

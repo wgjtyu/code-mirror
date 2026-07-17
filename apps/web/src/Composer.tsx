@@ -75,6 +75,7 @@ export function Composer({
           onKeyDown={onKeyDown}
           onPaste={handlePaste}
           placeholder="Ask opencode to work in the selected project..."
+          enterKeyHint="send"
         />
         {promptAttachments.length > 0 && (
           <Group gap="xs" mt="xs">
