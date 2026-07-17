@@ -1,7 +1,7 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { mockFetch, renderApp, renderAppWithHistory, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 import { MessageBundle } from "./api";
 
@@ -463,5 +463,199 @@ describe("Mobile header back navigation", () => {
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
 
     expect(screen.queryByText("First task")).not.toBeInTheDocument();
+  });
+});
+
+const chatReturnMocks = [
+  { path: "/api/me", body: user("alice", "member") },
+  { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/app", vcs: "git", lastActivityAt: "2026-06-24T00:00:00Z" }] } },
+  { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+  { path: "/api/resources/projects", body: { projects: [
+    { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/app", opencodeProjectId: "proj_1", title: "app", createdAt: "", updatedAt: "" },
+  ] } },
+  { path: "/api/resources/projects/projmeta_dev_1_app", body: { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/app", opencodeProjectId: "proj_1", title: "app", createdAt: "", updatedAt: "" } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Build", directory: "/app" }] } },
+  { path: "/api/resources/sessions", body: { sessions: [
+    { id: "ses_1", deviceId: "dev_1", projectId: "projmeta_dev_1_app", ownerUserId: "usr_test", directory: "/app", seenAt: "" },
+  ] } },
+  { path: "/api/resources/sessions/ses_1", body: { id: "ses_1", deviceId: "dev_1", projectId: "projmeta_dev_1_app", ownerUserId: "usr_test", directory: "/app", seenAt: "" } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/todo", body: { ok: true, status: 200, body: [] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+];
+
+const chatPath = "/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1";
+
+describe("Mobile utility back uses history.back when trusted returnTo present", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  });
+
+  it("back from Inbox returns to chat page when returnTo is trusted", async () => {
+    mockFetch(chatReturnMocks, { matchByPath: true });
+    renderAppWithHistory([
+      chatPath,
+      { pathname: "/inbox", state: { returnTo: chatPath } },
+    ]);
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByPlaceholderText("Ask opencode to work in the selected project...")).toBeInTheDocument();
+    expect(screen.queryByText("No pending interactions")).not.toBeInTheDocument();
+  });
+
+  it("back from Shares returns to originating chat when returnTo is trusted", async () => {
+    mockFetch(chatReturnMocks, { matchByPath: true });
+    renderAppWithHistory([
+      chatPath,
+      { pathname: "/shares", state: { returnTo: chatPath } },
+    ]);
+
+    await screen.findByText("No shared resources");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByPlaceholderText("Ask opencode to work in the selected project...")).toBeInTheDocument();
+    expect(screen.queryByText("No shared resources")).not.toBeInTheDocument();
+  });
+
+  it("back from Notifications returns to originating chat when returnTo is trusted", async () => {
+    mockFetch(chatReturnMocks, { matchByPath: true });
+    renderAppWithHistory([
+      chatPath,
+      { pathname: "/notifications", state: { returnTo: chatPath } },
+    ]);
+
+    await screen.findByText("No notifications yet");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByPlaceholderText("Ask opencode to work in the selected project...")).toBeInTheDocument();
+    expect(screen.queryByText("No notifications yet")).not.toBeInTheDocument();
+  });
+});
+
+describe("Mobile utility back falls back to root when returnTo missing or invalid", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  });
+
+  const mobileNoDevicesMocks = [
+    { path: "/api/me", body: user("alice", "member") },
+    { path: "/api/devices", body: { devices: [] } },
+    { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+    { path: "/api/resources/projects", body: { projects: [] } },
+    { path: "/api/resources/sessions", body: { sessions: [] } },
+  ];
+
+  it("direct access to /inbox (no state) falls back to root", async () => {
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp("/inbox");
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+    expect(screen.queryByText("No pending interactions")).not.toBeInTheDocument();
+  });
+
+  it("invalid returnTo (//evil) falls back to root", async () => {
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp({ pathname: "/inbox", state: { returnTo: "//evil.com/phish" } });
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+  });
+
+  it("invalid returnTo (external URL) falls back to root", async () => {
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp({ pathname: "/inbox", state: { returnTo: "https://evil.com" } });
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+  });
+
+  it("invalid returnTo (unparseable path) falls back to root", async () => {
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp({ pathname: "/inbox", state: { returnTo: "/totally/bogus/path" } });
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+  });
+
+  it("null/non-string returnTo falls back to root", async () => {
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp({ pathname: "/inbox", state: { returnTo: 123 as any } });
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+  });
+});
+
+describe("Mobile workspace back still uses canonical parent", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  });
+
+  it("back from Todos ignores history and returns to canonical chat parent", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Build app", directory: "/app" }],
+      todosBySessionKey: {
+        "dev_1:ses_1": [
+          { id: "todo_1", content: "First task", status: "completed", priority: "high" },
+        ],
+      },
+    });
+    mockFetch(chatReturnMocks, { matchByPath: true });
+    renderAppWithHistory([
+      "/",
+      { pathname: "/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1/todos", state: { returnTo: "/" } },
+    ]);
+
+    await screen.findByText("First task");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByPlaceholderText("Ask opencode to work in the selected project...")).toBeInTheDocument();
+    expect(screen.queryByText("First task")).not.toBeInTheDocument();
+    expect(screen.queryByText("No devices yet")).not.toBeInTheDocument();
   });
 });

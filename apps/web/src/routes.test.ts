@@ -15,6 +15,8 @@ import {
   deviceListPath,
   parseLegacySessionSuffix,
   canonicalPathFromLegacySession,
+  isTrustedReturnTo,
+  isUtilityRoute,
 } from "./routes";
 
 describe("route codecs", () => {
@@ -254,6 +256,71 @@ describe("route codecs", () => {
     it("redirects legacy subagent to canonical subagent", () => {
       expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "subAgent", subAgentSessionId: "ses_child" }))
         .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1/subagents/ses_child");
+    });
+  });
+
+  describe("isUtilityRoute", () => {
+    it("returns true for inbox, shares, notifications", () => {
+      expect(isUtilityRoute({ name: "inbox" })).toBe(true);
+      expect(isUtilityRoute({ name: "shares" })).toBe(true);
+      expect(isUtilityRoute({ name: "notifications" })).toBe(true);
+    });
+
+    it("returns false for workspace and admin routes", () => {
+      expect(isUtilityRoute({ name: "devices" })).toBe(false);
+      expect(isUtilityRoute({ name: "projects", deviceId: "d" })).toBe(false);
+      expect(isUtilityRoute({ name: "chat", deviceId: "d", projectId: "p", sessionId: "s" })).toBe(false);
+      expect(isUtilityRoute({ name: "todos", deviceId: "d", projectId: "p", sessionId: "s" })).toBe(false);
+      expect(isUtilityRoute({ name: "admin" })).toBe(false);
+      expect(isUtilityRoute(null)).toBe(false);
+    });
+  });
+
+  describe("isTrustedReturnTo", () => {
+    it("accepts absolute internal paths parseable by parseRoute", () => {
+      expect(isTrustedReturnTo("/")).toBe(true);
+      expect(isTrustedReturnTo("/inbox")).toBe(true);
+      expect(isTrustedReturnTo("/shares")).toBe(true);
+      expect(isTrustedReturnTo("/notifications")).toBe(true);
+      expect(isTrustedReturnTo("/devices/dev_1/projects")).toBe(true);
+      expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1/sessions/ses_1")).toBe(true);
+      expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1/sessions/ses_1/todos")).toBe(true);
+    });
+
+    it("accepts paths with query string or hash as long as path portion is parseable", () => {
+      expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1/sessions/ses_1?foo=bar")).toBe(true);
+      expect(isTrustedReturnTo("/inbox?q=1")).toBe(true);
+      expect(isTrustedReturnTo("/#section")).toBe(true);
+    });
+
+    it("rejects non-string values", () => {
+      expect(isTrustedReturnTo(undefined)).toBe(false);
+      expect(isTrustedReturnTo(null)).toBe(false);
+      expect(isTrustedReturnTo(123)).toBe(false);
+      expect(isTrustedReturnTo({})).toBe(false);
+    });
+
+    it("rejects empty string and relative paths", () => {
+      expect(isTrustedReturnTo("")).toBe(false);
+      expect(isTrustedReturnTo("inbox")).toBe(false);
+      expect(isTrustedReturnTo("path/to")).toBe(false);
+    });
+
+    it("rejects protocol-relative URLs starting with //", () => {
+      expect(isTrustedReturnTo("//evil.com")).toBe(false);
+      expect(isTrustedReturnTo("//example.com/inbox")).toBe(false);
+    });
+
+    it("rejects full URLs with scheme", () => {
+      expect(isTrustedReturnTo("https://evil.com")).toBe(false);
+      expect(isTrustedReturnTo("http://example.com/inbox")).toBe(false);
+      expect(isTrustedReturnTo("javascript:alert(1)")).toBe(false);
+    });
+
+    it("rejects paths unparseable by parseRoute", () => {
+      expect(isTrustedReturnTo("/unknown")).toBe(false);
+      expect(isTrustedReturnTo("/devices/dev_1")).toBe(false);
+      expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1")).toBe(false);
     });
   });
 });

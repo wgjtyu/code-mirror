@@ -2,7 +2,7 @@ import { useLocation, useNavigate } from "react-router";
 import { ActionIcon, AppShell, Box, Group, ScrollArea, Title } from "@mantine/core";
 import { IconArrowLeft } from "@tabler/icons-react";
 import type { ReactNode } from "react";
-import { parentRoute, parseRoute, routeToPath } from "./routes";
+import { parentRoute, parseRoute, routeToPath, isTrustedReturnTo } from "./routes";
 import { useConsoleContext } from "./ConsoleContext";
 
 export function StandalonePage({ title, children }: { title: string; children: ReactNode }) {
@@ -14,8 +14,8 @@ export function StandalonePage({ title, children }: { title: string; children: R
     const route = parseRoute(location.pathname);
     if (route && route.name !== "devices" && route.name !== "admin") {
       if (route.name === "inbox" || route.name === "shares" || route.name === "notifications") {
-        const returnTo = (location.state as { returnTo?: string } | null)?.returnTo;
-        if (typeof returnTo === "string" && returnTo.startsWith("/") && !returnTo.startsWith("//") && parseRoute(returnTo)) {
+        const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+        if (isTrustedReturnTo(returnTo)) {
           navigate(returnTo);
         } else {
           navigate("/");

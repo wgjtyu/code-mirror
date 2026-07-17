@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, type InitialEntry } from "react-router";
 import { expect, vi } from "vitest";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
@@ -18,11 +18,15 @@ import { ProjectListPage } from "./ProjectListPage";
 import { SessionListPage } from "./SessionListPage";
 import { ChatPage } from "./ChatPage";
 
-export function renderApp(initialRoute = "/") {
+export function renderApp(initialRoute: InitialEntry = "/") {
+  return renderAppWithHistory([initialRoute]);
+}
+
+export function renderAppWithHistory(initialEntries: InitialEntry[]) {
   return render(
     <MantineProvider>
       <Notifications />
-      <MemoryRouter initialEntries={[initialRoute]}>
+      <MemoryRouter initialEntries={initialEntries} initialIndex={initialEntries.length - 1}>
         <AuthProvider>
           <Routes>
             <Route path="/" element={<App />}>

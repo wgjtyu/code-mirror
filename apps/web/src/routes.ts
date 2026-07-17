@@ -239,6 +239,17 @@ export function isWorkspaceRoute(route: AppRoute): route is WorkspaceRoute {
   return route.name !== "inbox" && route.name !== "shares" && route.name !== "notifications" && route.name !== "admin";
 }
 
+export function isUtilityRoute(route: AppRoute | null): route is InboxRoute | SharesRoute | NotificationsRoute {
+  return route !== null && (route.name === "inbox" || route.name === "shares" || route.name === "notifications");
+}
+
+export function isTrustedReturnTo(returnTo: unknown): returnTo is string {
+  if (typeof returnTo !== "string") return false;
+  if (!returnTo.startsWith("/") || returnTo.startsWith("//")) return false;
+  const pathOnly = returnTo.split(/[?#]/, 1)[0];
+  return parseRoute(pathOnly) !== null;
+}
+
 export function projectDirectoryName(directory: string): string {
   const parts = directory.split("/").filter(Boolean);
   return parts.pop() || "project";

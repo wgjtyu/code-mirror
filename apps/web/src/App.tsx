@@ -68,7 +68,7 @@ import { useConsoleUiState } from "./useConsoleUiState";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { MobileOverlayProvider } from "./useMobileOverlayHistory";
-import { AppRoute, parseRoute, routeTitle, mobileBackRoute, routeToPath, projectDirectoryName, chatPath } from "./routes";
+import { AppRoute, parseRoute, routeTitle, mobileBackRoute, routeToPath, projectDirectoryName, chatPath, isUtilityRoute, isTrustedReturnTo } from "./routes";
 import { useRouteHydration } from "./useRouteHydration";
 import { ConsoleLayout } from "./ConsoleLayout";
 
@@ -919,6 +919,18 @@ export function App() {
 
   const backRoute = currentRoute ? mobileBackRoute(currentRoute, devices.length) : null;
 
+  let onMobileBackHandler: (() => void) | undefined;
+  if (isUtilityRoute(currentRoute)) {
+    const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    if (isTrustedReturnTo(returnTo)) {
+      onMobileBackHandler = () => navigate(-1);
+    } else {
+      onMobileBackHandler = () => navigate("/");
+    }
+  } else if (backRoute) {
+    onMobileBackHandler = () => navigate(routeToPath(backRoute as AppRoute));
+  }
+
   const mobileTitle = currentRoute
     ? routeTitle(
         currentRoute,
@@ -950,7 +962,7 @@ export function App() {
     onRespondPermission: respondToPermission,
     onRespondQuestion: respondToQuestion,
     onSettings: () => setSettingsModalOpen(true),
-    onMobileBack: backRoute ? () => navigate(routeToPath(backRoute as any)) : undefined,
+    onMobileBack: onMobileBackHandler,
     mobile: Boolean(isMobileConsole),
     mobileBackVisible: !!backRoute,
     mobileTitle,
