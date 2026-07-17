@@ -14,7 +14,12 @@ export function StandalonePage({ title, children }: { title: string; children: R
     const route = parseRoute(location.pathname);
     if (route && route.name !== "devices" && route.name !== "admin") {
       if (route.name === "inbox" || route.name === "shares" || route.name === "notifications") {
-        navigate("/");
+        const returnTo = (location.state as { returnTo?: string } | null)?.returnTo;
+        if (typeof returnTo === "string" && returnTo.startsWith("/") && !returnTo.startsWith("//") && parseRoute(returnTo)) {
+          navigate(returnTo);
+        } else {
+          navigate("/");
+        }
       } else {
         navigate(routeToPath(parentRoute(route as any)));
       }

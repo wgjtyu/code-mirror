@@ -1,4 +1,4 @@
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
@@ -85,6 +85,7 @@ export function ConsoleHeader({
   sharedSessions: SessionResource[];
 }) {
   const [menuOpened, menuHandlers] = useDisclosure(false);
+  const location = useLocation();
   const showMobileBack = mobile && mobileBackVisible;
   const headerTitle = mobile ? mobileTitle : "Code Mirror";
 
@@ -146,6 +147,7 @@ export function ConsoleHeader({
                   <Button
                     component={Link}
                     to="/inbox"
+                    state={{ returnTo: location.pathname + location.search }}
                     fullWidth
                     justify="space-between"
                     className={pendingInteractionCount > 0 ? "navbar-inbox-button active" : "navbar-inbox-button"}
@@ -158,6 +160,7 @@ export function ConsoleHeader({
                   <Button
                     component={Link}
                     to="/shares"
+                    state={{ returnTo: location.pathname + location.search }}
                     fullWidth
                     justify="space-between"
                     className="navbar-shared-button"
@@ -176,6 +179,7 @@ export function ConsoleHeader({
                     <Button
                       component={Link}
                       to="/notifications"
+                      state={{ returnTo: location.pathname + location.search }}
                       fullWidth
                       justify="space-between"
                       variant="light"
