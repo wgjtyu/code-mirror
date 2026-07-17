@@ -9,6 +9,7 @@ import { ModelPickerModal } from "./ModelPickerModal";
 import { ContextUsage, ContextUsageBadge } from "./contextUsage";
 import { PromptAgent, SendShortcut } from "./store";
 import { SessionStatusDetail } from "./useOpencodeEvents";
+import { todosPath } from "./routes";
 
 export function ChatPanel({
   busy,
@@ -17,6 +18,7 @@ export function ChatPanel({
   contextUsage,
   currentSessionPermissionCount,
   currentSessionQuestionCount,
+  deviceId,
   disabled,
   eventState,
   handlePromptKeyDown,
@@ -39,6 +41,7 @@ export function ChatPanel({
   onViewedSelectedSession,
   onStopSession,
   onSubmit,
+  projectId,
   prompt,
   promptAttachments,
   promptAgent,
@@ -62,6 +65,7 @@ export function ChatPanel({
   contextUsage: ContextUsage | null;
   currentSessionPermissionCount: number;
   currentSessionQuestionCount: number;
+  deviceId: string;
   disabled: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -84,6 +88,7 @@ export function ChatPanel({
   onViewedSelectedSession?: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
   onStopSession: () => void;
   onSubmit: (event: React.FormEvent) => void;
+  projectId: string;
   prompt: string;
   promptAttachments: File[];
   promptAgent: PromptAgent;
@@ -145,7 +150,7 @@ export function ChatPanel({
           </Tooltip>
           <Badge className="chat-loaded-count" color="gray" variant="light">{safeMessages.length} loaded</Badge>
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
-            <TodoProgressPopover interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} sessionId={selectedSession?.id || ""} todos={todos} />
+            <TodoProgressPopover deviceId={deviceId} interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} projectId={projectId} sessionId={selectedSession?.id || ""} todos={todos} />
             <ContextUsageBadge usage={contextUsage} />
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
@@ -200,7 +205,7 @@ export function ChatPanel({
   );
 }
 
-function TodoProgressPopover({ interrupted, isMobileConsole, sessionId, todos }: { interrupted: boolean; isMobileConsole: boolean; sessionId: string; todos: Todo[] }) {
+function TodoProgressPopover({ deviceId, interrupted, isMobileConsole, projectId, sessionId, todos }: { deviceId: string; interrupted: boolean; isMobileConsole: boolean; projectId: string; sessionId: string; todos: Todo[] }) {
   const safeTodos = Array.isArray(todos) ? todos : [];
   if (safeTodos.length === 0) return null;
   const completed = safeTodos.filter((todo) => todo.status === "completed").length;
@@ -209,10 +214,10 @@ function TodoProgressPopover({ interrupted, isMobileConsole, sessionId, todos }:
   const progressColor = hasInterruptedTodo ? "red" : value === 100 ? "green" : "blue";
   const ariaLabel = `Todo progress ${completed}/${safeTodos.length}`;
 
-  if (isMobileConsole && sessionId) {
+  if (isMobileConsole && sessionId && deviceId && projectId) {
     return (
       <Link
-        to={`/sessions/${encodeURIComponent(sessionId)}/todos`}
+        to={todosPath(deviceId, projectId, sessionId)}
         className="todo-progress-trigger"
         aria-label={ariaLabel}
         role="button"

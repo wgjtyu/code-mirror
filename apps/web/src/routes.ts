@@ -176,13 +176,11 @@ export function parentRoute(route: WorkspaceRoute): AppRoute {
     case "sessions":
       return { name: "projects", deviceId: route.deviceId };
     case "chat":
+      return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };
     case "todos":
     case "toolDetail":
     case "subAgent":
-      if (route.name === "toolDetail" || route.name === "subAgent") {
-        return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
-      }
-      return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };
+      return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
   }
 }
 
@@ -219,4 +217,46 @@ export function isWorkspaceRoute(route: AppRoute): route is WorkspaceRoute {
 export function projectDirectoryName(directory: string): string {
   const parts = directory.split("/").filter(Boolean);
   return parts.pop() || "project";
+}
+
+export type LegacySessionSuffix =
+  | { kind: "chat" }
+  | { kind: "todos" }
+  | { kind: "toolDetail"; messageId: string; partId: string }
+  | { kind: "subAgent"; subAgentSessionId: string };
+
+export function parseLegacySessionSuffix(suffix: string | undefined): LegacySessionSuffix {
+  if (!suffix || suffix === "" || suffix === "/") return { kind: "chat" };
+  const trimmed = suffix.replace(/^\/+|\/+$/g, "");
+  if (trimmed === "todos") return { kind: "todos" };
+  const toolsMatch = trimmed.match(/^tools\/([^/]+)\/([^/]+)$/);
+  if (toolsMatch) {
+    const messageId = decodeSegment(toolsMatch[1]);
+    const partId = decodeSegment(toolsMatch[2]);
+    if (messageId && partId) return { kind: "toolDetail", messageId, partId };
+  }
+  const subagentsMatch = trimmed.match(/^subagents\/([^/]+)$/);
+  if (subagentsMatch) {
+    const subAgentSessionId = decodeSegment(subagentsMatch[1]);
+    if (subAgentSessionId) return { kind: "subAgent", subAgentSessionId };
+  }
+  return { kind: "chat" };
+}
+
+export function canonicalPathFromLegacySession(
+  deviceId: string,
+  projectId: string,
+  sessionId: string,
+  suffix: LegacySessionSuffix
+): string {
+  switch (suffix.kind) {
+    case "chat":
+      return chatPath(deviceId, projectId, sessionId);
+    case "todos":
+      return todosPath(deviceId, projectId, sessionId);
+    case "toolDetail":
+      return toolDetailPath(deviceId, projectId, sessionId, suffix.messageId, suffix.partId);
+    case "subAgent":
+      return subAgentPath(deviceId, projectId, sessionId, suffix.subAgentSessionId);
+  }
 }

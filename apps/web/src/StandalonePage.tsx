@@ -10,19 +10,14 @@ export function StandalonePage({ title, children }: { title: string; children: R
 
   const handleBack = () => {
     const route = parseRoute(location.pathname);
-    if (route && route.name !== "devices" && route.name !== "inbox" && route.name !== "shares" && route.name !== "notifications" && route.name !== "admin") {
-      navigate(routeToPath(parentRoute(route as any)));
-    } else if (route && (route.name === "inbox" || route.name === "shares" || route.name === "notifications")) {
-      navigate("/");
+    if (route && route.name !== "devices" && route.name !== "admin") {
+      if (route.name === "inbox" || route.name === "shares" || route.name === "notifications") {
+        navigate("/");
+      } else {
+        navigate(routeToPath(parentRoute(route as any)));
+      }
     } else if (location.pathname.match(/^\/sessions\/[^/]+\/(todos|tools|subagents)/)) {
       navigate("/");
-    } else if (location.pathname.match(/^\/devices\/[^/]+\/projects\/[^/]+\/sessions\/[^/]+\/(todos|tools|subagents)/)) {
-      const match = location.pathname.match(/^\/devices\/([^/]+)\/projects\/([^/]+)\/sessions\/([^/]+)/);
-      if (match) {
-        navigate(routeToPath({ name: "chat", deviceId: decodeURIComponent(match[1]), projectId: decodeURIComponent(match[2]), sessionId: decodeURIComponent(match[3]) }));
-      } else {
-        navigate(-1);
-      }
     } else {
       navigate(-1);
     }

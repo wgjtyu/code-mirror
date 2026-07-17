@@ -10,15 +10,16 @@ import { useConsoleContext } from "./ConsoleContext";
 import { useSubAgentMessages } from "./useSubAgentMessages";
 import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 import { subAgentMessageListenerKey } from "./messagePartLookup";
+import { toolDetailPath, subAgentPath } from "./routes";
 
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
 
-export function messageBlocks(message: MessageBundle, deviceId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, parentSessionId = "") {
-  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectPath, true, registerSubAgentMessageListener, message.info.id, parentSessionId)).filter(Boolean);
+export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, parentSessionId = "") {
+  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, parentSessionId)).filter(Boolean);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, parentSessionId: string) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, parentSessionId: string) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
@@ -28,9 +29,9 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
     const tool = stringPartValue(part.tool);
     const subAgentSessionId = subAgentTaskSessionId(part);
     if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
-      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={parentSessionId} />;
+      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={parentSessionId} />;
     }
-    return <ToolBlock key={partKey(part, index)} part={part} messageId={messageId} parentSessionId={parentSessionId} />;
+    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} messageId={messageId} parentSessionId={parentSessionId} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -53,7 +54,7 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
   );
 }
 
-function ToolBlock({ part, messageId, parentSessionId }: { part: MessageBundle["parts"][number]; messageId: string; parentSessionId: string }) {
+function ToolBlock({ deviceId, projectId, part, messageId, parentSessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; messageId: string; parentSessionId: string }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
@@ -68,8 +69,8 @@ function ToolBlock({ part, messageId, parentSessionId }: { part: MessageBundle["
   const partId = stringPartValue(part.id);
 
   const handleDetails = () => {
-    if (isMobileConsole && parentSessionId && messageId && partId) {
-      navigate(`/sessions/${encodeURIComponent(parentSessionId)}/tools/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`);
+    if (isMobileConsole && deviceId && projectId && parentSessionId && messageId && partId) {
+      navigate(toolDetailPath(deviceId, projectId, parentSessionId, messageId, partId));
       return;
     }
     setDetailsOpen(true);
@@ -137,7 +138,7 @@ function ToolDetailsModal({ input, opened, onClose, output, status, title, tool 
   );
 }
 
-function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessageListener, messageId, parentSessionId }: { deviceId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener; messageId: string; parentSessionId: string }) {
+function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSubAgentMessageListener, messageId, parentSessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener; messageId: string; parentSessionId: string }) {
   const state = isObject(part.state) ? part.state : {};
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
   const metadata = isObject(state.metadata) ? state.metadata : {};
@@ -195,16 +196,16 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
   }, []);
 
   const handleViewMessages = () => {
-    if (isMobileConsole && effectiveParentSessionId && sessionId) {
-      navigate(`/sessions/${encodeURIComponent(effectiveParentSessionId)}/subagents/${encodeURIComponent(sessionId)}`);
+    if (isMobileConsole && deviceId && projectId && effectiveParentSessionId && sessionId) {
+      navigate(subAgentPath(deviceId, projectId, effectiveParentSessionId, sessionId));
       return;
     }
     setModalOpened(true);
   };
 
   const handleDetails = () => {
-    if (isMobileConsole && effectiveParentSessionId && messageId && partId) {
-      navigate(`/sessions/${encodeURIComponent(effectiveParentSessionId)}/tools/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`);
+    if (isMobileConsole && deviceId && projectId && effectiveParentSessionId && messageId && partId) {
+      navigate(toolDetailPath(deviceId, projectId, effectiveParentSessionId, messageId, partId));
       return;
     }
     setDetailsOpen(true);
@@ -256,7 +257,7 @@ function SubAgentTaskBlock({ deviceId, part, projectPath, registerSubAgentMessag
             <Box ref={subAgentViewportRef} className="sub-agent-message-viewport">
               <Stack gap="sm">
               {subMessages.map((message) => {
-                const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean);
+                const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean);
                 if (blocks.length === 0) return null;
                 return (
                   <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>

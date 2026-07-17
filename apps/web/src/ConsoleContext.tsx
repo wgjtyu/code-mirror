@@ -17,6 +17,7 @@ export type ConsoleContextValue = {
   notificationProps: ComponentProps<typeof NavbarNotificationsContent>;
   registerSubAgentMessageListener: RegisterSubAgentMessageListener;
   selectedDeviceId: string;
+  selectedProjectId: string;
   activeDirectory: string;
 };
 

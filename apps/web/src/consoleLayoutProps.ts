@@ -235,10 +235,15 @@ export function buildConsoleLayoutProps({
       contextUsage: selectedContextUsage,
       currentSessionPermissionCount: currentSessionPermissions.length,
       currentSessionQuestionCount: currentSessionQuestions.length,
+      deviceId: selectedDeviceId,
       disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
       eventState,
       handlePromptKeyDown,
-      messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener, selectedSessionId),
+      messageBlocks: (message: MessageBundle) => {
+        const projectForSession = projectResourcesByDirectory[selectedSession?.directory || activeDirectory || projectPathInput.trim()];
+        const projectId = projectForSession?.id || "";
+        return messageBlocks(message, selectedDeviceId, projectId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener, selectedSessionId);
+      },
       messageViewport,
       canPrintMessage,
       hasOlderMessages,
@@ -258,6 +263,10 @@ export function buildConsoleLayoutProps({
       onViewedSelectedSession: handleViewedSelectedSession,
       onStopSession: () => void abortSelectedSession(),
       onSubmit: sendPrompt,
+      projectId: (() => {
+        const projectForSession = projectResourcesByDirectory[selectedSession?.directory || activeDirectory || projectPathInput.trim()];
+        return projectForSession?.id || "";
+      })(),
       prompt,
       promptAttachments,
       promptAgent: currentPromptAgent,

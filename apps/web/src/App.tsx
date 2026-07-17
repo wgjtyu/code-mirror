@@ -1014,6 +1014,7 @@ export function App() {
     notificationProps,
     registerSubAgentMessageListener,
     selectedDeviceId,
+    selectedProjectId: selectedProject?.id || "",
     activeDirectory,
   };
 

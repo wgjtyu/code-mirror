@@ -10,7 +10,7 @@ import { useWebStore } from "./store";
 
 export function SubAgentPage() {
   const { sessionId: parentSessionId = "", subAgentSessionId = "" } = useParams();
-  const { registerSubAgentMessageListener, selectedDeviceId, activeDirectory } = useConsoleContext();
+  const { registerSubAgentMessageListener, selectedDeviceId, selectedProjectId, activeDirectory } = useConsoleContext();
   const sessions = useWebStore((s) => s.sessions);
 
   const { messages, loading, error } = useSubAgentMessages({
@@ -62,7 +62,7 @@ export function SubAgentPage() {
           <Box ref={viewportRef} className="sub-agent-page-viewport">
             <Stack gap="sm">
               {messages.map((message) => {
-                const blocks = messageBlocks(message, selectedDeviceId, activeDirectory, registerSubAgentMessageListener, subAgentSessionId).filter(Boolean);
+                const blocks = messageBlocks(message, selectedDeviceId, selectedProjectId, activeDirectory, registerSubAgentMessageListener, subAgentSessionId).filter(Boolean);
                 if (blocks.length === 0) return null;
                 return (
                   <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>

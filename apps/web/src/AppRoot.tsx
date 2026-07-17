@@ -1,10 +1,10 @@
-import { Component, ErrorInfo, lazy, ReactNode, Suspense, useEffect, useRef } from "react";
+import { Component, ErrorInfo, lazy, ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
-import { Box, Loader, Text } from "@mantine/core";
+import { Box, Button, Loader, Text } from "@mantine/core";
 import { logFrontend, resolveSession } from "./api";
 import { AuthProvider, RequireAdmin } from "./auth";
 import { App } from "./App";
-import { chatPath } from "./routes";
+import { canonicalPathFromLegacySession, parseLegacySessionSuffix } from "./routes";
 
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 const IndexPage = lazy(() => import("./IndexPage").then((module) => ({ default: module.IndexPage })));
@@ -91,26 +91,41 @@ export function Root() {
 }
 
 function LegacySessionRedirect() {
-  const { sessionId } = useParams();
+  const { sessionId, "*": wildcard = "" } = useParams();
   const navigate = useNavigate();
   const resolvedRef = useRef(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (resolvedRef.current || !sessionId) return;
     resolvedRef.current = true;
+    const suffix = parseLegacySessionSuffix(wildcard);
     resolveSession(sessionId)
       .then((session) => {
         const projectId = session.projectId;
         if (!projectId) {
-          navigate("/", { replace: true });
+          setError("This session is not associated with a project. Use a project-specific link or return to the dashboard.");
           return;
         }
-        navigate(chatPath(session.deviceId, projectId, session.id), { replace: true });
+        navigate(canonicalPathFromLegacySession(session.deviceId, projectId, session.id, suffix), { replace: true });
       })
       .catch(() => {
-        navigate("/", { replace: true });
+        setError("Session not found or you don't have access. It may have been deleted or the link is invalid.");
       });
-  }, [sessionId, navigate]);
+  }, [sessionId, wildcard, navigate]);
+
+  if (error) {
+    return (
+      <main className="boot error-screen">
+        <section>
+          <p className="eyebrow">Code Mirror</p>
+          <h1>Session unavailable</h1>
+          <p className="muted">{error}</p>
+          <Button onClick={() => navigate("/", { replace: true })}>Back to dashboard</Button>
+        </section>
+      </main>
+    );
+  }
 
   return <RouteLoader label="Redirecting..." />;
 }

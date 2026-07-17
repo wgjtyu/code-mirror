@@ -12,6 +12,8 @@ import {
   toolDetailPath,
   subAgentPath,
   deviceListPath,
+  parseLegacySessionSuffix,
+  canonicalPathFromLegacySession,
 } from "./routes";
 
 describe("route codecs", () => {
@@ -147,9 +149,10 @@ describe("route codecs", () => {
       projectId: "proj_456",
     });
     expect(parentRoute({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({
-      name: "sessions",
+      name: "chat",
       deviceId: "dev_123",
       projectId: "proj_456",
+      sessionId: "ses_789",
     });
     expect(parentRoute({ name: "toolDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" })).toEqual({
       name: "chat",
@@ -170,5 +173,60 @@ describe("route codecs", () => {
     expect(projectDirectoryName("/home/user/projects/my-app")).toBe("my-app");
     expect(projectDirectoryName("/")).toBe("project");
     expect(projectDirectoryName("")).toBe("project");
+  });
+
+  describe("legacy session suffix parsing", () => {
+    it("parses empty suffix as chat", () => {
+      expect(parseLegacySessionSuffix(undefined)).toEqual({ kind: "chat" });
+      expect(parseLegacySessionSuffix("")).toEqual({ kind: "chat" });
+      expect(parseLegacySessionSuffix("/")).toEqual({ kind: "chat" });
+    });
+
+    it("parses todos suffix", () => {
+      expect(parseLegacySessionSuffix("todos")).toEqual({ kind: "todos" });
+      expect(parseLegacySessionSuffix("/todos")).toEqual({ kind: "todos" });
+      expect(parseLegacySessionSuffix("todos/")).toEqual({ kind: "todos" });
+    });
+
+    it("parses tool detail suffix", () => {
+      expect(parseLegacySessionSuffix("tools/msg_1/part_2")).toEqual({
+        kind: "toolDetail",
+        messageId: "msg_1",
+        partId: "part_2",
+      });
+    });
+
+    it("parses subagent suffix", () => {
+      expect(parseLegacySessionSuffix("subagents/ses_child")).toEqual({
+        kind: "subAgent",
+        subAgentSessionId: "ses_child",
+      });
+    });
+
+    it("falls back to chat for unknown suffix", () => {
+      expect(parseLegacySessionSuffix("unknown")).toEqual({ kind: "chat" });
+    });
+  });
+
+  describe("canonical path from legacy session", () => {
+    it("redirects legacy chat to canonical chat", () => {
+      expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "chat" }))
+        .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1");
+    });
+
+    it("redirects legacy todos to canonical todos", () => {
+      expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "todos" }))
+        .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1/todos");
+    });
+
+    it("redirects legacy tool detail to canonical tool detail", () => {
+      expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "toolDetail", messageId: "msg_1", partId: "part_2" }))
+        .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1/tools/msg_1/part_2");
+    });
+
+    it("redirects legacy subagent to canonical subagent", () => {
+      expect(canonicalPathFromLegacySession("dev_1", "proj_1", "ses_1", { kind: "subAgent", subAgentSessionId: "ses_child" }))
+        .toBe("/devices/dev_1/projects/proj_1/sessions/ses_1/subagents/ses_child");
+    });
   });
 });
