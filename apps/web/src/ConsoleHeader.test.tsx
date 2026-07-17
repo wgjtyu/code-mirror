@@ -21,6 +21,7 @@ function renderHeader(overrides: Partial<{
   sharedSessions: any[];
   pendingInteractionCount: number;
   initialRoute: string;
+  onMobileBack: () => void;
 }> = {}) {
   const props = {
     answeringQuestionId: "",
@@ -41,6 +42,7 @@ function renderHeader(overrides: Partial<{
     onRespondPermission: noop,
     onRespondQuestion: noop,
     onSettings: noop,
+    onMobileBack: overrides.onMobileBack,
     mobileBackVisible: overrides.mobileBackVisible ?? false,
     mobileTitle: overrides.mobileTitle ?? "Code Mirror",
     mobile: overrides.mobile ?? true,
@@ -135,89 +137,103 @@ describe("ConsoleHeader desktop popovers", () => {
   });
 });
 
-describe("ConsoleHeader standalone route mobile behavior", () => {
-  it("hides global mobile back button on /notifications even when mobileBackVisible is true", () => {
+describe("ConsoleHeader mobile back and title", () => {
+  it("shows no back button on root route when mobileBackVisible is false", () => {
     renderHeader({
       mobile: true,
-      mobileBackVisible: true,
-      mobileTitle: "Build app",
-      initialRoute: "/notifications",
-    });
-    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-  });
-
-  it("shows Code Mirror title on /notifications instead of mobileTitle", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      mobileTitle: "Build app",
-      initialRoute: "/notifications",
-    });
-    expect(screen.getByRole("heading", { level: 1, name: "Code Mirror" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { level: 1, name: "Build app" })).not.toBeInTheDocument();
-  });
-
-  it("hides global mobile back button on /inbox when mobileBackVisible is true", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      mobileTitle: "Messages",
-      initialRoute: "/inbox",
-    });
-    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Code Mirror" })).toBeInTheDocument();
-  });
-
-  it("hides global mobile back button on /shares when mobileBackVisible is true", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      initialRoute: "/shares",
-    });
-    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-  });
-
-  it("hides global mobile back button on session todos route", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      mobileTitle: "Build app",
-      initialRoute: "/sessions/ses_123/todos",
-    });
-    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Code Mirror" })).toBeInTheDocument();
-  });
-
-  it("hides global mobile back button on session tool detail route", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      initialRoute: "/sessions/ses_123/tools/msg_1/part_2",
-    });
-    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-  });
-
-  it("hides global mobile back button on session sub-agents route", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      initialRoute: "/sessions/ses_parent/subagents/ses_child",
-    });
-    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
-  });
-
-  it("still shows global mobile back button on root route when mobileBackVisible is true", () => {
-    renderHeader({
-      mobile: true,
-      mobileBackVisible: true,
-      mobileTitle: "Build app",
+      mobileBackVisible: false,
+      mobileTitle: "Code Mirror",
       initialRoute: "/",
+    });
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Code Mirror" })).toBeInTheDocument();
+  });
+
+  it("shows mobileTitle and back button on mobile when mobileBackVisible is true", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Build app",
+      onMobileBack: vi.fn(),
     });
     expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "Build app" })).toBeInTheDocument();
   });
 
-  it("still shows menu button on standalone routes", () => {
+  it("shows Inbox title and back button on /notifications route when mobileBackVisible is true", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Notifications",
+      onMobileBack: vi.fn(),
+      initialRoute: "/notifications",
+    });
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Notifications" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1, name: "Code Mirror" })).not.toBeInTheDocument();
+  });
+
+  it("shows page title and back button on /inbox when mobileBackVisible is true", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Inbox",
+      onMobileBack: vi.fn(),
+      initialRoute: "/inbox",
+    });
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Inbox" })).toBeInTheDocument();
+  });
+
+  it("shows page title and back button on /shares when mobileBackVisible is true", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Shares",
+      onMobileBack: vi.fn(),
+      initialRoute: "/shares",
+    });
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Shares" })).toBeInTheDocument();
+  });
+
+  it("shows Todos title and back button on session todos route when mobileBackVisible is true", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Todos · Build app",
+      onMobileBack: vi.fn(),
+      initialRoute: "/devices/dev_1/projects/proj_1/sessions/ses_1/todos",
+    });
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Todos · Build app" })).toBeInTheDocument();
+  });
+
+  it("shows Tool details title and back button on tool detail route", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Tool details · Build app",
+      onMobileBack: vi.fn(),
+      initialRoute: "/devices/dev_1/projects/proj_1/sessions/ses_1/tools/msg_1/part_2",
+    });
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Tool details · Build app" })).toBeInTheDocument();
+  });
+
+  it("shows Sub-agent title and back button on sub-agents route", () => {
+    renderHeader({
+      mobile: true,
+      mobileBackVisible: true,
+      mobileTitle: "Sub-agent · Build app",
+      onMobileBack: vi.fn(),
+      initialRoute: "/devices/dev_1/projects/proj_1/sessions/ses_parent/subagents/ses_child",
+    });
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Sub-agent · Build app" })).toBeInTheDocument();
+  });
+
+  it("shows menu button on all routes", () => {
     renderHeader({
       mobile: true,
       mobileBackVisible: true,
@@ -226,10 +242,11 @@ describe("ConsoleHeader standalone route mobile behavior", () => {
     expect(screen.getByRole("button", { name: "Open menu" })).toBeInTheDocument();
   });
 
-  it("desktop is unaffected by standalone route (no back button regardless)", () => {
+  it("desktop always shows Code Mirror title and no back button regardless of route", () => {
     renderHeader({
       mobile: false,
       mobileBackVisible: true,
+      mobileTitle: "Should not show",
       initialRoute: "/notifications",
     });
     expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();

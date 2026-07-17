@@ -50,8 +50,24 @@ const mobileAuthenticatedMocks = [
   { path: "/api/resources/sessions", body: { sessions: [] } },
 ];
 
-describe("Standalone route pages", () => {
-  it("renders the Inbox page at /inbox directly with back button", async () => {
+const mobileMultiDeviceAuthenticatedMocks = [
+  { path: "/api/me", body: user("alice", "member") },
+  { path: "/api/devices", body: { devices: [
+    { id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" },
+    { id: "dev_2", name: "Linux", revoked: false, online: true, createdAt: "" },
+  ] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/app", vcs: "git", lastActivityAt: "2026-06-24T00:00:00Z" }] } },
+  { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+  { path: "/api/resources/projects", body: { projects: [] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [] } },
+  ...mobileSessionMocks,
+  { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+  { path: "/api/resources/sessions", body: { sessions: [] } },
+];
+
+describe("Desktop standalone route pages", () => {
+  it("renders the Inbox page at /inbox with standalone back button and title", async () => {
     mockFetch([...authenticatedMocks]);
     renderApp("/inbox");
 
@@ -61,7 +77,7 @@ describe("Standalone route pages", () => {
     expect(screen.getByText("No pending interactions")).toBeInTheDocument();
   });
 
-  it("renders the Shares page at /shares directly", async () => {
+  it("renders the Shares page at /shares with standalone title", async () => {
     mockFetch([...authenticatedMocks]);
     renderApp("/shares");
 
@@ -69,7 +85,7 @@ describe("Standalone route pages", () => {
     expect(screen.getByText("No shared resources")).toBeInTheDocument();
   });
 
-  it("renders the Notifications page at /notifications directly", async () => {
+  it("renders the Notifications page at /notifications with standalone title", async () => {
     mockFetch([...authenticatedMocks]);
     renderApp("/notifications");
 
@@ -92,7 +108,7 @@ describe("Standalone route pages", () => {
     expect(screen.getByRole("main")).toBeInTheDocument();
   });
 
-  it("navigates back to console from standalone page via back button", async () => {
+  it("navigates back to console from standalone page via desktop back button", async () => {
     mockFetch([...authenticatedMocks]);
     renderApp("/inbox");
 
@@ -103,6 +119,36 @@ describe("Standalone route pages", () => {
     expect(screen.queryByRole("heading", { name: "Inbox", level: 1 })).not.toBeInTheDocument();
   });
 
+  it("desktop standalone nav is present even on canonical todos route", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Build app", directory: "/app" }],
+      todosBySessionKey: {
+        "dev_1:ses_1": [
+          { id: "todo_1", content: "First task", status: "completed", priority: "high" },
+        ],
+      },
+    });
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    renderApp("/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1/todos");
+
+    expect(await screen.findByRole("heading", { name: /Todos · Build app/, level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Page navigation" })).toBeInTheDocument();
+  });
+});
+
+describe("Desktop notifications behavior", () => {
   it("marks notifications as read when NotificationsPage mounts", async () => {
     useWebStore.setState({ notificationUnreadCount: 5 });
     mockFetch([...authenticatedMocks]);
@@ -140,132 +186,7 @@ describe("Standalone route pages", () => {
   });
 });
 
-describe("Session-scoped mobile route pages", () => {
-  beforeEach(() => {
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query === "(max-width: 48em)",
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    }));
-  });
-
-  it("renders SessionTodosPage at /sessions/:sessionId/todos with back button", async () => {
-    useWebStore.setState({
-      selectedDeviceId: "dev_1",
-      selectedSessionId: "ses_1",
-      sessions: [{ id: "ses_1", title: "Build app" }],
-      todosBySessionKey: {
-        "dev_1:ses_1": [
-          { id: "todo_1", content: "First task", status: "completed", priority: "high" },
-          { id: "todo_2", content: "Second task", status: "in_progress", priority: "medium" },
-        ],
-      },
-    });
-    mockFetch(mobileAuthenticatedMocks);
-    renderApp("/sessions/ses_1/todos");
-
-    expect(await screen.findByRole("heading", { name: /Todos/, level: 1 })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
-    expect(screen.getByText("First task")).toBeInTheDocument();
-    expect(screen.getByText("Second task")).toBeInTheDocument();
-  });
-
-  it("renders SessionTodosPage safely when session has no todos", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_missing" });
-    mockFetch(mobileAuthenticatedMocks);
-    renderApp("/sessions/ses_missing/todos");
-
-    expect(await screen.findByRole("heading", { name: "Todos", level: 1 })).toBeInTheDocument();
-    expect(screen.getByText("No todos available")).toBeInTheDocument();
-  });
-
-  it("navigates back to console from SessionTodosPage", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1" });
-    mockFetch(mobileAuthenticatedMocks);
-    renderApp("/sessions/ses_1/todos");
-
-    await screen.findByRole("heading", { name: "Todos", level: 1 });
-    await userEvent.click(screen.getByRole("button", { name: "Back" }));
-
-    expect(screen.queryByRole("heading", { name: "Todos", level: 1 })).not.toBeInTheDocument();
-    expect(screen.getByRole("main")).toBeInTheDocument();
-  });
-
-  it("renders ToolDetailPage from cached message part", async () => {
-    const toolPart = {
-      id: "part_1",
-      type: "tool",
-      tool: "bash",
-      state: { status: "completed", title: "Ran build", output: "build ok", input: { command: "npm run build" } },
-    };
-    const messages: MessageBundle[] = [{
-      info: { id: "msg_1", role: "assistant" },
-      parts: [toolPart],
-    }];
-    useWebStore.setState({
-      selectedDeviceId: "dev_1",
-      selectedSessionId: "ses_1",
-      messages,
-      messagesBySessionKey: { "dev_1:ses_1": messages },
-    });
-    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
-    renderApp("/sessions/ses_1/tools/msg_1/part_1");
-
-    expect(await screen.findByRole("heading", { name: "Ran build", level: 1 })).toBeInTheDocument();
-    expect(screen.getByText("Output")).toBeInTheDocument();
-    expect(screen.getByText("build ok")).toBeInTheDocument();
-    expect(screen.getByText("Input")).toBeInTheDocument();
-  });
-
-  it("renders ToolDetailPage 'not available' when part is missing", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_1" });
-    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
-    renderApp("/sessions/ses_1/tools/msg_missing/part_missing");
-
-    expect(await screen.findByRole("heading", { name: "Tool details", level: 1 })).toBeInTheDocument();
-    expect(screen.getByText("Tool details not available")).toBeInTheDocument();
-  });
-
-  it("renders SubAgentPage and loads sub-agent messages", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/app" });
-    mockFetch([
-      ...mobileAuthenticatedMocks,
-      {
-        path: "/api/devices/dev_1/opencode",
-        requestBodyPath: "/session/ses_child/message",
-        body: { ok: true, status: 200, body: [{
-          info: { id: "msg_child", role: "assistant" },
-          parts: [{ id: "part_child", type: "text", text: "Child report" }],
-        }] },
-      },
-    ], { matchByPath: true });
-    renderApp("/sessions/ses_parent/subagents/ses_child");
-
-    expect(await screen.findByRole("heading", { name: /Sub-agent/, level: 1 })).toBeInTheDocument();
-    expect(await screen.findByText("Child report")).toBeInTheDocument();
-  });
-
-  it("back button on standalone page is keyboard accessible and returns to console", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1" });
-    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
-    renderApp("/sessions/ses_1/todos");
-
-    const back = await screen.findByRole("button", { name: "Back" });
-    expect(back).toBeInTheDocument();
-    back.focus();
-    expect(document.activeElement).toBe(back);
-    await userEvent.keyboard("{Enter}");
-
-    expect(screen.queryByRole("heading", { name: "Todos", level: 1 })).not.toBeInTheDocument();
-  });
-});
-
-describe("Mobile standalone route double-back fix", () => {
+describe("Mobile unified header: root route", () => {
   beforeEach(() => {
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query.includes("max-width: 48em"),
@@ -279,32 +200,268 @@ describe("Mobile standalone route double-back fix", () => {
     }));
   });
 
-  it("shows only one back button at /notifications on mobile (direct access)", async () => {
-    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
-    renderApp("/notifications");
+  it("root route shows no back button and title Code Mirror", async () => {
+    mockFetch([...authenticatedMocks]);
+    renderApp("/");
 
-    expect(await screen.findByRole("heading", { name: "Notifications", level: 1 })).toBeInTheDocument();
-    const backButtons = screen.getAllByRole("button", { name: "Back" });
-    expect(backButtons).toHaveLength(1);
+    await screen.findByText("No devices yet");
     expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Mobile unified header: titles", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
   });
 
-  it("shows only one back button at /inbox on mobile", async () => {
+  it("projects route shows device name as title and no back button with single device", async () => {
     mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
-    renderApp("/inbox");
+    renderApp("/devices/dev_1/projects");
 
-    expect(await screen.findByRole("heading", { name: "Inbox", level: 1 })).toBeInTheDocument();
-    const backButtons = screen.getAllByRole("button", { name: "Back" });
-    expect(backButtons).toHaveLength(1);
-    expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+    await screen.findByText("Mac");
+    expect(screen.getByRole("heading", { name: "Mac", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
   });
 
-  it("shows the global mobile back button at root route on mobile when not on initial pane", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1" });
+  it("projects route shows back button with multiple devices", async () => {
+    mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/projects");
+
+    await screen.findByText("Mac");
+    expect(screen.getByRole("heading", { name: "Mac", level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+  });
+
+  it("root auto-replaces to projects and shows no back button with single device", async () => {
     mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
     renderApp("/");
 
-    await screen.findByRole("button", { name: /app/ });
+    expect(await screen.findByRole("heading", { name: "Mac", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+  });
+
+  it("Inbox page shows Inbox title and exactly one back button (in header)", async () => {
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/inbox");
+
+    await screen.findByText("No pending interactions");
+    expect(screen.getByRole("heading", { name: "Inbox", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+  });
+
+  it("Shares page shows Shares title and exactly one back button", async () => {
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/shares");
+
+    await screen.findByText("No shared resources");
+    expect(screen.getByRole("heading", { name: "Shares", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+  });
+
+  it("Notifications page shows Notifications title and exactly one back button", async () => {
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/notifications");
+
+    await screen.findByText("No notifications yet");
+    expect(screen.getByRole("heading", { name: "Notifications", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+  });
+});
+
+describe("Mobile unified header: session-scoped pages", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  });
+
+  it("renders Todos page at canonical route with header title and one back button", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Build", directory: "/app" }],
+      todosBySessionKey: {
+        "dev_1:ses_1": [
+          { id: "todo_1", content: "First task", status: "completed", priority: "high" },
+          { id: "todo_2", content: "Second task", status: "in_progress", priority: "medium" },
+        ],
+      },
+    });
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1/todos");
+
+    expect(await screen.findByText("First task")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Todos · Build/, level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+  });
+
+  it("renders ToolDetailPage with header title and no duplicate nav", async () => {
+    const toolPart = {
+      id: "part_1",
+      type: "tool",
+      tool: "bash",
+      state: { status: "completed", title: "Ran build", output: "build ok", input: { command: "npm run build" } },
+    };
+    const messages: MessageBundle[] = [{
+      info: { id: "msg_1", role: "assistant" },
+      parts: [toolPart],
+    }];
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Build", directory: "/app" }],
+      messages,
+      messagesBySessionKey: { "dev_1:ses_1": messages },
+    });
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1/tools/msg_1/part_1");
+
+    expect(await screen.findByText("Output")).toBeInTheDocument();
+    expect(screen.getByText("build ok")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Tool details · Build/, level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+  });
+
+  it("renders SubAgentPage with header title and no duplicate nav", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/app",
+    });
+    const subAgentMocks = [
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/app", vcs: "git", lastActivityAt: "2026-06-24T00:00:00Z" }] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: "/api/resources/projects", body: { projects: [
+        { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/app", opencodeProjectId: "proj_1", title: "app", createdAt: "", updatedAt: "" },
+      ] } },
+      { path: "/api/resources/projects/projmeta_dev_1_app", body: { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/app", opencodeProjectId: "proj_1", title: "app", createdAt: "", updatedAt: "" } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Build", directory: "/app" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/todo", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [
+        { id: "ses_1", deviceId: "dev_1", projectId: "projmeta_dev_1_app", ownerUserId: "usr_test", directory: "/app", seenAt: "" },
+      ] } },
+      { path: "/api/resources/sessions/ses_1", body: { id: "ses_1", deviceId: "dev_1", projectId: "projmeta_dev_1_app", ownerUserId: "usr_test", directory: "/app", seenAt: "" } },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_child/message",
+        body: { ok: true, status: 200, body: [{
+          info: { id: "msg_child", role: "assistant" },
+          parts: [{ id: "part_child", type: "text", text: "Child report" }],
+        }] },
+      },
+    ];
+    mockFetch(subAgentMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1/subagents/ses_child");
+
+    expect(await screen.findByText("Child report")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Sub-agent/, level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
+    const backButtons = screen.getAllByRole("button", { name: "Back" });
+    expect(backButtons).toHaveLength(1);
+  });
+});
+
+describe("Mobile header back navigation", () => {
+  beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("max-width: 48em"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  });
+
+  it("back from Notifications returns to root via canonical parent route", async () => {
+    const mobileNoDevicesMocks = [
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ];
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp("/notifications");
+
+    await screen.findByText("No notifications yet");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Notifications", level: 1 })).not.toBeInTheDocument();
+  });
+
+  it("back from Inbox returns to root", async () => {
+    const mobileNoDevicesMocks = [
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ];
+    mockFetch(mobileNoDevicesMocks, { matchByPath: true });
+    renderApp("/inbox");
+
+    await screen.findByText("No pending interactions");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(await screen.findByText("No devices yet")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Code Mirror", level: 1 })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Inbox", level: 1 })).not.toBeInTheDocument();
+  });
+
+  it("back from Todos returns to chat page", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Build app", directory: "/app" }],
+      todosBySessionKey: {
+        "dev_1:ses_1": [
+          { id: "todo_1", content: "First task", status: "completed", priority: "high" },
+        ],
+      },
+    });
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1/todos");
+
+    await screen.findByText("First task");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(screen.queryByText("First task")).not.toBeInTheDocument();
   });
 });

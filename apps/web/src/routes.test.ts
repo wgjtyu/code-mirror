@@ -3,6 +3,7 @@ import {
   parseRoute,
   routeToPath,
   parentRoute,
+  mobileBackRoute,
   routeTitle,
   projectDirectoryName,
   projectListPath,
@@ -165,8 +166,34 @@ describe("route codecs", () => {
   it("generates correct titles", () => {
     expect(routeTitle({ name: "devices" })).toBe("Code Mirror");
     expect(routeTitle({ name: "projects", deviceId: "dev_123" }, "My Device")).toBe("My Device");
+    expect(routeTitle({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, "My Device", "my-project")).toBe("My Device / my-project");
     expect(routeTitle({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, undefined, "my-project")).toBe("my-project");
     expect(routeTitle({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, undefined, undefined, "My Session")).toBe("My Session");
+    expect(routeTitle({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, undefined, undefined, "Build app")).toBe("Todos · Build app");
+    expect(routeTitle({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toBe("Todos");
+    expect(routeTitle({ name: "toolDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" }, undefined, undefined, "Build app")).toBe("Tool details · Build app");
+    expect(routeTitle({ name: "subAgent", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "s" }, undefined, undefined, "Build app")).toBe("Sub-agent · Build app");
+    expect(routeTitle({ name: "shares" })).toBe("Shares");
+    expect(routeTitle({ name: "inbox" })).toBe("Inbox");
+    expect(routeTitle({ name: "notifications" })).toBe("Notifications");
+  });
+
+  it("returns correct mobile back routes", () => {
+    expect(mobileBackRoute({ name: "devices" })).toBeNull();
+    expect(mobileBackRoute({ name: "projects", deviceId: "dev_123" })).toEqual({ name: "devices" });
+    expect(mobileBackRoute({ name: "projects", deviceId: "dev_123" }, 1)).toBeNull();
+    expect(mobileBackRoute({ name: "projects", deviceId: "dev_123" }, 2)).toEqual({ name: "devices" });
+    expect(mobileBackRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" })).toEqual({ name: "projects", deviceId: "dev_123" });
+    expect(mobileBackRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, 1)).toEqual({ name: "projects", deviceId: "dev_123" });
+    expect(mobileBackRoute({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" });
+    expect(mobileBackRoute({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, 1)).toEqual({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" });
+    expect(mobileBackRoute({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
+    expect(mobileBackRoute({ name: "toolDetail", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "m", partId: "p" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
+    expect(mobileBackRoute({ name: "subAgent", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "s" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });
+    expect(mobileBackRoute({ name: "inbox" })).toEqual({ name: "devices" });
+    expect(mobileBackRoute({ name: "shares" })).toEqual({ name: "devices" });
+    expect(mobileBackRoute({ name: "notifications" })).toEqual({ name: "devices" });
+    expect(mobileBackRoute({ name: "admin" })).toBeNull();
   });
 
   it("extracts project directory name", () => {

@@ -1,4 +1,4 @@
-import { Link, useLocation } from "react-router";
+import { Link } from "react-router";
 import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
@@ -8,7 +8,6 @@ import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } fro
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
-import { isStandaloneRoute } from "./standaloneRoutes";
 
 export function ConsoleHeader({
   answeringQuestionId,
@@ -86,11 +85,8 @@ export function ConsoleHeader({
   sharedSessions: SessionResource[];
 }) {
   const [menuOpened, menuHandlers] = useDisclosure(false);
-  const location = useLocation();
-  const isStandalone = isStandaloneRoute(location.pathname);
-  const showMobileBack = mobile && mobileBackVisible && !isStandalone;
-  const isRootRoute = location.pathname === "/" || location.pathname === "";
-  const headerTitle = mobile && !isStandalone && isRootRoute && mobileBackVisible ? mobileTitle : "Code Mirror";
+  const showMobileBack = mobile && mobileBackVisible;
+  const headerTitle = mobile ? mobileTitle : "Code Mirror";
 
   const inboxProps = {
     count: pendingInteractionCount,

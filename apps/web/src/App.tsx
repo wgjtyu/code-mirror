@@ -68,7 +68,7 @@ import { useConsoleUiState } from "./useConsoleUiState";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { MobileOverlayProvider } from "./useMobileOverlayHistory";
-import { AppRoute, parseRoute, routeTitle, parentRoute, routeToPath, projectDirectoryName, chatPath } from "./routes";
+import { AppRoute, parseRoute, routeTitle, mobileBackRoute, routeToPath, projectDirectoryName, chatPath } from "./routes";
 import { useRouteHydration } from "./useRouteHydration";
 import { ConsoleLayout } from "./ConsoleLayout";
 
@@ -917,15 +917,13 @@ export function App() {
     },
   });
 
-  const backRoute = currentRoute && currentRoute.name !== "devices" && currentRoute.name !== "inbox" && currentRoute.name !== "shares" && currentRoute.name !== "notifications"
-    ? parentRoute(currentRoute as any)
-    : null;
+  const backRoute = currentRoute ? mobileBackRoute(currentRoute, devices.length) : null;
 
   const mobileTitle = currentRoute
     ? routeTitle(
         currentRoute,
         derived.selectedDevice?.name,
-        selectedProject ? projectDirectoryName(selectedProject.directory) : undefined,
+        selectedProject ? (selectedProject.title || projectDirectoryName(selectedProject.directory)) : undefined,
         derived.selectedSession?.title
       )
     : "Code Mirror";

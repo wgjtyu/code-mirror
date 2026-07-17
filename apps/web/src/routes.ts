@@ -184,6 +184,29 @@ export function parentRoute(route: WorkspaceRoute): AppRoute {
   }
 }
 
+export function mobileBackRoute(route: AppRoute, deviceCount?: number): AppRoute | null {
+  switch (route.name) {
+    case "devices":
+    case "admin":
+      return null;
+    case "projects":
+      if (deviceCount === 1) return null;
+      return { name: "devices" };
+    case "sessions":
+      return { name: "projects", deviceId: route.deviceId };
+    case "chat":
+      return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };
+    case "todos":
+    case "toolDetail":
+    case "subAgent":
+      return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
+    case "inbox":
+    case "shares":
+    case "notifications":
+      return { name: "devices" };
+  }
+}
+
 export function routeTitle(route: AppRoute, deviceName?: string, projectName?: string, sessionTitle?: string): string {
   switch (route.name) {
     case "devices":
@@ -191,18 +214,20 @@ export function routeTitle(route: AppRoute, deviceName?: string, projectName?: s
     case "projects":
       return deviceName || "Projects";
     case "sessions":
-      return projectName || "Sessions";
+      if (deviceName && projectName) return `${deviceName} / ${projectName}`;
+      return projectName || deviceName || "Sessions";
     case "chat":
-    case "todos":
       return sessionTitle || "Messages";
+    case "todos":
+      return sessionTitle ? `Todos · ${sessionTitle}` : "Todos";
     case "toolDetail":
-      return "Tool Details";
+      return sessionTitle ? `Tool details · ${sessionTitle}` : "Tool details";
     case "subAgent":
-      return "Sub-agent";
+      return sessionTitle ? `Sub-agent · ${sessionTitle}` : "Sub-agent";
     case "inbox":
       return "Inbox";
     case "shares":
-      return "Shared";
+      return "Shares";
     case "notifications":
       return "Notifications";
     case "admin":
