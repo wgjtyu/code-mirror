@@ -471,13 +471,15 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 	stats.rawProjectCount = len(projects)
 	for index := range projects {
 		projects[index].Order = index
-		projects[index].LastActivityTime = projectMetadataTime(projects[index].Raw)
 		if projects[index].Worktree == "" {
-			continue
-		}
-		activityTime := p.projectSessionActivityTime(ctx, client, baseURL, projects[index].Worktree)
-		if activityTime > projects[index].LastActivityTime {
-			projects[index].LastActivityTime = activityTime
+			projects[index].LastActivityTime = projectFallbackActivityTime(projects[index].Raw)
+		} else {
+			activityTime := p.projectSessionActivityTime(ctx, client, baseURL, projects[index].Worktree)
+			if activityTime > 0 {
+				projects[index].LastActivityTime = activityTime
+			} else {
+				projects[index].LastActivityTime = projectFallbackActivityTime(projects[index].Raw)
+			}
 		}
 		if projects[index].LastActivityTime > 0 {
 			projects[index].Raw["lastActivityAt"] = time.UnixMilli(projects[index].LastActivityTime).UTC().Format(time.RFC3339Nano)
@@ -985,6 +987,16 @@ func projectMetadataTime(project map[string]any) int64 {
 	}
 	if timeValue, ok := project["time"].(map[string]any); ok {
 		return activityTimeFromValue(timeValue["updated"], timeValue["initialized"], timeValue["created"])
+	}
+	return 0
+}
+
+func projectFallbackActivityTime(project map[string]any) int64 {
+	if value := activityTimeFromValue(project["createdAt"]); value > 0 {
+		return value
+	}
+	if timeValue, ok := project["time"].(map[string]any); ok {
+		return activityTimeFromValue(timeValue["initialized"], timeValue["created"])
 	}
 	return 0
 }

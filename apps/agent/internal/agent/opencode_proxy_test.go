@@ -873,6 +873,90 @@ func TestOpencodeProxySortsProjectsByMainSessionActivity(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyNoSessionFallbackIgnoresUpdatedTime(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`[{"id":"proj_nosession","worktree":"/repo/nosession","time":{"created":1000,"updated":9999999999999}}]`))
+		case "/session":
+			if r.URL.Query().Get("directory") != "/repo/nosession" {
+				t.Fatalf("unexpected directory %q", r.URL.Query().Get("directory"))
+			}
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var projects []struct {
+		ID             string `json:"id"`
+		LastActivityAt string `json:"lastActivityAt"`
+		LastActivityTime int64 `json:"lastActivityTime"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 1 {
+		t.Fatalf("expected 1 project, got %#v", projects)
+	}
+	if projects[0].LastActivityTime != 1000*1000 {
+		t.Fatalf("expected fallback activity time to be created=1000 (1000000 millis), got lastActivityTime=%d lastActivityAt=%s", projects[0].LastActivityTime, projects[0].LastActivityAt)
+	}
+	expectedTime := time.UnixMilli(1000 * 1000).UTC().Format(time.RFC3339Nano)
+	if projects[0].LastActivityAt != expectedTime {
+		t.Fatalf("expected lastActivityAt=%s, got %s", expectedTime, projects[0].LastActivityAt)
+	}
+}
+
+func TestOpencodeProxySessionActivityOverridesProjectScanUpdatedTime(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`[{"id":"proj_session","worktree":"/repo/session","time":{"created":1000,"updated":9999999999999}}]`))
+		case "/session":
+			if r.URL.Query().Get("directory") != "/repo/session" {
+				t.Fatalf("unexpected directory %q", r.URL.Query().Get("directory"))
+			}
+			_, _ = w.Write([]byte(`[{"id":"ses_main","time":{"updated":2000}}]`))
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var projects []struct {
+		ID               string `json:"id"`
+		LastActivityAt   string `json:"lastActivityAt"`
+		LastActivityTime int64  `json:"lastActivityTime"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 1 {
+		t.Fatalf("expected 1 project, got %#v", projects)
+	}
+	if projects[0].LastActivityTime != 2000*1000 {
+		t.Fatalf("expected session activity time=2000 (2000000 millis), got lastActivityTime=%d lastActivityAt=%s", projects[0].LastActivityTime, projects[0].LastActivityAt)
+	}
+	expectedTime := time.UnixMilli(2000 * 1000).UTC().Format(time.RFC3339Nano)
+	if projects[0].LastActivityAt != expectedTime {
+		t.Fatalf("expected lastActivityAt=%s, got %s", expectedTime, projects[0].LastActivityAt)
+	}
+}
+
 func TestOpencodeProxyDeniesRequest(t *testing.T) {
 	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return "http://127.0.0.1:4096", nil }}
 	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "POST", Path: "/session/ses_123/shell"})
