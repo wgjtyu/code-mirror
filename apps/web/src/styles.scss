@@ -2284,8 +2284,27 @@ body {
 
   .mobile-console-pane .project-panel,
   .mobile-console-pane .session-list-panel,
+  .mobile-console-pane .mobile-project-panel,
+  .mobile-console-pane .mobile-session-panel,
   .mobile-console-pane .chat-panel {
     height: calc(100dvh - var(--app-shell-header-height) - 32px);
+  }
+
+  .mobile-project-panel,
+  .mobile-session-panel {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mobile-project-scroll-area,
+  .mobile-session-scroll-area {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .mobile-project-scroll-area .mantine-ScrollArea-viewport,
+  .mobile-session-scroll-area .mantine-ScrollArea-viewport {
+    height: 100% !important;
   }
 
   .mobile-console-pane .project-content,
@@ -2376,6 +2395,129 @@ body {
 
   .mobile-device-state.muted {
     color: #cbd5e1;
+  }
+
+  .mobile-project-card,
+  .mobile-session-card {
+    position: relative;
+    width: 100%;
+    min-height: 84px;
+    padding: 14px;
+    border: 1px solid rgba(191, 219, 254, 0.72);
+    border-radius: 18px;
+    color: #0f172a;
+    font: inherit;
+    text-align: left;
+    background: rgba(255, 255, 255, 0.84);
+    cursor: pointer;
+    touch-action: manipulation;
+    overflow: hidden;
+    transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+  }
+
+  .mobile-project-card > *,
+  .mobile-session-card > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  .mobile-project-card.active,
+  .mobile-session-card.active {
+    border-color: rgba(37, 99, 235, 0.42);
+    background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), #ffffff);
+    box-shadow: inset 4px 0 0 rgba(37, 99, 235, 0.72), 0 10px 24px rgba(37, 99, 235, 0.08);
+  }
+
+  .mobile-project-card.role-owner,
+  .mobile-session-card.role-owner {
+    background: linear-gradient(135deg, rgba(240, 253, 244, 0.72), rgba(255, 255, 255, 0.92));
+  }
+
+  .mobile-project-card.role-operator,
+  .mobile-session-card.role-operator {
+    background: linear-gradient(135deg, rgba(239, 246, 255, 0.82), rgba(255, 255, 255, 0.94));
+  }
+
+  .mobile-project-card.role-viewer,
+  .mobile-session-card.role-viewer {
+    background: linear-gradient(135deg, rgba(248, 250, 252, 0.88), rgba(255, 255, 255, 0.94));
+  }
+
+  .mobile-project-card.role-owner.active,
+  .mobile-project-card.role-operator.active,
+  .mobile-project-card.role-viewer.active,
+  .mobile-session-card.role-owner.active,
+  .mobile-session-card.role-operator.active,
+  .mobile-session-card.role-viewer.active {
+    border-color: rgba(37, 99, 235, 0.42);
+    background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), #ffffff);
+    box-shadow: inset 4px 0 0 rgba(37, 99, 235, 0.72), 0 10px 24px rgba(37, 99, 235, 0.08);
+  }
+
+  .mobile-project-main,
+  .mobile-session-main {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .mobile-project-title-group,
+  .mobile-session-title-group {
+    min-width: 0;
+  }
+
+  .mobile-project-name,
+  .mobile-session-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-project-path,
+  .mobile-session-id {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mobile-session-id {
+    font-size: 11px;
+  }
+
+  .mobile-project-side-actions,
+  .mobile-session-side-actions {
+    flex: 0 0 auto;
+    align-self: flex-start;
+  }
+
+  .mobile-project-role-watermark,
+  .mobile-session-role-watermark {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    z-index: 0;
+    color: rgba(22, 101, 52, 0.045);
+    font-size: clamp(1.7rem, 7vw, 2.4rem);
+    font-weight: 950;
+    letter-spacing: -0.08em;
+    line-height: 1;
+    pointer-events: none;
+    transform: translateY(-50%);
+    text-transform: uppercase;
+    user-select: none;
+  }
+
+  .mobile-project-card.role-operator .mobile-project-role-watermark,
+  .mobile-session-card.role-operator .mobile-session-role-watermark {
+    color: rgba(37, 99, 235, 0.045);
+  }
+
+  .mobile-project-card.role-viewer .mobile-project-role-watermark,
+  .mobile-session-card.role-viewer .mobile-session-role-watermark {
+    color: rgba(71, 85, 105, 0.045);
+  }
+
+  .mobile-project-pending-badge {
+    flex: 0 0 auto;
   }
 
   .left-sidebar {

@@ -1,8 +1,8 @@
 import { useConsoleContext } from "./ConsoleContext";
-import { SessionList } from "./SessionList";
+import { MobileSessionList } from "./MobileSessionList";
 
 export function SessionListPage() {
   const { consoleLayoutProps, isMobileConsole } = useConsoleContext();
   if (!isMobileConsole) return null;
-  return <SessionList {...consoleLayoutProps.sessionListProps} />;
+  return <MobileSessionList {...consoleLayoutProps.sessionListProps} />;
 }

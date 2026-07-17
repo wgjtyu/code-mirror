@@ -1,0 +1,241 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MantineProvider } from "@mantine/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MobileSessionList } from "./MobileSessionList";
+
+const intersectionObservers: MockIntersectionObserver[] = [];
+
+class MockIntersectionObserver {
+  observe = vi.fn();
+  disconnect = vi.fn();
+
+  constructor(private readonly callback: IntersectionObserverCallback) {
+    intersectionObservers.push(this);
+  }
+
+  trigger(isIntersecting: boolean) {
+    this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+}
+
+const baseProps = {
+  activeDirectory: "/repo",
+  devicePendingPermissions: [],
+  devicePendingQuestions: [],
+  loading: false,
+  onLoadMessages: vi.fn(),
+  onShareSession: vi.fn(),
+  selectedDevice: { id: "dev_1", name: "Mac", online: true, revoked: false, createdAt: "" },
+  selectedSessionId: "",
+  sessionAccessRoles: {},
+  sessions: [
+    { id: "ses_1", title: "First session", updatedAt: "2026-06-22T00:00:00Z" },
+    { id: "ses_2", title: "Second session", updatedAt: "2026-06-21T00:00:00Z" },
+  ],
+};
+
+describe("MobileSessionList", () => {
+  beforeEach(() => {
+    intersectionObservers.length = 0;
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("renders session titles", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("First session")).toBeInTheDocument();
+    expect(screen.getByText("Second session")).toBeInTheDocument();
+  });
+
+  it("marks the selected session card", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} selectedSessionId="ses_1" />
+      </MantineProvider>,
+    );
+
+    const activeCard = screen.getByText("First session").closest("button");
+    expect(activeCard).toHaveClass("active");
+    const inactiveCard = screen.getByText("Second session").closest("button");
+    expect(inactiveCard).not.toHaveClass("active");
+  });
+
+  it("triggers onLoadMessages when clicking a session card", async () => {
+    const onLoadMessages = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} onLoadMessages={onLoadMessages} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByText("First session"));
+    expect(onLoadMessages).toHaveBeenCalledTimes(1);
+    expect(onLoadMessages.mock.calls[0][0].id).toBe("ses_1");
+  });
+
+  it("triggers onShareSession when clicking share button without bubbling", async () => {
+    const onLoadMessages = vi.fn();
+    const onShareSession = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          onLoadMessages={onLoadMessages}
+          onShareSession={onShareSession}
+          sessionAccessRoles={{ ses_1: "owner" }}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Share session First session" }));
+    expect(onShareSession).toHaveBeenCalledTimes(1);
+    expect(onLoadMessages).not.toHaveBeenCalled();
+  });
+
+  it("shows the new session button when onCreateSession is provided", async () => {
+    const onCreateSession = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} onCreateSession={onCreateSession} canCreateSession />
+      </MantineProvider>,
+    );
+
+    const newButton = screen.getByRole("button", { name: "New session" });
+    expect(newButton).toBeInTheDocument();
+    expect(newButton).not.toBeDisabled();
+    await userEvent.click(newButton);
+    expect(onCreateSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables new session button when user lacks operator access", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} onCreateSession={vi.fn()} canCreateSession={false} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "New session" })).toBeDisabled();
+  });
+
+  it("loads more sessions when the bottom sentinel is visible", () => {
+    const onLoadMoreSessions = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+      </MantineProvider>,
+    );
+
+    expect(intersectionObservers).toHaveLength(1);
+    intersectionObservers[0].trigger(true);
+
+    expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not request more than once while a load is pending", () => {
+    const onLoadMoreSessions = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+      </MantineProvider>,
+    );
+
+    intersectionObservers[0].trigger(true);
+    intersectionObservers[0].trigger(true);
+
+    expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not load more sessions while already loading", () => {
+    const onLoadMoreSessions = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} hasOlderSessions olderSessionsLoading onLoadMoreSessions={onLoadMoreSessions} />
+      </MantineProvider>,
+    );
+
+    intersectionObservers[0].trigger(true);
+
+    expect(onLoadMoreSessions).not.toHaveBeenCalled();
+  });
+
+  it("shows a linear indicator while refreshing cached sessions", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} refreshing />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Refreshing sessions")).toBeInTheDocument();
+  });
+
+  it("marks recently idle sessions", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} idleSessionIds={new Set(["ses_1"])} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
+  });
+
+  it("shows pending input badge for sessions needing attention", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          devicePendingPermissions={[{ id: "p1", deviceId: "dev_1", sessionID: "ses_1", projectPath: "/repo", title: "Read", createdAt: Date.now() }]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("1 input")).toBeInTheDocument();
+  });
+
+  it("renders empty state when there are no sessions", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} sessions={[]} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("No sessions loaded")).toBeInTheDocument();
+  });
+
+  it("renders loading state", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} loading sessions={[]} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Loading sessions...")).toBeInTheDocument();
+  });
+
+  it("renders device online/offline badge", () => {
+    const { rerender } = render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("tunnel live")).toBeInTheDocument();
+
+    rerender(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} selectedDevice={{ ...baseProps.selectedDevice, online: false }} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("waiting")).toBeInTheDocument();
+  });
+});

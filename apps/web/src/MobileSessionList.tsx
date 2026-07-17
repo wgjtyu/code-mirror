@@ -1,0 +1,261 @@
+import { ComponentProps, useEffect, useRef } from "react";
+import { ActionIcon, Badge, Box, Card, Code, Group, Loader, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { IconPlus, IconShare3 } from "@tabler/icons-react";
+import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
+import { PendingPermission, PendingQuestion } from "./store";
+import { pendingCountForSession } from "./pending";
+import { canShare } from "./accessRoles";
+
+type MobileSessionListProps = {
+  activeDirectory: string;
+  canCreateSession?: boolean;
+  createSessionBusy?: boolean;
+  devicePendingPermissions: PendingPermission[];
+  devicePendingQuestions: PendingQuestion[];
+  hasOlderSessions?: boolean;
+  idleSessionIds?: Set<string>;
+  loading: boolean;
+  olderSessionsLoading?: boolean;
+  onLoadMoreSessions?: () => void;
+  onLoadMessages: (session: Session) => void;
+  onCreateSession?: () => void;
+  onShareSession: (session: Session) => void;
+  onVisibleSessionKeysChange?: (keys: string[]) => void;
+  refreshing?: boolean;
+  selectedDevice?: Device;
+  selectedSessionId: string;
+  sessionAccessRoles: Record<string, ResourceAccessRole>;
+  sessions: Session[];
+};
+
+export function MobileSessionList({
+  activeDirectory,
+  canCreateSession = false,
+  createSessionBusy = false,
+  devicePendingPermissions,
+  devicePendingQuestions,
+  hasOlderSessions = false,
+  idleSessionIds,
+  loading,
+  olderSessionsLoading = false,
+  onLoadMoreSessions,
+  onLoadMessages,
+  onCreateSession,
+  onShareSession,
+  onVisibleSessionKeysChange,
+  refreshing = false,
+  selectedDevice,
+  selectedSessionId,
+  sessionAccessRoles,
+  sessions,
+}: MobileSessionListProps) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreRequestedRef = useRef(false);
+  const previousListStateRef = useRef({ olderSessionsLoading, sessionCount: sessions.length });
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!viewport || !onLoadMoreSessions) return;
+    const canLoadMore = () => !loadMoreRequestedRef.current && !loading && !olderSessionsLoading && hasOlderSessions && sessions.length > 0;
+    const requestLoadMore = () => {
+      loadMoreRequestedRef.current = true;
+      onLoadMoreSessions();
+    };
+    if (sentinel && "IntersectionObserver" in window) {
+      const observer = new IntersectionObserver((entries) => {
+        const intersecting = entries.some((entry) => entry.isIntersecting);
+        if (intersecting) {
+          void logFrontend("info", "mobile session list sentinel intersected", sessionViewportDebug(viewport, {
+            activeDirectory,
+            hasOlderSessions,
+            loading,
+            olderSessionsLoading,
+            sessionCount: sessions.length,
+          }));
+        }
+        if (intersecting && canLoadMore()) requestLoadMore();
+      }, { root: viewport, rootMargin: "96px 0px", threshold: 0 });
+      observer.observe(sentinel);
+      return () => observer.disconnect();
+    }
+    const handleScroll = () => {
+      if (loading || olderSessionsLoading || !hasOlderSessions || sessions.length === 0) return;
+      const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      void logFrontend("info", "mobile session list fallback scroll near bottom", sessionViewportDebug(viewport, {
+        activeDirectory,
+        distanceFromBottom,
+        hasOlderSessions,
+        loading,
+        olderSessionsLoading,
+        sessionCount: sessions.length,
+      }));
+      if (distanceFromBottom <= 96 && canLoadMore()) requestLoadMore();
+    };
+    viewport.addEventListener("scroll", handleScroll, { passive: true });
+    return () => viewport.removeEventListener("scroll", handleScroll);
+  }, [activeDirectory, hasOlderSessions, loading, olderSessionsLoading, onLoadMoreSessions, sessions.length]);
+
+  useEffect(() => {
+    const previous = previousListStateRef.current;
+    const sessionCountIncreased = sessions.length > previous.sessionCount;
+    const loadMoreFinished = previous.olderSessionsLoading && !olderSessionsLoading;
+    if (sessionCountIncreased || loadMoreFinished) {
+      requestAnimationFrame(() => {
+        void logFrontend("info", "mobile session list post-load viewport", sessionViewportDebug(viewportRef.current, {
+          activeDirectory,
+          firstSessionIDs: compactIDs(sessions.slice(0, 3).map((session) => session.id)),
+          hasOlderSessions,
+          lastSessionIDs: compactIDs(sessions.slice(-3).map((session) => session.id)),
+          loadMoreFinished,
+          olderSessionsLoading,
+          previousOlderSessionsLoading: previous.olderSessionsLoading,
+          previousSessionCount: previous.sessionCount,
+          sessionCount: sessions.length,
+          sessionCountIncreased,
+        }));
+      });
+    }
+    previousListStateRef.current = { olderSessionsLoading, sessionCount: sessions.length };
+  }, [activeDirectory, hasOlderSessions, olderSessionsLoading, sessions]);
+
+  useEffect(() => {
+    if (!olderSessionsLoading) loadMoreRequestedRef.current = false;
+  }, [olderSessionsLoading]);
+
+  useEffect(() => {
+    if (!onVisibleSessionKeysChange) return;
+    const viewport = viewportRef.current;
+    if (!viewport || !("IntersectionObserver" in window)) {
+      onVisibleSessionKeysChange(sessions.map(sessionKey));
+      return;
+    }
+    const visibleKeys = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const key = (entry.target as HTMLElement).dataset.sessionKey || "";
+        if (!key) continue;
+        if (entry.isIntersecting) visibleKeys.add(key);
+        else visibleKeys.delete(key);
+      }
+      onVisibleSessionKeysChange([...visibleKeys]);
+    }, { root: viewport, rootMargin: "80px 0px", threshold: 0 });
+    const elements = Array.from(viewport.querySelectorAll<HTMLElement>("[data-session-key]"));
+    for (const element of elements) observer.observe(element);
+    return () => observer.disconnect();
+  }, [onVisibleSessionKeysChange, sessions]);
+
+  return (
+    <Card className="console-panel mobile-session-panel" shadow="sm" padding="lg" radius="xl" withBorder>
+      <Group justify="space-between" mb="sm" wrap="nowrap">
+        <Title order={2} size="h4" className="mobile-panel-title">{selectedDevice?.name || "No device"}</Title>
+        <Group gap={6} wrap="nowrap">
+          {onCreateSession && (
+            <Tooltip label={canCreateSession ? "New session" : "Operator access required"} openDelay={300} withArrow>
+              <ActionIcon aria-label="New session" color="blue" disabled={!canCreateSession || createSessionBusy} loading={createSessionBusy} variant="light" size="md" onClick={onCreateSession}>
+                <IconPlus size={18} stroke={2.2} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+          <Badge color={selectedDevice?.online ? "green" : "gray"} variant="light">{selectedDevice?.online ? "tunnel live" : "waiting"}</Badge>
+        </Group>
+      </Group>
+      {refreshing && <Progress aria-label="Refreshing sessions" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
+      <ScrollArea className="mobile-session-scroll-area" offsetScrollbars viewportRef={viewportRef}>
+        <Stack gap="sm" pr="xs">
+          {loading && (
+            <Box className="empty-state session-loading-state" role="status" aria-live="polite">
+              <Loader size="sm" />
+              <strong>Loading sessions...</strong>
+              <span>Fetching the session list for the selected project.</span>
+            </Box>
+          )}
+          {!loading && sessions.length === 0 && (
+            <Box className="empty-state">
+              <strong>No sessions loaded</strong>
+              <span>{canCreateSession ? "Create a session to start working in this project." : "Choose a recent project to view its sessions."}</span>
+            </Box>
+          )}
+          {!loading && sessions.map((session) => {
+            const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
+            const sessionNeedsInput = sessionPendingCount > 0;
+            const recentlyIdle = Boolean(idleSessionIds?.has(session.id));
+            const accessRole = sessionAccessRoles[session.id];
+            const className = [
+              "mobile-session-card",
+              session.id === selectedSessionId ? "active" : "",
+              accessRole ? `role-${accessRole}` : "",
+            ].filter(Boolean).join(" ");
+            return (
+              <button
+                key={session.id}
+                type="button"
+                data-session-key={sessionKey(session)}
+                className={className}
+                onClick={() => onLoadMessages(session)}
+              >
+                {accessRole && <span className="mobile-session-role-watermark" aria-hidden="true">{accessRole}</span>}
+                <Group justify="space-between" gap="sm" wrap="nowrap">
+                  <Box className="mobile-session-main" miw={0}>
+                    <Group gap={6} wrap="nowrap" className="mobile-session-title-group">
+                      <Text className="mobile-session-title" fw={800} size="sm">{session.title || "Untitled session"}</Text>
+                      {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
+                    </Group>
+                    <Code className="mobile-session-id wrap-code">{session.id}</Code>
+                  </Box>
+                  <Group gap={6} wrap="nowrap" className="mobile-session-side-actions">
+                    {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
+                    {canShare(accessRole) && (
+                      <Tooltip label="Share session" openDelay={300} withArrow>
+                        <ActionIcon
+                          size="sm"
+                          variant="subtle"
+                          color="blue"
+                          className="resource-share-button"
+                          aria-label={`Share session ${session.title || session.id}`}
+                          onClick={(event) => { event.stopPropagation(); onShareSession(session); }}
+                        >
+                          <IconShare3 size={16} stroke={2} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                  </Group>
+                </Group>
+              </button>
+            );
+          })}
+          {!loading && olderSessionsLoading && (
+            <Box className="empty-state session-loading-state" role="status" aria-live="polite">
+              <Loader size="xs" />
+              <span>Loading more sessions...</span>
+            </Box>
+          )}
+          <div ref={loadMoreSentinelRef} className="session-load-more-sentinel" aria-hidden="true" />
+        </Stack>
+      </ScrollArea>
+    </Card>
+  );
+}
+
+function sessionKey(session: Session) {
+  return session.id;
+}
+
+function sessionViewportDebug(viewport: HTMLDivElement | null, extra: Record<string, unknown>) {
+  if (!viewport) return { ...extra, viewportMissing: true };
+  const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+  return {
+    ...extra,
+    clientHeight: viewport.clientHeight,
+    distanceFromBottom,
+    scrollHeight: viewport.scrollHeight,
+    scrollTop: viewport.scrollTop,
+  };
+}
+
+function compactIDs(ids: string[]) {
+  return ids.filter(Boolean);
+}
+
+export type MobileSessionListComponentProps = ComponentProps<typeof MobileSessionList>;
