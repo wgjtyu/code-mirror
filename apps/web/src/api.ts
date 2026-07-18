@@ -468,6 +468,41 @@ export function attachmentPreviewURL(deviceId: string, sessionId: string, url: s
   return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
 }
 
+export function attachmentTokenPreviewURL(deviceId: string, sessionId: string, token: string) {
+  const query = new URLSearchParams({ sessionId, token });
+  return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
+}
+
+export function attachmentDownloadURL(deviceId: string, sessionId: string, token: string) {
+  const query = new URLSearchParams({ sessionId, token });
+  return `/api/devices/${deviceId}/attachments/download?${query.toString()}`;
+}
+
+export const codeMirrorAttachmentType = "code-mirror-attachment-v1";
+
+export type CodeMirrorAttachmentEnvelope = {
+  type: typeof codeMirrorAttachmentType;
+  token: string;
+  filename: string;
+  mime: string;
+  size: number;
+};
+
+export function isCodeMirrorAttachmentEnvelope(value: unknown): value is CodeMirrorAttachmentEnvelope {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as Record<string, unknown>;
+  return obj.type === codeMirrorAttachmentType &&
+    typeof obj.token === "string" &&
+    typeof obj.filename === "string" &&
+    typeof obj.mime === "string";
+}
+
+const imageMIMER = /^image\/(png|jpeg|webp|gif)$/i;
+
+export function isAttachmentImage(mime: string) {
+  return imageMIMER.test(mime);
+}
+
 export function opencodeEventsURL(deviceId: string, projectPath = "") {
   const query = new URLSearchParams();
   if (projectPath) query.set("projectPath", projectPath);

@@ -12,4 +12,10 @@ go build \
   -o "$OUT_DIR/code-mirror-agent" \
   "$ROOT_DIR/apps/agent/cmd/agent"
 
+go build \
+  -ldflags "-s -w" \
+  -o "$OUT_DIR/code-mirror-mcp" \
+  "$ROOT_DIR/apps/agent/cmd/code-mirror-mcp"
+
 printf 'Built %s\n' "$OUT_DIR/code-mirror-agent"
+printf 'Built %s\n' "$OUT_DIR/code-mirror-mcp"

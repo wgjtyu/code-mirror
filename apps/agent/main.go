@@ -151,6 +151,7 @@ func (a *DesktopApp) LogPath() string {
 
 func (a *DesktopApp) startup(ctx context.Context) {
 	a.logger.Info("agent desktop starting", zap.String("environment", Environment), zap.String("logPath", a.logPath))
+	agent.EnsureMCPRegistered()
 	a.mu.Lock()
 	a.ctx = ctx
 	a.restartLocked()

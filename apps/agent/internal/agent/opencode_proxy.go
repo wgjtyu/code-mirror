@@ -19,12 +19,15 @@ import (
 )
 
 type OpencodeProxy struct {
-	Manager        *OpencodeManager
-	HTTPClient     *http.Client
-	ResolveBaseURL func(requestDirectory string) (string, error)
-	AttachmentDir  string
-	eventFanoutMu  sync.Mutex
-	eventFanouts   map[string]*eventFanout
+	Manager             *OpencodeManager
+	HTTPClient          *http.Client
+	ResolveBaseURL      func(requestDirectory string) (string, error)
+	AttachmentDir       string
+	attachmentStoreInst *AttachmentStore
+	attachmentBindMu    sync.Mutex
+	attachmentBindings  map[string]persistedAttachmentBinding
+	eventFanoutMu       sync.Mutex
+	eventFanouts        map[string]*eventFanout
 }
 
 func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
@@ -33,6 +36,9 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}
 	if request.Path == "/cm/attachments/read" {
 		return p.handleAttachmentRead(ctx, request)
+	}
+	if request.Path == "/cm/attachments/download" {
+		return p.handleAttachmentDownload(ctx, request)
 	}
 	if request.Method == http.MethodPost && request.Path == "/cm/restart" {
 		return p.handleRestart(ctx, request)

@@ -128,6 +128,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
 	s.mux.HandleFunc("POST /api/devices/{id}/attachments", s.requireAuth(s.handleDeviceAttachments))
 	s.mux.HandleFunc("GET /api/devices/{id}/attachments/preview", s.requireAuth(s.handleDeviceAttachmentPreview))
+	s.mux.HandleFunc("GET /api/devices/{id}/attachments/download", s.requireAuth(s.handleDeviceAttachmentDownload))
 	s.mux.HandleFunc("POST /api/devices/{id}/opencode", s.requireAuth(s.handleDeviceOpencode))
 	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events", s.requireAuth(s.handleDeviceOpencodeEvents))
 	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events/ws", s.requireAuth(s.handleDeviceOpencodeEventsWS))

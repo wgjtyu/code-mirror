@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Alert, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text } from "@mantine/core";
-import { MessageBundle, attachmentPreviewURL } from "./api";
+import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text } from "@mantine/core";
+import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
+import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
 import { formatTokenCount } from "./contextUsage";
 import { booleanPartValue, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
@@ -15,11 +16,11 @@ import { toolDetailPath, subAgentPath } from "./routes";
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
 
-export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, parentSessionId = "") {
-  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, parentSessionId)).filter(Boolean);
+export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
+  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, sessionId)).filter(Boolean);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, parentSessionId: string) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string) {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
@@ -29,9 +30,9 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
     const tool = stringPartValue(part.tool);
     const subAgentSessionId = subAgentTaskSessionId(part);
     if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
-      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={parentSessionId} />;
+      return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={sessionId} />;
     }
-    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} messageId={messageId} parentSessionId={parentSessionId} />;
+    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} messageId={messageId} sessionId={sessionId} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -54,12 +55,13 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
   );
 }
 
-function ToolBlock({ deviceId, projectId, part, messageId, parentSessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; messageId: string; parentSessionId: string }) {
+function ToolBlock({ deviceId, projectId, part, messageId, sessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
-  const output = formattedPartValue(state.output ?? part.output);
+  const rawOutput = state.output ?? part.output;
+  const output = formattedPartValue(rawOutput);
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   const failed = status === "failed" || status === "error";
   const hasDetails = Boolean(output) || Object.keys(input).length > 0;
@@ -67,10 +69,12 @@ function ToolBlock({ deviceId, projectId, part, messageId, parentSessionId }: { 
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
   const partId = stringPartValue(part.id);
+  const isCodeMirrorMCP = tool === "upload_local_file";
+  const attachments = isCodeMirrorMCP ? extractAttachmentEnvelopes(rawOutput) : [];
 
   const handleDetails = () => {
-    if (isMobileConsole && deviceId && projectId && parentSessionId && messageId && partId) {
-      navigate(toolDetailPath(deviceId, projectId, parentSessionId, messageId, partId));
+    if (isMobileConsole && deviceId && projectId && sessionId && messageId && partId) {
+      navigate(toolDetailPath(deviceId, projectId, sessionId, messageId, partId));
       return;
     }
     setDetailsOpen(true);
@@ -98,6 +102,13 @@ function ToolBlock({ deviceId, projectId, part, messageId, parentSessionId }: { 
             <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
           </Group>
         </Group>
+        {attachments.length > 0 && (
+          <Stack gap="xs" mt="sm">
+            {attachments.map((att, i) => (
+              <AttachmentCard key={`${att.token}-${i}`} deviceId={deviceId} sessionId={sessionId} attachment={att} />
+            ))}
+          </Stack>
+        )}
       </Card>
       <ToolDetailsModal
         input={input}
@@ -109,6 +120,43 @@ function ToolBlock({ deviceId, projectId, part, messageId, parentSessionId }: { 
         tool={tool}
       />
     </>
+  );
+}
+
+function AttachmentCard({ deviceId, sessionId, attachment }: { deviceId: string; sessionId: string; attachment: CodeMirrorAttachmentEnvelope }) {
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const isImage = isAttachmentImage(attachment.mime);
+  const previewURL = isImage && !previewFailed ? attachmentTokenPreviewURL(deviceId, sessionId, attachment.token) : "";
+  const downloadHref = attachmentDownloadURL(deviceId, sessionId, attachment.token);
+  if (isImage && previewURL) {
+    return (
+      <Box className="image-file-card-inner">
+        <Group justify="space-between" gap="xs" wrap="nowrap" mb="xs">
+          <Box>
+            <Text fw={700} size="sm">{attachment.filename}</Text>
+            <Text size="xs" c="dimmed">{attachment.mime}</Text>
+          </Box>
+          <Badge color="cyan" variant="light">image</Badge>
+        </Group>
+        <img src={previewURL} alt={attachment.filename} onError={() => setPreviewFailed(true)} />
+      </Box>
+    );
+  }
+  return (
+    <Box className="attachment-download-inner">
+      <Group justify="space-between" gap="xs" wrap="nowrap">
+        <Box>
+          <Text fw={700} size="sm">{attachment.filename}</Text>
+          <Text size="xs" c="dimmed">{attachment.mime} · {formatAttachmentSize(attachment.size)}</Text>
+        </Box>
+        <Group gap="xs" wrap="nowrap">
+          <Anchor href={downloadHref} size="xs" target="_blank" rel="noreferrer" download={attachment.filename}>
+            Download
+          </Anchor>
+          <Badge color="teal" variant="light">file</Badge>
+        </Group>
+      </Group>
+    </Box>
   );
 }
 

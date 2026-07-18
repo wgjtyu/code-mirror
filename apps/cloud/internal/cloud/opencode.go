@@ -260,8 +260,13 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 	}
 	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
 	fileURL := strings.TrimSpace(r.URL.Query().Get("url"))
-	if sessionID == "" || fileURL == "" {
-		writeError(w, http.StatusBadRequest, "invalid_attachment_preview", "sessionId and url are required")
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_attachment_preview", "sessionId is required")
+		return
+	}
+	if fileURL == "" && token == "" {
+		writeError(w, http.StatusBadRequest, "invalid_attachment_preview", "url or token is required")
 		return
 	}
 	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
@@ -274,7 +279,7 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
 	}
-	body, err := json.Marshal(protocol.AttachmentReadRequest{SessionID: sessionID, URL: fileURL})
+	body, err := json.Marshal(protocol.AttachmentReadRequest{SessionID: sessionID, URL: fileURL, Token: token})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "attachment_preview_failed", "could not prepare attachment preview")
 		return
@@ -299,8 +304,8 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadGateway, "attachment_preview_failed", "invalid attachment preview response")
 		return
 	}
-	if !isAllowedAttachmentMIME(readResponse.MIME) {
-		writeError(w, http.StatusBadGateway, "attachment_preview_failed", "unsupported attachment type")
+	if !isAllowedImageAttachmentMIME(readResponse.MIME) {
+		writeError(w, http.StatusBadGateway, "attachment_preview_failed", "unsupported attachment type for preview")
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(readResponse.DataBase64)
@@ -314,9 +319,106 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 	_, _ = w.Write(data)
 }
 
+func (s *Server) handleDeviceAttachmentDownload(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_attachment_download", "sessionId is required")
+		return
+	}
+	if token == "" {
+		writeError(w, http.StatusBadRequest, "invalid_attachment_download", "token is required")
+		return
+	}
+	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
+	if ok, _ := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleViewer); !ok {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	tunnel := s.tunnels.get(deviceID)
+	if tunnel == nil {
+		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+		return
+	}
+	body, err := json.Marshal(protocol.AttachmentDownloadRequest{Token: token})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "attachment_download_failed", "could not prepare attachment download")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/download", Body: body})
+	if err != nil {
+		writeError(w, http.StatusGatewayTimeout, "attachment_rpc_failed", err.Error())
+		return
+	}
+	if !response.OK {
+		status := response.Status
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		writeError(w, status, "attachment_download_failed", response.Error)
+		return
+	}
+	var dlResponse protocol.AttachmentDownloadResponse
+	if err := json.Unmarshal(response.Body, &dlResponse); err != nil {
+		writeError(w, http.StatusBadGateway, "attachment_download_failed", "invalid attachment download response")
+		return
+	}
+	if !isAllowedAttachmentMIME(dlResponse.MIME) {
+		writeError(w, http.StatusBadGateway, "attachment_download_failed", "unsupported attachment type")
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(dlResponse.DataBase64)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "attachment_download_failed", "invalid attachment data")
+		return
+	}
+	filename := sanitizeDownloadFilename(dlResponse.Name)
+	w.Header().Set("Content-Type", dlResponse.MIME)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func sanitizeDownloadFilename(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "attachment"
+	}
+	name = strings.ReplaceAll(name, "\"", "_")
+	name = strings.ReplaceAll(name, "\r", "_")
+	name = strings.ReplaceAll(name, "\n", "_")
+	if len(name) > 255 {
+		name = name[:255]
+	}
+	return name
+}
+
 func isAllowedAttachmentMIME(mime string) bool {
+	return isAllowedImageAttachmentMIME(mime) || isAllowedDownloadAttachmentMIME(mime)
+}
+
+func isAllowedImageAttachmentMIME(mime string) bool {
 	switch strings.ToLower(strings.TrimSpace(mime)) {
 	case "image/png", "image/jpeg", "image/webp", "image/gif":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedDownloadAttachmentMIME(mime string) bool {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "application/pdf", "text/plain", "text/csv", "application/json", "application/zip":
 		return true
 	default:
 		return false

@@ -245,6 +245,9 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 				zap.String("payloadPreview", permissionDebug.PayloadPreview),
 			)
 		}
+		if debug.EventType == "message.part.updated" && debug.SessionID != "" {
+			p.bindAttachmentTokensFromEvent(normalized.Body, debug.SessionID)
+		}
 		sanitizedBody, truncation, err := truncateImportantFieldsInRawJSON(body)
 		if err != nil {
 			zap.L().Warn("opencode event truncation failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))

@@ -18,6 +18,7 @@ func main() {
 	defer loggerInfo.Logger.Sync()
 	logger := loggerInfo.Logger
 
+	agent.EnsureMCPRegistered()
 	config := agent.LoadConfig()
 	manager := agent.NewOpencodeManager(config, logger)
 	proxy := &agent.OpencodeProxy{Manager: manager}

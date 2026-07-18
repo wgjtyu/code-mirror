@@ -896,9 +896,9 @@ func TestOpencodeProxyNoSessionFallbackIgnoresUpdatedTime(t *testing.T) {
 		t.Fatalf("proxy handle: %v", err)
 	}
 	var projects []struct {
-		ID             string `json:"id"`
-		LastActivityAt string `json:"lastActivityAt"`
-		LastActivityTime int64 `json:"lastActivityTime"`
+		ID               string `json:"id"`
+		LastActivityAt   string `json:"lastActivityAt"`
+		LastActivityTime int64  `json:"lastActivityTime"`
 	}
 	if err := json.Unmarshal(response.Body, &projects); err != nil {
 		t.Fatalf("decode response body: %v", err)
