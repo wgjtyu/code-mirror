@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import { ConfigPath, GetConfig, LogPath, SaveConfig, SetWindowFocused, Status, Version } from "../wailsjs/go/main/DesktopApp";
@@ -7,7 +7,7 @@ import { emptyConfig } from "./constants";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import type { AgentConfig, AgentStatus, MessageState } from "./types";
-import { safeURLHost } from "./utils/config";
+import { safeURLHost, isClearingDeviceCredential, CLEAR_CREDENTIAL_CONFIRM_MESSAGE } from "./utils/config";
 
 export function App() {
   const [config, setConfig] = useState<AgentConfig>(emptyConfig);
@@ -19,6 +19,7 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [message, setMessage] = useState<MessageState | null>(null);
+  const loadedCredentials = useRef({ cloudUrl: "", deviceId: "", deviceToken: "" });
 
   useEffect(() => {
     void reload();
@@ -60,6 +61,11 @@ export function App() {
       ]);
       setConfig({ ...emptyConfig, ...nextConfig });
       setWorkspaceRoots((nextConfig.workspaceRoots ?? []).join("\n"));
+      loadedCredentials.current = {
+        cloudUrl: nextConfig.cloudUrl ?? "",
+        deviceId: nextConfig.deviceId ?? "",
+        deviceToken: nextConfig.deviceToken ?? "",
+      };
       setConfigPath(nextPath);
       setLogPath(nextLogPath);
       setVersion(nextVersion);
@@ -85,7 +91,17 @@ export function App() {
           .map((root) => root.trim())
           .filter(Boolean),
       };
+      if (isClearingDeviceCredential(loadedCredentials.current, nextConfig)) {
+        if (!window.confirm(CLEAR_CREDENTIAL_CONFIRM_MESSAGE)) {
+          return false;
+        }
+      }
       await SaveConfig(nextConfig);
+      loadedCredentials.current = {
+        cloudUrl: nextConfig.cloudUrl ?? "",
+        deviceId: nextConfig.deviceId ?? "",
+        deviceToken: nextConfig.deviceToken ?? "",
+      };
       setConfig(nextConfig);
       setMessage({ tone: "success", text: "Saved. Tunnel restarted with the latest configuration." });
       setStatus(await Status() as AgentStatus);
