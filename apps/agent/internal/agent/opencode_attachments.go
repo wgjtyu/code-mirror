@@ -14,6 +14,21 @@ import (
 // out of bounds, and to discard malformed/short inputs.
 const minAttachmentTokenHexLen = 32
 
+// localFileUploadToolNames are the exact tool part names that, when completed,
+// carry a LocalFileUploadEnvelope in their output. `upload_local_file` is the
+// legacy unqualified name; `code-mirror_upload_local_file` is the qualified
+// name emitted by OpenCode when the MCP server is registered under the
+// `code-mirror` namespace. Matching is strict/exact — no suffix or prefix
+// matching.
+var localFileUploadToolNames = map[string]bool{
+	"upload_local_file":              true,
+	"code-mirror_upload_local_file":  true,
+}
+
+func isLocalFileUploadTool(name string) bool {
+	return localFileUploadToolNames[name]
+}
+
 // validAttachmentToken reports whether token looks like the kind of hex token
 // we generate (non-empty, lowercase hex, length >= minAttachmentTokenHexLen).
 func validAttachmentToken(token string) bool {
@@ -113,7 +128,7 @@ func extractCompletedUploadEnvelopes(body json.RawMessage) []protocol.LocalFileU
 	if err := json.Unmarshal(partRaw, &part); err != nil {
 		return nil
 	}
-	if part.Type != "tool" || part.Tool != "upload_local_file" {
+	if part.Type != "tool" || !isLocalFileUploadTool(part.Tool) {
 		return nil
 	}
 	if len(part.State) == 0 {

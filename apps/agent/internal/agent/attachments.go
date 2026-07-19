@@ -190,8 +190,14 @@ func (p *OpencodeProxy) handleAttachmentRead(ctx context.Context, request protoc
 	if err := json.Unmarshal(request.Body, &readRequest); err != nil {
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid attachment read request"}, nil
 	}
+	if strings.TrimSpace(readRequest.Token) != "" && strings.TrimSpace(readRequest.SessionID) == "" {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "sessionId is required"}, nil
+	}
 	path, err := p.safeAttachmentPath(readRequest.SessionID, readRequest.URL, readRequest.Token)
 	if err != nil {
+		if strings.Contains(err.Error(), "session mismatch") {
+			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "attachment not found"}, nil
+		}
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: err.Error()}, nil
 	}
 	data, err := os.ReadFile(path)
@@ -232,11 +238,18 @@ func (p *OpencodeProxy) handleAttachmentDownload(ctx context.Context, request pr
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid attachment download request"}, nil
 	}
 	token := strings.TrimSpace(downloadRequest.Token)
+	sessionID := strings.TrimSpace(downloadRequest.SessionID)
 	if token == "" {
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "token is required"}, nil
 	}
+	if sessionID == "" {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "sessionId is required"}, nil
+	}
 	binding, path, found := p.attachmentBindingForToken(token)
 	if !found {
+		return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "attachment not found"}, nil
+	}
+	if binding.SessionID != sessionID {
 		return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "attachment not found"}, nil
 	}
 	data, err := os.ReadFile(path)

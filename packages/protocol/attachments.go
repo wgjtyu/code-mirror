@@ -29,7 +29,8 @@ type AttachmentReadResponse struct {
 }
 
 type AttachmentDownloadRequest struct {
-	Token string `json:"token"`
+	SessionID string `json:"sessionId"`
+	Token     string `json:"token"`
 }
 
 type AttachmentDownloadResponse struct {

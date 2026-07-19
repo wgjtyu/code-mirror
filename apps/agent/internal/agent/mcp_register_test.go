@@ -357,6 +357,77 @@ func TestExtractCompletedUploadEnvelopesStrict(t *testing.T) {
 	}
 }
 
+func TestExtractCompletedUploadEnvelopesQualifiedToolName(t *testing.T) {
+	envelope := map[string]any{
+		"type":     "code-mirror-attachment-v1",
+		"token":    "0123456789abcdef0123456789abcdef",
+		"filename": "image.png",
+		"mime":     "image/png",
+		"size":     42,
+	}
+	outputJSON, _ := json.Marshal(map[string]any{
+		"content": []any{map[string]any{
+			"type": "text",
+			"text": marshalString(t, envelope),
+		}},
+	})
+	event := map[string]any{
+		"type": "message.part.updated",
+		"properties": map[string]any{
+			"part": map[string]any{
+				"id":        "prt_2",
+				"sessionID": "ses_2",
+				"type":      "tool",
+				"tool":      "code-mirror_upload_local_file",
+				"state": map[string]any{
+					"status": "completed",
+					"output": json.RawMessage(outputJSON),
+				},
+			},
+		},
+	}
+	envs := extractCompletedUploadEnvelopes(marshalBytes(t, event))
+	if len(envs) != 1 {
+		t.Fatalf("qualified tool name: expected one envelope, got %d: %#v", len(envs), envs)
+	}
+	if envs[0].Filename != "image.png" || envs[0].MIME != "image/png" {
+		t.Fatalf("unexpected envelope %#v", envs[0])
+	}
+}
+
+func TestExtractCompletedUploadEnvelopesRejectsUnrelatedQualifiedName(t *testing.T) {
+	envelope := map[string]any{
+		"type":     "code-mirror-attachment-v1",
+		"token":    "0123456789abcdef0123456789abcdef",
+		"filename": "report.pdf",
+		"mime":     "application/pdf",
+	}
+	for _, tool := range []string{
+		"other_upload_local_file",
+		"code-mirror_upload_local_file_extra",
+		"upload_local_file_extra",
+		"prefix_upload_local_file",
+		"some_other_tool",
+	} {
+		event := map[string]any{
+			"type": "message.part.updated",
+			"properties": map[string]any{
+				"part": map[string]any{
+					"type": "tool",
+					"tool": tool,
+					"state": map[string]any{
+						"status": "completed",
+						"output": marshalString(t, envelope),
+					},
+				},
+			},
+		}
+		if envs := extractCompletedUploadEnvelopes(marshalBytes(t, event)); len(envs) != 0 {
+			t.Fatalf("tool %q: expected no envelopes, got %#v", tool, envs)
+		}
+	}
+}
+
 func TestExtractCompletedUploadEnvelopesRejectsUnrelatedTool(t *testing.T) {
 	envelope := map[string]any{
 		"type":     "code-mirror-attachment-v1",

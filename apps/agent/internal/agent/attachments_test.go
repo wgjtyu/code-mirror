@@ -349,12 +349,13 @@ func TestDownloadViaDurableBindingAfterRestart(t *testing.T) {
 	token := hexTokenForTest(t)
 	pngData := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
 	_ = writePendingAttachmentForTest(t, proxy1.attachmentStore(), token, "img.png", "image/png", int64(len(pngData)), pngData)
-	if err := proxy1.bindTokenToSession(token, "ses_img"); err != nil {
+	sessionID := "ses_img"
+	if err := proxy1.bindTokenToSession(token, sessionID); err != nil {
 		t.Fatalf("bindTokenToSession: %v", err)
 	}
 
 	proxy2 := &OpencodeProxy{AttachmentDir: root}
-	reqBody, _ := json.Marshal(protocol.AttachmentDownloadRequest{Token: token})
+	reqBody, _ := json.Marshal(protocol.AttachmentDownloadRequest{SessionID: sessionID, Token: token})
 	resp, err := proxy2.Handle(context.Background(), protocol.Envelope{
 		Method: http.MethodPost,
 		Path:   "/cm/attachments/download",
@@ -376,6 +377,132 @@ func TestDownloadViaDurableBindingAfterRestart(t *testing.T) {
 	decoded, _ := base64.StdEncoding.DecodeString(dlResp.DataBase64)
 	if string(decoded) != string(pngData) {
 		t.Errorf("downloaded data mismatch")
+	}
+}
+
+func TestDownloadRejectsMismatchedSession(t *testing.T) {
+	root := t.TempDir()
+
+	proxy := &OpencodeProxy{AttachmentDir: root}
+	token := hexTokenForTest(t)
+	pngData := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	_ = writePendingAttachmentForTest(t, proxy.attachmentStore(), token, "img.png", "image/png", int64(len(pngData)), pngData)
+	correctSession := "ses_correct"
+	if err := proxy.bindTokenToSession(token, correctSession); err != nil {
+		t.Fatalf("bindTokenToSession: %v", err)
+	}
+
+	reqBody, _ := json.Marshal(protocol.AttachmentDownloadRequest{SessionID: "ses_other", Token: token})
+	resp, err := proxy.Handle(context.Background(), protocol.Envelope{
+		Method: http.MethodPost,
+		Path:   "/cm/attachments/download",
+		Body:   reqBody,
+	})
+	if err != nil {
+		t.Fatalf("download request failed: %v", err)
+	}
+	if resp.OK {
+		t.Fatalf("expected download to be rejected for mismatched session, got OK")
+	}
+	if resp.Status != http.StatusNotFound {
+		t.Errorf("expected status 404, got %d (error=%s)", resp.Status, resp.Error)
+	}
+}
+
+func TestDownloadRejectsMissingSession(t *testing.T) {
+	root := t.TempDir()
+
+	proxy := &OpencodeProxy{AttachmentDir: root}
+	token := hexTokenForTest(t)
+	pngData := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	_ = writePendingAttachmentForTest(t, proxy.attachmentStore(), token, "img.png", "image/png", int64(len(pngData)), pngData)
+	if err := proxy.bindTokenToSession(token, "ses_x"); err != nil {
+		t.Fatalf("bindTokenToSession: %v", err)
+	}
+
+	reqBody, _ := json.Marshal(protocol.AttachmentDownloadRequest{Token: token})
+	resp, err := proxy.Handle(context.Background(), protocol.Envelope{
+		Method: http.MethodPost,
+		Path:   "/cm/attachments/download",
+		Body:   reqBody,
+	})
+	if err != nil {
+		t.Fatalf("download request failed: %v", err)
+	}
+	if resp.OK {
+		t.Fatalf("expected download to be rejected without sessionId, got OK")
+	}
+	if resp.Status != http.StatusBadRequest {
+		t.Errorf("expected status 400, got %d (error=%s)", resp.Status, resp.Error)
+	}
+}
+
+func TestPreviewRejectsMismatchedSession(t *testing.T) {
+	root := t.TempDir()
+
+	proxy := &OpencodeProxy{AttachmentDir: root}
+	token := hexTokenForTest(t)
+	pngData := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	_ = writePendingAttachmentForTest(t, proxy.attachmentStore(), token, "img.png", "image/png", int64(len(pngData)), pngData)
+	correctSession := "ses_bound"
+	if err := proxy.bindTokenToSession(token, correctSession); err != nil {
+		t.Fatalf("bindTokenToSession: %v", err)
+	}
+
+	reqBody, _ := json.Marshal(protocol.AttachmentReadRequest{SessionID: "ses_evil", Token: token})
+	resp, err := proxy.Handle(context.Background(), protocol.Envelope{
+		Method: http.MethodPost,
+		Path:   "/cm/attachments/read",
+		Body:   reqBody,
+	})
+	if err != nil {
+		t.Fatalf("read request failed: %v", err)
+	}
+	if resp.OK {
+		t.Fatalf("expected preview to be rejected for mismatched session, got OK")
+	}
+	if resp.Status != http.StatusNotFound {
+		t.Errorf("expected status 404, got %d (error=%s)", resp.Status, resp.Error)
+	}
+}
+
+func TestBindFromQualifiedToolEventShape(t *testing.T) {
+	root := t.TempDir()
+	proxy := &OpencodeProxy{AttachmentDir: root}
+
+	token := hexTokenForTest(t)
+	pngData := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	_ = writePendingAttachmentForTest(t, proxy.attachmentStore(), token, "img.png", "image/png", int64(len(pngData)), pngData)
+
+	envelope := map[string]any{
+		"type":     "code-mirror-attachment-v1",
+		"token":    token,
+		"filename": "img.png",
+		"mime":     "image/png",
+		"size":     len(pngData),
+	}
+	event := map[string]any{
+		"type": "message.part.updated",
+		"properties": map[string]any{
+			"part": map[string]any{
+				"type": "tool",
+				"tool": "code-mirror_upload_local_file",
+				"state": map[string]any{
+					"status": "completed",
+					"output": marshalString(t, envelope),
+				},
+			},
+		},
+	}
+	sessionID := "ses_bound"
+	proxy.bindAttachmentTokensFromEvent(marshalBytes(t, event), sessionID)
+
+	boundSession, ok := proxy.sessionForToken(token)
+	if !ok {
+		t.Fatalf("expected token to be bound after qualified tool event")
+	}
+	if boundSession != sessionID {
+		t.Errorf("bound session = %q, want %q", boundSession, sessionID)
 	}
 }
 

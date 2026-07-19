@@ -69,7 +69,7 @@ function ToolBlock({ deviceId, projectId, part, messageId, sessionId }: { device
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
   const partId = stringPartValue(part.id);
-  const isCodeMirrorMCP = tool === "upload_local_file";
+  const isCodeMirrorMCP = tool === "upload_local_file" || tool === "code-mirror_upload_local_file";
   const attachments = isCodeMirrorMCP ? extractAttachmentEnvelopes(rawOutput) : [];
 
   const handleDetails = () => {

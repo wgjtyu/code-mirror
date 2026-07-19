@@ -346,7 +346,7 @@ func (s *Server) handleDeviceAttachmentDownload(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
 	}
-	body, err := json.Marshal(protocol.AttachmentDownloadRequest{Token: token})
+	body, err := json.Marshal(protocol.AttachmentDownloadRequest{SessionID: sessionID, Token: token})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "attachment_download_failed", "could not prepare attachment download")
 		return
