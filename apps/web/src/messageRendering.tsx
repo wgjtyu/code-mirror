@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text } from "@mantine/core";
+import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
+import { IconDownload } from "@tabler/icons-react";
 import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
 import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
 import { formatTokenCount } from "./contextUsage";
@@ -124,29 +125,25 @@ function ToolBlock({ deviceId, projectId, part, messageId, sessionId }: { device
 }
 
 function AttachmentCard({ deviceId, sessionId, attachment }: { deviceId: string; sessionId: string; attachment: CodeMirrorAttachmentEnvelope }) {
-  const [previewFailed, setPreviewFailed] = useState(false);
   const isImage = isAttachmentImage(attachment.mime);
-  const previewURL = isImage && !previewFailed ? attachmentTokenPreviewURL(deviceId, sessionId, attachment.token) : "";
   const downloadHref = attachmentDownloadURL(deviceId, sessionId, attachment.token);
-  if (isImage && previewURL) {
+  if (isImage) {
+    const previewURL = attachmentTokenPreviewURL(deviceId, sessionId, attachment.token);
     return (
-      <Box className="image-file-card-inner">
-        <Group justify="space-between" gap="xs" wrap="nowrap" mb="xs">
-          <Box>
-            <Text fw={700} size="sm">{attachment.filename}</Text>
-            <Text size="xs" c="dimmed">{attachment.mime}</Text>
-          </Box>
-          <Badge color="cyan" variant="light">image</Badge>
-        </Group>
-        <img src={previewURL} alt={attachment.filename} onError={() => setPreviewFailed(true)} />
-      </Box>
+      <ImagePreview
+        filename={attachment.filename}
+        sizeLabel={formatAttachmentSize(attachment.size)}
+        previewURL={previewURL}
+        downloadHref={downloadHref}
+        nested
+      />
     );
   }
   return (
     <Box className="attachment-download-inner">
       <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Box>
-          <Text fw={700} size="sm">{attachment.filename}</Text>
+        <Box className="attachment-meta">
+          <Text fw={700} size="sm" className="attachment-filename" title={attachment.filename}>{attachment.filename}</Text>
           <Text size="xs" c="dimmed">{attachment.mime} · {formatAttachmentSize(attachment.size)}</Text>
         </Box>
         <Group gap="xs" wrap="nowrap">
@@ -157,6 +154,102 @@ function AttachmentCard({ deviceId, sessionId, attachment }: { deviceId: string;
         </Group>
       </Group>
     </Box>
+  );
+}
+
+type ImagePreviewProps = {
+  filename: string;
+  sizeLabel?: string;
+  previewURL: string;
+  downloadHref?: string;
+  nested?: boolean;
+};
+
+function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = false }: ImagePreviewProps) {
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const { isMobileConsole } = useConsoleContext();
+  const metaLine = sizeLabel ? `${filename} · ${sizeLabel}` : filename;
+
+  if (previewFailed) {
+    return (
+      <Box className={nested ? "attachment-download-inner" : "image-preview-card"}>
+        <Group justify="space-between" gap="xs" wrap="nowrap">
+          <Box className="attachment-meta">
+            <Text fw={700} size="sm" className="attachment-filename" title={filename}>{filename}</Text>
+            <Text size="xs" c="dimmed">Preview unavailable</Text>
+          </Box>
+          <Group gap="xs" wrap="nowrap">
+            {downloadHref && (
+              <Anchor href={downloadHref} size="xs" target="_blank" rel="noreferrer" download={filename}>
+                Download
+              </Anchor>
+            )}
+            <Badge color="cyan" variant="light">image</Badge>
+          </Group>
+        </Group>
+      </Box>
+    );
+  }
+
+  return (
+    <>
+      <Box className={nested ? "image-preview-inner" : "image-preview-card"}>
+        <Box className="image-preview-meta">
+          <Text size="xs" c="dimmed" className="image-preview-meta-text" title={metaLine}>
+            {metaLine}
+          </Text>
+        </Box>
+        <UnstyledButton
+          type="button"
+          className="image-preview-button"
+          aria-label={`Open image ${filename} in full view`}
+          onClick={() => setLightboxOpen(true)}
+        >
+          <img
+            src={previewURL}
+            alt={filename}
+            loading="lazy"
+            decoding="async"
+            className="image-preview-img"
+            onError={() => setPreviewFailed(true)}
+          />
+        </UnstyledButton>
+      </Box>
+      <Modal
+        opened={lightboxOpen}
+        onClose={() => setLightboxOpen(false)}
+        title={filename}
+        fullScreen={isMobileConsole}
+        size="auto"
+        centered
+        classNames={{ body: "image-lightbox-body", content: "image-lightbox-content" }}
+        closeButtonProps={{ "aria-label": `Close ${filename} preview` }}
+      >
+        <Stack align="center" gap="sm" className="image-lightbox-stack">
+          <img
+            src={previewURL}
+            alt={filename}
+            className="image-lightbox-img"
+            onError={() => setPreviewFailed(true)}
+          />
+          {downloadHref && (
+            <Button
+              component="a"
+              href={downloadHref}
+              target="_blank"
+              rel="noreferrer"
+              download={filename}
+              size="sm"
+              leftSection={<IconDownload size={16} />}
+              variant="light"
+            >
+              Download
+            </Button>
+          )}
+        </Stack>
+      </Modal>
+    </>
   );
 }
 
@@ -388,27 +481,36 @@ function stepReasonLabel(reason: string) {
 }
 
 function FileBlock({ deviceId, part }: { deviceId: string; part: MessageBundle["parts"][number] }) {
-  const [previewFailed, setPreviewFailed] = useState(false);
   const filename = stringPartValue(part.filename) || shortPath(stringPartValue(part.url)) || "file";
   const mime = stringPartValue(part.mime);
   const url = stringPartValue(part.url);
   const sessionID = stringPartValue(part.sessionID);
-  const isImage = mime.startsWith("image/");
-  const dataImageURL = isImage && url.startsWith("data:image/") ? url : "";
-  const previewURL = dataImageURL || (deviceId && sessionID && url.startsWith("file://") && isImage && !previewFailed ? attachmentPreviewURL(deviceId, sessionID, url) : "");
-  if (!previewURL) return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
-  return (
-    <Card className="image-file-card" withBorder>
-      <Group justify="space-between" gap="xs" wrap="nowrap" mb="xs">
-        <Box>
-          <Text fw={700} size="sm">{filename}</Text>
-          <Text size="xs" c="dimmed">{mime || "Image attached"}</Text>
-        </Box>
-        <Badge color="cyan" variant="light">image</Badge>
-      </Group>
-      <img src={previewURL} alt={filename} onError={() => setPreviewFailed(true)} />
-    </Card>
-  );
+  const isImage = Boolean(mime) && mime.startsWith("image/");
+
+  if (isImage) {
+    const isDataImage = url.startsWith("data:image/");
+    const isFileImage = url.startsWith("file://") && Boolean(deviceId) && Boolean(sessionID);
+    if (isDataImage) {
+      return (
+        <ImagePreview
+          filename={filename}
+          previewURL={url}
+          downloadHref={url}
+        />
+      );
+    }
+    if (isFileImage) {
+      const previewURL = attachmentPreviewURL(deviceId, sessionID, url);
+      return (
+        <ImagePreview
+          filename={filename}
+          previewURL={previewURL}
+        />
+      );
+    }
+  }
+
+  return <EventBlock title={filename} detail={mime || "File attached"} badge="file" color="cyan" />;
 }
 
 function SubtaskBlock({ part }: { part: MessageBundle["parts"][number] }) {
