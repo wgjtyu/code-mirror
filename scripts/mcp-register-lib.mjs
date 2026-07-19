@@ -1,4 +1,6 @@
 // Reusable functions for the MCP registration helper.
+// Writes the two-item command array [agentPath, "mcp"] that tells OpenCode
+// to launch the stdio MCP server via the single code-mirror-agent binary.
 export function tokenize(text) {
   const tokens = [];
   let i = 0;
@@ -119,7 +121,7 @@ export function serializeTokens(tokens) {
   return tokens.map(t => t.value).join("");
 }
 
-function buildMCPBlock(mcpPath) {
+function buildMCPBlock(agentPath) {
   return [
     { type: "ws", value: "\n    " },
     { type: "string", value: JSON.stringify("code-mirror") },
@@ -137,7 +139,10 @@ function buildMCPBlock(mcpPath) {
     { type: "punct", value: ":" },
     { type: "ws", value: " " },
     { type: "punct", value: "[" },
-    { type: "string", value: JSON.stringify(mcpPath) },
+    { type: "string", value: JSON.stringify(agentPath) },
+    { type: "punct", value: "," },
+    { type: "ws", value: " " },
+    { type: "string", value: JSON.stringify("mcp") },
     { type: "punct", value: "]" },
     { type: "ws", value: "\n    " },
     { type: "punct", value: "}" },
@@ -145,19 +150,44 @@ function buildMCPBlock(mcpPath) {
   ];
 }
 
-function commandArrayMatches(value, mcpPath) {
-  if (!value || value.__t !== "array" || !Array.isArray(value.__items)) return false;
-  const items = value.__items.filter((item) => item && item.__t !== "ws" && item.__t !== "lineComment" && item.__t !== "blockComment");
-  if (items.length !== 1) return false;
-  const only = items[0];
-  return only && only.__t === "string" && only.__v === mcpPath;
+function significantItems(value) {
+  if (!value || !Array.isArray(value.__items)) return [];
+  return value.__items.filter((item) => item && item.__t !== "ws" && item.__t !== "lineComment" && item.__t !== "blockComment");
 }
 
-export function insertCodeMirrorConfig(text, mcpPath) {
+function lastPathSegment(p) {
+  const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+  return idx < 0 ? p : p.slice(idx + 1);
+}
+
+// commandArrayMatchesExpected returns true when the command array is exactly
+// the two-element [agentPath, "mcp"] shape.
+function commandArrayMatchesExpected(value, agentPath) {
+  if (!value || value.__t !== "array") return false;
+  const items = significantItems(value);
+  if (items.length !== 2) return false;
+  const [first, second] = items;
+  return first && first.__t === "string" && first.__v === agentPath &&
+    second && second.__t === "string" && second.__v === "mcp";
+}
+
+// commandArrayIsOldStandalone detects the legacy single-element
+// [".../code-mirror-mcp"] entry so migrations are explicit.
+function commandArrayIsOldStandalone(value) {
+  if (!value || value.__t !== "array") return false;
+  const items = significantItems(value);
+  if (items.length !== 1) return false;
+  const only = items[0];
+  if (!only || only.__t !== "string") return false;
+  const base = lastPathSegment(only.__v);
+  return base === "code-mirror-mcp" || base.replace(/\.exe$/i, "") === "code-mirror-mcp";
+}
+
+export function insertCodeMirrorConfig(text, agentPath) {
   const tokens = tokenize(text);
   const { ast } = parseLoose(tokens);
   if (!ast || ast.__t !== "object") {
-    const block = buildMCPBlock(mcpPath);
+    const block = buildMCPBlock(agentPath);
     const out = [
       { type: "punct", value: "{" },
       { type: "ws", value: "\n  " },
@@ -185,15 +215,13 @@ export function insertCodeMirrorConfig(text, mcpPath) {
     if (existing) {
       if (existing.value && existing.value.__t === "object") {
         const cmdProp = findProp(existing.value, "command");
-        if (commandArrayMatches(cmdProp && cmdProp.value, mcpPath)) {
+        if (commandArrayMatchesExpected(cmdProp && cmdProp.value, agentPath)) {
           return null;
         }
       }
-    }
-    if (existing) {
       const startTok = existing.keyStart;
-      let endTok = existing.valueEnd;
-      const block = buildMCPBlock(mcpPath);
+      const endTok = existing.valueEnd;
+      const block = buildMCPBlock(agentPath);
       const out = [
         ...tokens.slice(0, startTok),
         ...block,
@@ -205,7 +233,7 @@ export function insertCodeMirrorConfig(text, mcpPath) {
     let insertPos = closingIndex;
     while (insertPos > 0 && tokens[insertPos - 1].type === "ws") insertPos--;
     const needsComma = mcpProp.value.__props.length > 0;
-    const block = buildMCPBlock(mcpPath);
+    const block = buildMCPBlock(agentPath);
     const out = [
       ...tokens.slice(0, insertPos),
       ...(needsComma ? [{ type: "punct", value: "," }] : []),
@@ -227,7 +255,7 @@ export function insertCodeMirrorConfig(text, mcpPath) {
     { type: "punct", value: ":" },
     { type: "ws", value: " " },
     { type: "punct", value: "{" },
-    ...buildMCPBlock(mcpPath),
+    ...buildMCPBlock(agentPath),
     { type: "ws", value: "\n  " },
     { type: "punct", value: "}" },
   ];
@@ -239,3 +267,5 @@ export function insertCodeMirrorConfig(text, mcpPath) {
   ];
   return serializeTokens(out);
 }
+
+export { commandArrayIsOldStandalone, commandArrayMatchesExpected };

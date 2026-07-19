@@ -247,6 +247,13 @@ func (a *DesktopApp) shutdown(ctx context.Context) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if err := agent.RunMCPServer(os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "mcp fatal: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--update" {
 		if len(os.Args) < 5 {
 			return

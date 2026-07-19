@@ -346,6 +346,44 @@ func (s *AttachmentStore) addPending(token, filename, mime string, size int64, s
 	return nil
 }
 
+func (s *AttachmentStore) WritePending(token, filename, mime string, size int64, data []byte) error {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	pendingDir := filepath.Join(s.dir, ".pending")
+	if err := os.MkdirAll(pendingDir, 0o700); err != nil {
+		return fmt.Errorf("create pending dir: %w", err)
+	}
+	binPath := filepath.Join(pendingDir, token+".bin")
+	metaPath := filepath.Join(pendingDir, token+".json")
+	if err := os.WriteFile(binPath, data, 0o600); err != nil {
+		return fmt.Errorf("write pending file: %w", err)
+	}
+	meta := map[string]any{
+		"token":     token,
+		"filename":  filename,
+		"mime":      mime,
+		"size":      size,
+		"createdAt": os.Getpid(),
+	}
+	metaBytes, _ := json.Marshal(meta)
+	if err := os.WriteFile(metaPath, metaBytes, 0o600); err != nil {
+		os.Remove(binPath)
+		return fmt.Errorf("write pending metadata: %w", err)
+	}
+	s.mu.Lock()
+	s.pending[token] = pendingAttachment{
+		token:     token,
+		filename:  filename,
+		mime:      mime,
+		size:      size,
+		path:      binPath,
+		expiresAt: time.Now().Add(pendingTokenTTL),
+	}
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *AttachmentStore) consumePending(token string) (pendingAttachment, bool) {
 	s.mu.Lock()
 	att, ok := s.pending[token]

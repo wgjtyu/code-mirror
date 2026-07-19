@@ -8,15 +8,19 @@ import (
 	"testing"
 )
 
-const testMCPPath = "/home/user/.local/bin/code-mirror-mcp"
+const testAgentPath = "/home/user/.local/bin/code-mirror-agent"
+
+func expectedCommandArray() string {
+	return `"command": ["` + testAgentPath + `", "mcp"]`
+}
 
 func TestInsertCodeMirrorMCPConfigEmptyFile(t *testing.T) {
-	out, err := insertCodeMirrorMCPConfig("", testMCPPath)
+	out, err := insertCodeMirrorMCPConfig("", testAgentPath)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(out, `"command": ["`+testMCPPath+`"]`) {
-		t.Fatalf("expected array command, got:\n%s", out)
+	if !strings.Contains(out, expectedCommandArray()) {
+		t.Fatalf("expected two-item command array, got:\n%s", out)
 	}
 	if !strings.Contains(out, `"code-mirror"`) {
 		t.Fatalf("expected code-mirror key, got:\n%s", out)
@@ -42,7 +46,7 @@ func TestInsertCodeMirrorMCPConfigPreservesCommentsAndFormat(t *testing.T) {
   // trailing comment
 }
 `
-	out, err := insertCodeMirrorMCPConfig(existing, testMCPPath)
+	out, err := insertCodeMirrorMCPConfig(existing, testAgentPath)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -53,7 +57,7 @@ func TestInsertCodeMirrorMCPConfigPreservesCommentsAndFormat(t *testing.T) {
 		`"other-server"`,
 		`"command": ["other-mcp"],`,
 		`"code-mirror"`,
-		`"command": ["` + testMCPPath + `"]`,
+		expectedCommandArray(),
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected output to contain %q, got:\n%s", want, out)
@@ -62,11 +66,11 @@ func TestInsertCodeMirrorMCPConfigPreservesCommentsAndFormat(t *testing.T) {
 }
 
 func TestInsertCodeMirrorMCPConfigIdempotent(t *testing.T) {
-	first, err := insertCodeMirrorMCPConfig("", testMCPPath)
+	first, err := insertCodeMirrorMCPConfig("", testAgentPath)
 	if err != nil {
 		t.Fatalf("first insert: %v", err)
 	}
-	second, err := insertCodeMirrorMCPConfig(first, testMCPPath)
+	second, err := insertCodeMirrorMCPConfig(first, testAgentPath)
 	if err != nil {
 		t.Fatalf("second insert: %v", err)
 	}
@@ -80,16 +84,16 @@ func TestInsertCodeMirrorMCPConfigUpdatesDifferentPath(t *testing.T) {
   "mcp": {
     "code-mirror": {
       "type": "local",
-      "command": ["/old/path"]
+      "command": ["/old/path", "mcp"]
     }
   }
 }
 `
-	out, err := insertCodeMirrorMCPConfig(existing, testMCPPath)
+	out, err := insertCodeMirrorMCPConfig(existing, testAgentPath)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(out, testMCPPath) {
+	if !strings.Contains(out, testAgentPath) {
 		t.Fatalf("expected new path, got:\n%s", out)
 	}
 	if strings.Contains(out, "/old/path") {
@@ -97,9 +101,39 @@ func TestInsertCodeMirrorMCPConfigUpdatesDifferentPath(t *testing.T) {
 	}
 }
 
+func TestInsertCodeMirrorMCPConfigMigratesOldStandaloneEntry(t *testing.T) {
+	existing := `{
+  "mcp": {
+    "code-mirror": {
+      "type": "local",
+      "command": ["/opt/bin/code-mirror-mcp"]
+    }
+  }
+}
+`
+	out, err := insertCodeMirrorMCPConfig(existing, testAgentPath)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(out, "code-mirror-mcp") {
+		t.Fatalf("expected old standalone path to be replaced, got:\n%s", out)
+	}
+	if !strings.Contains(out, expectedCommandArray()) {
+		t.Fatalf("expected two-item command array after migration, got:\n%s", out)
+	}
+	// A second pass over the migrated output must be a no-op.
+	second, err := insertCodeMirrorMCPConfig(out, testAgentPath)
+	if err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if second != "" {
+		t.Fatalf("expected migrated config to be idempotent, got:\n%s", second)
+	}
+}
+
 func TestInsertCodeMirrorMCPConfigRejectsNonObjectMCP(t *testing.T) {
 	existing := `{ "mcp": "not-an-object" }`
-	if _, err := insertCodeMirrorMCPConfig(existing, testMCPPath); err == nil {
+	if _, err := insertCodeMirrorMCPConfig(existing, testAgentPath); err == nil {
 		t.Fatalf("expected error when mcp is not an object")
 	}
 }
@@ -107,19 +141,19 @@ func TestInsertCodeMirrorMCPConfigRejectsNonObjectMCP(t *testing.T) {
 func TestInsertCodeMirrorMCPConfigRoundTripWritesFile(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "opencode.jsonc")
-	if err := registerMCPInConfig(cfg, testMCPPath); err != nil {
+	if err := registerMCPInConfig(cfg, testAgentPath); err != nil {
 		t.Fatalf("first register: %v", err)
 	}
 	data, err := os.ReadFile(cfg)
 	if err != nil {
 		t.Fatalf("read config: %v", err)
 	}
-	if !strings.Contains(string(data), `"command": ["`+testMCPPath+`"]`) {
-		t.Fatalf("expected array command on disk, got:\n%s", data)
+	if !strings.Contains(string(data), expectedCommandArray()) {
+		t.Fatalf("expected two-item command array on disk, got:\n%s", data)
 	}
 	// Second invocation should be a no-op (no write), and should not error.
 	statBefore, _ := os.Stat(cfg)
-	if err := registerMCPInConfig(cfg, testMCPPath); err != nil {
+	if err := registerMCPInConfig(cfg, testAgentPath); err != nil {
 		t.Fatalf("second register: %v", err)
 	}
 	statAfter, _ := os.Stat(cfg)
@@ -128,10 +162,67 @@ func TestInsertCodeMirrorMCPConfigRoundTripWritesFile(t *testing.T) {
 	}
 }
 
+func TestCommandArrayMatchesExpectedRejectsWrongShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"exact match", `{ "mcp": { "code-mirror": { "command": ["` + testAgentPath + `", "mcp"] } } }`, true},
+		{"single item old standalone", `{ "mcp": { "code-mirror": { "command": ["` + testAgentPath + `"] } } }`, false},
+		{"wrong path", `{ "mcp": { "code-mirror": { "command": ["/other", "mcp"] } } }`, false},
+		{"wrong argv", `{ "mcp": { "code-mirror": { "command": ["` + testAgentPath + `", "serve"] } } }`, false},
+		{"three items", `{ "mcp": { "code-mirror": { "command": ["` + testAgentPath + `", "mcp", "--extra"] } } }`, false},
+		{"no command", `{ "mcp": { "code-mirror": { "type": "local" } } }`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tokens := tokenizeJSONC(c.text)
+			tree, err := parseLooseJSONC(tokens)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			mcpProp := findJSONCProp(tree, "mcp")
+			cm := findJSONCProp(mcpProp.value, "code-mirror")
+			cmd := findJSONCProp(cm.value, "command")
+			if got := commandArrayMatchesExpected(cmd, testAgentPath); got != c.want {
+				t.Fatalf("expected %v got %v", c.want, got)
+			}
+		})
+	}
+}
+
+func TestCommandArrayIsOldStandalone(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"basename match", `{ "mcp": { "code-mirror": { "command": ["/opt/bin/code-mirror-mcp"] } } }`, true},
+		{"windows exe", `{ "mcp": { "code-mirror": { "command": ["C:\\bin\\code-mirror-mcp.exe"] } } }`, true},
+		{"agent binary", `{ "mcp": { "code-mirror": { "command": ["/opt/bin/code-mirror-agent"] } } }`, false},
+		{"two-item new shape", `{ "mcp": { "code-mirror": { "command": ["/opt/bin/code-mirror-agent", "mcp"] } } }`, false},
+		{"unrelated", `{ "mcp": { "code-mirror": { "command": ["other-mcp"] } } }`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tokens := tokenizeJSONC(c.text)
+			tree, err := parseLooseJSONC(tokens)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			mcpProp := findJSONCProp(tree, "mcp")
+			cm := findJSONCProp(mcpProp.value, "code-mirror")
+			cmd := findJSONCProp(cm.value, "command")
+			if got := commandArrayIsOldStandalone(cmd); got != c.want {
+				t.Fatalf("expected %v got %v", c.want, got)
+			}
+		})
+	}
+}
+
 func TestCommandArrayMatchesHandlesSignificantOnly(t *testing.T) {
-	// parseLooseJSONC drops whitespace/comments for array items, so an array
-	// literal with the single correct element is recognized as already good.
-	text := `{ "mcp": { "code-mirror": { "type": "local", "command": ["` + testMCPPath + `"] } } }`
+	text := `{ "mcp": { "code-mirror": { "type": "local", "command": ["` + testAgentPath + `", "mcp"] } } }`
 	tokens := tokenizeJSONC(text)
 	tree, err := parseLooseJSONC(tokens)
 	if err != nil {
@@ -146,10 +237,10 @@ func TestCommandArrayMatchesHandlesSignificantOnly(t *testing.T) {
 		t.Fatalf("code-mirror prop missing")
 	}
 	cmd := findJSONCProp(cm.value, "command")
-	if !commandArrayMatches(cmd, testMCPPath) {
+	if !commandArrayMatchesExpected(cmd, testAgentPath) {
 		t.Fatalf("expected command array to match")
 	}
-	if commandArrayMatches(cmd, "/other/path") {
+	if commandArrayMatchesExpected(cmd, "/other/path") {
 		t.Fatalf("expected mismatch for different path")
 	}
 }

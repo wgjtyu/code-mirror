@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,13 +22,8 @@ func EnsureMCPRegistered() {
 }
 
 func ensureMCPRegistered() {
-	mcpPath, err := os.Executable()
+	agentPath, err := os.Executable()
 	if err != nil {
-		return
-	}
-	mcpPath = resolveMCPSibling(mcpPath)
-	if _, err := os.Stat(mcpPath); err != nil {
-		zap.L().Debug("code-mirror-mcp binary not found; skipping auto registration", zap.String("path", mcpPath), zap.Error(err))
 		return
 	}
 	configDir, err := os.UserConfigDir()
@@ -38,30 +32,27 @@ func ensureMCPRegistered() {
 		return
 	}
 	configPath := filepath.Join(configDir, "opencode", "opencode.jsonc")
-	if err := registerMCPInConfig(configPath, mcpPath); err != nil {
+	if err := registerMCPInConfig(configPath, agentPath); err != nil {
 		zap.L().Debug("mcp auto registration failed", zap.Error(err))
 		return
 	}
-	zap.L().Info("code-mirror MCP server registered", zap.String("mcpPath", mcpPath), zap.String("configPath", configPath))
+	zap.L().Info("code-mirror MCP server registered", zap.String("agentPath", agentPath), zap.String("configPath", configPath))
 }
 
-func resolveMCPSibling(agentExecutable string) string {
-	dir := filepath.Dir(agentExecutable)
-	candidate := filepath.Join(dir, "code-mirror-mcp")
-	if resolved, err := exec.LookPath(candidate); err == nil {
-		return resolved
-	}
-	return candidate
+// resolveMCPCommand returns the [executable, "mcp"] argv pair that should be
+// written to opencode.jsonc for the given absolute agent executable path.
+func resolveMCPCommand(agentExecutable string) [2]string {
+	return [2]string{agentExecutable, "mcp"}
 }
 
-func registerMCPInConfig(configPath, mcpPath string) error {
+func registerMCPInConfig(configPath, agentPath string) error {
 	var existing string
 	if data, err := os.ReadFile(configPath); err == nil {
 		existing = string(data)
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("read opencode config: %w", err)
 	}
-	updated, err := insertCodeMirrorMCPConfig(existing, mcpPath)
+	updated, err := insertCodeMirrorMCPConfig(existing, agentPath)
 	if err != nil {
 		return err
 	}
@@ -79,15 +70,17 @@ func registerMCPInConfig(configPath, mcpPath string) error {
 
 // insertCodeMirrorMCPConfig returns the updated JSONC document, or an empty
 // string (with nil error) when the file already contains a correct
-// code-mirror entry.
-func insertCodeMirrorMCPConfig(text, mcpPath string) (string, error) {
+// code-mirror entry. The command is written as the two-item array
+// [agentPath, "mcp"]. A prior single-element [".../code-mirror-mcp"] entry
+// (the old standalone shape) is treated as needing migration.
+func insertCodeMirrorMCPConfig(text, agentPath string) (string, error) {
 	tokens := tokenizeJSONC(text)
 	tree, err := parseLooseJSONC(tokens)
 	if err != nil {
 		return "", err
 	}
 	buildBlock := func() []jsoncToken {
-		return buildMCPTokenBlock(mcpPath)
+		return buildMCPTokenBlock(agentPath)
 	}
 	buildMCPWrapper := func() []jsoncToken {
 		return []jsoncToken{
@@ -117,7 +110,7 @@ func insertCodeMirrorMCPConfig(text, mcpPath string) (string, error) {
 		if existing != nil {
 			if existing.value != nil && existing.value.kind == jsoncValObject {
 				cmdProp := findJSONCProp(existing.value, "command")
-				if commandArrayMatches(cmdProp, mcpPath) {
+				if commandArrayMatchesExpected(cmdProp, agentPath) {
 					return "", nil
 				}
 			}
@@ -169,22 +162,53 @@ func insertCodeMirrorMCPConfig(text, mcpPath string) (string, error) {
 	return serializeJSONCTokens(out), nil
 }
 
-// commandArrayMatches returns true when the command property is a
-// single-element array containing exactly mcpPath as a string.
-func commandArrayMatches(prop *jsoncProp, mcpPath string) bool {
+// commandArrayMatchesExpected returns true when the command property is a
+// two-element array containing exactly [agentPath, "mcp"].
+func commandArrayMatchesExpected(prop *jsoncProp, agentPath string) bool {
 	if prop == nil || prop.value == nil || prop.value.kind != jsoncValArray {
 		return false
 	}
 	// parseLooseJSONC skips whitespace/comments during parsing, so items only
 	// contains significant values.
+	if len(prop.value.items) != 2 {
+		return false
+	}
+	first := prop.value.items[0]
+	second := prop.value.items[1]
+	return first != nil && first.kind == jsoncValString && first.stringValue == agentPath &&
+		second != nil && second.kind == jsoncValString && second.stringValue == "mcp"
+}
+
+// commandArrayIsOldStandalone returns true when the command property is a
+// single-element array whose value is a path ending in the old standalone
+// binary name "code-mirror-mcp". Used to recognise pre-migration configs.
+func commandArrayIsOldStandalone(prop *jsoncProp) bool {
+	if prop == nil || prop.value == nil || prop.value.kind != jsoncValArray {
+		return false
+	}
 	if len(prop.value.items) != 1 {
 		return false
 	}
 	only := prop.value.items[0]
-	return only != nil && only.kind == jsoncValString && only.stringValue == mcpPath
+	if only == nil || only.kind != jsoncValString {
+		return false
+	}
+	base := lastPathSegment(only.stringValue)
+	return base == "code-mirror-mcp" || strings.TrimSuffix(base, ".exe") == "code-mirror-mcp"
 }
 
-func buildMCPTokenBlock(mcpPath string) []jsoncToken {
+// lastPathSegment returns the final segment of path, treating both '/' and
+// '\\' as separators so the check works regardless of which slash style a
+// (possibly Windows) config file used.
+func lastPathSegment(path string) string {
+	idx := strings.LastIndexAny(path, "/\\")
+	if idx < 0 {
+		return path
+	}
+	return path[idx+1:]
+}
+
+func buildMCPTokenBlock(agentPath string) []jsoncToken {
 	return []jsoncToken{
 		{kind: jsoncTokWS, value: "\n    "},
 		{kind: jsoncTokString, value: `"code-mirror"`},
@@ -202,7 +226,10 @@ func buildMCPTokenBlock(mcpPath string) []jsoncToken {
 		{kind: jsoncTokPunct, value: ":"},
 		{kind: jsoncTokWS, value: " "},
 		{kind: jsoncTokPunct, value: "["},
-		{kind: jsoncTokString, value: `"` + escapeJSONString(mcpPath) + `"`},
+		{kind: jsoncTokString, value: `"` + escapeJSONString(agentPath) + `"`},
+		{kind: jsoncTokPunct, value: ","},
+		{kind: jsoncTokWS, value: " "},
+		{kind: jsoncTokString, value: `"mcp"`},
 		{kind: jsoncTokPunct, value: "]"},
 		{kind: jsoncTokWS, value: "\n    "},
 		{kind: jsoncTokPunct, value: "}"},

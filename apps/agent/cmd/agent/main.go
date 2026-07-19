@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"os"
 
 	"code-mirror/apps/agent/internal/agent"
 	agentlog "code-mirror/apps/agent/internal/logging"
@@ -11,6 +13,14 @@ import (
 var Environment = "development"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if err := agent.RunMCPServer(os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "mcp fatal: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	loggerInfo, err := agentlog.NewAgentLogger(Environment)
 	if err != nil {
 		panic(err)
