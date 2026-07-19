@@ -14,6 +14,77 @@ func expectedCommandArray() string {
 	return `"command": ["` + testAgentPath + `", "mcp"]`
 }
 
+func TestResolveOpenCodeConfigPathDefaultHomeDotConfig(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	got, err := resolveOpenCodeConfigPath()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := filepath.Join(home, ".config", "opencode", "opencode.jsonc")
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+func TestResolveOpenCodeConfigPathXDGOverride(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("HOME", "/nonexistent-home-should-be-ignored")
+
+	got, err := resolveOpenCodeConfigPath()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := filepath.Join(xdg, "opencode", "opencode.jsonc")
+	if got != want {
+		t.Fatalf("expected %q, got %q", want, got)
+	}
+}
+
+func TestResolveOpenCodeConfigPathMissingHome(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+
+	if _, err := resolveOpenCodeConfigPath(); err == nil {
+		t.Fatalf("expected error when HOME is empty")
+	}
+}
+
+func TestResolveOpenCodeConfigPathIndependentOfAgentConfigPath(t *testing.T) {
+	// The OpenCode config path MUST be resolved independently from the agent's
+	// own ConfigPath(); the latter uses os.UserConfigDir() (which on macOS is
+	// ~/Library/Application Support), while OpenCode follows XDG. We verify
+	// they can diverge by pointing XDG_CONFIG_HOME at a temp dir and leaving
+	// HOME somewhere else — resolveOpenCodeConfigPath must not consult the
+	// agent config path.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	openCodePath, err := resolveOpenCodeConfigPath()
+	if err != nil {
+		t.Fatalf("resolveOpenCodeConfigPath: %v", err)
+	}
+	agentPath, err := ConfigPath()
+	if err != nil {
+		t.Fatalf("ConfigPath: %v", err)
+	}
+	// Both should share the home prefix on this platform, but the remainder
+	// must differ (.config/opencode vs the platform config dir/code-mirror-agent).
+	if openCodePath == agentPath {
+		t.Fatalf("OpenCode config path must not equal agent ConfigPath; both=%q", openCodePath)
+	}
+	if !strings.Contains(openCodePath, filepath.Join(".config", "opencode")) {
+		t.Fatalf("expected OpenCode path under .config/opencode, got %q", openCodePath)
+	}
+	if strings.Contains(agentPath, filepath.Join(".config", "opencode")) {
+		t.Fatalf("agent ConfigPath must not be under .config/opencode, got %q", agentPath)
+	}
+}
+
 func TestInsertCodeMirrorMCPConfigEmptyFile(t *testing.T) {
 	out, err := insertCodeMirrorMCPConfig("", testAgentPath)
 	if err != nil {

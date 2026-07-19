@@ -26,17 +26,40 @@ func ensureMCPRegistered() {
 	if err != nil {
 		return
 	}
-	configDir, err := os.UserConfigDir()
+	configPath, err := resolveOpenCodeConfigPath()
 	if err != nil {
-		zap.L().Debug("user config dir unavailable; skipping MCP registration", zap.Error(err))
+		zap.L().Debug("opencode config path unavailable; skipping MCP registration", zap.Error(err))
 		return
 	}
-	configPath := filepath.Join(configDir, "opencode", "opencode.jsonc")
 	if err := registerMCPInConfig(configPath, agentPath); err != nil {
 		zap.L().Debug("mcp auto registration failed", zap.Error(err))
 		return
 	}
 	zap.L().Info("code-mirror MCP server registered", zap.String("agentPath", agentPath), zap.String("configPath", configPath))
+}
+
+// resolveOpenCodeConfigPath returns the path to opencode.jsonc following XDG
+// Base Directory conventions, which is what OpenCode itself uses — even on
+// macOS. This intentionally does NOT use Go's os.UserConfigDir(), which on
+// Darwin returns ~/Library/Application Support and would write to a location
+// OpenCode never reads.
+//
+//   - If XDG_CONFIG_HOME is set and non-empty, return
+//     $XDG_CONFIG_HOME/opencode/opencode.jsonc.
+//   - Otherwise, return $HOME/.config/opencode/opencode.jsonc.
+//   - If HOME is unset/empty, return an error (we have no reliable default).
+func resolveOpenCodeConfigPath() (string, error) {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "opencode", "opencode.jsonc"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home dir: %w", err)
+	}
+	if home == "" {
+		return "", fmt.Errorf("HOME is empty; cannot locate opencode config")
+	}
+	return filepath.Join(home, ".config", "opencode", "opencode.jsonc"), nil
 }
 
 // resolveMCPCommand returns the [executable, "mcp"] argv pair that should be
