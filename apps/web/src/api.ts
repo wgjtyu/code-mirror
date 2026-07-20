@@ -85,6 +85,7 @@ export type OpencodeProject = {
     created?: number;
     initialized?: number;
   };
+  sessionStatuses?: Record<string, "busy" | "retry" | "attention">;
 };
 
 export type CurrentUser = {

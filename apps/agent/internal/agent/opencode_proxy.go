@@ -475,12 +475,25 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 		return envelope, stats
 	}
 	stats.rawProjectCount = len(projects)
+	collectedSessionIDs := make([]string, 0)
+	seenSessionIDs := map[string]bool{}
 	for index := range projects {
 		projects[index].Order = index
 		if projects[index].Worktree == "" {
 			projects[index].LastActivityTime = projectFallbackActivityTime(projects[index].Raw)
 		} else {
-			activityTime := p.projectSessionActivityTime(ctx, client, baseURL, projects[index].Worktree)
+			activityTime, mainSessionIDs, sessionsBody := p.projectSessionActivity(ctx, client, baseURL, projects[index].Worktree)
+			projects[index].MainSessionIDs = mainSessionIDs
+			for _, sessionID := range mainSessionIDs {
+				if sessionID == "" || seenSessionIDs[sessionID] {
+					continue
+				}
+				seenSessionIDs[sessionID] = true
+				collectedSessionIDs = append(collectedSessionIDs, sessionID)
+			}
+			if p.Manager != nil && len(sessionsBody) > 0 {
+				p.Manager.RememberSessions(projects[index].Worktree, sessionsBody)
+			}
 			if activityTime > 0 {
 				projects[index].LastActivityTime = activityTime
 			} else {
@@ -490,6 +503,16 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 		if projects[index].LastActivityTime > 0 {
 			projects[index].Raw["lastActivityAt"] = time.UnixMilli(projects[index].LastActivityTime).UTC().Format(time.RFC3339Nano)
 			projects[index].Raw["lastActivityTime"] = projects[index].LastActivityTime
+		}
+	}
+	bulkStatuses := p.bulkSessionStatuses(ctx, client, baseURL, collectedSessionIDs)
+	for index := range projects {
+		if len(projects[index].MainSessionIDs) == 0 {
+			continue
+		}
+		projectStatuses := p.projectSessionStatuses(projects[index].Worktree, projects[index].MainSessionIDs, bulkStatuses)
+		if len(projectStatuses) > 0 {
+			projects[index].Raw["sessionStatuses"] = projectStatuses
 		}
 	}
 	sort.SliceStable(projects, func(i, j int) bool {
@@ -514,44 +537,53 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 		zap.String("baseURL", baseURL),
 		zap.Int("rawProjectCount", stats.rawProjectCount),
 		zap.Int("sortedProjectCount", stats.sortedProjectCount),
+		zap.Int("collectedSessionCount", len(collectedSessionIDs)),
 		zap.Strings("projectOrder", projectOrder),
 	)
 	envelope.Body = body
 	return envelope, stats
 }
 
-func (p *OpencodeProxy) projectSessionActivityTime(ctx context.Context, client *http.Client, baseURL string, directory string) int64 {
+func (p *OpencodeProxy) projectSessionActivity(ctx context.Context, client *http.Client, baseURL string, directory string) (int64, []string, json.RawMessage) {
 	query := url.Values{}
 	query.Set("directory", directory)
 	targetURL, err := joinURL(baseURL, "/session", query.Encode())
 	if err != nil {
-		return 0
+		return 0, nil, nil
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return 0
+		return 0, nil, nil
 	}
 	response, err := client.Do(request)
 	if err != nil {
 		zap.L().Warn("opencode project session activity request failed", zap.String("directory", directory), zap.String("targetURL", targetURL), zap.Error(err))
-		return 0
+		return 0, nil, nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return 0
+		return 0, nil, nil
 	}
-	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	if err != nil {
+		return 0, nil, nil
+	}
 	var sessions []json.RawMessage
-	if err := decoder.Decode(&sessions); err != nil {
-		return 0
+	if err := json.Unmarshal(body, &sessions); err != nil {
+		return 0, nil, nil
 	}
+	mainSessions := filterMainSessions(sessions)
 	maxTime := int64(0)
-	for _, session := range filterMainSessions(sessions) {
+	mainSessionIDs := make([]string, 0, len(mainSessions))
+	for _, session := range mainSessions {
 		if activityTime := projectSessionActivityTime(session); activityTime > maxTime {
 			maxTime = activityTime
 		}
+		if id := sessionID(session); id != "" {
+			mainSessionIDs = append(mainSessionIDs, id)
+		}
 	}
-	return maxTime
+	return maxTime, mainSessionIDs, body
 }
 
 type projectMetadata struct {
@@ -559,6 +591,7 @@ type projectMetadata struct {
 	Worktree         string
 	Order            int
 	LastActivityTime int64
+	MainSessionIDs   []string
 }
 
 func decodeProjectMetadata(body json.RawMessage) ([]projectMetadata, bool) {
@@ -618,6 +651,133 @@ func (p *OpencodeProxy) mergeSessionStatusResponse(requestDirectory string, sess
 		zap.Int("statusCount", len(statuses)),
 	)
 	return envelope, stats
+}
+
+func (p *OpencodeProxy) bulkSessionStatuses(ctx context.Context, client *http.Client, baseURL string, sessionIDs []string) map[string]opencodeSessionRuntimeStatus {
+	statuses := map[string]opencodeSessionRuntimeStatus{}
+	if len(sessionIDs) == 0 {
+		return statuses
+	}
+	wanted := make(map[string]bool, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if id != "" {
+			wanted[id] = true
+		}
+	}
+	targetURL, err := joinURL(baseURL, "/session/status", "")
+	if err != nil {
+		zap.L().Warn("opencode bulk session status build URL failed", zap.Error(err))
+		return statuses
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		zap.L().Warn("opencode bulk session status request build failed", zap.Error(err))
+		return statuses
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		zap.L().Warn("opencode bulk session status request failed", zap.String("targetURL", targetURL), zap.Error(err))
+		return statuses
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		zap.L().Warn("opencode bulk session status returned error", zap.String("targetURL", targetURL), zap.Int("status", response.StatusCode))
+		return statuses
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	if err != nil {
+		zap.L().Warn("opencode bulk session status read failed", zap.Error(err))
+		return statuses
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		zap.L().Warn("opencode bulk session status decode failed", zap.Error(err))
+		return statuses
+	}
+	for sessionID, entry := range raw {
+		if !wanted[sessionID] {
+			continue
+		}
+		typed := decodeVisibleSessionStatus(entry)
+		if typed == "" {
+			continue
+		}
+		statuses[sessionID] = opencodeSessionRuntimeStatus{Type: typed}
+	}
+	if p.Manager != nil {
+		fallbacks := p.Manager.SessionRuntimeStatuses("", sessionIDs)
+		for _, sessionID := range sessionIDs {
+			if sessionID == "" || statuses[sessionID].Type != "" {
+				continue
+			}
+			fallback, ok := fallbacks[sessionID]
+			if !ok {
+				continue
+			}
+			typed := normalizeVisibleSessionStatus(fallback.Type)
+			if typed == "" {
+				continue
+			}
+			statuses[sessionID] = opencodeSessionRuntimeStatus{Type: typed}
+		}
+	}
+	zap.L().Info("opencode bulk session status fetched",
+		zap.Int("requestedSessionCount", len(sessionIDs)),
+		zap.Int("returnedStatusCount", len(statuses)),
+	)
+	return statuses
+}
+
+func (p *OpencodeProxy) projectSessionStatuses(directory string, sessionIDs []string, bulk map[string]opencodeSessionRuntimeStatus) map[string]string {
+	result := map[string]string{}
+	if len(sessionIDs) == 0 {
+		return result
+	}
+	fallbacks := map[string]opencodeSessionRuntimeStatus{}
+	if p.Manager != nil {
+		fallbacks = p.Manager.SessionRuntimeStatuses(directory, sessionIDs)
+	}
+	for _, sessionID := range sessionIDs {
+		if sessionID == "" {
+			continue
+		}
+		typed := ""
+		if status, ok := bulk[sessionID]; ok {
+			typed = normalizeVisibleSessionStatus(status.Type)
+		}
+		if typed == "" {
+			if fallback, ok := fallbacks[sessionID]; ok {
+				typed = normalizeVisibleSessionStatus(fallback.Type)
+			}
+		}
+		if typed == "" {
+			continue
+		}
+		result[sessionID] = typed
+	}
+	return result
+}
+
+func decodeVisibleSessionStatus(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var status struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return ""
+	}
+	return normalizeVisibleSessionStatus(status.Type)
+}
+
+func normalizeVisibleSessionStatus(value string) string {
+	switch value {
+	case "busy", "retry", "attention":
+		return value
+	default:
+		return ""
+	}
 }
 
 func extractPrivateQuery(method string, path string, rawQuery string) (string, messagePaging, []string) {

@@ -1,9 +1,11 @@
 import { ComponentProps, useEffect, useRef } from "react";
-import { ActionIcon, Badge, Box, Card, Group, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Card, Group, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconRefresh, IconRefreshDot, IconShare3 } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
 import { canShare } from "./accessRoles";
 import type { ProjectListMetrics } from "./ProjectList";
+import { ProjectCardStatus } from "./projectCardStatus";
+import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
 type MobileProjectPanelProps = {
   currentPath: string;
@@ -13,7 +15,7 @@ type MobileProjectPanelProps = {
   onRestartServe: () => void;
   onSelectProject: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
-  pendingCounts: Record<string, number>;
+  projectStatusByPath: Record<string, ProjectCardStatus>;
   projectResourcesByDirectory: Record<string, ProjectResource>;
   projects: OpencodeProject[];
   refreshing?: boolean;
@@ -29,7 +31,7 @@ export function MobileProjectPanel({
   onRestartServe,
   onSelectProject,
   onShareProject,
-  pendingCounts,
+  projectStatusByPath,
   projectResourcesByDirectory,
   projects,
   refreshing,
@@ -94,8 +96,8 @@ export function MobileProjectPanel({
           ) : (
             projects.map((project) => {
               const active = project.worktree === currentPath.trim();
-              const pendingCount = pendingCounts[project.worktree] || 0;
-              const recentlyIdle = Boolean(idleProjectPaths?.has(project.worktree));
+              const status = projectStatusByPath[project.worktree];
+              const recentlyIdle = Boolean(!status && idleProjectPaths?.has(project.worktree));
               const resource = projectResourcesByDirectory[project.worktree];
               const role = resource?.accessRole;
               const name = projectDisplayName(project.worktree);
@@ -118,7 +120,7 @@ export function MobileProjectPanel({
                       <Group gap={6} wrap="nowrap" className="mobile-project-title-group">
                         <Text className="mobile-project-name" fw={800} size="sm">{name}</Text>
                         {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
-                        {pendingCount > 0 && <Badge color="orange" variant="filled" size="xs" className="mobile-project-pending-badge">{pendingCount} input</Badge>}
+                        {status && <ProjectStatusBadge status={status} mobile />}
                       </Group>
                       <Text className="mobile-project-path" size="xs" c="dimmed" lineClamp={2}>{project.worktree}</Text>
                       <Text className="mobile-project-date" size="xs" c="dimmed" mt={4}>{formatProjectTime(project)}</Text>

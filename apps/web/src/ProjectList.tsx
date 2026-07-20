@@ -3,12 +3,14 @@ import { ActionIcon, Box, Stack, Text, Tooltip } from "@mantine/core";
 import { IconGitBranch, IconShare3 } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
 import { canShare } from "./accessRoles";
+import { ProjectCardStatus } from "./projectCardStatus";
+import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
 export function RecentProjectsList({
   projects,
   currentPath,
   idleProjectPaths,
-  pendingCounts,
+  projectStatusByPath,
   onSelect,
   onShareProject,
   onProjectListMetricsChange,
@@ -17,7 +19,7 @@ export function RecentProjectsList({
   projects: OpencodeProject[];
   currentPath: string;
   idleProjectPaths?: Set<string>;
-  pendingCounts: Record<string, number>;
+  projectStatusByPath: Record<string, ProjectCardStatus>;
   onSelect: (path: string) => void;
   onShareProject: (project: ProjectResource) => void;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
@@ -46,8 +48,8 @@ export function RecentProjectsList({
         <Stack gap={6}>
           {projects.map((project) => {
             const active = project.worktree === currentPath.trim();
-            const pendingCount = pendingCounts[project.worktree] || 0;
-            const recentlyIdle = Boolean(idleProjectPaths?.has(project.worktree));
+            const status = projectStatusByPath[project.worktree];
+            const recentlyIdle = Boolean(!status && idleProjectPaths?.has(project.worktree));
             const resource = projectResourcesByDirectory[project.worktree];
             const role = resource?.accessRole;
             const name = projectDisplayName(project.worktree);
@@ -65,7 +67,7 @@ export function RecentProjectsList({
                       )}
                       <strong className="recent-project-name">{name}</strong>
                       {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
-                      {pendingCount > 0 && <span className="project-pending-chip">{pendingCount}</span>}
+                      {status && <ProjectStatusBadge status={status} />}
                     </span>
                     <span className="recent-project-path-row">
                       <Tooltip label={project.worktree} openDelay={400} withArrow>

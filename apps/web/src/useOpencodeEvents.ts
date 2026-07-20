@@ -110,15 +110,30 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       options.notifiedQuestionIdsRef.current.delete(event.questionID);
       return;
     }
-    if (event.type === "session.status" && event.sessionID === currentSessionId) {
-      const status = options.hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown";
-      options.setSessionStatus(status);
-      options.setSessionStatusDetail({ ...(event.statusDetail || { type: status }), type: status });
+    if (event.type === "session.status") {
+      const projectPath = resolveEventProjectPath(event, currentDeviceId);
+      if (event.sessionID && projectPath) {
+        const nextStatus = event.status && event.status !== "unknown" ? event.status : "idle";
+        useWebStore.getState().setSessionRuntimeStatus(currentDeviceId, projectPath, event.sessionID, nextStatus);
+      }
+      if (event.sessionID === currentSessionId) {
+        const status = options.hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown";
+        options.setSessionStatus(status);
+        options.setSessionStatusDetail({ ...(event.statusDetail || { type: status }), type: status });
+        return;
+      }
       return;
     }
-    if (event.type === "session.idle" && event.sessionID === currentSessionId) {
-      options.setSessionStatus("idle");
-      options.setSessionStatusDetail({ type: "idle" });
+    if (event.type === "session.idle") {
+      const projectPath = resolveEventProjectPath(event, currentDeviceId);
+      if (event.sessionID && projectPath) {
+        useWebStore.getState().setSessionRuntimeStatus(currentDeviceId, projectPath, event.sessionID, "idle");
+      }
+      if (event.sessionID === currentSessionId) {
+        options.setSessionStatus("idle");
+        options.setSessionStatusDetail({ type: "idle" });
+        return;
+      }
       return;
     }
     if (event.type === "session.updated" && event.session) {
@@ -437,4 +452,17 @@ function normalizedMessagePart(event: OpencodeEvent, stringPartValue: (value: un
   if (!stringPartValue(part.messageID) && event.messageID) part.messageID = event.messageID;
   if (!stringPartValue(part.id) && event.partID) part.id = event.partID;
   return part;
+}
+
+function resolveEventProjectPath(event: OpencodeEvent, deviceId: string): string {
+  if (event.projectPath) return event.projectPath;
+  if (event.sessionID) {
+    const mapped = useWebStore.getState().sessionProjectIndex[event.sessionID]?.projectPath;
+    if (mapped) return mapped;
+    const project = (useWebStore.getState().projectsByDeviceId[deviceId] || []).find((item) =>
+      (useWebStore.getState().sessionsByProjectKey[`${deviceId}:${item.worktree}`] || []).some((session) => session.id === event.sessionID)
+    );
+    if (project) return project.worktree;
+  }
+  return "";
 }

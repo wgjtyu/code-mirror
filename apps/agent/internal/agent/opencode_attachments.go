@@ -21,8 +21,8 @@ const minAttachmentTokenHexLen = 32
 // `code-mirror` namespace. Matching is strict/exact — no suffix or prefix
 // matching.
 var localFileUploadToolNames = map[string]bool{
-	"upload_local_file":              true,
-	"code-mirror_upload_local_file":  true,
+	"upload_local_file":             true,
+	"code-mirror_upload_local_file": true,
 }
 
 func isLocalFileUploadTool(name string) bool {

@@ -12,7 +12,7 @@ export function ProjectListPage() {
     onRestartServe,
     onSelectProject,
     onShareProject,
-    pendingCounts,
+    projectStatusByPath,
     projectResourcesByDirectory,
     projects,
     refreshing,
@@ -28,7 +28,7 @@ export function ProjectListPage() {
       onRestartServe={onRestartServe}
       onSelectProject={onSelectProject}
       onShareProject={onShareProject}
-      pendingCounts={pendingCounts}
+      projectStatusByPath={projectStatusByPath}
       projectResourcesByDirectory={projectResourcesByDirectory}
       projects={projects}
       refreshing={refreshing}

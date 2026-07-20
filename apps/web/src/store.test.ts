@@ -318,4 +318,37 @@ describe("web store", () => {
     expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_main");
   });
 
+  it("tracks session runtime statuses per project key, seeded by setDeviceProjects", () => {
+    useWebStore.getState().setDeviceProjects("dev_1", [
+      { id: "proj_1", worktree: "/workspace/a", sessionStatuses: { ses_1: "busy", ses_2: "attention" } },
+      { id: "proj_2", worktree: "/workspace/b", sessionStatuses: { ses_4: "retry" } },
+    ]);
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "busy", ses_2: "attention" });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/b"]).toEqual({ ses_4: "retry" });
+    expect(useWebStore.getState().projectsByDeviceId.dev_1[0]).not.toHaveProperty("sessionStatuses");
+    expect(useWebStore.getState().projectsByDeviceId.dev_1[1]).not.toHaveProperty("sessionStatuses");
+
+    useWebStore.getState().setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_5", "busy");
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "busy", ses_2: "attention", ses_5: "busy" });
+
+    useWebStore.getState().setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "idle");
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"].ses_1).toBeUndefined();
+
+    useWebStore.getState().setDeviceProjects("dev_1", [{ id: "proj_1", worktree: "/workspace/a", sessionStatuses: { ses_9: "busy" } }]);
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_9: "busy" });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/b"]).toBeUndefined();
+  });
+
+  it("strips sessionStatuses from stored projects and keeps runtime map transient", () => {
+    useWebStore.getState().setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "busy");
+    useWebStore.getState().setDeviceProjects("dev_1", [
+      { id: "proj_1", worktree: "/workspace/a", sessionStatuses: { ses_1: "retry" } },
+    ]);
+
+    const state = useWebStore.getState();
+    expect(state.projectsByDeviceId.dev_1[0]).not.toHaveProperty("sessionStatuses");
+    expect(state.projectsByDeviceId.dev_1[0]?.id).toBe("proj_1");
+    expect(state.sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "retry" });
+  });
+
 });

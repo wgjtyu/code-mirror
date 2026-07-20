@@ -17,7 +17,7 @@ describe("RecentProjectsList", () => {
           idleProjectPaths={new Set(["/workspace/app"])}
           onSelect={vi.fn()}
           onShareProject={vi.fn()}
-          pendingCounts={{}}
+          projectStatusByPath={{}}
           projectResourcesByDirectory={{}}
           projects={[{ id: "proj_1", worktree: "/workspace/app" }]}
         />
@@ -26,6 +26,26 @@ describe("RecentProjectsList", () => {
 
     expect(screen.getByText("app")).toBeInTheDocument();
     expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
+  });
+
+  it("hides recently idle dot when an active status is present", () => {
+    render(
+      <MantineProvider>
+        <RecentProjectsList
+          currentPath="/workspace/app"
+          idleProjectPaths={new Set(["/workspace/app"])}
+          onSelect={vi.fn()}
+          onShareProject={vi.fn()}
+          projectStatusByPath={{ "/workspace/app": { label: "Needs input 2", color: "orange", count: 2, kind: "attention", sessionIDs: ["a", "b"], detail: "2 sessions waiting for input" } }}
+          projectResourcesByDirectory={{}}
+          projects={[{ id: "proj_1", worktree: "/workspace/app" }]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
+    expect(screen.getByText("Needs input 2")).toBeInTheDocument();
+    expect(screen.getByLabelText("2 sessions waiting for input")).toBeInTheDocument();
   });
 
   it("triggers onSelect when clicking project main button", async () => {
@@ -37,7 +57,7 @@ describe("RecentProjectsList", () => {
           currentPath=""
           onSelect={onSelect}
           onShareProject={onShareProject}
-          pendingCounts={{}}
+          projectStatusByPath={{}}
           projectResourcesByDirectory={{
             "/workspace/app": { id: "res_1", deviceId: "dev_1", ownerUserId: "usr_1", directory: "/workspace/app", accessRole: "owner", createdAt: "", updatedAt: "" },
           }}
@@ -60,7 +80,7 @@ describe("RecentProjectsList", () => {
           currentPath=""
           onSelect={onSelect}
           onShareProject={onShareProject}
-          pendingCounts={{}}
+          projectStatusByPath={{}}
           projectResourcesByDirectory={{
             "/workspace/app": { id: "res_1", deviceId: "dev_1", ownerUserId: "usr_1", directory: "/workspace/app", accessRole: "owner", createdAt: "", updatedAt: "" },
           }}
@@ -82,7 +102,7 @@ describe("RecentProjectsList", () => {
           currentPath=""
           onSelect={onSelect}
           onShareProject={vi.fn()}
-          pendingCounts={{}}
+          projectStatusByPath={{}}
           projectResourcesByDirectory={{}}
           projects={[{ id: "proj_1", worktree: "/workspace/app" }]}
         />

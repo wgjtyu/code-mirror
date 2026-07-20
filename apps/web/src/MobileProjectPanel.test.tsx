@@ -10,7 +10,7 @@ const baseProps = {
   onRestartServe: vi.fn(),
   onSelectProject: vi.fn(),
   onShareProject: vi.fn(),
-  pendingCounts: {},
+  projectStatusByPath: {},
   projects: [
     { id: "proj_1", worktree: "/workspace/app", vcs: "git", lastActivityAt: "2026-06-22T00:00:00Z" },
     { id: "proj_2", worktree: "/workspace/lib", vcs: undefined, lastActivityAt: "2026-06-20T00:00:00Z" },
@@ -103,14 +103,14 @@ describe("MobileProjectPanel", () => {
     expect(screen.getByRole("button", { name: "Restart serve" })).toBeDisabled();
   });
 
-  it("shows pending input badge for projects with pending interactions", () => {
+  it("shows status badge for projects with active status", () => {
     render(
       <MantineProvider>
-        <MobileProjectPanel {...baseProps} pendingCounts={{ "/workspace/app": 3 }} />
+        <MobileProjectPanel {...baseProps} projectStatusByPath={{ "/workspace/app": { label: "Needs input 3", color: "orange", count: 3, kind: "attention", sessionIDs: ["a", "b", "c"], detail: "3 sessions waiting for input" } }} />
       </MantineProvider>,
     );
 
-    expect(screen.getByText("3 input")).toBeInTheDocument();
+    expect(screen.getByText("Needs input 3")).toBeInTheDocument();
   });
 
   it("renders share button for projects the user can share", async () => {
@@ -166,5 +166,33 @@ describe("MobileProjectPanel", () => {
     );
 
     expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
+  });
+
+  it("hides recently idle dot when an active status is present for the same project", () => {
+    render(
+      <MantineProvider>
+        <MobileProjectPanel
+          {...baseProps}
+          idleProjectPaths={new Set(["/workspace/lib"])}
+          projectStatusByPath={{ "/workspace/lib": { label: "Busy 1", color: "blue", count: 1, kind: "busy", sessionIDs: ["ses_x"], detail: "1 session busy" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
+    expect(screen.getByText("Busy 1")).toBeInTheDocument();
+  });
+
+  it("shows accessible aria-label on status badge", () => {
+    render(
+      <MantineProvider>
+        <MobileProjectPanel
+          {...baseProps}
+          projectStatusByPath={{ "/workspace/app": { label: "Retry 1", color: "red", count: 1, kind: "retry", sessionIDs: ["ses_x"], detail: "1 session retrying" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByLabelText("1 session retrying")).toBeInTheDocument();
   });
 });

@@ -6,6 +6,7 @@ import { ConsoleLayoutProps } from "./ConsoleLayout";
 import { RegisterSubAgentMessageListener, messageBlocks } from "./messageRendering";
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut } from "./store";
 import { ProjectListMetrics } from "./ProjectList";
+import { ProjectCardStatus } from "./projectCardStatus";
 import { SessionStatusDetail } from "./useOpencodeEvents";
 import { sendShortcutLabel } from "./modelUtils";
 
@@ -53,7 +54,7 @@ type UseConsoleLayoutPropsOptions = {
   openSessionShare: (session: Session) => void;
   printMessage: (message: MessageBundle, contentHTML: string) => void;
   projectPathInput: string;
-  projectPendingCounts: Record<string, number>;
+  projectStatusByPath: Record<string, ProjectCardStatus>;
   projectResourcesByDirectory: Record<string, ProjectResource>;
   projectsRefreshing: boolean;
   prompt: string;
@@ -134,7 +135,7 @@ export function buildConsoleLayoutProps({
   openSessionShare,
   printMessage,
   projectPathInput,
-  projectPendingCounts,
+  projectStatusByPath,
   projectResourcesByDirectory,
   projectsRefreshing,
   prompt,
@@ -189,7 +190,7 @@ export function buildConsoleLayoutProps({
     onShareProject: openProjectShare,
     onProjectListMetricsChange: handleProjectListMetricsChange,
     idleProjectPaths: recentIdleProjectPaths,
-    pendingCounts: projectPendingCounts,
+    projectStatusByPath,
     projects: visibleProjects,
     refreshing: projectsRefreshing,
     projectResourcesByDirectory,

@@ -11,7 +11,7 @@ import { Session, resolveProject, resolveSession } from "./api";
 import { useAuth } from "./auth";
 import { ConsoleProvider } from "./ConsoleContext";
 import { NotificationHistoryItem, NotificationTarget, PendingQuestion, SendShortcut } from "./store";
-import { pendingCountsByProject } from "./pending";
+import { aggregateProjectCardStatus, ProjectCardStatus } from "./projectCardStatus";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { useOpencodeEvents } from "./useOpencodeEvents";
 import { normalizePermissionList, normalizeQuestionList, normalizeSession } from "./opencodeEventParser";
@@ -122,6 +122,8 @@ export function App() {
     setActiveProjectPath,
     setDesktopNotificationsEnabled,
     setDeviceProjects,
+    sessionRuntimeStatusByProjectKey,
+    setSessionRuntimeStatus,
     setDevices,
     setMessages,
     setModelLimits,
@@ -253,7 +255,6 @@ export function App() {
     errorMessage,
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
-  const projectPendingCounts = pendingCountsByProject(devicePendingPermissions, devicePendingQuestions, sessionProjectIndex);
   const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, messagesRefreshing, olderMessagesLoading, olderSessionsLoading, openProject, projectsRefreshing, recentProjects, refreshModelLimits, refreshProjects, sessionsRefreshing } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
@@ -422,6 +423,14 @@ export function App() {
     sessions,
     sessionStatus,
   });
+  const projectStatusByPath: Record<string, ProjectCardStatus> = buildProjectStatusByPath(
+    derived.visibleProjects,
+    selectedDeviceId,
+    sessionRuntimeStatusByProjectKey,
+    devicePendingPermissions,
+    devicePendingQuestions,
+    sessionProjectIndex,
+  );
   const { openDeviceShare, openProjectShare, openSessionResourceShare, openSessionShare } = useShareActions({
     activeDirectory,
     canShareSelectedDevice: derived.canShareSelectedDevice,
@@ -802,7 +811,7 @@ export function App() {
     openSessionShare,
     printMessage,
     projectPathInput,
-    projectPendingCounts,
+    projectStatusByPath,
     projectResourcesByDirectory: derived.projectResourcesByDirectory,
     projectsRefreshing,
     prompt,
@@ -1070,6 +1079,29 @@ function scrollMessageIntoView(messageID: string) {
     const element = Array.from(document.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === messageID);
     element?.scrollIntoView({ block: "center" });
   }, 0);
+}
+
+function buildProjectStatusByPath(
+  projects: { worktree: string }[],
+  deviceId: string,
+  runtimeStatuses: Record<string, Record<string, import("./useOpencodeEvents").SessionStatusType>>,
+  pendingPermissions: import("./store").PendingPermission[],
+  pendingQuestions: import("./store").PendingQuestion[],
+  sessionProjectIndex: Record<string, import("./store").SessionProjectInfo>,
+): Record<string, ProjectCardStatus> {
+  const result: Record<string, ProjectCardStatus> = {};
+  for (const project of projects) {
+    const status = aggregateProjectCardStatus({
+      deviceId,
+      projectPath: project.worktree,
+      runtimeStatuses,
+      pendingPermissions,
+      pendingQuestions,
+      sessionProjectIndex,
+    });
+    if (status) result[project.worktree] = status;
+  }
+  return result;
 }
 
 export function isCurrentNotificationTarget(target: NotificationTarget, currentDeviceId: string, currentProjectPath: string, currentSessionId: string) {

@@ -4,6 +4,7 @@ import { Device, MessageBundle, ModelLimits, OpencodeProject, Session, Todo } fr
 import { createIndexedDbStorage } from "./indexedDbStorage";
 import { migrateCachedSessionMessages, PERSISTED_SESSION_MESSAGE_LIMIT, SESSION_MESSAGE_CACHE_LIMIT, setCachedSessionMessages } from "./messageCacheDb";
 import { displaySessions } from "./sessionFilters";
+import { SessionStatusType } from "./useOpencodeEvents";
 
 export type PromptAgent = "plan" | "build";
 export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
@@ -116,6 +117,7 @@ type WebState = {
   hasOlderSessionsByProjectKey: Record<string, boolean>;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   projectsByDeviceId: Record<string, OpencodeProject[]>;
+  sessionRuntimeStatusByProjectKey: Record<string, Record<string, SessionStatusType>>;
   selectedSessionId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
@@ -153,6 +155,7 @@ type WebState = {
   setProjectSessionCache: (projectKey: string, sessions: Session[], selectedSessionId?: string, hasOlder?: boolean) => void;
   rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
   setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
+  setSessionRuntimeStatus: (deviceId: string, projectPath: string, sessionId: string, status: SessionStatusType) => void;
   setSelectedSessionId: (value: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
@@ -213,6 +216,7 @@ export const useWebStore = create<WebState>()(
       hasOlderSessionsByProjectKey: {},
       sessionProjectIndex: {},
       projectsByDeviceId: {},
+      sessionRuntimeStatusByProjectKey: {},
       selectedSessionId: "",
       messages: [],
       messagesBySessionKey: {},
@@ -270,9 +274,44 @@ export const useWebStore = create<WebState>()(
         }
         return { sessionProjectIndex };
       }),
-      setDeviceProjects: (deviceId, projects) => set((state) => ({
-        projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: safeArray(projects) },
-      })),
+      setDeviceProjects: (deviceId, projects) => set((state) => {
+        const sessionRuntimeStatusByProjectKey = { ...state.sessionRuntimeStatusByProjectKey };
+        for (const key of Object.keys(sessionRuntimeStatusByProjectKey)) {
+          if (key.startsWith(`${deviceId}:`)) delete sessionRuntimeStatusByProjectKey[key];
+        }
+        const storedProjects: OpencodeProject[] = [];
+        for (const project of safeArray(projects)) {
+          const { sessionStatuses, ...projectRest } = project;
+          const projectKey = `${deviceId}:${project.worktree}`;
+          const normalized = normalizeIncomingSessionStatuses(sessionStatuses);
+          if (Object.keys(normalized).length > 0) {
+            sessionRuntimeStatusByProjectKey[projectKey] = normalized;
+          }
+          storedProjects.push(projectRest);
+        }
+        return {
+          projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: storedProjects },
+          sessionRuntimeStatusByProjectKey,
+        };
+      }),
+      setSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) => set((state) => {
+        if (!deviceId || !projectPath || !sessionId) return {};
+        const projectKey = `${deviceId}:${projectPath}`;
+        const current = state.sessionRuntimeStatusByProjectKey[projectKey] || {};
+        const next = { ...current };
+        if (status === "busy" || status === "retry" || status === "attention") {
+          next[sessionId] = status;
+        } else {
+          delete next[sessionId];
+        }
+        const sessionRuntimeStatusByProjectKey = { ...state.sessionRuntimeStatusByProjectKey };
+        if (Object.keys(next).length > 0) {
+          sessionRuntimeStatusByProjectKey[projectKey] = next;
+        } else {
+          delete sessionRuntimeStatusByProjectKey[projectKey];
+        }
+        return { sessionRuntimeStatusByProjectKey };
+      }),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       setMessages: (value) => set((state) => ({ messages: safeArray(applyUpdater(value, state.messages)).slice(-MESSAGE_CACHE_LIMIT) })),
       setSessionMessageCache: (sessionKey, messages) => set((state) => {
@@ -420,6 +459,7 @@ export const useWebStore = create<WebState>()(
         hasOlderSessionsByProjectKey: {},
         sessionProjectIndex: {},
         projectsByDeviceId: {},
+        sessionRuntimeStatusByProjectKey: {},
         selectedSessionId: "",
         messages: [],
         messagesBySessionKey: {},
@@ -736,4 +776,16 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
     }
     return [];
   }));
+}
+
+function normalizeIncomingSessionStatuses(value: unknown): Record<string, SessionStatusType> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: Record<string, SessionStatusType> = {};
+  for (const [sessionId, rawStatus] of Object.entries(value as Record<string, unknown>)) {
+    if (!sessionId) continue;
+    if (rawStatus === "busy" || rawStatus === "retry" || rawStatus === "attention") {
+      result[sessionId] = rawStatus;
+    }
+  }
+  return result;
 }

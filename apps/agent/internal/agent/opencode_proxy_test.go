@@ -844,6 +844,8 @@ func TestOpencodeProxySortsProjectsByMainSessionActivity(t *testing.T) {
 			default:
 				t.Fatalf("unexpected directory %q", r.URL.Query().Get("directory"))
 			}
+		case "/session/status":
+			_, _ = w.Write([]byte(`{}`))
 		default:
 			t.Fatalf("unexpected path %q", r.URL.Path)
 		}
@@ -884,6 +886,8 @@ func TestOpencodeProxyNoSessionFallbackIgnoresUpdatedTime(t *testing.T) {
 				t.Fatalf("unexpected directory %q", r.URL.Query().Get("directory"))
 			}
 			_, _ = w.Write([]byte(`[]`))
+		case "/session/status":
+			_, _ = w.Write([]byte(`{}`))
 		default:
 			t.Fatalf("unexpected path %q", r.URL.Path)
 		}
@@ -926,6 +930,8 @@ func TestOpencodeProxySessionActivityOverridesProjectScanUpdatedTime(t *testing.
 				t.Fatalf("unexpected directory %q", r.URL.Query().Get("directory"))
 			}
 			_, _ = w.Write([]byte(`[{"id":"ses_main","time":{"updated":2000}}]`))
+		case "/session/status":
+			_, _ = w.Write([]byte(`{}`))
 		default:
 			t.Fatalf("unexpected path %q", r.URL.Path)
 		}
@@ -954,6 +960,136 @@ func TestOpencodeProxySessionActivityOverridesProjectScanUpdatedTime(t *testing.
 	expectedTime := time.UnixMilli(2000 * 1000).UTC().Format(time.RFC3339Nano)
 	if projects[0].LastActivityAt != expectedTime {
 		t.Fatalf("expected lastActivityAt=%s, got %s", expectedTime, projects[0].LastActivityAt)
+	}
+}
+
+func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.MarkRequest("/repo/c", http.MethodPost, "/session/ses_fallbackbusy/prompt_async")
+	statusCalls := 0
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`[
+				{"id":"proj_a","worktree":"/repo/a","time":{"created":1}},
+				{"id":"proj_b","worktree":"/repo/b","time":{"created":2}},
+				{"id":"proj_c","worktree":"/repo/c","time":{"created":3}}
+			]`))
+		case "/session":
+			switch r.URL.Query().Get("directory") {
+			case "/repo/a":
+				_, _ = w.Write([]byte(`[
+					{"id":"ses_busy","updatedAt":"2026-06-20T00:00:00Z"},
+					{"id":"ses_attn","updatedAt":"2026-06-20T00:00:00Z"},
+					{"id":"ses_idle","updatedAt":"2026-06-20T00:00:00Z"},
+					{"id":"ses_sub","parent_id":"ses_busy","updatedAt":"2026-06-23T00:00:00Z"}
+				]`))
+			case "/repo/b":
+				_, _ = w.Write([]byte(`[{"id":"ses_retry","updatedAt":"2026-06-19T00:00:00Z"},{"id":"ses_unknown","updatedAt":"2026-06-19T00:00:00Z"}]`))
+			case "/repo/c":
+				_, _ = w.Write([]byte(`[{"id":"ses_fallbackbusy","updatedAt":"2026-06-18T00:00:00Z"}]`))
+			default:
+				t.Fatalf("unexpected session directory %q", r.URL.Query().Get("directory"))
+			}
+		case "/session/status":
+			statusCalls++
+			if r.URL.Query().Get("directory") != "" {
+				t.Fatalf("expected no directory query on bulk status, got %q", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{
+				"ses_busy":{"type":"busy"},
+				"ses_attn":{"type":"attention"},
+				"ses_idle":{"type":"idle"},
+				"ses_retry":{"type":"retry"},
+				"ses_unknown":{"type":"unknown"}
+			}`))
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if statusCalls != 1 {
+		t.Fatalf("expected exactly one bulk /session/status call, got %d", statusCalls)
+	}
+	var projects []struct {
+		ID              string            `json:"id"`
+		SessionStatuses map[string]string `json:"sessionStatuses"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 3 {
+		t.Fatalf("expected 3 projects, got %#v", projects)
+	}
+	byID := map[string]map[string]string{}
+	for _, project := range projects {
+		byID[project.ID] = project.SessionStatuses
+	}
+	if len(byID["proj_a"]) != 2 || byID["proj_a"]["ses_busy"] != "busy" || byID["proj_a"]["ses_attn"] != "attention" {
+		t.Fatalf("expected proj_a statuses {ses_busy:busy, ses_attn:attention}, got %#v", byID["proj_a"])
+	}
+	if _, ok := byID["proj_a"]["ses_idle"]; ok {
+		t.Fatalf("idle session should be omitted from proj_a, got %#v", byID["proj_a"])
+	}
+	if _, ok := byID["proj_a"]["ses_sub"]; ok {
+		t.Fatalf("sub-agent session should be omitted from proj_a, got %#v", byID["proj_a"])
+	}
+	if len(byID["proj_b"]) != 1 || byID["proj_b"]["ses_retry"] != "retry" {
+		t.Fatalf("expected proj_b statuses {ses_retry:retry}, got %#v", byID["proj_b"])
+	}
+	if len(byID["proj_c"]) != 1 || byID["proj_c"]["ses_fallbackbusy"] != "busy" {
+		t.Fatalf("expected proj_c fallback busy status, got %#v", byID["proj_c"])
+	}
+}
+
+func TestOpencodeProxyProjectSessionStatusesSurvivesStatusFailure(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.MarkRequest("/repo/a", http.MethodPost, "/session/ses_x/prompt_async")
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`[{"id":"proj_a","worktree":"/repo/a","time":{"created":1}}]`))
+		case "/session":
+			_, _ = w.Write([]byte(`[{"id":"ses_x","updatedAt":"2026-06-20T00:00:00Z"}]`))
+		case "/session/status":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`upstream down`))
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("expected project response to succeed, got %#v", response)
+	}
+	var projects []struct {
+		ID              string            `json:"id"`
+		SessionStatuses map[string]string `json:"sessionStatuses"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 1 {
+		t.Fatalf("expected one project, got %#v", projects)
+	}
+	if projects[0].SessionStatuses["ses_x"] != "busy" {
+		t.Fatalf("expected manager fallback busy status after upstream failure, got %#v", projects[0].SessionStatuses)
 	}
 }
 

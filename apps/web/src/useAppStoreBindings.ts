@@ -56,6 +56,8 @@ export function useAppStoreBindings() {
     recentIdleSessions: useWebStore((state) => state.recentIdleSessions),
     clearSessionIdleNotice: useWebStore((state) => state.clearSessionIdleNotice),
     setDeviceProjects: useWebStore((state) => state.setDeviceProjects),
+    sessionRuntimeStatusByProjectKey: useWebStore((state) => state.sessionRuntimeStatusByProjectKey),
+    setSessionRuntimeStatus: useWebStore((state) => state.setSessionRuntimeStatus),
     notificationHistory: useWebStore((state) => state.notificationHistory),
     notificationUnreadCount: useWebStore((state) => state.notificationUnreadCount),
     addNotificationHistory: useWebStore((state) => state.addNotificationHistory),

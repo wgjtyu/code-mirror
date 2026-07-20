@@ -1133,23 +1133,29 @@ body {
   line-height: 1.35;
 }
 
-.project-pending-chip {
-  display: inline-flex;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 900;
-  line-height: 1;
+.project-status-badge,
+.mobile-project-status-badge {
+  flex: 0 0 auto;
+  font-weight: 800;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
-.project-pending-chip {
-  flex: 0 0 auto;
-  min-width: 20px;
-  padding: 0 6px;
-  color: #92400e;
-  background: rgba(254, 215, 170, 0.82);
+.project-status-badge.animate-pulse-unless-reduced,
+.mobile-project-status-badge.animate-pulse-unless-reduced {
+  animation: project-status-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes project-status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.65; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .project-status-badge.animate-pulse-unless-reduced,
+  .mobile-project-status-badge.animate-pulse-unless-reduced {
+    animation: none;
+  }
 }
 
 .project-role-watermark {
@@ -2649,10 +2655,6 @@ body {
   .mobile-project-card.role-viewer .mobile-project-role-watermark,
   .mobile-session-card.role-viewer .mobile-session-role-watermark {
     color: rgba(71, 85, 105, 0.045);
-  }
-
-  .mobile-project-pending-badge {
-    flex: 0 0 auto;
   }
 
   .left-sidebar {

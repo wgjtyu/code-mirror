@@ -13,7 +13,7 @@ const baseProps = {
   onRestartServe: vi.fn(),
   onSelectProject: vi.fn(),
   onShareProject: vi.fn(),
-  pendingCounts: {},
+  projectStatusByPath: {},
   projects: [],
   projectResourcesByDirectory: {},
   selectedDeviceId: "dev_1",
