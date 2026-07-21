@@ -16,6 +16,8 @@ export type ConsoleContextValue = {
   sharedProps: ComponentProps<typeof NavbarSharedContent>;
   notificationProps: ComponentProps<typeof NavbarNotificationsContent>;
   registerSubAgentMessageListener: RegisterSubAgentMessageListener;
+  refreshPendingPermissions: () => Promise<void>;
+  refreshPendingQuestions: (reason?: string) => Promise<void>;
   selectedDeviceId: string;
   selectedProjectId: string;
   activeDirectory: string;

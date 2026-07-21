@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { errorMessage } from "./appHelpers";
 
 type UseConsoleBootstrapOptions = {
@@ -6,7 +6,7 @@ type UseConsoleBootstrapOptions = {
   refreshDevices: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
   refreshPendingPermissions: () => Promise<void>;
-  refreshPendingQuestions: () => Promise<void>;
+  refreshPendingQuestions: (reason?: string) => Promise<void>;
   refreshProjectResources: () => Promise<void>;
   refreshProjects: (deviceId?: string) => Promise<void>;
   refreshSessionResources: () => Promise<void>;
@@ -28,6 +28,11 @@ export function useConsoleBootstrap({
   sessionsLength,
   setError,
 }: UseConsoleBootstrapOptions) {
+  const refreshPendingPermissionsRef = useRef(refreshPendingPermissions);
+  const refreshPendingQuestionsRef = useRef(refreshPendingQuestions);
+  refreshPendingPermissionsRef.current = refreshPendingPermissions;
+  refreshPendingQuestionsRef.current = refreshPendingQuestions;
+
   useEffect(() => {
     if (auth !== "authenticated") return;
     void refreshDevices().catch((err) => setError(errorMessage(err)));
@@ -54,7 +59,27 @@ export function useConsoleBootstrap({
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
-    void refreshPendingPermissions();
-    void refreshPendingQuestions();
+    void refreshPendingPermissionsRef.current();
+    void refreshPendingQuestionsRef.current("bootstrap");
+  }, [auth, selectedDeviceId]);
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !selectedDeviceId) return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refreshPendingQuestionsRef.current("visibility-visible");
+        void refreshPendingPermissionsRef.current();
+      }
+    };
+    const handlePageShow = () => {
+      void refreshPendingQuestionsRef.current("pageshow");
+      void refreshPendingPermissionsRef.current();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pageshow", handlePageShow);
+    };
   }, [auth, selectedDeviceId]);
 }

@@ -78,21 +78,34 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
     }
   }
 
-  async function refreshPendingQuestions() {
-    if (!options.selectedDeviceId) return;
+  async function refreshPendingQuestions(reason = "manual") {
+    const deviceId = options.selectedDeviceId;
+    if (!deviceId) return;
     try {
-      const data = await opencode<unknown[]>(options.selectedDeviceId, { method: "GET", path: "/question" });
-      const questions = options.normalizeQuestionList(data, options.selectedDeviceId, "").map((question) => ({
+      void logFrontend("info", "pending question refresh started", { deviceID: deviceId, reason });
+      const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/question" });
+      const questions = options.normalizeQuestionList(data, deviceId, "").map((question) => ({
         ...question,
         projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath),
       }));
+      void logFrontend("info", "pending question refresh loaded", {
+        count: questions.length,
+        deviceID: deviceId,
+        questionIDs: questions.map((question) => question.id),
+        reason,
+      });
+      const currentIds = new Set(questions.map((question) => question.id));
       for (const question of questions) upsertPendingQuestion(question);
+      for (const question of useWebStore.getState().pendingQuestions) {
+        if (question.deviceId !== deviceId || currentIds.has(question.id)) continue;
+        removePendingQuestion(question.id);
+      }
       for (const question of questions) {
         if (!question.projectPath) void resolvePendingSessionProject(question.sessionID);
       }
       if (questions.some((question) => question.sessionID === options.selectedSessionId)) options.setSessionAttention();
     } catch (err) {
-      void logFrontend("warn", "pending question refresh failed", { error: options.errorMessage(err) });
+      void logFrontend("warn", "pending question refresh failed", { deviceID: deviceId, reason, error: options.errorMessage(err) });
     }
   }
 

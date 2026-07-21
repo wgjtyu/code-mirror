@@ -1,9 +1,18 @@
+import { useEffect, useRef } from "react";
 import { StandalonePage } from "./StandalonePage";
 import { NavbarInboxContent } from "./NavbarInbox";
 import { useConsoleContext } from "./ConsoleContext";
 
 export function InboxPage() {
-  const { inboxProps } = useConsoleContext();
+  const { inboxProps, refreshPendingPermissions, refreshPendingQuestions } = useConsoleContext();
+  const refreshPendingPermissionsRef = useRef(refreshPendingPermissions);
+  const refreshPendingQuestionsRef = useRef(refreshPendingQuestions);
+  refreshPendingPermissionsRef.current = refreshPendingPermissions;
+  refreshPendingQuestionsRef.current = refreshPendingQuestions;
+  useEffect(() => {
+    void refreshPendingQuestionsRef.current("inbox-mount");
+    void refreshPendingPermissionsRef.current();
+  }, []);
   return (
     <StandalonePage title="Inbox">
       <NavbarInboxContent {...inboxProps} />

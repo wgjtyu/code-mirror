@@ -400,4 +400,29 @@ describe("App pending interactions", () => {
       item: { id: "per_1", title: "Approve write" },
     });
   });
+
+  it("refreshes pending questions exactly once when inbox page mounts", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    const questionWithInbox = { ok: true, status: 200, body: [{ id: "q_inbox", sessionID: "ses_1", questions: [{ question: "Inbox question?", header: "Ask", options: [{ label: "OK", description: "" }] }] }] };
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: questionWithInbox },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1", body: { ok: true, status: 200, body: { id: "ses_1", title: "Current", directory: "/Users/alice/work/app" } } },
+    ], { matchByPath: true });
+
+    renderApp("/inbox");
+
+    expect(await screen.findByRole("heading", { name: "Inbox", level: 1 })).toBeInTheDocument();
+
+    await waitFor(() => {
+      const questionCalls = fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/question"'));
+      expect(questionCalls).toHaveLength(2);
+    });
+    await waitFor(() => expect(useWebStore.getState().pendingQuestions.some((q) => q.id === "q_inbox")).toBe(true));
+    expect(await screen.findByText("Inbox question?")).toBeInTheDocument();
+  });
 });
