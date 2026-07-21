@@ -22,6 +22,7 @@ type UseRealtimeEventStreamOptions = {
   refreshSelectedSessionStatus: (reason: string) => Promise<void>;
   refreshPendingPermissions: () => Promise<void>;
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
+  refreshProjects: () => Promise<void>;
   refreshProjectResources: () => Promise<void>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
@@ -43,6 +44,7 @@ export function useRealtimeEventStream({
   refreshSelectedSessionStatus,
   refreshPendingPermissions,
   refreshDevices,
+  refreshProjects,
   refreshProjectResources,
   refreshSessionResources,
   refreshMyShares,
@@ -50,6 +52,7 @@ export function useRealtimeEventStream({
   const refreshSelectedSessionStatusRef = useRef(refreshSelectedSessionStatus);
   const refreshPendingPermissionsRef = useRef(refreshPendingPermissions);
   const refreshDevicesRef = useRef(refreshDevices);
+  const refreshProjectsRef = useRef(refreshProjects);
   const refreshProjectResourcesRef = useRef(refreshProjectResources);
   const refreshSessionResourcesRef = useRef(refreshSessionResources);
   const refreshMySharesRef = useRef(refreshMyShares);
@@ -57,6 +60,7 @@ export function useRealtimeEventStream({
   refreshSelectedSessionStatusRef.current = refreshSelectedSessionStatus;
   refreshPendingPermissionsRef.current = refreshPendingPermissions;
   refreshDevicesRef.current = refreshDevices;
+  refreshProjectsRef.current = refreshProjects;
   refreshProjectResourcesRef.current = refreshProjectResources;
   refreshSessionResourcesRef.current = refreshSessionResources;
   refreshMySharesRef.current = refreshMyShares;
@@ -78,6 +82,7 @@ export function useRealtimeEventStream({
     const refreshRealtimeState = (reason: string) => {
       void refreshSelectedSessionStatusRef.current(reason);
       void refreshPendingPermissionsRef.current();
+      void refreshProjectsRef.current();
     };
     const handleOpencodeEventData = async (data: string) => {
       if (!data) return;

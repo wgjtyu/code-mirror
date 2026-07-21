@@ -18,6 +18,8 @@ afterEach(() => {
     hasOlderSessionsByProjectKey: {},
     sessionProjectIndex: {},
     projectsByDeviceId: {},
+    sessionRuntimeStatusByProjectKey: {},
+    mainSessionIDsByProjectKey: {},
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
@@ -224,6 +226,78 @@ describe("useOpencodeEvents", () => {
     });
 
     expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_visible", "ses_invisible", "ses_middle"]);
+  });
+
+  it("only updates project runtime status for known main sessions, not sub-agents or unknown sessions", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_current", worktree: "/workspace/app" }],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/app": ["ses_main"],
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/workspace/app" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_sub",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_unknown",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_main",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toEqual({ ses_main: "busy" });
+
+    applyOpencodeEvent({
+      type: "session.idle",
+      projectPath: "/workspace/app",
+      sessionID: "ses_sub",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toEqual({ ses_main: "busy" });
+
+    applyOpencodeEvent({
+      type: "session.idle",
+      projectPath: "/workspace/app",
+      sessionID: "ses_main",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
+  });
+
+  it("does not create project runtime status from events when no main session snapshot exists", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_current", worktree: "/workspace/app" }],
+      },
+      mainSessionIDsByProjectKey: {},
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/workspace/app" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_main",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
   });
 });
 

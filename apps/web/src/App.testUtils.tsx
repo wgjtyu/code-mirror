@@ -283,6 +283,8 @@ export function resetStore() {
     hasOlderSessionsByProjectKey: {},
     sessionProjectIndex: {},
     projectsByDeviceId: {},
+    sessionRuntimeStatusByProjectKey: {},
+    mainSessionIDsByProjectKey: {},
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},

@@ -589,7 +589,7 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
   if (!Array.isArray(value)) return [];
   return value.filter(isObject).map((project, index) => {
     const time = isObject(project.time) ? project.time : {};
-    return {
+    const normalized: OpencodeProject = {
       id: stringValue(project.id, `project_${index}`),
       worktree: stringValue(project.worktree, stringPartValue(project.directory)),
       vcsDir: stringPartValue(project.vcsDir),
@@ -601,6 +601,15 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
         initialized: optionalNumberValue(time.initialized),
       },
     };
+    if (isObject(project.sessionStatuses)) {
+      normalized.sessionStatuses = Object.fromEntries(
+        Object.entries(project.sessionStatuses).filter(([, status]) => status === "busy" || status === "retry" || status === "attention"),
+      ) as Record<string, "busy" | "retry" | "attention">;
+    }
+    if (Array.isArray(project.mainSessionIDs)) {
+      normalized.mainSessionIDs = project.mainSessionIDs.filter((id): id is string => typeof id === "string" && Boolean(id));
+    }
+    return normalized;
   }).filter((project) => project.worktree);
 }
 

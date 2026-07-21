@@ -112,7 +112,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     }
     if (event.type === "session.status") {
       const projectPath = resolveEventProjectPath(event, currentDeviceId);
-      if (event.sessionID && projectPath) {
+      if (event.sessionID && projectPath && isKnownMainSession(currentDeviceId, projectPath, event.sessionID)) {
         const nextStatus = event.status && event.status !== "unknown" ? event.status : "idle";
         useWebStore.getState().setSessionRuntimeStatus(currentDeviceId, projectPath, event.sessionID, nextStatus);
       }
@@ -126,7 +126,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     }
     if (event.type === "session.idle") {
       const projectPath = resolveEventProjectPath(event, currentDeviceId);
-      if (event.sessionID && projectPath) {
+      if (event.sessionID && projectPath && isKnownMainSession(currentDeviceId, projectPath, event.sessionID)) {
         useWebStore.getState().setSessionRuntimeStatus(currentDeviceId, projectPath, event.sessionID, "idle");
       }
       if (event.sessionID === currentSessionId) {
@@ -465,4 +465,12 @@ function resolveEventProjectPath(event: OpencodeEvent, deviceId: string): string
     if (project) return project.worktree;
   }
   return "";
+}
+
+function isKnownMainSession(deviceId: string, projectPath: string, sessionId: string): boolean {
+  if (!deviceId || !projectPath || !sessionId) return false;
+  const projectKey = `${deviceId}:${projectPath}`;
+  const mainSessionIDs = useWebStore.getState().mainSessionIDsByProjectKey[projectKey];
+  if (!Array.isArray(mainSessionIDs)) return false;
+  return mainSessionIDs.includes(sessionId);
 }

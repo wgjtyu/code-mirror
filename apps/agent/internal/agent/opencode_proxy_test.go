@@ -1022,6 +1022,7 @@ func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
 	var projects []struct {
 		ID              string            `json:"id"`
 		SessionStatuses map[string]string `json:"sessionStatuses"`
+		MainSessionIDs  []string          `json:"mainSessionIDs"`
 	}
 	if err := json.Unmarshal(response.Body, &projects); err != nil {
 		t.Fatalf("decode response body: %v", err)
@@ -1030,8 +1031,10 @@ func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
 		t.Fatalf("expected 3 projects, got %#v", projects)
 	}
 	byID := map[string]map[string]string{}
+	mainIDsByID := map[string][]string{}
 	for _, project := range projects {
 		byID[project.ID] = project.SessionStatuses
+		mainIDsByID[project.ID] = project.MainSessionIDs
 	}
 	if len(byID["proj_a"]) != 2 || byID["proj_a"]["ses_busy"] != "busy" || byID["proj_a"]["ses_attn"] != "attention" {
 		t.Fatalf("expected proj_a statuses {ses_busy:busy, ses_attn:attention}, got %#v", byID["proj_a"])
@@ -1042,11 +1045,23 @@ func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
 	if _, ok := byID["proj_a"]["ses_sub"]; ok {
 		t.Fatalf("sub-agent session should be omitted from proj_a, got %#v", byID["proj_a"])
 	}
+	if len(mainIDsByID["proj_a"]) != 3 || !containsString(mainIDsByID["proj_a"], "ses_busy") || !containsString(mainIDsByID["proj_a"], "ses_attn") || !containsString(mainIDsByID["proj_a"], "ses_idle") {
+		t.Fatalf("expected proj_a mainSessionIDs [ses_busy ses_attn ses_idle], got %#v", mainIDsByID["proj_a"])
+	}
+	if containsString(mainIDsByID["proj_a"], "ses_sub") {
+		t.Fatalf("sub-agent session should be excluded from proj_a mainSessionIDs, got %#v", mainIDsByID["proj_a"])
+	}
 	if len(byID["proj_b"]) != 1 || byID["proj_b"]["ses_retry"] != "retry" {
 		t.Fatalf("expected proj_b statuses {ses_retry:retry}, got %#v", byID["proj_b"])
 	}
+	if len(mainIDsByID["proj_b"]) != 2 || !containsString(mainIDsByID["proj_b"], "ses_retry") || !containsString(mainIDsByID["proj_b"], "ses_unknown") {
+		t.Fatalf("expected proj_b mainSessionIDs [ses_retry ses_unknown], got %#v", mainIDsByID["proj_b"])
+	}
 	if len(byID["proj_c"]) != 1 || byID["proj_c"]["ses_fallbackbusy"] != "busy" {
 		t.Fatalf("expected proj_c fallback busy status, got %#v", byID["proj_c"])
+	}
+	if len(mainIDsByID["proj_c"]) != 1 || !containsString(mainIDsByID["proj_c"], "ses_fallbackbusy") {
+		t.Fatalf("expected proj_c mainSessionIDs [ses_fallbackbusy], got %#v", mainIDsByID["proj_c"])
 	}
 }
 
@@ -1272,4 +1287,13 @@ func TestOpencodeProxyRestartsManagedServe(t *testing.T) {
 	if result.PID == 0 || result.ServeRoot != workspace || result.BaseURL == "" {
 		t.Fatalf("unexpected restart result: %#v", result)
 	}
+}
+
+func containsString(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
 }

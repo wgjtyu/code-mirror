@@ -118,6 +118,7 @@ type WebState = {
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   projectsByDeviceId: Record<string, OpencodeProject[]>;
   sessionRuntimeStatusByProjectKey: Record<string, Record<string, SessionStatusType>>;
+  mainSessionIDsByProjectKey: Record<string, string[]>;
   selectedSessionId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
@@ -217,6 +218,7 @@ export const useWebStore = create<WebState>()(
       sessionProjectIndex: {},
       projectsByDeviceId: {},
       sessionRuntimeStatusByProjectKey: {},
+      mainSessionIDsByProjectKey: {},
       selectedSessionId: "",
       messages: [],
       messagesBySessionKey: {},
@@ -276,22 +278,30 @@ export const useWebStore = create<WebState>()(
       }),
       setDeviceProjects: (deviceId, projects) => set((state) => {
         const sessionRuntimeStatusByProjectKey = { ...state.sessionRuntimeStatusByProjectKey };
+        const mainSessionIDsByProjectKey = { ...state.mainSessionIDsByProjectKey };
         for (const key of Object.keys(sessionRuntimeStatusByProjectKey)) {
           if (key.startsWith(`${deviceId}:`)) delete sessionRuntimeStatusByProjectKey[key];
         }
+        for (const key of Object.keys(mainSessionIDsByProjectKey)) {
+          if (key.startsWith(`${deviceId}:`)) delete mainSessionIDsByProjectKey[key];
+        }
         const storedProjects: OpencodeProject[] = [];
         for (const project of safeArray(projects)) {
-          const { sessionStatuses, ...projectRest } = project;
+          const { sessionStatuses, mainSessionIDs, ...projectRest } = project;
           const projectKey = `${deviceId}:${project.worktree}`;
           const normalized = normalizeIncomingSessionStatuses(sessionStatuses);
           if (Object.keys(normalized).length > 0) {
             sessionRuntimeStatusByProjectKey[projectKey] = normalized;
           }
-          storedProjects.push(projectRest);
+          if (Array.isArray(mainSessionIDs) && mainSessionIDs.length > 0) {
+            mainSessionIDsByProjectKey[projectKey] = mainSessionIDs.filter((id) => typeof id === "string" && Boolean(id));
+          }
+          storedProjects.push(projectRest as OpencodeProject);
         }
         return {
           projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: storedProjects },
           sessionRuntimeStatusByProjectKey,
+          mainSessionIDsByProjectKey,
         };
       }),
       setSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) => set((state) => {
@@ -460,6 +470,7 @@ export const useWebStore = create<WebState>()(
         sessionProjectIndex: {},
         projectsByDeviceId: {},
         sessionRuntimeStatusByProjectKey: {},
+        mainSessionIDsByProjectKey: {},
         selectedSessionId: "",
         messages: [],
         messagesBySessionKey: {},

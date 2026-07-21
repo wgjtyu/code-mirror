@@ -721,6 +721,7 @@ export function App() {
     refreshSelectedSessionStatus,
     refreshPendingPermissions,
     refreshDevices,
+    refreshProjects,
     refreshProjectResources,
     refreshSessionResources,
     refreshMyShares,

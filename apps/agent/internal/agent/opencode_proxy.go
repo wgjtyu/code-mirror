@@ -510,6 +510,7 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 		if len(projects[index].MainSessionIDs) == 0 {
 			continue
 		}
+		projects[index].Raw["mainSessionIDs"] = projects[index].MainSessionIDs
 		projectStatuses := p.projectSessionStatuses(projects[index].Worktree, projects[index].MainSessionIDs, bulkStatuses)
 		if len(projectStatuses) > 0 {
 			projects[index].Raw["sessionStatuses"] = projectStatuses
