@@ -557,7 +557,7 @@ function PermissionRequestSummary({ permission }: { permission: PendingPermissio
       {summary.command && (
         <Box>
           <Text size="xs" c="dimmed" mb={4}>Command</Text>
-          <Code block>{truncateText(summary.command, 1600)}</Code>
+          <Code block className="permission-command-code">{truncateText(summary.command, 1600)}</Code>
         </Box>
       )}
       {summary.input && (

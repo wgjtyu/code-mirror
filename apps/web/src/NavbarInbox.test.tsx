@@ -195,3 +195,44 @@ describe("NavbarInboxContent history pagination", () => {
     expect(screen.getByRole("button", { name: "Submit answer" })).toBeInTheDocument();
   });
 });
+
+describe("NavbarInboxContent permission command wrapping", () => {
+  const baseProps = {
+    count: 1,
+    questions: [],
+    inboxHistory: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    sessionProjectIndex: {},
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("renders the Command <Code block> with the permission-command-code class for wrapping", () => {
+    const longCommand = "npm run build -- --flag with-a-very-long-token-that-should-break-anywhere abcdefghijklmnopqrstuvwxyz0123456789";
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[{
+            id: "perm_cmd_1",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_1",
+            title: "Run command",
+            metadata: { command: longCommand },
+            createdAt: 1,
+          }]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Command")).toBeInTheDocument();
+    const commandPre = screen.getByText(longCommand).closest("pre");
+    expect(commandPre).not.toBeNull();
+    expect(commandPre).toHaveClass("permission-command-code");
+  });
+});

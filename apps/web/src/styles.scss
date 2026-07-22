@@ -2158,6 +2158,11 @@ body {
   white-space: pre-wrap !important;
 }
 
+.permission-command-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tool-output {
   margin-top: 10px;
 }
