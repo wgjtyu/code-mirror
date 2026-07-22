@@ -1,4 +1,4 @@
-import { RefObject, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingQuestion, useWebStore } from "./store";
@@ -243,6 +243,13 @@ function notificationSubject(projectName?: string, sessionName?: string) {
       color,
       onClick: target && openNotificationTarget ? () => openNotificationTarget(target) : undefined,
       style: target && openNotificationTarget ? { cursor: "pointer" } : undefined,
+      closeButtonProps: {
+        className: "toast-notification-close",
+        "aria-label": "Close notification",
+        onClick: (event: MouseEvent<HTMLButtonElement>) => {
+          event.stopPropagation();
+        },
+      },
     });
   }
 

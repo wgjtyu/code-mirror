@@ -98,6 +98,42 @@ describe("useNotifications", () => {
     });
   });
 
+  it("toast close button stops propagation and does not open target", () => {
+    const openNotificationTarget = vi.fn();
+    const { result } = renderHook(() => useNotifications({
+      notifiedPermissionIdsRef: { current: new Set() },
+      notifiedQuestionIdsRef: { current: new Set() },
+      openNotificationTarget,
+      resolveNotificationContext: () => ({ projectName: "app", sessionName: "Deploy session" }),
+      resolveSessionTitle: () => "Deploy session",
+      scrollMessagesToEnd: vi.fn(),
+      sessionsRef: { current: [] },
+    }));
+
+    result.current.notifyPermissionRequested({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1", title: "Approve deploy", createdAt: 1 });
+
+    const toastOptions = showNotification.mock.calls[0]?.[0] as {
+      onClick?: () => void;
+      closeButtonProps?: {
+        className?: string;
+        "aria-label"?: string;
+        onClick?: (event: { stopPropagation: () => void }) => void;
+      };
+    };
+
+    expect(toastOptions.closeButtonProps).toBeDefined();
+    expect(toastOptions.closeButtonProps?.className).toBe("toast-notification-close");
+    expect(toastOptions.closeButtonProps?.["aria-label"]).toBe("Close notification");
+
+    const stopPropagation = vi.fn();
+    toastOptions.closeButtonProps?.onClick?.({ stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(openNotificationTarget).not.toHaveBeenCalled();
+
+    toastOptions.onClick?.();
+    expect(openNotificationTarget).toHaveBeenCalledTimes(1);
+  });
+
   it("includes project and session context in question notifications", () => {
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },

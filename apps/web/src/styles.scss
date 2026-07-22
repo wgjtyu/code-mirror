@@ -3331,3 +3331,14 @@ body {
     padding: 24px 24px max(24px, var(--cm-safe-bottom));
   }
 }
+
+.toast-notification-close {
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  .toast-notification-close {
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+}
