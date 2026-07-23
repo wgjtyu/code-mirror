@@ -26,6 +26,26 @@ describe("App auth interactions", () => {
     expect(screen.getByRole("button", { name: "Enter console" })).toBeInTheDocument();
   });
 
+  it("keeps sign-in failures inline instead of converting them to console notifications", async () => {
+    mockFetch([
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
+      { path: "/api/auth/login", status: 401, body: { error: { message: "invalid credentials" } } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("Remote opencode control plane");
+    await userEvent.type(screen.getByLabelText("Username or email"), "alice");
+    await userEvent.type(screen.getByLabelText("Password"), "password123");
+    await userEvent.click(screen.getByRole("button", { name: "Enter console" }));
+
+    const message = await screen.findByText("invalid credentials");
+    expect(message.closest(".mantine-Alert-root")).not.toBeNull();
+    expect(screen.getByText("Sign in failed")).toBeInTheDocument();
+    expect(document.querySelector(".mantine-Notification-root")).toBeNull();
+  });
+
   it("shows the admin link only for admin users", async () => {
     mockFetch([
       { path: "/api/me", body: user("admin", "admin") },

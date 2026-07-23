@@ -8,9 +8,8 @@ import { NavbarNotificationsContent } from "./NavbarNotifications";
 import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 
 export type ConsoleContextValue = {
-  error: string;
   isMobileConsole: boolean;
-  consoleLayoutProps: Omit<ComponentProps<typeof ConsoleLayout>, "error">;
+  consoleLayoutProps: ComponentProps<typeof ConsoleLayout>;
   headerProps: Omit<ComponentProps<typeof ConsoleHeader>, "mobile">;
   inboxProps: ComponentProps<typeof NavbarInboxContent>;
   sharedProps: ComponentProps<typeof NavbarSharedContent>;

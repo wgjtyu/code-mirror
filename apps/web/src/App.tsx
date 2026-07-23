@@ -7,6 +7,7 @@ import {
   Text,
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
+import { notifications } from "@mantine/notifications";
 import { Session, resolveProject, resolveSession } from "./api";
 import { useAuth } from "./auth";
 import { ConsoleProvider } from "./ConsoleContext";
@@ -758,6 +759,18 @@ export function App() {
     selectedDeviceId,
     selectedSessionId,
   });
+
+  useEffect(() => {
+    if (auth !== "authenticated" || !error) return;
+    notifications.show({
+      title: "Request failed",
+      message: error,
+      color: "red",
+      autoClose: false,
+    });
+    setError("");
+  }, [auth, error, setError]);
+
   const authPageProps = buildAuthPageProps({
     ...authForms,
     busyAction,
@@ -1049,7 +1062,6 @@ export function App() {
   };
 
   const consoleContextValue = {
-    error,
     isMobileConsole: Boolean(isMobileConsole),
     consoleLayoutProps,
     headerProps: { ...consoleHeaderProps, mobile: Boolean(isMobileConsole) },
@@ -1073,7 +1085,7 @@ export function App() {
           <DeviceRegisterModal {...deviceRegisterModalProps} />
           <ResourceShareModal {...resourceShareModalProps} />
           <ConsoleHeader {...consoleHeaderProps} />
-          <ConsoleLayout {...consoleLayoutProps} error={error}>
+          <ConsoleLayout {...consoleLayoutProps}>
             <Outlet />
           </ConsoleLayout>
         </AppShell>
