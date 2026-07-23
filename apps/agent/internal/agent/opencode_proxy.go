@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,40 @@ import (
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
+
+const (
+	maxPagedUpstreamScan = 128 << 20
+	maxDecodedMessage    = 8 << 20
+)
+
+var errPagedScanLimit = errors.New("paged upstream scan limit exceeded")
+
+type pagedLimitReader struct {
+	r         io.Reader
+	remaining int64
+	checked   bool
+}
+
+func (r *pagedLimitReader) Read(p []byte) (int, error) {
+	if r.remaining == 0 {
+		if r.checked {
+			return 0, io.EOF
+		}
+		r.checked = true
+		var probe [1]byte
+		n, _ := r.r.Read(probe[:])
+		if n > 0 {
+			return 0, errPagedScanLimit
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > r.remaining {
+		p = p[:r.remaining]
+	}
+	n, err := r.r.Read(p)
+	r.remaining -= int64(n)
+	return n, err
+}
 
 type OpencodeProxy struct {
 	Manager             *OpencodeManager
@@ -150,8 +185,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.Duration("duration", upstreamDuration),
 			zap.Error(err),
 		)
-		if retryRestored && p.Manager != nil && request.ProjectPath != "" && p.Manager.IsRestored(request.ProjectPath) {
-			p.Manager.Forget(request.ProjectPath)
+		if retryRestored && p.Manager != nil && request.ProjectPath != "" && p.Manager.InvalidateRestored(request.ProjectPath) {
 			return p.handle(ctx, request, false)
 		}
 		if p.Manager != nil {
@@ -322,11 +356,11 @@ func (p *OpencodeProxy) handleSanitizedConfig(ctx context.Context, baseURL strin
 		envelope, _, err := readLimitedResponse(response)
 		return envelope, err
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.MaxResponseBody+1))
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
-	if len(body) > protocol.TunnelReadLimit {
+	if len(body) > protocol.MaxResponseBody {
 		zap.L().Warn("opencode sanitized config response too large",
 			zap.String("targetURL", targetURL),
 			zap.String("label", label),
@@ -529,7 +563,7 @@ func (p *OpencodeProxy) sortProjectResponse(ctx context.Context, client *http.Cl
 		projectOrder = append(projectOrder, project.Worktree)
 	}
 	body, err := json.Marshal(sorted)
-	if err != nil || len(body) > protocol.TunnelReadLimit {
+	if err != nil || len(body) > protocol.MaxResponseBody {
 		return envelope, stats
 	}
 	stats.bodyBytes = len(body)
@@ -565,7 +599,7 @@ func (p *OpencodeProxy) projectSessionActivity(ctx context.Context, client *http
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return 0, nil, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.MaxResponseBody+1))
 	if err != nil {
 		return 0, nil, nil
 	}
@@ -640,7 +674,7 @@ func (p *OpencodeProxy) mergeSessionStatusResponse(requestDirectory string, sess
 		return envelope, stats
 	}
 	body, err := json.Marshal(statuses)
-	if err != nil || len(body) > protocol.TunnelReadLimit {
+	if err != nil || len(body) > protocol.MaxResponseBody {
 		return envelope, stats
 	}
 	stats.bodyBytes = len(body)
@@ -685,7 +719,7 @@ func (p *OpencodeProxy) bulkSessionStatuses(ctx context.Context, client *http.Cl
 		zap.L().Warn("opencode bulk session status returned error", zap.String("targetURL", targetURL), zap.Int("status", response.StatusCode))
 		return statuses
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.MaxResponseBody+1))
 	if err != nil {
 		zap.L().Warn("opencode bulk session status read failed", zap.Error(err))
 		return statuses
@@ -937,9 +971,12 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	}
 	stats := opencodeResponseStats{}
 	headers := opencodeResponseHeaders(response)
-	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	decoder := json.NewDecoder(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
 	var sessions []json.RawMessage
 	if err := decoder.Decode(&sessions); err != nil {
+		if errors.Is(err, errPagedScanLimit) {
+			return oversizedPagedEnvelope(headers), stats, nil
+		}
 		return protocol.Envelope{}, stats, err
 	}
 	stats.rawSessionCount = len(sessions)
@@ -980,8 +1017,8 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	stats.messageCount = len(sessions)
 	stats.returnedTail = len(sessions)
 	stats.returnedSessionCount = len(sessions)
-	if len(body) > protocol.TunnelReadLimit {
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit), Headers: headers}, stats, nil
+	if len(body) > protocol.MaxResponseBody {
+		return oversizedPagedEnvelope(headers), stats, nil
 	}
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
 }
@@ -993,7 +1030,7 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 
 	stats := opencodeResponseStats{returnedTail: paging.tail}
 	headers := opencodeResponseHeaders(response)
-	decoder := json.NewDecoder(io.LimitReader(response.Body, protocol.TunnelReadLimit*8))
+	decoder := json.NewDecoder(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
 	token, err := decoder.Token()
 	if err != nil {
 		return protocol.Envelope{}, stats, err
@@ -1019,10 +1056,18 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	for decoder.More() {
 		var message json.RawMessage
 		if err := decoder.Decode(&message); err != nil {
+			if errors.Is(err, errPagedScanLimit) {
+				return oversizedPagedEnvelope(headers), stats, nil
+			}
 			return protocol.Envelope{}, stats, err
 		}
+		if len(message) > maxDecodedMessage {
+			return oversizedPagedEnvelope(headers), stats, nil
+		}
 		if paging.cursor != "" {
-			messages = append(messages, message)
+			if len(messages) < windowSize {
+				messages = append(messages, message)
+			}
 		} else if paging.before != "" && messageID(message) == paging.before {
 			beforeMessages = orderedRingMessages(ring, count, windowSize)
 			foundBefore = true
@@ -1064,10 +1109,14 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	stats.bodyBytes = len(body)
 	stats.returnedTail = len(messages)
 	stats.truncated = count > len(messages)
-	if len(body) > protocol.TunnelReadLimit {
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: fmt.Sprintf("paged opencode response exceeds %d byte tunnel limit", protocol.TunnelReadLimit), Headers: headers}, stats, nil
+	if len(body) > protocol.MaxResponseBody {
+		return oversizedPagedEnvelope(headers), stats, nil
 	}
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
+}
+
+func oversizedPagedEnvelope(headers map[string]string) protocol.Envelope {
+	return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode paged response exceeds the safety limit", Headers: headers}
 }
 
 func orderedRingMessages(ring []json.RawMessage, count int, limit int) []json.RawMessage {
@@ -1237,12 +1286,12 @@ func sessionActivityTime(session json.RawMessage) int64 {
 func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeResponseStats, error) {
 	stats := opencodeResponseStats{}
 	headers := opencodeResponseHeaders(response)
-	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.TunnelReadLimit+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, protocol.MaxResponseBody+1))
 	if err != nil {
 		return protocol.Envelope{}, stats, err
 	}
 	stats.bodyBytes = len(body)
-	if len(body) > protocol.TunnelReadLimit {
+	if len(body) > protocol.MaxResponseBody {
 		stats.truncated = true
 		return protocol.Envelope{
 			OK:      false,
@@ -1256,6 +1305,9 @@ func readLimitedResponse(response *http.Response) (protocol.Envelope, opencodeRe
 	}
 	if !json.Valid(body) {
 		body, _ = json.Marshal(string(body))
+		if len(body) > protocol.MaxResponseBody {
+			return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode response exceeds the safety limit", Headers: headers}, stats, nil
+		}
 	}
 	stats.bodyBytes = len(body)
 	return protocol.Envelope{OK: response.StatusCode >= 200 && response.StatusCode < 300, Status: response.StatusCode, Body: json.RawMessage(body), Headers: headers}, stats, nil

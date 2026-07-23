@@ -62,6 +62,10 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input);
     const bodyPath = requestBodyPath(init);
+    const signal = init?.signal as AbortSignal | undefined;
+    if (signal?.aborted) {
+      throw new DOMException("aborted", "AbortError");
+    }
     if (path === "/api/log/frontend") {
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
@@ -243,7 +247,10 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
       });
     }
     if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
-    await next.delay;
+    await honorSignal(next.delay, signal);
+    if (signal?.aborted) {
+      throw new DOMException("aborted", "AbortError");
+    }
     return new Response(JSON.stringify(next.body), {
       status: next.status || 200,
       headers: { "Content-Type": "application/json" },
@@ -251,6 +258,28 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+async function honorSignal(delay: Promise<void> | undefined, signal: AbortSignal | undefined) {
+  if (!delay) return;
+  if (!signal) {
+    await delay;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(new DOMException("aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    delay.then(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, (err: unknown) => {
+      signal.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+  });
 }
 
 function requestBodyPath(init?: RequestInit) {

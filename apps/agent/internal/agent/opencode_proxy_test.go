@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +18,29 @@ import (
 
 	"code-mirror/packages/protocol"
 )
+
+func TestReadLimitedResponseRejectsOversizeAndEscapedOversize(t *testing.T) {
+	bodies := [][]byte{[]byte(strings.Repeat("x", protocol.MaxResponseBody+1))}
+	raw := strings.Repeat("\x00", protocol.MaxResponseBody/6+1)
+	escaped, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatalf("marshal invalid bytes: %v", err)
+	}
+	if len(raw) >= protocol.MaxResponseBody || len(escaped) <= protocol.MaxResponseBody {
+		t.Fatalf("invalid test sizes: raw=%d escaped=%d", len(raw), len(escaped))
+	}
+	bodies = append(bodies, []byte(raw))
+	for _, body := range bodies {
+		response := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}
+		envelope, _, err := readLimitedResponse(response)
+		if err != nil {
+			t.Fatalf("readLimitedResponse: %v", err)
+		}
+		if envelope.Status != http.StatusBadGateway {
+			t.Fatalf("status = %d, want %d", envelope.Status, http.StatusBadGateway)
+		}
+	}
+}
 
 func TestOpencodeProxyAllowsAndForwardsRequest(t *testing.T) {
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

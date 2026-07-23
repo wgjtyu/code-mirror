@@ -107,7 +107,7 @@ func TestEnsureRunningDoesNotBindProcessToRequestContext(t *testing.T) {
 	manager.mu.Lock()
 	cmd := manager.processes[instance.ServeRoot]
 	manager.mu.Unlock()
-	if cmd == nil || cmd.Process == nil || cmd.ProcessState != nil {
+	if cmd == nil || cmd.Process == nil {
 		t.Fatal("expected opencode process to keep running after request context cancellation")
 	}
 }

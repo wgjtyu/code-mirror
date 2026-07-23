@@ -153,6 +153,7 @@ describe("useProjectSessions cache handling", () => {
     ], { matchByPath: true });
     useWebStore.setState({
       activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
       selectedSessionId: "ses_live",
       messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "msg_cached" }, parts: [] }] },
     });
@@ -190,6 +191,7 @@ describe("useProjectSessions cache handling", () => {
     ], { matchByPath: true });
     useWebStore.setState({
       activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
       selectedSessionId: "ses_live",
       messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "msg_cached" }, parts: [] }] },
     });
@@ -237,6 +239,7 @@ describe("useProjectSessions cache handling", () => {
     ], { matchByPath: true });
     useWebStore.setState({
       activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
       selectedSessionId: "ses_live",
     });
     const { result } = renderHook(() => projectSessionsHook("ses_live"));

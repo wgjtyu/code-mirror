@@ -33,7 +33,7 @@ func TestDeviceRPC(t *testing.T) {
 
 	cookie := login(t, server)
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/rpc", bytes.NewBufferString(`{"method":"GET","path":"/global/health"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/rpc", bytes.NewBufferString(`{"id":"caller_123","method":"GET","path":"/global/health"}`))
 	request.AddCookie(cookie)
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -47,6 +47,37 @@ func TestDeviceRPC(t *testing.T) {
 	}
 	if !response.OK || response.Status != http.StatusOK {
 		t.Fatalf("unexpected rpc response %#v", response)
+	}
+	if response.ID != "caller_123" {
+		t.Fatalf("response ID = %q, want caller_123", response.ID)
+	}
+}
+
+func TestClosePendingReturnsPromptly(t *testing.T) {
+	tunnel := newAgentTunnel(nil)
+	ch := make(chan tunnelResult, 1)
+	tunnel.pending["pending"] = ch
+	done := make(chan struct{})
+	go func() { tunnel.closePending(ErrTunnelClosed); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("closePending blocked")
+	}
+	if result := <-ch; result.err != ErrTunnelClosed {
+		t.Fatalf("closePending error = %v", result.err)
+	}
+}
+
+func TestPendingRequestCap(t *testing.T) {
+	tunnel := newAgentTunnel(nil)
+	tunnel.mu.Lock()
+	for i := 0; i < 32; i++ {
+		tunnel.pending[string(rune(i))] = make(chan tunnelResult, 1)
+	}
+	tunnel.mu.Unlock()
+	if _, err := tunnel.request(context.Background(), protocol.Envelope{}); err != ErrTunnelSaturated {
+		t.Fatalf("request error = %v, want %v", err, ErrTunnelSaturated)
 	}
 }
 

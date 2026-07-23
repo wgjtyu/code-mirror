@@ -86,7 +86,8 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 			zap.String("projectPath", request.ProjectPath),
 			zap.Error(err),
 		)
-		writeError(w, http.StatusGatewayTimeout, "opencode_rpc_failed", err.Error())
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, err.Error())
 		return
 	}
 	if request.Path == "/cm/model-limits" {
@@ -131,13 +132,25 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeOpencodeRPCResponse(w http.ResponseWriter, r *http.Request, response protocol.Envelope) {
-	if !strings.Contains(r.Header.Get("Accept"), opencodeGzipJSONContentType) {
-		writeJSON(w, http.StatusOK, response)
+	if r.Context().Err() != nil {
 		return
 	}
 	body, err := json.Marshal(response)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "opencode_response_encode_failed", "could not encode opencode response")
+		return
+	}
+	if len(body) > protocol.MaxSerializedEnvelope {
+		response = protocol.Envelope{ID: response.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusBadGateway, Error: "response exceeds the tunnel safety limit"}
+		body, _ = json.Marshal(response)
+	}
+	if !strings.Contains(r.Header.Get("Accept"), opencodeGzipJSONContentType) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+		return
+	}
+	if r.Context().Err() != nil {
 		return
 	}
 	var buffer bytes.Buffer
@@ -237,7 +250,8 @@ func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments", ProjectPath: projectPath, Body: body})
 	if err != nil {
-		writeError(w, http.StatusGatewayTimeout, "attachment_rpc_failed", err.Error())
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, err.Error())
 		return
 	}
 	if !response.OK {
@@ -288,7 +302,8 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 	defer cancel()
 	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/read", Body: body})
 	if err != nil {
-		writeError(w, http.StatusGatewayTimeout, "attachment_rpc_failed", err.Error())
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, err.Error())
 		return
 	}
 	if !response.OK {
@@ -355,7 +370,8 @@ func (s *Server) handleDeviceAttachmentDownload(w http.ResponseWriter, r *http.R
 	defer cancel()
 	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/download", Body: body})
 	if err != nil {
-		writeError(w, http.StatusGatewayTimeout, "attachment_rpc_failed", err.Error())
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, err.Error())
 		return
 	}
 	if !response.OK {

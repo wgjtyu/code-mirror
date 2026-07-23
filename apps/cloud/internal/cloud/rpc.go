@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -18,10 +19,38 @@ type tunnelRegistry struct {
 }
 
 type agentTunnel struct {
-	conn    *websocket.Conn
-	writeMu sync.Mutex
-	mu      sync.Mutex
-	pending map[string]chan protocol.Envelope
+	conn      *websocket.Conn
+	writeGate chan struct{}
+	mu        sync.Mutex
+	pending   map[string]chan tunnelResult
+	closed    error
+}
+
+type tunnelResult struct {
+	envelope protocol.Envelope
+	err      error
+}
+
+var (
+	ErrTunnelSaturated = errors.New("tunnel pending request limit reached")
+	ErrTunnelClosed    = errors.New("tunnel closed")
+)
+
+func tunnelHTTPError(err error) (int, string) {
+	switch {
+	case errors.Is(err, ErrTunnelSaturated):
+		return http.StatusTooManyRequests, "rpc_saturated"
+	case errors.Is(err, ErrTunnelClosed):
+		return http.StatusServiceUnavailable, "tunnel_lost"
+	default:
+		if errors.Is(err, context.Canceled) {
+			return http.StatusRequestTimeout, "rpc_canceled"
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return http.StatusGatewayTimeout, "rpc_timeout"
+		}
+		return http.StatusBadGateway, "rpc_failed"
+	}
 }
 
 func newTunnelRegistry() *tunnelRegistry {
@@ -30,8 +59,9 @@ func newTunnelRegistry() *tunnelRegistry {
 
 func newAgentTunnel(conn *websocket.Conn) *agentTunnel {
 	return &agentTunnel{
-		conn:    conn,
-		pending: make(map[string]chan protocol.Envelope),
+		conn:      conn,
+		pending:   make(map[string]chan tunnelResult),
+		writeGate: make(chan struct{}, 1),
 	}
 }
 
@@ -40,6 +70,12 @@ func (r *tunnelRegistry) set(deviceID string, tunnel *agentTunnel) bool {
 	previous := r.tunnels[deviceID]
 	r.tunnels[deviceID] = tunnel
 	r.mu.Unlock()
+	if previous != nil && previous != tunnel {
+		previous.closePending(ErrTunnelClosed)
+		if previous.conn != nil {
+			previous.conn.CloseNow()
+		}
+	}
 	return previous != nil && previous != tunnel
 }
 
@@ -64,48 +100,74 @@ func (r *tunnelRegistry) get(deviceID string) *agentTunnel {
 }
 
 func (t *agentTunnel) request(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
-	if request.ID == "" {
-		id, err := randomToken()
-		if err != nil {
-			return protocol.Envelope{}, err
-		}
-		request.ID = "req_" + id[:16]
+	callerID := request.ID
+	id, err := randomToken()
+	if err != nil {
+		return protocol.Envelope{}, err
 	}
+	request.ID = "req_" + id[:16]
 	request.Type = protocol.MessageTypeRequest
+	if deadline, ok := ctx.Deadline(); ok {
+		request.TimeoutMS = max(1, time.Until(deadline).Milliseconds())
+	}
 
-	response := make(chan protocol.Envelope, 1)
+	response := make(chan tunnelResult, 1)
 	t.mu.Lock()
+	if t.closed != nil {
+		err := t.closed
+		t.mu.Unlock()
+		return protocol.Envelope{}, err
+	}
+	if len(t.pending) >= 32 {
+		t.mu.Unlock()
+		return protocol.Envelope{}, ErrTunnelSaturated
+	}
 	t.pending[request.ID] = response
 	t.mu.Unlock()
 	defer t.removePending(request.ID)
 
 	if err := t.write(ctx, request); err != nil {
+		t.removePending(request.ID)
 		return protocol.Envelope{}, err
 	}
 
 	select {
 	case <-ctx.Done():
+		cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = t.write(cancelCtx, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeCancel})
+		cancel()
 		return protocol.Envelope{}, ctx.Err()
-	case message := <-response:
-		return message, nil
+	case result := <-response:
+		if result.err == nil && callerID != "" {
+			result.envelope.ID = callerID
+		}
+		return result.envelope, result.err
 	}
 }
 
 func (t *agentTunnel) deliver(message protocol.Envelope) bool {
 	t.mu.Lock()
 	response := t.pending[message.ID]
+	delete(t.pending, message.ID)
 	t.mu.Unlock()
 
 	if response == nil {
 		return false
 	}
-	response <- message
+	select {
+	case response <- tunnelResult{envelope: message}:
+	default:
+	}
 	return true
 }
 
 func (t *agentTunnel) write(ctx context.Context, message protocol.Envelope) error {
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
+	select {
+	case t.writeGate <- struct{}{}:
+		defer func() { <-t.writeGate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	return wsjson.Write(ctx, t.conn, message)
 }
 
@@ -113,6 +175,28 @@ func (t *agentTunnel) removePending(id string) {
 	t.mu.Lock()
 	delete(t.pending, id)
 	t.mu.Unlock()
+}
+
+func (t *agentTunnel) closePending(err error) {
+	t.mu.Lock()
+	if t.closed == nil {
+		t.closed = err
+	}
+	for id, ch := range t.pending {
+		delete(t.pending, id)
+		select {
+		case ch <- tunnelResult{err: err}:
+		default:
+		}
+	}
+	t.mu.Unlock()
+}
+
+func max(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +231,8 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 
 	response, err := tunnel.request(ctx, request)
 	if err != nil {
-		writeError(w, http.StatusGatewayTimeout, "rpc_timeout", fmt.Sprintf("rpc request failed: %v", err))
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, fmt.Sprintf("rpc request failed: %v", err))
 		return
 	}
 	writeJSON(w, http.StatusOK, response)

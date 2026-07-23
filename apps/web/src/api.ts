@@ -195,6 +195,30 @@ type RequestOptions = RequestInit & {
   suppressUnauthorizedEvent?: boolean;
 };
 
+export type RequestSignalOptions = {
+  signal?: AbortSignal;
+};
+
+export class AbortError extends Error {
+  constructor(message = "aborted") {
+    super(message);
+    this.name = "AbortError";
+  }
+}
+
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "AbortError";
+}
+
+function withAbortError<T>(promise: Promise<T>): Promise<T> {
+  return promise.catch((err: unknown) => {
+    if (isAbortError(err)) throw new AbortError(err instanceof Error ? err.message : "aborted");
+    throw err;
+  });
+}
+
 export async function login(username: string, password: string) {
   return request("/api/auth/login", {
     method: "POST",
@@ -331,20 +355,20 @@ export async function updateShareRole(shareId: string, role: ResourceGrant["role
   });
 }
 
-export async function listResourceProjects() {
-  return request<{ projects: ProjectResource[] }>("/api/resources/projects");
+export async function listResourceProjects(options: RequestSignalOptions = {}) {
+  return request<{ projects: ProjectResource[] }>("/api/resources/projects", { signal: options.signal });
 }
 
 export async function listResourceSessions() {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions");
 }
 
-export async function resolveProject(projectId: string) {
-  return request<ProjectResource>(`/api/resources/projects/${encodeURIComponent(projectId)}`);
+export async function resolveProject(projectId: string, options: RequestSignalOptions = {}) {
+  return request<ProjectResource>(`/api/resources/projects/${encodeURIComponent(projectId)}`, { signal: options.signal });
 }
 
-export async function resolveSession(sessionId: string) {
-  return request<SessionResource>(`/api/resources/sessions/${encodeURIComponent(sessionId)}`);
+export async function resolveSession(sessionId: string, options: RequestSignalOptions = {}) {
+  return request<SessionResource>(`/api/resources/sessions/${encodeURIComponent(sessionId)}`, { signal: options.signal });
 }
 
 export async function listMyShares() {
@@ -368,8 +392,8 @@ export async function opencode<T>(deviceId: string, payload: {
   query?: string;
   projectPath?: string;
   body?: unknown;
-}): Promise<T> {
-  return (await opencodeWithMeta<T>(deviceId, payload)).body;
+}, options: RequestSignalOptions = {}): Promise<T> {
+  return (await opencodeWithMeta<T>(deviceId, payload, options)).body;
 }
 
 export async function opencodeWithMeta<T>(deviceId: string, payload: {
@@ -378,8 +402,8 @@ export async function opencodeWithMeta<T>(deviceId: string, payload: {
   query?: string;
   projectPath?: string;
   body?: unknown;
-}): Promise<OpencodeResult<T>> {
-  const response = await fetch(`/api/devices/${deviceId}/opencode`, {
+}, options: RequestSignalOptions = {}): Promise<OpencodeResult<T>> {
+  const response = await withAbortError(fetch(`/api/devices/${deviceId}/opencode`, {
     method: "POST",
     credentials: "include",
     headers: {
@@ -387,10 +411,14 @@ export async function opencodeWithMeta<T>(deviceId: string, payload: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      ...payload,
+      method: payload.method,
+      path: payload.path,
+      query: payload.query,
+      projectPath: payload.projectPath,
       body: payload.body === undefined ? undefined : payload.body,
     }),
-  });
+    signal: options.signal,
+  }));
 
   const envelope = await readOpencodeEnvelope<T>(response);
 
@@ -595,16 +623,19 @@ function highestLogLevel(entries: FrontendLogEntry[]): FrontendLogLevel {
 
 async function request<T = unknown>(path: string, init: RequestOptions = {}): Promise<T> {
   const { suppressUnauthorizedEvent, ...fetchInit } = init;
-  const response = await fetch(path, {
+  const response = await withAbortError(fetch(path, {
     ...fetchInit,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
       ...fetchInit.headers,
     },
-  });
+  }));
 
-  const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch((error: unknown) => {
+    if (isAbortError(error)) throw error;
+    return {};
+  });
   if (!response.ok) {
     if (response.status === 401 && !suppressUnauthorizedEvent) {
       window.dispatchEvent(new CustomEvent(unauthorizedEventName));

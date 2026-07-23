@@ -23,6 +23,7 @@ import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
 import { DeviceRegisterModal } from "./DeviceRegisterModal";
 import { ResourceShareModal } from "./ResourceShareModal";
+import { useWebStore } from "./store";
 import { AuthPage } from "./AuthPage";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 import { ConsoleHeader } from "./ConsoleHeader";
@@ -308,13 +309,13 @@ export function App() {
     activeDirectory,
     selectedDeviceId,
     selectedSessionId,
-    loadProjects: async (deviceId) => {
+    loadProjects: async (deviceId, options) => {
       if (selectedDeviceId !== deviceId) {
         clearDeviceWorkspaceState();
         setSelectedDeviceId(deviceId);
       }
-      await refreshProjects();
-      await refreshProjectResources();
+      await refreshProjects(deviceId, options);
+      await refreshProjectResources(options);
     },
     loadSessions: async (directory, options) => {
       setProjectPath(directory);
@@ -447,13 +448,13 @@ export function App() {
     activeDirectory,
     clearSessionIdleNotice,
     isMobileConsole: Boolean(isMobileConsole),
-    loadMessages,
     openProject,
     projectPathInput,
     selectedDeviceId,
     sessionAccessRoles: derived.sessionAccessRoles,
     setActiveProjectPath,
     setProjectPath,
+    setSelectedSessionId,
   });
 
   async function openNotificationTarget(target: NotificationTarget) {
@@ -468,13 +469,22 @@ export function App() {
       }
 
       if (target.sessionID && !projectId && !directory) {
-        const session = await resolveSession(target.sessionID);
-        deviceId = session.deviceId;
-        projectId = session.projectId;
-        directory = session.directory;
-        if (session.deviceId !== selectedDeviceIdRef.current) {
+        const knownSession = sessionResourcesRef.current.find((session) => session.id === target.sessionID);
+        const indexedSession = useWebStore.getState().sessionProjectIndex[target.sessionID];
+        if (knownSession) {
+          deviceId = knownSession.deviceId;
+          projectId = knownSession.projectId || knownSession.opencodeProjectId;
+          directory = knownSession.directory;
+        } else {
+          const session = await resolveSession(target.sessionID);
+          deviceId = session.deviceId;
+          projectId = session.projectId;
+          directory = session.directory;
+        }
+        directory ||= indexedSession?.projectPath;
+        if (deviceId !== selectedDeviceIdRef.current) {
           clearDeviceWorkspaceState();
-          setSelectedDeviceId(session.deviceId);
+          setSelectedDeviceId(deviceId);
         }
       }
 
@@ -484,6 +494,14 @@ export function App() {
           projectId = found.id;
         }
       }
+
+      if (!projectId && target.sessionID) {
+        const sessionResource = sessionResourcesRef.current.find((session) => session.deviceId === deviceId && session.id === target.sessionID);
+        projectId = sessionResource?.projectId || sessionResource?.opencodeProjectId || directory;
+        directory ||= sessionResource?.directory;
+        projectId ||= directory || "shared";
+      }
+      if (!projectId && target.sessionID) projectId = directory || "shared";
 
       if (!projectId) {
         navigate(routeToPath({ name: "projects", deviceId }));
@@ -499,6 +517,10 @@ export function App() {
       }
 
       if (target.sessionID) {
+        if (directory) {
+          setProjectPath(directory);
+          setActiveProjectPath(directory);
+        }
         await loadMessages(target.sessionID, { deviceId, requestDirectory: directory, scrollToEnd: !target.messageID, force: true });
         navigate(routeToPath({ name: "chat", deviceId, projectId, sessionId: target.sessionID }));
       } else if (directory) {
@@ -781,6 +803,7 @@ export function App() {
     devices,
     devicesRefreshing,
     eventState,
+    error,
     handleOpenProject: (path: string) => {
       const project = projectResourcesRef.current.find(p => p.deviceId === selectedDeviceId && p.directory === path);
       handleOpenProject(path, project?.id || "");

@@ -23,9 +23,11 @@ type OpencodeManager struct {
 	healthy          func(context.Context, string) (bool, error)
 	store            *OpencodeServeStore
 	OnStatusChange   func()
+	lifecycleMu      sync.Mutex
 	mu               sync.Mutex
 	serves           map[string]*ServeInstance
 	processes        map[string]*exec.Cmd
+	processDone      map[string]chan struct{}
 	restored         map[string]int
 	runtime          map[string]opencodeRuntimeState
 	sessionProjects  map[string]string
@@ -75,6 +77,7 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		healthy:          opencodeHealthy,
 		serves:           make(map[string]*ServeInstance),
 		processes:        make(map[string]*exec.Cmd),
+		processDone:      make(map[string]chan struct{}),
 		restored:         make(map[string]int),
 		runtime:          make(map[string]opencodeRuntimeState),
 		sessionProjects:  make(map[string]string),
@@ -266,28 +269,54 @@ func (m *OpencodeManager) BuildServeCommand(instance *ServeInstance) *exec.Cmd {
 }
 
 func (m *OpencodeManager) EnsureRunning(ctx context.Context, requestDirectory string) (*ServeInstance, error) {
+	m.lifecycleMu.Lock()
 	instance, err := m.InstanceForRequest(requestDirectory)
 	if err != nil {
+		m.lifecycleMu.Unlock()
 		return nil, err
 	}
 
 	m.mu.Lock()
 	cmd := m.processes[instance.ServeRoot]
-	if cmd != nil && cmd.Process != nil && cmd.ProcessState == nil {
+	done := m.processDone[instance.ServeRoot]
+	if cmd != nil && cmd.Process != nil && !completed(done) {
 		m.mu.Unlock()
+		m.lifecycleMu.Unlock()
 		return instance, nil
+	}
+	if cmd != nil && completed(done) {
+		delete(m.processes, instance.ServeRoot)
+		delete(m.processDone, instance.ServeRoot)
+		m.mu.Unlock()
+		m.deletePersisted(instance.ServeRoot)
+		m.mu.Lock()
 	}
 	if _, ok := m.restored[instance.ServeRoot]; ok {
 		m.mu.Unlock()
+		m.lifecycleMu.Unlock()
 		return instance, nil
 	}
 	m.mu.Unlock()
 
 	cmd, err = m.startInstance(ctx, instance)
+	m.lifecycleMu.Unlock()
+	m.notifyServeChange()
 	if err != nil {
 		return nil, err
 	}
 	return instance, nil
+}
+
+func completed(done chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInstance) (*exec.Cmd, error) {
@@ -309,33 +338,54 @@ func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInst
 
 	m.mu.Lock()
 	m.processes[instance.ServeRoot] = cmd
+	done := make(chan struct{})
+	m.processDone[instance.ServeRoot] = done
 	delete(m.restored, instance.ServeRoot)
 	m.mu.Unlock()
 	m.persist(instance, cmd.Process.Pid)
-	m.notifyServeChange()
 
 	go func() {
 		err := cmd.Wait()
+		close(done)
+		m.lifecycleMu.Lock()
 		m.mu.Lock()
-		if m.processes[instance.ServeRoot] == cmd {
+		current := m.processes[instance.ServeRoot] == cmd
+		if current {
 			delete(m.processes, instance.ServeRoot)
+			delete(m.processDone, instance.ServeRoot)
 		}
 		m.mu.Unlock()
-		m.deletePersisted(instance.ServeRoot)
+		if current {
+			m.deletePersisted(instance.ServeRoot)
+		}
+		m.lifecycleMu.Unlock()
 		m.logger.Info("opencode serve exited",
 			zap.String("serveRoot", instance.ServeRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Error(err),
 		)
-		m.notifyServeChange()
+		if current {
+			m.notifyServeChange()
+		}
 	}()
 
-	if err := m.waitReady(instance, cmd); err != nil {
+	if err := m.waitReady(instance, done); err != nil {
 		m.logger.Error("opencode serve readiness failed",
 			zap.String("serveRoot", instance.ServeRoot),
 			zap.String("baseURL", instance.BaseURL()),
 			zap.Error(err),
 		)
+		m.mu.Lock()
+		if m.processes[instance.ServeRoot] == cmd {
+			delete(m.processes, instance.ServeRoot)
+			delete(m.processDone, instance.ServeRoot)
+			delete(m.restored, instance.ServeRoot)
+			m.mu.Unlock()
+			m.deletePersisted(instance.ServeRoot)
+			_ = cmd.Process.Kill()
+		} else {
+			m.mu.Unlock()
+		}
 		return nil, err
 	}
 	m.logger.Info("opencode serve ready",
@@ -347,23 +397,25 @@ func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInst
 }
 
 func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) (OpencodeRestartResult, error) {
+	m.lifecycleMu.Lock()
 	instance, err := m.InstanceForRequest(requestDirectory)
 	if err != nil {
+		m.lifecycleMu.Unlock()
 		return OpencodeRestartResult{}, err
 	}
 
 	m.mu.Lock()
 	cmd := m.processes[instance.ServeRoot]
 	restoredPID, restored := m.restored[instance.ServeRoot]
-	wasRunning := cmd != nil && cmd.Process != nil && cmd.ProcessState == nil || restored
+	wasRunning := cmd != nil && cmd.Process != nil || restored
 	delete(m.processes, instance.ServeRoot)
+	delete(m.processDone, instance.ServeRoot)
 	delete(m.restored, instance.ServeRoot)
 	delete(m.runtime, instance.ServeRoot)
 	m.mu.Unlock()
 	m.deletePersisted(instance.ServeRoot)
-	m.notifyServeChange()
 
-	if cmd != nil && cmd.Process != nil && cmd.ProcessState == nil {
+	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}
 	if restored && restoredPID != 0 {
@@ -372,10 +424,14 @@ func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) 
 		}
 	}
 	if err := waitPortAvailable(ctx, instance.Host, instance.Port, 5*time.Second); err != nil {
+		m.lifecycleMu.Unlock()
+		m.notifyServeChange()
 		return OpencodeRestartResult{}, err
 	}
 
 	cmd, err = m.startInstance(ctx, instance)
+	m.lifecycleMu.Unlock()
+	m.notifyServeChange()
 	if err != nil {
 		return OpencodeRestartResult{}, err
 	}
@@ -390,6 +446,13 @@ func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) 
 }
 
 func (m *OpencodeManager) Forget(requestDirectory string) {
+	m.lifecycleMu.Lock()
+	m.forget(requestDirectory)
+	m.lifecycleMu.Unlock()
+	m.notifyServeChange()
+}
+
+func (m *OpencodeManager) forget(requestDirectory string) {
 	absolutePath, err := m.serveRootForRequest(requestDirectory)
 	if err != nil {
 		absolutePath = requestDirectory
@@ -401,7 +464,6 @@ func (m *OpencodeManager) Forget(requestDirectory string) {
 	delete(m.runtime, absolutePath)
 	m.mu.Unlock()
 	m.deletePersisted(absolutePath)
-	m.notifyServeChange()
 }
 
 func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
@@ -413,6 +475,32 @@ func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
 	defer m.mu.Unlock()
 	_, ok := m.restored[absolutePath]
 	return ok
+}
+
+// InvalidateRestored removes only an instance restored from persistence. A managed
+// process that started concurrently is left untouched.
+func (m *OpencodeManager) InvalidateRestored(requestDirectory string) bool {
+	m.lifecycleMu.Lock()
+	absolutePath, err := m.serveRootForRequest(requestDirectory)
+	if err != nil {
+		absolutePath = requestDirectory
+	}
+	m.mu.Lock()
+	_, restored := m.restored[absolutePath]
+	if restored {
+		delete(m.restored, absolutePath)
+		delete(m.serves, absolutePath)
+		delete(m.runtime, absolutePath)
+	}
+	m.mu.Unlock()
+	if !restored {
+		m.lifecycleMu.Unlock()
+		return false
+	}
+	m.deletePersisted(absolutePath)
+	m.lifecycleMu.Unlock()
+	m.notifyServeChange()
+	return true
 }
 
 func (m *OpencodeManager) persist(instance *ServeInstance, pid int) {
@@ -433,7 +521,7 @@ func (m *OpencodeManager) deletePersisted(serveRoot string) {
 	}
 }
 
-func (m *OpencodeManager) waitReady(instance *ServeInstance, cmd *exec.Cmd) error {
+func (m *OpencodeManager) waitReady(instance *ServeInstance, processDone <-chan struct{}) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -441,18 +529,34 @@ func (m *OpencodeManager) waitReady(instance *ServeInstance, cmd *exec.Cmd) erro
 	defer ticker.Stop()
 
 	for {
-		if cmd.ProcessState != nil {
-			return fmt.Errorf("opencode serve exited before ready")
+		healthCtx, cancelHealth := context.WithCancel(ctx)
+		type healthResult struct {
+			ready bool
+			err   error
 		}
-		if ready, err := m.healthy(ctx, instance.BaseURL()); ready {
-			return nil
-		} else if err != nil && ctx.Err() != nil {
-			return ctx.Err()
+		result := make(chan healthResult, 1)
+		go func() {
+			ready, err := m.healthy(healthCtx, instance.BaseURL())
+			result <- healthResult{ready: ready, err: err}
+		}()
+		select {
+		case <-processDone:
+			cancelHealth()
+			return fmt.Errorf("opencode serve exited before ready")
+		case health := <-result:
+			cancelHealth()
+			if health.ready {
+				return nil
+			} else if health.err != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
 		}
 
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-processDone:
+			return fmt.Errorf("opencode serve exited before ready")
 		case <-ticker.C:
 		}
 	}
@@ -472,12 +576,14 @@ func opencodeHealthy(ctx context.Context, baseURL string) (bool, error) {
 }
 
 func (m *OpencodeManager) StopAll() {
+	m.lifecycleMu.Lock()
 	m.mu.Lock()
 	processes := make([]*exec.Cmd, 0, len(m.processes))
 	for _, cmd := range m.processes {
 		processes = append(processes, cmd)
 	}
 	m.processes = make(map[string]*exec.Cmd)
+	m.processDone = make(map[string]chan struct{})
 	m.restored = make(map[string]int)
 	m.serves = make(map[string]*ServeInstance)
 	m.runtime = make(map[string]opencodeRuntimeState)
@@ -491,10 +597,12 @@ func (m *OpencodeManager) StopAll() {
 	}
 
 	for _, cmd := range processes {
-		if cmd.Process != nil && cmd.ProcessState == nil {
+		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
 	}
+	m.lifecycleMu.Unlock()
+	m.notifyServeChange()
 }
 
 func (m *OpencodeManager) Status() []OpencodeServeStatus {
@@ -504,7 +612,8 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 	statuses := make([]OpencodeServeStatus, 0, len(m.serves))
 	for serveRoot, instance := range m.serves {
 		cmd := m.processes[serveRoot]
-		running := cmd != nil && cmd.Process != nil && cmd.ProcessState == nil
+		done := m.processDone[serveRoot]
+		running := cmd != nil && cmd.Process != nil && !completed(done)
 		pid := 0
 		restored := false
 		if running {

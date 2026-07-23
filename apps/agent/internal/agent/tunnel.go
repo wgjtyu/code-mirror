@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,25 @@ type TunnelClient struct {
 
 type RequestHandler func(context.Context, protocol.Envelope) (protocol.Envelope, error)
 type EventHandler func(context.Context, protocol.Envelope, func(protocol.Envelope) error) error
+
+func releaseTunnelCancel(mu *sync.Mutex, cancels map[string]context.CancelFunc, id string) {
+	mu.Lock()
+	delete(cancels, id)
+	mu.Unlock()
+}
+
+type tunnelJob struct {
+	ctx     context.Context
+	message protocol.Envelope
+	event   func(context.Context, protocol.Envelope) error
+}
+
+type eventSubscription struct {
+	cancel     context.CancelFunc
+	generation uint64
+}
+
+var errEnvelopeOversize = errors.New("tunnel envelope exceeds safety limit")
 
 func (c *TunnelClient) Run(ctx context.Context) error {
 	if c.Reconnect == 0 {
@@ -86,28 +106,115 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 }
 
 func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) error {
+	connCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var writeMu sync.Mutex
-	done := make(chan error, 1)
+	fast := make(chan tunnelJob, 16)
+	heavy := make(chan tunnelJob, 2)
+	var jobsMu sync.Mutex
+	cancels := map[string]context.CancelFunc{}
+	var workers sync.WaitGroup
+	workerErr := make(chan error, 1)
+	start := func(queue <-chan tunnelJob) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for job := range queue {
+				var err error
+				if job.event != nil {
+					err = job.event(job.ctx, job.message)
+				} else {
+					err = c.handleJob(job.ctx, conn, &writeMu, job.message)
+				}
+				if job.event == nil {
+					jobsMu.Lock()
+					jobCancel := cancels[job.message.ID]
+					delete(cancels, job.message.ID)
+					jobsMu.Unlock()
+					if jobCancel != nil {
+						jobCancel()
+					}
+				}
+				if err != nil {
+					select {
+					case workerErr <- err:
+					default:
+					}
+					cancel()
+					return
+				}
+			}
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		start(fast)
+	}
+	start(heavy)
+	done := make(chan error, 2)
 	go func() {
-		done <- c.readLoop(ctx, conn, &writeMu)
+		done <- c.readLoop(connCtx, conn, &writeMu, fast, heavy, &jobsMu, cancels)
 	}()
 	go func() {
-		done <- c.heartbeatLoop(ctx, conn, &writeMu)
+		done <- c.heartbeatLoop(connCtx, conn, &writeMu)
 	}()
 
+	var result error
+	producerResult := false
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-done:
-		return err
+		result = ctx.Err()
+	case result = <-workerErr:
+	case result = <-done:
+		producerResult = true
 	}
+	cancel()
+	// Both producers must stop before queues are closed.
+	first, second := error(nil), error(nil)
+	if producerResult {
+		first = result
+		second = <-done
+	} else {
+		first = <-done
+		second = <-done
+	}
+	if result == nil || result == context.Canceled || result == context.DeadlineExceeded {
+		if first != nil && first != context.Canceled && first != context.DeadlineExceeded {
+			result = first
+		} else if second != nil && second != context.Canceled && second != context.DeadlineExceeded {
+			result = second
+		}
+	}
+	jobsMu.Lock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	jobsMu.Unlock()
+	close(fast)
+	close(heavy)
+	workers.Wait()
+	return result
 }
 
-func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {
-	subscriptions := map[string]context.CancelFunc{}
+func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, fast, heavy chan<- tunnelJob, jobsMu *sync.Mutex, cancels map[string]context.CancelFunc) error {
+	subscriptions := map[string]eventSubscription{}
+	var generation uint64
+	var subscriptionsMu sync.Mutex
+	removeSubscription := func(id string, expectedGeneration uint64) {
+		subscriptionsMu.Lock()
+		subscription, ok := subscriptions[id]
+		if ok && subscription.generation == expectedGeneration {
+			delete(subscriptions, id)
+		}
+		subscriptionsMu.Unlock()
+		if ok && subscription.generation == expectedGeneration {
+			subscription.cancel()
+		}
+	}
 	defer func() {
-		for _, cancel := range subscriptions {
-			cancel()
+		subscriptionsMu.Lock()
+		defer subscriptionsMu.Unlock()
+		for _, subscription := range subscriptions {
+			subscription.cancel()
 		}
 	}()
 	for {
@@ -116,40 +223,104 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 			return err
 		}
 		if message.Type != protocol.MessageTypeRequest {
+			if message.Type == protocol.MessageTypeCancel {
+				jobsMu.Lock()
+				if cancel := cancels[message.ID]; cancel != nil {
+					cancel()
+				}
+				jobsMu.Unlock()
+			}
 			continue
 		}
 		if message.Path == "/event" && message.SubscriptionID != "" {
 			response := protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+			deferAck := false
 			if message.Method == http.MethodDelete {
-				if cancel := subscriptions[message.SubscriptionID]; cancel != nil {
-					cancel()
-					delete(subscriptions, message.SubscriptionID)
+				subscriptionsMu.Lock()
+				subscription := subscriptions[message.SubscriptionID]
+				delete(subscriptions, message.SubscriptionID)
+				subscriptionsMu.Unlock()
+				if subscription.cancel != nil {
+					subscription.cancel()
 				}
 			} else if message.Method == http.MethodGet {
-				if cancel := subscriptions[message.SubscriptionID]; cancel != nil {
-					cancel()
+				subscriptionsMu.Lock()
+				old := subscriptions[message.SubscriptionID]
+				subscriptionsMu.Unlock()
+				if old.cancel != nil {
+					old.cancel()
 				}
 				subCtx, cancel := context.WithCancel(ctx)
-				subscriptions[message.SubscriptionID] = cancel
+				subscriptionsMu.Lock()
+				generation++
+				myGeneration := generation
+				subscriptions[message.SubscriptionID] = eventSubscription{cancel: cancel, generation: myGeneration}
+				subscriptionsMu.Unlock()
 				if c.EventHandler == nil {
+					removeSubscription(message.SubscriptionID, myGeneration)
 					response.OK = false
 					response.Status = http.StatusNotImplemented
 					response.Error = "event handler is not configured"
 				} else {
+					jobsMu.Lock()
+					cancels[message.ID] = cancel
+					jobsMu.Unlock()
 					emit := func(event protocol.Envelope) error {
 						event.Type = protocol.MessageTypeEvent
 						event.SubscriptionID = message.SubscriptionID
 						writeMu.Lock()
-						err := wsjson.Write(ctx, conn, event)
+						err := writeBoundedEnvelope(ctx, conn, event)
 						writeMu.Unlock()
+						if errors.Is(err, errEnvelopeOversize) {
+							c.logger().Warn("dropping oversized tunnel event")
+							return nil
+						}
 						return err
 					}
-					if err := c.EventHandler(subCtx, message, emit); err != nil {
+					job := tunnelJob{ctx: subCtx, message: message, event: func(eventCtx context.Context, eventMessage protocol.Envelope) error {
+						defer releaseTunnelCancel(jobsMu, cancels, eventMessage.ID)
+						if err := c.EventHandler(eventCtx, eventMessage, emit); err != nil {
+							wasCanceled := eventCtx.Err() != nil
+							removeSubscription(eventMessage.SubscriptionID, myGeneration)
+							if wasCanceled {
+								return nil
+							}
+							response := protocol.Envelope{ID: eventMessage.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusInternalServerError, Error: err.Error()}
+							writeMu.Lock()
+							writeErr := writeBoundedEnvelope(ctx, conn, response)
+							writeMu.Unlock()
+							return writeErr
+						}
+						if eventCtx.Err() != nil {
+							removeSubscription(eventMessage.SubscriptionID, myGeneration)
+							return nil
+						}
+						response := protocol.Envelope{ID: eventMessage.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+						writeMu.Lock()
+						writeErr := writeBoundedEnvelope(ctx, conn, response)
+						writeMu.Unlock()
+						if eventCtx.Err() != nil {
+							removeSubscription(eventMessage.SubscriptionID, myGeneration)
+						}
+						return writeErr
+					}}
+					deferAck = true
+					select {
+					case fast <- job:
+					default:
+						deferAck = false
 						cancel()
-						delete(subscriptions, message.SubscriptionID)
+						jobsMu.Lock()
+						delete(cancels, message.ID)
+						jobsMu.Unlock()
+						subscriptionsMu.Lock()
+						if current := subscriptions[message.SubscriptionID]; current.generation == myGeneration {
+							delete(subscriptions, message.SubscriptionID)
+						}
+						subscriptionsMu.Unlock()
 						response.OK = false
-						response.Status = http.StatusInternalServerError
-						response.Error = err.Error()
+						response.Status = http.StatusTooManyRequests
+						response.Error = "agent queue saturated"
 					}
 				}
 			} else {
@@ -158,37 +329,99 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 				response.Error = "unsupported event subscription method"
 			}
 
-			writeMu.Lock()
-			err := wsjson.Write(ctx, conn, response)
-			writeMu.Unlock()
-			if err != nil {
-				return err
+			if !deferAck {
+				writeMu.Lock()
+				err := writeBoundedEnvelope(ctx, conn, response)
+				writeMu.Unlock()
+				if err != nil {
+					return err
+				}
 			}
 			continue
 		}
 
-		response := protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
-		if c.Handler != nil {
-			handled, err := c.Handler(ctx, message)
-			response = handled
-			response.ID = message.ID
-			response.Type = protocol.MessageTypeResponse
-			if err != nil {
-				response.OK = false
-				response.Status = http.StatusInternalServerError
-				response.Error = err.Error()
-			}
-		} else {
-			response.Body = json.RawMessage(`{"ok":true}`)
+		jobCtx, cancel := context.WithCancel(ctx)
+		if message.TimeoutMS > 0 {
+			cancel()
+			jobCtx, cancel = context.WithTimeout(ctx, time.Duration(message.TimeoutMS)*time.Millisecond)
 		}
-
-		writeMu.Lock()
-		err := wsjson.Write(ctx, conn, response)
-		writeMu.Unlock()
-		if err != nil {
-			return err
+		jobsMu.Lock()
+		cancels[message.ID] = cancel
+		jobsMu.Unlock()
+		queue := fast
+		if heavyRequest(message) {
+			queue = heavy
+		}
+		select {
+		case queue <- tunnelJob{ctx: jobCtx, message: message}:
+		default:
+			cancel()
+			jobsMu.Lock()
+			delete(cancels, message.ID)
+			jobsMu.Unlock()
+			if err := c.writeResponse(ctx, conn, writeMu, protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeResponse, Status: http.StatusTooManyRequests, Error: "agent queue saturated"}); err != nil {
+				return err
+			}
 		}
 	}
+}
+
+func heavyRequest(m protocol.Envelope) bool {
+	parts := strings.Split(strings.Trim(m.Path, "/"), "/")
+	sessionMessage := len(parts) == 3 && parts[0] == "session" && parts[2] == "message"
+	attachments := strings.HasPrefix(m.Path, "/cm/attachments") && (m.Path == "/cm/attachments" || strings.HasPrefix(m.Path, "/cm/attachments/"))
+	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && m.Path == "/file/content"
+}
+
+func (c *TunnelClient) handleJob(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, message protocol.Envelope) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
+	}
+	response := protocol.Envelope{ID: message.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+	if c.Handler != nil {
+		handled, err := c.Handler(ctx, message)
+		response = handled
+		if err != nil {
+			response.OK = false
+			response.Status = http.StatusInternalServerError
+			response.Error = err.Error()
+		}
+	} else {
+		response.Body = json.RawMessage(`{"ok":true}`)
+	}
+	response.ID, response.Type = message.ID, protocol.MessageTypeResponse
+	select {
+	case <-ctx.Done():
+		return nil
+	default:
+	}
+	return c.writeResponse(ctx, conn, writeMu, response)
+}
+
+func (c *TunnelClient) writeResponse(ctx context.Context, conn *websocket.Conn, mu *sync.Mutex, response protocol.Envelope) error {
+	mu.Lock()
+	defer mu.Unlock()
+	data, err := json.Marshal(response)
+	if err != nil {
+		return err
+	}
+	if len(data) > protocol.MaxSerializedEnvelope {
+		response = protocol.Envelope{ID: response.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusBadGateway, Error: "response exceeds the tunnel safety limit"}
+	}
+	return wsjson.Write(ctx, conn, response)
+}
+
+func writeBoundedEnvelope(ctx context.Context, conn *websocket.Conn, response protocol.Envelope) error {
+	data, err := json.Marshal(response)
+	if err != nil {
+		return err
+	}
+	if len(data) > protocol.MaxSerializedEnvelope {
+		return errEnvelopeOversize
+	}
+	return wsjson.Write(ctx, conn, response)
 }
 
 func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {

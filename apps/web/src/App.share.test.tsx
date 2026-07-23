@@ -295,8 +295,8 @@ describe("App sharing", () => {
       { path: "/api/me", body: user("member", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_shared", name: "Shared Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_1", deviceId: "dev_shared", directory: "/workspace/shared-app", title: "Shared app" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_shared", projectId: "projmeta_1", deviceId: "dev_shared", ownerUserId: "usr_owner", directory: "/workspace/shared-app", title: "Shared session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_shared/opencode", requestBodyPath: "/session/ses_shared/message", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
@@ -320,12 +320,12 @@ describe("App sharing", () => {
       { path: "/api/devices", body: { devices: [{ id: "dev_home", name: "Home Mac", ownerUserId: "usr_member", accessRole: "owner", revoked: false, online: true, createdAt: "" }, { id: "dev_other", name: "Other Mac", ownerUserId: "usr_owner", accessRole: "viewer", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_home/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_other", deviceId: "dev_other", ownerUserId: "usr_owner", directory: "/workspace/other-app", title: "Other session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_other", projectId: "proj_other", deviceId: "dev_other", ownerUserId: "usr_owner", directory: "/workspace/other-app", title: "Other session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
       { path: "/api/devices/dev_home/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_other/opencode", requestBodyPath: "/session/ses_other/message", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_other/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_other", deviceId: "dev_other", ownerUserId: "usr_owner", directory: "/workspace/other-app", title: "Other session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
+      { path: "/api/resources/projects/proj_other", body: { id: "proj_other", deviceId: "dev_other", ownerUserId: "usr_owner", directory: "/workspace/other-app", title: "other-app", accessRole: "viewer", createdAt: "2026-06-14T00:00:00Z", updatedAt: "2026-06-14T00:00:00Z" } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_other", projectId: "proj_other", deviceId: "dev_other", ownerUserId: "usr_owner", directory: "/workspace/other-app", title: "Other session", accessRole: "viewer", seenAt: "2026-06-14T00:00:00Z" }] } },
       { path: "/api/devices/dev_other/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
 

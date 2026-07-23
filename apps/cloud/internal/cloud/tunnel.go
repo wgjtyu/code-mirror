@@ -28,10 +28,12 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	tunnel := newAgentTunnel(conn)
 
 	if s.tunnels.set(deviceID, tunnel) {
+		// Replacement invalidates callers attached to the old connection.
 		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
 		s.eventBridges.removeDevice(deviceID)
 	}
 	defer func() {
+		tunnel.closePending(ErrTunnelClosed)
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
 			s.eventBridges.removeDevice(deviceID)
 			s.devices.setOnline(deviceID, false)

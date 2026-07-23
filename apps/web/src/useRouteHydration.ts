@@ -12,9 +12,9 @@ type RouteHydrationOptions = {
   activeDirectory: string;
   selectedDeviceId: string;
   selectedSessionId: string;
-  loadProjects: (deviceId: string) => Promise<void>;
-  loadSessions: (directory: string, options?: { deviceId?: string }) => Promise<void>;
-  loadMessages: (sessionId?: string, options?: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean }) => Promise<void>;
+  loadProjects: (deviceId: string, options?: { signal?: AbortSignal }) => Promise<void>;
+  loadSessions: (directory: string, options?: { deviceId?: string; signal?: AbortSignal }) => Promise<void>;
+  loadMessages: (sessionId?: string, options?: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean; signal?: AbortSignal }) => Promise<void>;
   setSelectedDeviceId: (deviceId: string) => void;
   setActiveProjectPath: (path: string) => void;
   setProjectPath: (path: string) => void;
@@ -79,7 +79,7 @@ export function useRouteHydration({
 
     async function resolveLegacySession(sessionId: string, signal: AbortSignal, requestId: number) {
       try {
-        const session = await resolveSession(sessionId);
+        const session = await resolveSession(sessionId, { signal });
         if (signal.aborted || requestId !== requestIdRef.current) return;
 
         const projectId = session.projectId;
@@ -132,7 +132,7 @@ export function useRouteHydration({
 
         if (route.name === "projects") {
           if (deviceChanged || projectResources.every((p) => p.deviceId !== route.deviceId)) {
-            await loadProjects(route.deviceId);
+            await loadProjects(route.deviceId, { signal });
             if (signal.aborted || requestId !== requestIdRef.current) return;
           }
           if (selectedSessionId) {
@@ -144,7 +144,7 @@ export function useRouteHydration({
         let project = projectResources.find((p) => p.id === route.projectId && p.deviceId === route.deviceId);
         if (!project) {
           try {
-            project = await resolveProject(route.projectId);
+            project = await resolveProject(route.projectId, { signal });
             if (signal.aborted || requestId !== requestIdRef.current) return;
             if (project.deviceId !== route.deviceId) {
               throw new Error("Project belongs to different device");
@@ -166,7 +166,7 @@ export function useRouteHydration({
 
         if (route.name === "sessions") {
           if (deviceChanged || directoryChanged) {
-            await loadSessions(project.directory, { deviceId: route.deviceId });
+            await loadSessions(project.directory, { deviceId: route.deviceId, signal });
             if (signal.aborted || requestId !== requestIdRef.current) return;
           }
           return;
@@ -175,7 +175,7 @@ export function useRouteHydration({
         let session = sessionResources.find((s) => s.id === route.sessionId && s.deviceId === route.deviceId);
         if (!session) {
           try {
-            session = await resolveSession(route.sessionId);
+            session = await resolveSession(route.sessionId, { signal });
             if (signal.aborted || requestId !== requestIdRef.current) return;
             if (session.deviceId !== route.deviceId) {
               throw new Error("Session belongs to different device");
@@ -190,7 +190,7 @@ export function useRouteHydration({
         }
 
         if (deviceChanged || directoryChanged) {
-          await loadSessions(project.directory, { deviceId: route.deviceId });
+          await loadSessions(project.directory, { deviceId: route.deviceId, signal });
           if (signal.aborted || requestId !== requestIdRef.current) return;
         }
 
@@ -205,6 +205,7 @@ export function useRouteHydration({
             requestDirectory: session.directory || project.directory,
             scrollToEnd: true,
             force: sessionChanged,
+            signal,
           });
         }
       } catch (err) {

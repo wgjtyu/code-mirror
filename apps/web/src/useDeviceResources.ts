@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ProjectResource, SessionResource, listDevices, listMyShares, listResourceProjects, listResourceSessions, logFrontend } from "./api";
+import { ProjectResource, SessionResource, isAbortError, listDevices, listMyShares, listResourceProjects, listResourceSessions, logFrontend } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
@@ -10,7 +10,7 @@ type UseDeviceResourcesOptions = {
   setBusyAction: (action: BusyAction | null) => void;
   setSessionStatusValue: (status: SessionStatusType) => void;
   setSessionStatusDetailValue: (detail: SessionStatusDetail) => void;
-  refreshProjects: () => Promise<void>;
+  refreshProjects: (deviceId?: string, options?: { signal?: AbortSignal }) => Promise<void>;
 };
 
 export function useDeviceResources({
@@ -93,11 +93,14 @@ export function useDeviceResources({
     }
   }
 
-  async function refreshProjectResources() {
+  async function refreshProjectResources(options: { signal?: AbortSignal } = {}) {
+    const signal = options.signal;
+    if (signal?.aborted) return;
     try {
-      const data = await listResourceProjects();
+      const data = await listResourceProjects({ signal });
       setProjectResources(Array.isArray(data.projects) ? data.projects : []);
     } catch (err) {
+      if (isAbortError(err) || signal?.aborted) return;
       void logFrontend("warn", "project resources refresh failed", { error: errorMessage(err) });
       setProjectResources([]);
     }
@@ -115,9 +118,9 @@ export function useDeviceResources({
     }
   }
 
-  async function refreshProjectsAndResources() {
-    await refreshProjects();
-    await refreshProjectResources();
+  async function refreshProjectsAndResources(options: { signal?: AbortSignal } = {}) {
+    await refreshProjects(undefined, options);
+    await refreshProjectResources(options);
   }
 
   function selectDevice(deviceId: string) {
