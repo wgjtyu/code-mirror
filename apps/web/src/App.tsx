@@ -816,7 +816,6 @@ export function App() {
     devices,
     devicesRefreshing,
     eventState,
-    error,
     handleOpenProject: (path: string) => {
       const project = projectResourcesRef.current.find(p => p.deviceId === selectedDeviceId && p.directory === path);
       handleOpenProject(path, project?.id || "");

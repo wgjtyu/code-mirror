@@ -28,7 +28,6 @@ type UseConsoleLayoutPropsOptions = {
   devices: Device[];
   devicesRefreshing: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
-  error: string;
   handleOpenProject: (path: string) => void;
   handleProjectListMetricsChange: (metrics: ProjectListMetrics) => void;
   handlePromptChange: (prompt: string) => void;
@@ -110,7 +109,6 @@ export function buildConsoleLayoutProps({
   devices,
   devicesRefreshing,
   eventState,
-  error,
   handleOpenProject,
   handleProjectListMetricsChange,
   handlePromptChange,
@@ -201,7 +199,6 @@ export function buildConsoleLayoutProps({
   };
   return {
     isMobileConsole,
-    error,
     mobilePane,
     mobileDeviceListProps,
     mobileProjectPanelProps: {
