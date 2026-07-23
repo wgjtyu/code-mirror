@@ -1,5 +1,5 @@
 import { ComponentProps, ReactNode } from "react";
-import { Alert, AppShell, Box, Container } from "@mantine/core";
+import { AppShell, Box, Container } from "@mantine/core";
 import { useLocation } from "react-router";
 import { ChatPanel } from "./ChatPanel";
 import { DevicePanel } from "./DevicePanel";
@@ -12,7 +12,6 @@ export type ConsoleLayoutProps = {
   chatPanelProps: ComponentProps<typeof ChatPanel>;
   desktopProjectPanelProps: ComponentProps<typeof ProjectPanel>;
   devicePanelProps: ComponentProps<typeof DevicePanel>;
-  error: string;
   isMobileConsole: boolean;
   mobileDeviceListProps: ComponentProps<typeof MobileDeviceList>;
   mobilePane?: MobilePane;
@@ -25,7 +24,6 @@ export function ConsoleLayout({
   chatPanelProps,
   desktopProjectPanelProps,
   devicePanelProps,
-  error,
   isMobileConsole,
   mobileDeviceListProps,
   mobilePane,
@@ -43,8 +41,6 @@ export function ConsoleLayout({
   return (
     <AppShell.Main className="app-main">
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
-        {error && <Alert color="red" title="Request failed" mb="md">{error}</Alert>}
-
         {isMobileConsole ? (
           <Box className="mobile-console-pane">
             {children}
