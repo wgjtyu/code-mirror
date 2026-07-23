@@ -81,23 +81,29 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
   async function refreshPendingQuestions(reason = "manual") {
     const deviceId = options.selectedDeviceId;
     if (!deviceId) return;
+    const projectPath = (options.activeProjectPath || options.projectPath).trim();
+    if (!projectPath) return;
     try {
-      void logFrontend("info", "pending question refresh started", { deviceID: deviceId, reason });
-      const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/question" });
-      const questions = options.normalizeQuestionList(data, deviceId, "").map((question) => ({
+      void logFrontend("info", "pending question refresh started", { deviceID: deviceId, projectPath, reason });
+      const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/question", projectPath });
+      const questions = options.normalizeQuestionList(data, deviceId, projectPath).map((question) => ({
         ...question,
-        projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath),
+        projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath || projectPath),
       }));
       void logFrontend("info", "pending question refresh loaded", {
         count: questions.length,
         deviceID: deviceId,
+        projectPath,
         questionIDs: questions.map((question) => question.id),
         reason,
       });
       const currentIds = new Set(questions.map((question) => question.id));
       for (const question of questions) upsertPendingQuestion(question);
-      for (const question of useWebStore.getState().pendingQuestions) {
+      const state = useWebStore.getState();
+      for (const question of state.pendingQuestions) {
         if (question.deviceId !== deviceId || currentIds.has(question.id)) continue;
+        const questionProjectPath = question.projectPath || state.sessionProjectIndex[question.sessionID]?.projectPath;
+        if (!questionProjectPath || questionProjectPath !== projectPath) continue;
         removePendingQuestion(question.id);
       }
       for (const question of questions) {
@@ -105,7 +111,7 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
       }
       if (questions.some((question) => question.sessionID === options.selectedSessionId)) options.setSessionAttention();
     } catch (err) {
-      void logFrontend("warn", "pending question refresh failed", { deviceID: deviceId, reason, error: options.errorMessage(err) });
+      void logFrontend("warn", "pending question refresh failed", { deviceID: deviceId, projectPath, reason, error: options.errorMessage(err) });
     }
   }
 

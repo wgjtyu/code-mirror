@@ -1,7 +1,7 @@
 ---
 description: Investigates Code Mirror Agent and Cloud logs, opencode serve/proxy requests, SSE forwarding, tunnel reconnects, 524 timeouts, and local agent process state.
 mode: subagent
-model: tinycat-openai/qwen3.7-plus
+model: tinycat-openai/MiniMax-M3
 permission:
   edit: deny
   bash: ask

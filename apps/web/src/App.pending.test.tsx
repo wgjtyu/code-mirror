@@ -248,7 +248,11 @@ describe("App pending interactions", () => {
   });
 
   it("resolves pending question project from session detail", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/other",
+      activeProjectPath: "/Users/alice/work/other",
+    });
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -269,6 +273,8 @@ describe("App pending interactions", () => {
   it("replies to questions with directory query", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/other",
+      activeProjectPath: "/Users/alice/work/other",
       pendingQuestions: [{
         id: "q_1",
         deviceId: "dev_1",
@@ -281,11 +287,11 @@ describe("App pending interactions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [{ id: "q_1", sessionID: "ses_other", questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }] }] } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: true } },
-    ]);
+    ], { matchByPath: true });
 
     renderApp();
 
@@ -402,7 +408,11 @@ describe("App pending interactions", () => {
   });
 
   it("refreshes pending questions exactly once when inbox page mounts", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/app",
+      activeProjectPath: "/Users/alice/work/app",
+    });
     const questionWithInbox = { ok: true, status: 200, body: [{ id: "q_inbox", sessionID: "ses_1", questions: [{ question: "Inbox question?", header: "Ask", options: [{ label: "OK", description: "" }] }] }] };
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
