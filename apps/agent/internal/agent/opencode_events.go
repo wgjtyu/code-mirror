@@ -16,14 +16,18 @@ import (
 )
 
 type eventSubscriber struct {
-	emit func(protocol.Envelope) error
+	token uint64
+	emit  func(protocol.Envelope) error
 }
 
 type eventFanout struct {
-	mu          sync.Mutex
-	subscribers map[string]eventSubscriber
-	cancel      context.CancelFunc
-	running     bool
+	mu                   sync.Mutex
+	subscribers          map[string]eventSubscriber
+	cancel               context.CancelFunc
+	running              bool
+	nextSubscriberToken  uint64
+	nextStreamGeneration uint64
+	streamGeneration     uint64
 }
 
 func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
@@ -49,8 +53,11 @@ func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.
 	key := targetURL
 	fanout := p.eventFanoutFor(key)
 	fanout.mu.Lock()
-	fanout.subscribers[subscriptionID] = eventSubscriber{emit: emit}
+	fanout.nextSubscriberToken++
+	subscriberToken := fanout.nextSubscriberToken
+	fanout.subscribers[subscriptionID] = eventSubscriber{token: subscriberToken, emit: emit}
 	if !fanout.running {
+		p.pageCache().clear()
 		zap.L().Info("opencode event subscription started",
 			zap.String("baseURL", baseURL),
 			zap.Bool("globalEvent", globalEvent),
@@ -61,7 +68,10 @@ func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.
 		streamCtx, cancel := context.WithCancel(context.Background())
 		fanout.cancel = cancel
 		fanout.running = true
-		go p.runEventStream(streamCtx, key, targetURL, request, func(event protocol.Envelope) error {
+		fanout.nextStreamGeneration++
+		streamGeneration := fanout.nextStreamGeneration
+		fanout.streamGeneration = streamGeneration
+		go p.runEventStream(streamCtx, key, streamGeneration, targetURL, request, func(event protocol.Envelope) error {
 			return p.broadcastEvent(key, event)
 		})
 	}
@@ -69,7 +79,7 @@ func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.
 
 	go func() {
 		<-ctx.Done()
-		p.unsubscribeEvent(key, subscriptionID)
+		p.unsubscribeEvent(key, subscriptionID, subscriberToken)
 	}()
 	return nil
 }
@@ -93,12 +103,16 @@ func (p *OpencodeProxy) eventFanoutFor(key string) *eventFanout {
 	return p.eventFanouts[key]
 }
 
-func (p *OpencodeProxy) unsubscribeEvent(key string, subscriptionID string) {
+func (p *OpencodeProxy) unsubscribeEvent(key string, subscriptionID string, token uint64) {
 	fanout := p.eventFanoutFor(key)
 	if fanout == nil {
 		return
 	}
 	fanout.mu.Lock()
+	if subscriber, ok := fanout.subscribers[subscriptionID]; !ok || subscriber.token != token {
+		fanout.mu.Unlock()
+		return
+	}
 	delete(fanout.subscribers, subscriptionID)
 	if len(fanout.subscribers) == 0 && fanout.cancel != nil {
 		fanout.cancel()
@@ -128,14 +142,18 @@ func (p *OpencodeProxy) broadcastEvent(key string, event protocol.Envelope) erro
 	return nil
 }
 
-func (p *OpencodeProxy) runEventStream(ctx context.Context, fanoutKey string, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
-	defer p.markEventStreamStopped(fanoutKey)
+func (p *OpencodeProxy) runEventStream(ctx context.Context, fanoutKey string, streamGeneration uint64, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
+	defer p.markEventStreamStopped(fanoutKey, streamGeneration)
+	defer p.pageCache().clear()
+	p.pageCache().clear()
 	backoff := 200 * time.Millisecond
 	for ctx.Err() == nil && p.eventFanoutHasSubscribers(fanoutKey) {
 		err := p.streamEventsOnce(ctx, targetURL, request, emit)
 		if ctx.Err() != nil || !p.eventFanoutHasSubscribers(fanoutKey) {
 			return
 		}
+		// A clean EOF can also lose events between the last frame and reconnect.
+		p.pageCache().clear()
 		if err != nil {
 			zap.L().Warn("opencode event stream failed; retrying",
 				zap.String("requestDirectory", request.ProjectPath),
@@ -184,6 +202,7 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("event stream returned status %d", response.StatusCode)
 	}
+	p.pageCache().clear()
 
 	scanner := bufio.NewScanner(response.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -247,6 +266,9 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 		}
 		if debug.EventType == "message.part.updated" && debug.SessionID != "" {
 			p.bindAttachmentTokensFromEvent(normalized.Body, debug.SessionID)
+		}
+		if strings.HasPrefix(debug.EventType, "message.") && debug.SessionID != "" {
+			p.pageCache().invalidate(requestDirectory, debug.SessionID)
 		}
 		sanitizedBody, truncation, err := truncateImportantFieldsInRawJSON(body)
 		if err != nil {
@@ -520,12 +542,16 @@ func sanitizePermissionPreview(value any) any {
 	}
 }
 
-func (p *OpencodeProxy) markEventStreamStopped(key string) {
+func (p *OpencodeProxy) markEventStreamStopped(key string, streamGeneration uint64) {
 	fanout := p.eventFanoutFor(key)
 	if fanout == nil {
 		return
 	}
 	fanout.mu.Lock()
+	if fanout.streamGeneration != streamGeneration {
+		fanout.mu.Unlock()
+		return
+	}
 	fanout.running = false
 	fanout.cancel = nil
 	fanout.mu.Unlock()

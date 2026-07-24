@@ -2,15 +2,53 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+type chunkReader struct {
+	data []byte
+	n    int
+}
+
+type cancelAfterFirstRead struct {
+	data   []byte
+	cancel context.CancelFunc
+	first  bool
+}
+
+func (r *cancelAfterFirstRead) Read(p []byte) (int, error) {
+	if r.first {
+		return 0, io.EOF
+	}
+	r.first = true
+	n := copy(p, r.data)
+	r.cancel()
+	return n, nil
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	if r.n == len(r.data) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.data[r.n:r.n+minInt(len(p), 97)])
+	r.n += n
+	return n, nil
+}
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
 
 func testStore(t *testing.T, threshold int64) *MessageBlobStore {
 	t.Helper()
@@ -278,5 +316,79 @@ func TestMessageBlobPreviewIsBoundedUTF8(t *testing.T) {
 	preview := d["preview"].(string)
 	if len(preview) > 512 || !utf8.ValidString(preview) || !strings.HasSuffix(preview, "😀") {
 		t.Fatalf("preview length=%d valid=%v", len(preview), utf8.ValidString(preview))
+	}
+}
+
+func TestMessageBlobRewriteBulkSpanAcrossRefill(t *testing.T) {
+	s := testStore(t, 1024)
+	value := strings.Repeat("a", 256<<10) + `"\\` + strings.Repeat("b", 256<<10)
+	raw := []byte(`{"diff":` + fmt.Sprintf("%q", value) + `}`)
+	out, generated, err := rewriteMessageBlobs(raw, s, "p")
+	if err != nil || len(generated) != 1 {
+		t.Fatalf("rewrite=%v generated=%d", err, len(generated))
+	}
+	for _, g := range generated {
+		b, err := os.ReadFile(filepath.Join(s.root, "objects", g.Ref.Blob))
+		if err != nil || string(b) != value {
+			t.Fatalf("blob=%v len=%d", err, len(b))
+		}
+	}
+	_ = out
+}
+
+func TestMessageBlobRewriteContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := newMessageJSONParserContext(ctx, strings.NewReader(`{"diff":"x"}`), testStore(t, 4), "p")
+	if _, _, err := p.message(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestMessageBlobRewriteMidStreamCancellationCleansSpill(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := testStore(t, 4)
+	data := []byte(`{"diff":"` + strings.Repeat("x", 256<<10) + `"}`)
+	p := newMessageJSONParserContext(ctx, &cancelAfterFirstRead{data: data, cancel: cancel}, s, "p")
+	if _, _, err := p.message(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err=%v", err)
+	}
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "candidate-") {
+			t.Fatalf("candidate remains: %s", entry.Name())
+		}
+	}
+}
+
+func TestMessageBlobRewriteEscapesAndUTF8AcrossRefill(t *testing.T) {
+	s := testStore(t, 4)
+	value := strings.Repeat("q", 256<<10-8) + `\"` + strings.Repeat("r", 3) + "😀" + "tail"
+	raw := []byte(`{"patch":` + fmt.Sprintf("%q", value) + `}`)
+	_, generated, err := rewriteMessageBlobs(raw, s, "p")
+	if err != nil || len(generated) != 1 {
+		t.Fatalf("rewrite=%v generated=%d", err, len(generated))
+	}
+	for _, g := range generated {
+		got, err := os.ReadFile(filepath.Join(s.root, "objects", g.Ref.Blob))
+		if err != nil || string(got) != value {
+			t.Fatalf("got=%q err=%v", got, err)
+		}
+	}
+}
+
+func TestMessageBlobPreviewStopsWritingAfterLimit(t *testing.T) {
+	p := &utf8Preview{n: 512}
+	data := bytes.Repeat([]byte("x"), 1<<20)
+	if n, err := p.Write(data); err != nil || n != len(data) || p.b.Len() != 512 {
+		t.Fatalf("n=%d err=%v len=%d", n, err, p.b.Len())
+	}
+	before := p.b.Len()
+	_, _ = p.Write(data)
+	if p.b.Len() != before {
+		t.Fatal("preview grew")
 	}
 }

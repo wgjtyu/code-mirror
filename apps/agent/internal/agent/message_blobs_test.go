@@ -472,8 +472,8 @@ func TestMessageBlobStoreStartupRejectsSameSizeCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s2.objects[id]; ok {
-		t.Fatal("corrupt object indexed")
+	if o, ok := s2.objects[id]; !ok || o.Verified {
+		t.Fatal("corrupt object should be indexed as unverified")
 	}
 	if _, ok := s2.refs[tupleKey(ref)]; !ok {
 		t.Fatal("authorized tombstone lost")

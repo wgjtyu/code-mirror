@@ -41,6 +41,7 @@ type blobObject struct {
 	ID         string `json:"id"`
 	Size       int64  `json:"size"`
 	LastAccess int64  `json:"lastAccess"`
+	Verified   bool   `json:"-"`
 }
 type MessageBlobStore struct {
 	root                                          string
@@ -49,6 +50,18 @@ type MessageBlobStore struct {
 	mu                                            sync.Mutex
 	refs                                          map[string]messageBlobRef
 	objects                                       map[string]blobObject
+}
+
+func (s *MessageBlobStore) HasRefs(refs []messageBlobRef) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range refs {
+		saved, ok := s.refs[tupleKey(r)]
+		if !ok || saved != r {
+			return false
+		}
+	}
+	return true
 }
 
 func NewMessageBlobStore(root string, quota, chunk int64) (*MessageBlobStore, error) {
@@ -105,14 +118,10 @@ func (s *MessageBlobStore) commitCandidate(path, hash string, size int64) (strin
 	dstSt, dstErr := os.Stat(dst)
 	validDst := dstErr == nil && dstSt.Mode().IsRegular() && dstSt.Size() == size
 	if validDst {
-		f, openErr := os.Open(dst)
-		if openErr != nil {
-			validDst = false
-		} else {
-			sum := sha256.New()
-			_, copyErr := io.Copy(sum, f)
-			closeErr := f.Close()
-			validDst = copyErr == nil && closeErr == nil && hex.EncodeToString(sum.Sum(nil)) == hash
+		o, indexed := s.objects[hash]
+		validDst = indexed && o.Size == size && o.Verified
+		if !validDst {
+			validDst = s.verifyObjectLocked(hash, size)
 		}
 	}
 	if !validDst {
@@ -136,7 +145,7 @@ func (s *MessageBlobStore) commitCandidate(path, hash string, size int64) (strin
 	if err := os.Chtimes(dst, now, now); err != nil {
 		return "", 0, err
 	}
-	s.objects[hash] = blobObject{hash, size, now.UnixNano()}
+	s.objects[hash] = blobObject{ID: hash, Size: size, LastAccess: now.UnixNano(), Verified: true}
 	if err := s.evictLocked(); err != nil {
 		return "", 0, err
 	}
@@ -190,23 +199,10 @@ func (s *MessageBlobStore) load() error {
 			}
 			continue
 		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		sum := sha256.New()
-		_, copyErr := io.Copy(sum, f)
-		closeErr := f.Close()
-		if copyErr != nil || closeErr != nil || hex.EncodeToString(sum.Sum(nil)) != x.Name() {
-			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				return err
-			}
-			continue
-		}
 		if err := os.Chmod(path, 0600); err != nil {
 			return err
 		}
-		s.objects[x.Name()] = blobObject{x.Name(), st.Size(), st.ModTime().UnixNano()}
+		s.objects[x.Name()] = blobObject{ID: x.Name(), Size: st.Size(), LastAccess: st.ModTime().UnixNano()}
 	}
 	entries, e = os.ReadDir(filepath.Join(s.root, "refs"))
 	if e != nil {
@@ -241,6 +237,27 @@ func (s *MessageBlobStore) load() error {
 	}
 	return s.evictRefsLocked()
 }
+func (s *MessageBlobStore) verifyObjectLocked(id string, size int64) bool {
+	o, ok := s.objects[id]
+	if !ok || o.Size != size {
+		return false
+	}
+	f, err := os.Open(filepath.Join(s.root, "objects", id))
+	if err != nil {
+		return false
+	}
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || hex.EncodeToString(h.Sum(nil)) != id {
+		_ = os.Remove(filepath.Join(s.root, "objects", id))
+		delete(s.objects, id)
+		return false
+	}
+	o.Verified = true
+	s.objects[id] = o
+	return true
+}
 
 func (s *MessageBlobStore) TouchRef(r messageBlobRef) error {
 	s.mu.Lock()
@@ -251,7 +268,7 @@ func (s *MessageBlobStore) TouchRef(r messageBlobRef) error {
 	now := time.Now()
 	return os.Chtimes(filepath.Join(s.root, "refs", refFile(r)), now, now)
 }
-func (s *MessageBlobStore) persistRef(r messageBlobRef) error {
+func (s *MessageBlobStore) persistRef(r messageBlobRef, syncDirectory bool) error {
 	b, e := json.Marshal(r)
 	if e != nil {
 		return e
@@ -277,7 +294,10 @@ func (s *MessageBlobStore) persistRef(r messageBlobRef) error {
 	if e = os.Rename(n, filepath.Join(s.root, "refs", refFile(r))); e != nil {
 		return e
 	}
-	return syncDir(filepath.Join(s.root, "refs"))
+	if syncDirectory {
+		return syncDir(filepath.Join(s.root, "refs"))
+	}
+	return nil
 }
 func syncDir(path string) error {
 	f, err := os.Open(path)
@@ -361,7 +381,12 @@ func (s *MessageBlobStore) BindBatch(refs []messageBlobRef) error {
 		if old, ok := s.refs[tupleKey(r)]; ok && old.Field < r.Field {
 			r.Field = old.Field
 		}
-		if err := s.persistRef(r); err != nil {
+		if err := s.persistRef(r, false); err != nil {
+			return err
+		}
+	}
+	if len(ordered) > 0 {
+		if err := syncDir(filepath.Join(s.root, "refs")); err != nil {
 			return err
 		}
 	}
@@ -388,6 +413,10 @@ func (s *MessageBlobStore) Read(r messageBlobRef, off, lim int64) ([]byte, messa
 		return nil, messageBlobRef{}, 0, false, errInvalidBlobRange
 	}
 	if o.Size != saved.Size {
+		s.mu.Unlock()
+		return nil, messageBlobRef{}, 0, false, errBlobObjectMissing
+	}
+	if !o.Verified && !s.verifyObjectLocked(saved.Blob, saved.Size) {
 		s.mu.Unlock()
 		return nil, messageBlobRef{}, 0, false, errBlobObjectMissing
 	}

@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"unicode/utf8"
 )
 
@@ -33,49 +33,113 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	return b.Buffer.Write(p)
 }
+func (b *limitedBuffer) WriteByte(v byte) error {
+	if int64(b.Len())+1 > b.limit {
+		return errCompactMessageLimit
+	}
+	return b.Buffer.WriteByte(v)
+}
 
 type messageJSONParser struct {
-	r                         *bufio.Reader
+	r                         io.Reader
+	buf                       []byte
+	pos, end                  int
+	ctx                       context.Context
 	store                     *MessageBlobStore
 	project                   string
 	read, limit, compactLimit int64
 	generated                 map[string]generatedBlob
-	temp                      []string
 }
 
 func newMessageJSONParser(r io.Reader, s *MessageBlobStore, project string) *messageJSONParser {
-	return &messageJSONParser{r: bufio.NewReaderSize(r, 32<<10), store: s, project: project, limit: defaultBlobSourceLimit, compactLimit: 8 << 20, generated: map[string]generatedBlob{}}
+	return newMessageJSONParserContext(context.Background(), r, s, project)
+}
+func newMessageJSONParserContext(ctx context.Context, r io.Reader, s *MessageBlobStore, project string) *messageJSONParser {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return &messageJSONParser{r: r, buf: make([]byte, 256<<10), ctx: ctx, store: s, project: project, limit: defaultBlobSourceLimit, compactLimit: 8 << 20, generated: map[string]generatedBlob{}}
+}
+func (p *messageJSONParser) refill() error {
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
+	if p.read >= p.limit {
+		var probe [1]byte
+		n, err := p.r.Read(probe[:])
+		if n > 0 {
+			return fmt.Errorf("message source exceeds limit")
+		}
+		if err == nil {
+			return io.EOF
+		}
+		return err
+	}
+	max := int64(len(p.buf))
+	if left := p.limit - p.read; left < max {
+		max = left
+	}
+	n, err := p.r.Read(p.buf[:max])
+	p.pos, p.end = 0, n
+	if n > 0 {
+		return nil
+	}
+	return err
 }
 func (p *messageJSONParser) get() (byte, error) {
-	if p.read >= p.limit {
-		return 0, fmt.Errorf("message source exceeds limit")
+	if p.pos == p.end {
+		if err := p.refill(); err != nil {
+			return 0, err
+		}
 	}
-	b, e := p.r.ReadByte()
-	if e == nil {
-		p.read++
-	}
-	return b, e
+	b := p.buf[p.pos]
+	p.pos++
+	p.read++
+	return b, nil
 }
 func (p *messageJSONParser) peek() (byte, error) {
-	b, e := p.r.Peek(1)
-	if e != nil {
-		return 0, e
+	if p.pos == p.end {
+		if err := p.refill(); err != nil {
+			return 0, err
+		}
 	}
-	return b[0], nil
+	return p.buf[p.pos], nil
+}
+
+// asciiSpan consumes ordinary JSON string bytes without per-byte calls.
+// The caller handles the byte at the stopping position.
+func (p *messageJSONParser) asciiSpan() ([]byte, error) {
+	if p.pos == p.end {
+		if err := p.refill(); err != nil {
+			return nil, err
+		}
+	}
+	start := p.pos
+	for p.pos < p.end {
+		b := p.buf[p.pos]
+		if b < 0x20 || b == '"' || b == '\\' || b >= 0x80 {
+			break
+		}
+		p.pos++
+	}
+	p.read += int64(p.pos - start)
+	return p.buf[start:p.pos], nil
 }
 func spaceByte(b byte) bool { return b == ' ' || b == '\n' || b == '\r' || b == '\t' }
 func (p *messageJSONParser) space() error {
 	for {
-		b, e := p.peek()
-		if e != nil {
-			return e
+		if p.pos == p.end {
+			if err := p.refill(); err != nil {
+				return err
+			}
 		}
-		if !spaceByte(b) {
+		start := p.pos
+		for p.pos < p.end && spaceByte(p.buf[p.pos]) {
+			p.pos++
+		}
+		p.read += int64(p.pos - start)
+		if p.pos < p.end {
 			return nil
-		}
-		_, e = p.get()
-		if e != nil {
-			return e
 		}
 	}
 }
@@ -206,7 +270,14 @@ func (p *messageJSONParser) object(w *limitedBuffer, depth int) error {
 		}
 		var k limitedBuffer
 		k.limit = 4096
-		if e := p.decode(&k); e != nil {
+		kw := bufio.NewWriterSize(&k, 8<<10)
+		if e := p.decode(kw); e != nil {
+			if errors.Is(e, errCompactMessageLimit) {
+				return errObjectKeyLimit
+			}
+			return e
+		}
+		if e := kw.Flush(); e != nil {
 			if errors.Is(e, errCompactMessageLimit) {
 				return errObjectKeyLimit
 			}
@@ -304,13 +375,25 @@ func (p *messageJSONParser) array(w *limitedBuffer, depth int) error {
 		}
 	}
 }
-func (p *messageJSONParser) decode(dst io.Writer) error {
+func (p *messageJSONParser) decode(dst *bufio.Writer) error {
 	b, e := p.get()
 	if e != nil || b != '"' {
 		return fmt.Errorf("string")
 	}
 	var pendingHigh rune
 	for {
+		if b, err := p.peek(); err == nil && b >= 0x20 && b != '"' && b != '\\' && b < 0x80 {
+			span, err := p.asciiSpan()
+			if err != nil {
+				return err
+			}
+			if len(span) != 0 {
+				if _, err := dst.Write(span); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		b, e = p.get()
 		if e != nil {
 			return e
@@ -350,7 +433,7 @@ func (p *messageJSONParser) decode(dst io.Writer) error {
 				default:
 					return fmt.Errorf("escape")
 				}
-				if _, err := dst.Write([]byte{q}); err != nil {
+				if err := dst.WriteByte(q); err != nil {
 					return err
 				}
 				continue
@@ -362,8 +445,8 @@ func (p *messageJSONParser) decode(dst io.Writer) error {
 					return e
 				}
 			}
-			n, e := strconv.ParseUint(string(q[:]), 16, 16)
-			if e != nil {
+			n, ok := hex4(q)
+			if !ok {
 				return fmt.Errorf("escape")
 			}
 			r := rune(n)
@@ -383,9 +466,7 @@ func (p *messageJSONParser) decode(dst io.Writer) error {
 			} else if pendingHigh != 0 {
 				return fmt.Errorf("surrogate")
 			}
-			var z [4]byte
-			n2 := utf8.EncodeRune(z[:], r)
-			if _, err := dst.Write(z[:n2]); err != nil {
+			if _, err := dst.WriteRune(r); err != nil {
 				return err
 			}
 			continue
@@ -394,77 +475,88 @@ func (p *messageJSONParser) decode(dst io.Writer) error {
 			if pendingHigh != 0 {
 				return fmt.Errorf("surrogate")
 			}
-			buf := []byte{b}
-			for !utf8.Valid(buf) {
+			var raw [4]byte
+			raw[0] = b
+			nraw := 1
+			for !utf8.Valid(raw[:nraw]) {
 				x, e := p.get()
 				if e != nil {
 					return e
 				}
-				buf = append(buf, x)
-				if len(buf) >= 4 && !utf8.Valid(buf) {
+				raw[nraw] = x
+				nraw++
+				if nraw >= 4 && !utf8.Valid(raw[:nraw]) {
 					return fmt.Errorf("invalid UTF-8")
 				}
 			}
-			if _, err := dst.Write(buf); err != nil {
-				return err
+			for i := 0; i < nraw; i++ {
+				if err := dst.WriteByte(raw[i]); err != nil {
+					return err
+				}
 			}
 		} else if pendingHigh != 0 {
 			return fmt.Errorf("surrogate")
-		} else if _, err := dst.Write([]byte{b}); err != nil {
+		} else if err := dst.WriteByte(b); err != nil {
 			return err
 		}
 	}
+}
+func hex4(q [4]byte) (uint16, bool) {
+	var n uint16
+	for _, b := range q {
+		var v byte
+		switch {
+		case b >= '0' && b <= '9':
+			v = b - '0'
+		case b >= 'a' && b <= 'f':
+			v = b - 'a' + 10
+		case b >= 'A' && b <= 'F':
+			v = b - 'A' + 10
+		default:
+			return 0, false
+		}
+		n = n<<4 | uint16(v)
+	}
+	return n, true
 }
 func (p *messageJSONParser) string(w *limitedBuffer, key string) error {
 	if key != "diff" && key != "patch" && key != "patchText" {
 		return p.copyRawString(w)
 	}
-	tmp, e := os.CreateTemp(p.store.root, "candidate-")
-	if e != nil {
-		return e
-	}
-	name := tmp.Name()
-	p.temp = append(p.temp, name)
-	defer tmp.Close()
-	defer os.Remove(name)
 	h := sha256.New()
-	limited := &candidateWriter{w: io.MultiWriter(tmp, h), limit: p.store.maxSize}
-	pw := bufio.NewWriterSize(limited, 32<<10)
+	var e error
+	spool := &candidateSpool{store: p.store, hash: h}
+	defer spool.cleanup()
+	limited := &candidateWriter{w: spool, limit: p.store.maxSize}
 	preview := &utf8Preview{n: 512}
-	mw := io.MultiWriter(pw, preview)
-	if e = p.decode(mw); e != nil {
-		tmp.Close()
+	pw := bufio.NewWriterSize(io.MultiWriter(limited, preview), 256<<10)
+	if e = p.decode(pw); e != nil {
 		return e
 	}
 	if e = pw.Flush(); e != nil {
 		return e
 	}
-	if e = tmp.Sync(); e != nil {
-		_ = tmp.Close()
-		return e
-	}
-	st, e := tmp.Stat()
-	if e != nil {
-		return e
-	}
-	if e = tmp.Close(); e != nil {
-		return e
-	}
-	if st.Size() < p.store.threshold {
-		b, e := os.ReadFile(name)
-		if e != nil {
-			return e
-		}
+	if spool.file == nil {
+		b := spool.mem.Bytes()
 		q, e := json.Marshal(string(b))
 		if e != nil {
 			return e
 		}
 		return p.put(w, q...)
 	}
+	name := spool.file.Name()
+	if e = spool.file.Sync(); e != nil {
+		return e
+	}
+	st, e := spool.file.Stat()
+	if e != nil {
+		return e
+	}
 	id, n, e := p.store.commitCandidate(name, hex.EncodeToString(h.Sum(nil)), st.Size())
 	if e != nil {
 		return e
 	}
+	spool.committed = true
 	tok := make([]byte, 16)
 	if _, e = rand.Read(tok); e != nil {
 		return e
@@ -480,6 +572,46 @@ type candidateWriter struct {
 	n, limit int64
 }
 
+type candidateSpool struct {
+	store     *MessageBlobStore
+	mem       bytes.Buffer
+	file      *os.File
+	hash      io.Writer
+	committed bool
+}
+
+func (s *candidateSpool) cleanup() {
+	if s.file != nil {
+		_ = s.file.Close()
+	}
+	if !s.committed && s.file != nil {
+		_ = os.Remove(s.file.Name())
+	}
+}
+
+func (s *candidateSpool) Write(p []byte) (int, error) {
+	if s.file == nil && int64(s.mem.Len()+len(p)) < s.store.threshold {
+		return s.mem.Write(p)
+	}
+	if s.file == nil {
+		f, err := os.CreateTemp(s.store.root, "candidate-")
+		if err != nil {
+			return 0, err
+		}
+		s.file = f
+		if _, err = s.file.Write(s.mem.Bytes()); err != nil {
+			return 0, err
+		}
+		_, _ = s.hash.Write(s.mem.Bytes())
+		s.mem.Reset()
+	}
+	n, err := s.file.Write(p)
+	if n > 0 {
+		_, _ = s.hash.Write(p[:n])
+	}
+	return n, err
+}
+
 func (w *candidateWriter) Write(p []byte) (int, error) {
 	if w.n+int64(len(p)) > w.limit {
 		return 0, errBlobCandidateLimit
@@ -493,16 +625,31 @@ func (p *messageJSONParser) copyRawString(w *limitedBuffer) error {
 	if e != nil || b != '"' {
 		return fmt.Errorf("string")
 	}
-	if e := p.put(w, b); e != nil {
+	if e := w.WriteByte(b); e != nil {
 		return e
 	}
 	var high rune
 	for {
+		if high == 0 {
+			b, err := p.peek()
+			if err == nil && b >= 0x20 && b != '"' && b != '\\' && b < 0x80 {
+				span, err := p.asciiSpan()
+				if err != nil {
+					return err
+				}
+				if len(span) != 0 {
+					if err := p.put(w, span...); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+		}
 		b, e = p.get()
 		if e != nil {
 			return e
 		}
-		if e := p.put(w, b); e != nil {
+		if e := w.WriteByte(b); e != nil {
 			return e
 		}
 		if b == '\\' {
@@ -516,11 +663,11 @@ func (p *messageJSONParser) copyRawString(w *limitedBuffer) error {
 				default:
 					return fmt.Errorf("escape")
 				}
-				if e := p.put(w, b); e != nil {
+				if e := w.WriteByte(b); e != nil {
 					return e
 				}
 			} else {
-				if e := p.put(w, b); e != nil {
+				if e := w.WriteByte(b); e != nil {
 					return e
 				}
 				var q [4]byte
@@ -533,7 +680,7 @@ func (p *messageJSONParser) copyRawString(w *limitedBuffer) error {
 						return fmt.Errorf("escape")
 					}
 				}
-				n, _ := strconv.ParseUint(string(q[:]), 16, 16)
+				n, _ := hex4(q)
 				r := rune(n)
 				if high != 0 {
 					if r < 0xdc00 || r > 0xdfff {
@@ -591,12 +738,18 @@ type utf8Preview struct {
 }
 
 func (w *utf8Preview) Write(p []byte) (int, error) {
+	if w.b.Len() >= w.n {
+		return len(p), nil
+	}
 	for _, r := range string(p) {
 		x := []byte(string(r))
 		if w.b.Len()+len(x) > w.n {
 			break
 		}
 		w.b.Write(x)
+		if w.b.Len() >= w.n {
+			break
+		}
 	}
 	return len(p), nil
 }
@@ -719,7 +872,10 @@ type messageArrayReader struct {
 }
 
 func newMessageArrayReader(r io.Reader, s *MessageBlobStore, project string) *messageArrayReader {
-	return &messageArrayReader{p: newMessageJSONParser(r, s, project)}
+	return newMessageArrayReaderContext(context.Background(), r, s, project)
+}
+func newMessageArrayReaderContext(ctx context.Context, r io.Reader, s *MessageBlobStore, project string) *messageArrayReader {
+	return &messageArrayReader{p: newMessageJSONParserContext(ctx, r, s, project)}
 }
 func (a *messageArrayReader) Begin() error {
 	if e := a.p.space(); e != nil {

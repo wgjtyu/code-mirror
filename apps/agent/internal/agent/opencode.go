@@ -29,6 +29,7 @@ type OpencodeManager struct {
 	processes        map[string]*exec.Cmd
 	processDone      map[string]chan struct{}
 	restored         map[string]int
+	serveEpochs      map[string]uint64
 	runtime          map[string]opencodeRuntimeState
 	sessionProjects  map[string]string
 	projectIDsByPath map[string]string
@@ -79,6 +80,7 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		processes:        make(map[string]*exec.Cmd),
 		processDone:      make(map[string]chan struct{}),
 		restored:         make(map[string]int),
+		serveEpochs:      make(map[string]uint64),
 		runtime:          make(map[string]opencodeRuntimeState),
 		sessionProjects:  make(map[string]string),
 		projectIDsByPath: make(map[string]string),
@@ -112,6 +114,10 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 		m.mu.Lock()
 		m.serves[absolutePath] = instance
 		m.restored[absolutePath] = serve.PID
+		if m.serveEpochs == nil {
+			m.serveEpochs = make(map[string]uint64)
+		}
+		m.serveEpochs[absolutePath]++
 		m.mu.Unlock()
 		if serve.ServeRoot != absolutePath {
 			_ = store.delete(serve.ServeRoot)
@@ -338,6 +344,10 @@ func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInst
 
 	m.mu.Lock()
 	m.processes[instance.ServeRoot] = cmd
+	if m.serveEpochs == nil {
+		m.serveEpochs = make(map[string]uint64)
+	}
+	m.serveEpochs[instance.ServeRoot]++
 	done := make(chan struct{})
 	m.processDone[instance.ServeRoot] = done
 	delete(m.restored, instance.ServeRoot)
@@ -394,6 +404,16 @@ func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInst
 	)
 
 	return cmd, nil
+}
+
+func (m *OpencodeManager) ServeEpoch(requestDirectory string) uint64 {
+	root, err := m.serveRootForRequest(requestDirectory)
+	if err != nil {
+		root = requestDirectory
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.serveEpochs[root]
 }
 
 func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) (OpencodeRestartResult, error) {

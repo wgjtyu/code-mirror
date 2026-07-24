@@ -22,6 +22,11 @@ const maxAttachmentUploadBytes = 24 << 20
 const maxSingleAttachmentBytes = 8 << 20
 const opencodeGzipJSONContentType = "application/x-code-mirror-gzip-json"
 
+const (
+	opencodeDefaultRPCTimeout      = 30 * time.Second
+	opencodeLargeMessageRPCTimeout = 240 * time.Second
+)
+
 func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	user, ok := s.currentUser(r)
@@ -172,9 +177,9 @@ func writeOpencodeRPCResponse(w http.ResponseWriter, r *http.Request, response p
 
 func opencodeRPCTimeout(request protocol.Envelope) time.Duration {
 	if request.Method == http.MethodGet && (strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") || isMessageBlobRPCPath(request.Path)) {
-		return 90 * time.Second
+		return opencodeLargeMessageRPCTimeout
 	}
-	return 30 * time.Second
+	return opencodeDefaultRPCTimeout
 }
 func isMessageBlobRPCPath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")

@@ -74,6 +74,8 @@ type OpencodeProxy struct {
 	rehydrateInFlight   map[string]*rehydrateCall
 	rehydrateNegative   map[string]time.Time
 	rehydrateSlot       chan struct{}
+	messagePageCache    *messagePageCache
+	messagePageCacheMu  sync.Mutex
 }
 type rehydrateCall struct {
 	done chan struct{}
@@ -363,7 +365,17 @@ func (p *OpencodeProxy) handleRestart(ctx context.Context, request protocol.Enve
 		return protocol.Envelope{}, err
 	}
 	zap.L().Info("opencode restarted", zap.String("requestDirectory", request.ProjectPath), zap.String("baseURL", result.BaseURL), zap.Int("pid", result.PID))
+	p.pageCache().clear()
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (p *OpencodeProxy) pageCache() *messagePageCache {
+	p.messagePageCacheMu.Lock()
+	defer p.messagePageCacheMu.Unlock()
+	if p.messagePageCache == nil {
+		p.messagePageCache = newMessagePageCache()
+	}
+	return p.messagePageCache
 }
 
 func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, retryRestored bool) (protocol.Envelope, error) {
@@ -404,6 +416,28 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
 		return protocol.Envelope{}, err
+	}
+	sessionID := messageSessionID(request.Path)
+	var mutation messagePageCacheMutation
+	if request.Method == http.MethodPost {
+		mutation = p.pageCache().beginMutation(request.ProjectPath, sessionID)
+		defer p.pageCache().endMutation(mutation)
+	}
+	cacheablePage := request.Method == http.MethodGet && sessionID != "" && paging.enabled() && paging.kind == "message" && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message")
+	serveEpoch := uint64(0)
+	if p.Manager != nil && p.ResolveBaseURL == nil {
+		serveEpoch = p.Manager.ServeEpoch(request.ProjectPath)
+	}
+	cacheKey := ""
+	cacheGeneration := uint64(0)
+	if cacheablePage {
+		cacheKey = messagePageCacheKey(baseURL, request.ProjectPath, request.Path, request.Query, serveEpoch)
+		cacheGeneration = p.pageCache().generationSnapshot()
+		if cached, ok := p.pageCache().get(cacheKey, p.MessageBlobs); ok {
+			zap.L().Debug("opencode message page cache hit", zap.String("path", request.Path), zap.String("query", request.Query))
+			return cached, nil
+		}
+		zap.L().Debug("opencode message page cache miss", zap.String("path", request.Path), zap.String("query", request.Query))
 	}
 
 	httpRequest, err := http.NewRequestWithContext(ctx, request.Method, targetURL, bytes.NewReader(request.Body))
@@ -451,6 +485,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			zap.Error(err),
 		)
 		if retryRestored && p.Manager != nil && request.ProjectPath != "" && p.Manager.InvalidateRestored(request.ProjectPath) {
+			p.pageCache().clear()
 			return p.handle(ctx, request, false)
 		}
 		if p.Manager != nil {
@@ -506,6 +541,18 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	}
 	if err == nil && envelope.OK && p.Manager != nil && request.Method == http.MethodGet && request.Path == "/project" {
 		p.Manager.RememberProjects(envelope.Body)
+	}
+	if err == nil && envelope.OK && cacheablePage {
+		refs, refsOK := messagePageRefs(envelope.Body, request.ProjectPath, sessionID)
+		if refsOK {
+			if p.pageCache().putAtGeneration(cacheGeneration, cacheKey, request.ProjectPath, sessionID, envelope, refs) {
+				zap.L().Debug("opencode message page cache store", zap.String("path", request.Path), zap.Int("refs", len(refs)))
+			} else {
+				zap.L().Debug("opencode message page cache store skipped", zap.String("reason", "stale generation"), zap.String("path", request.Path))
+			}
+		} else {
+			zap.L().Debug("opencode message page cache skipped", zap.String("reason", "unmappable blob descriptor"), zap.String("path", request.Path))
+		}
 	}
 	readDuration := time.Since(readStarted)
 	fields := []zap.Field{
@@ -1298,7 +1345,7 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 
 	stats := opencodeResponseStats{returnedTail: paging.tail}
 	headers := opencodeResponseHeaders(response)
-	reader := newMessageArrayReader(&pagedLimitReader{r: response.Body, remaining: maxMessageSourceScan}, p.MessageBlobs, request.ProjectPath)
+	reader := newMessageArrayReaderContext(response.Request.Context(), &pagedLimitReader{r: response.Body, remaining: maxMessageSourceScan}, p.MessageBlobs, request.ProjectPath)
 	if err := reader.Begin(); err != nil {
 		return protocol.Envelope{}, stats, err
 	}
@@ -1394,7 +1441,11 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 func messageSessionID(path string) string {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) > 1 && parts[0] == "session" {
-		return parts[1]
+		session, err := url.PathUnescape(parts[1])
+		if err != nil || session == "" || len(session) > 256 || strings.ContainsAny(session, "/\x00") || !safeMessageSegment(session) {
+			return ""
+		}
+		return session
 	}
 	return ""
 }

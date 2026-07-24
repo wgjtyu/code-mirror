@@ -18,6 +18,42 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+func TestEventFanoutOldSubscriptionCancellationDoesNotRemoveReplacement(t *testing.T) {
+	p := &OpencodeProxy{}
+	key := "events"
+	fanout := p.eventFanoutFor(key)
+	old := eventSubscriber{token: 1}
+	newSubscriber := eventSubscriber{token: 2}
+	fanout.mu.Lock()
+	fanout.subscribers["same"] = old
+	fanout.subscribers["same"] = newSubscriber
+	fanout.mu.Unlock()
+	p.unsubscribeEvent(key, "same", old.token)
+	fanout.mu.Lock()
+	got, ok := fanout.subscribers["same"]
+	fanout.mu.Unlock()
+	if !ok || got.token != newSubscriber.token {
+		t.Fatal("old cancellation removed replacement subscriber")
+	}
+}
+
+func TestEventFanoutOldStreamStopDoesNotClearNewOwnership(t *testing.T) {
+	p := &OpencodeProxy{}
+	fanout := p.eventFanoutFor("events")
+	fanout.mu.Lock()
+	fanout.running = true
+	fanout.streamGeneration = 2
+	fanout.cancel = func() {}
+	fanout.mu.Unlock()
+	p.markEventStreamStopped("events", 1)
+	fanout.mu.Lock()
+	running, cancel := fanout.running, fanout.cancel
+	fanout.mu.Unlock()
+	if !running || cancel == nil {
+		t.Fatal("old stream stop cleared newer stream ownership")
+	}
+}
+
 func TestSubscribeEventsFansOutSingleUpstreamStream(t *testing.T) {
 	var upstreamRequests int32
 	allowSend := make(chan struct{})
