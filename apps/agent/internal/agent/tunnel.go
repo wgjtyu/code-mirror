@@ -369,8 +369,9 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 func heavyRequest(m protocol.Envelope) bool {
 	parts := strings.Split(strings.Trim(m.Path, "/"), "/")
 	sessionMessage := len(parts) == 3 && parts[0] == "session" && parts[2] == "message"
+	blobRead := isMessageBlobNamespace(m.Path)
 	attachments := strings.HasPrefix(m.Path, "/cm/attachments") && (m.Path == "/cm/attachments" || strings.HasPrefix(m.Path, "/cm/attachments/"))
-	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && m.Path == "/file/content"
+	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || blobRead || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && m.Path == "/file/content"
 }
 
 func (c *TunnelClient) handleJob(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, message protocol.Envelope) error {

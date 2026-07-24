@@ -1,0 +1,39 @@
+package cloud
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"code-mirror/packages/protocol"
+)
+
+func TestOpencodeRPCTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		want         time.Duration
+	}{
+		{http.MethodGet, "/health", 30 * time.Second},
+		{http.MethodGet, "/session/ses_1/message", 90 * time.Second},
+		{http.MethodGet, "/session/ses_1/message/msg_1/part/part_1/blob/" + strings.Repeat("a", 64), 90 * time.Second},
+		{http.MethodGet, "/session/ses_1/message/msg_1/part/part_1/blob/" + strings.Repeat("%61", 64), 90 * time.Second},
+	} {
+		if got := opencodeRPCTimeout(protocol.Envelope{Method: tc.method, Path: tc.path}); got != tc.want {
+			t.Fatalf("%s %s timeout=%s want %s", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestSessionIDFromPathUnescapesSafeSegment(t *testing.T) {
+	for _, tc := range []struct{ path, want string }{
+		{"/session/ses%5F1/message", "ses_1"},
+		{"/session/ses%2Fbad/message", ""},
+		{"/session/ses%ZZ/message", ""},
+		{"/session/ses%00bad/message", ""},
+	} {
+		if got := sessionIDFromPath(tc.path); got != tc.want {
+			t.Fatalf("%s: got %q want %q", tc.path, got, tc.want)
+		}
+	}
+}

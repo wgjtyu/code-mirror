@@ -1,13 +1,46 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AbortError, OpencodeError, isAbortError, listResourceProjects, opencode, opencodeWithMeta, resolveProject, resolveSession } from "./api";
+import { AbortError, MESSAGE_BLOB_CHUNK_BYTES, OpencodeError, decodeMessageBlobUtf8, fetchMessageBlobChunk, isAbortError, isMessageBlobDescriptor, listResourceProjects, opencode, opencodeWithMeta, resolveProject, resolveSession } from "./api";
 
 const gzipJSONContentType = "application/x-code-mirror-gzip-json";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("opencode api", () => {
+  const descriptor = { type: "code-mirror-message-blob-v1" as const, blobID: "a".repeat(64), size: 3, field: "diff" as const };
+
+  it("strictly validates message blob descriptors", () => {
+    expect(isMessageBlobDescriptor(descriptor)).toBe(true);
+    for (const value of [{ ...descriptor, blobID: "A".repeat(64) }, { ...descriptor, blobID: "a" }, { ...descriptor, size: -1 }, { ...descriptor, size: Infinity }, { ...descriptor, field: "other" }, { ...descriptor, preview: 1 }]) expect(isMessageBlobDescriptor(value)).toBe(false);
+  });
+
+  it("fetches and validates a message blob chunk", async () => {
+    const signal = new AbortController().signal;
+    const fetchMock = vi.fn(async () => gzipJSONResponse({ ok: true, status: 200, body: { ...descriptor, field: "patch", offset: 0, nextOffset: 3, totalBytes: 3, eof: true, encoding: "base64", dataBase64: btoa("abc") } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(fetchMessageBlobChunk("dev_1", { projectPath: "/work", sessionId: "ses_a", messageId: "msg_b", partId: "part_1", descriptor, offset: 0 }, { signal })).resolves.toMatchObject({ blobID: descriptor.blobID, bytes: new Uint8Array([97, 98, 99]) });
+    expect(fetchMock).toHaveBeenCalledWith("/api/devices/dev_1/opencode", expect.objectContaining({ signal }));
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    const body = JSON.parse(String(call[1].body));
+    expect(body).toMatchObject({ method: "GET", projectPath: "/work", path: "/session/ses_a/message/msg_b/part/part_1/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", query: `offset=0&limit=${MESSAGE_BLOB_CHUNK_BYTES}` });
+  });
+
+  it("rejects malformed blob ranges, identity, base64, and byte lengths", async () => {
+    for (const body of [{ blobID: "b".repeat(64) }, { blobID: descriptor.blobID, totalBytes: 2 }, { blobID: descriptor.blobID, totalBytes: 3, offset: 1 }, { blobID: descriptor.blobID, totalBytes: 3, offset: 0, nextOffset: 0, eof: false }, { blobID: descriptor.blobID, totalBytes: 3, offset: 0, nextOffset: 3, eof: true, dataBase64: "%%%" }, { blobID: descriptor.blobID, totalBytes: 3, offset: 0, nextOffset: 2, eof: false, dataBase64: btoa("a") }]) {
+      vi.stubGlobal("fetch", vi.fn(async () => gzipJSONResponse({ ok: true, status: 200, body: { ...descriptor, field: "patch", encoding: "base64", ...body } })));
+      await expect(fetchMessageBlobChunk("dev", { projectPath: "/w", sessionId: "s", messageId: "m", partId: "p", descriptor, offset: 0 })).rejects.toThrow();
+    }
+  });
+
+  it("decodes split UTF-8 at a safe boundary", () => {
+    const emoji = new TextEncoder().encode("😀");
+    expect(decodeMessageBlobUtf8(new Uint8Array([97, ...emoji.slice(0, 2)]), false)).toEqual({ text: "a", nextOffset: 1 });
+    expect(decodeMessageBlobUtf8(emoji, true).text).toBe("😀");
+    expect(() => decodeMessageBlobUtf8(emoji.slice(0, 2), true)).toThrow();
+  });
+
   it("parses gzip binary envelopes", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => gzipJSONResponse({ ok: true, status: 200, body: { ready: true } }));
     vi.stubGlobal("fetch", fetchMock);

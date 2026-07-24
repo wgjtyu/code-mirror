@@ -175,6 +175,62 @@ export type MessageBundle = {
   parts: Array<Record<string, unknown>>;
 };
 
+export const messageBlobType = "code-mirror-message-blob-v1" as const;
+export const MESSAGE_BLOB_CHUNK_BYTES = 256 * 1024;
+export type MessageBlobDescriptor = { type: typeof messageBlobType; blobID: string; size: number; field: "diff" | "patch" | "patchText"; preview?: string };
+export type MessageBlobChunk = { blobID: string; field: MessageBlobDescriptor["field"]; offset: number; nextOffset: number; totalBytes: number; eof: boolean; encoding: "base64"; dataBase64: string };
+export type FetchedMessageBlobChunk = Omit<MessageBlobChunk, "dataBase64"> & { bytes: Uint8Array };
+
+export function decodeMessageBlobBase64(value: string) {
+  try {
+    const binary = atob(value);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    throw new Error("message blob response contains invalid base64");
+  }
+}
+
+export function isMessageBlobDescriptor(value: unknown): value is MessageBlobDescriptor {
+  if (!value || typeof value !== "object") return false;
+  const v = value as Record<string, unknown>;
+  return v.type === messageBlobType && typeof v.blobID === "string" && /^[0-9a-f]{64}$/.test(v.blobID)
+    && typeof v.size === "number" && Number.isFinite(v.size) && Number.isSafeInteger(v.size) && v.size >= 0
+    && (v.field === "diff" || v.field === "patch" || v.field === "patchText")
+    && (v.preview === undefined || typeof v.preview === "string");
+}
+
+export function decodeMessageBlobUtf8(data: Uint8Array, eof: boolean) {
+  let length = data.length;
+  if (!eof) {
+    for (let trim = 0; trim <= 3 && length - trim >= 0; trim++) {
+      try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(data.slice(0, length - trim)), nextOffset: length - trim }; } catch { /* try a shorter boundary */ }
+    }
+    throw new Error("message blob chunk has an invalid UTF-8 boundary");
+  }
+  try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(data), nextOffset: length }; }
+  catch { throw new Error("message blob chunk is not valid UTF-8"); }
+}
+
+export async function fetchMessageBlobChunk(deviceId: string, payload: { projectPath: string; sessionId: string; messageId: string; partId: string; descriptor: MessageBlobDescriptor; offset: number }, options: RequestSignalOptions = {}): Promise<FetchedMessageBlobChunk> {
+  if (!Number.isSafeInteger(payload.offset) || payload.offset < 0 || payload.offset > payload.descriptor.size) throw new Error("invalid message blob offset");
+  const query = new URLSearchParams({ offset: String(payload.offset), limit: String(MESSAGE_BLOB_CHUNK_BYTES) });
+  const response = await opencode<unknown>(deviceId, { method: "GET", projectPath: payload.projectPath, query: query.toString(), path: `/session/${encodeURIComponent(payload.sessionId)}/message/${encodeURIComponent(payload.messageId)}/part/${encodeURIComponent(payload.partId)}/blob/${encodeURIComponent(payload.descriptor.blobID)}` }, options);
+  if (!response || typeof response !== "object") throw new Error("malformed message blob response");
+  const v = response as Record<string, unknown>;
+  const integer = (x: unknown) => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+  if (v.blobID !== payload.descriptor.blobID || !["diff", "patch", "patchText"].includes(String(v.field))) throw new Error("message blob response identity mismatch");
+  if (v.encoding !== "base64" || !integer(v.offset) || !integer(v.nextOffset) || !integer(v.totalBytes) || typeof v.eof !== "boolean" || typeof v.dataBase64 !== "string") throw new Error("malformed message blob response fields");
+  const offset = v.offset as number;
+  const nextOffset = v.nextOffset as number;
+  const totalBytes = v.totalBytes as number;
+  if (offset !== payload.offset || totalBytes !== payload.descriptor.size || nextOffset < offset || nextOffset > totalBytes || (v.eof !== (nextOffset === totalBytes))) throw new Error("invalid message blob response range");
+  const bytes = decodeMessageBlobBase64(v.dataBase64);
+  if (bytes.length !== nextOffset - offset) throw new Error("message blob response byte length mismatch");
+  if (!v.eof && nextOffset === offset) throw new Error("message blob response made no progress");
+  const { dataBase64: _dataBase64, ...wire } = v as MessageBlobChunk;
+  return { ...wire, bytes };
+}
+
 export const unauthorizedEventName = "code-mirror:unauthorized";
 const opencodeGzipJSONContentType = "application/x-code-mirror-gzip-json";
 

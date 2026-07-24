@@ -455,6 +455,14 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 
 	other := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"member"}`)
 	otherCookie := loginWithCredentials(t, server, "bob", "password123", http.StatusOK)
+	blobPath := `/session/ses_project_1/message/msg_1/part/part_1/blob/` + strings.Repeat("a", 64)
+	privateBlobRecorder := httptest.NewRecorder()
+	privateBlobRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"`+blobPath+`"}`))
+	privateBlobRequest.AddCookie(otherCookie)
+	server.Handler().ServeHTTP(privateBlobRecorder, privateBlobRequest)
+	if privateBlobRecorder.Code != http.StatusNotFound {
+		t.Fatalf("unshared blob status=%d", privateBlobRecorder.Code)
+	}
 	shareResourceForTest(t, server, adminCookie, resourceTypeSession, sessionID, other.ID, resourceRoleViewer)
 	sessionDevices := listDevicesForTest(t, server, otherCookie)
 	if len(sessionDevices) != 1 || sessionDevices[0].ID != device.ID || sessionDevices[0].AccessRole != resourceRoleViewer {
@@ -466,6 +474,13 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	server.Handler().ServeHTTP(sessionGetRecorder, sessionGetRequest)
 	if sessionGetRecorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected session viewer message GET to pass access and fail offline, got %d", sessionGetRecorder.Code)
+	}
+	sharedBlobRecorder := httptest.NewRecorder()
+	sharedBlobRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"`+blobPath+`"}`))
+	sharedBlobRequest.AddCookie(otherCookie)
+	server.Handler().ServeHTTP(sharedBlobRecorder, sharedBlobRequest)
+	if sharedBlobRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("shared blob status=%d", sharedBlobRecorder.Code)
 	}
 	sessionListRecorder := httptest.NewRecorder()
 	sessionListRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"/session","query":"directory=%2Fworkspace%2Fapp","projectPath":"/workspace/app"}`))

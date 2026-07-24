@@ -7,6 +7,8 @@ export type ToolDetailData = {
   status: string;
   output: string;
   input: Record<string, unknown>;
+  metadata: Record<string, unknown>;
+  blobSource: Record<string, unknown>;
 };
 
 export function sessionMessagesKey(deviceId: string, sessionId: string) {
@@ -42,8 +44,10 @@ export function collectSessionMessages(
   if (directKey && messagesBySessionKey[directKey]?.length) {
     return messagesBySessionKey[directKey];
   }
-  for (const [key, value] of Object.entries(messagesBySessionKey)) {
-    if (key.endsWith(`:${sessionId}`) && value?.length) return value;
+  if (!deviceId) {
+    for (const [key, value] of Object.entries(messagesBySessionKey)) {
+      if (key.endsWith(`:${sessionId}`) && value?.length) return value;
+    }
   }
   if (sessionId === currentSessionId && currentMessages.length > 0) {
     return currentMessages;
@@ -61,8 +65,9 @@ export function extractToolDetail(part: MessageBundle["parts"][number]): ToolDet
   const status = stringPartValue(state.status) || "completed";
   const input = isObject(state.input) ? state.input as Record<string, unknown> : isObject(record.input) ? record.input as Record<string, unknown> : {};
   const output = formattedPartValue(state.output ?? record.output);
+  const metadata = isObject(state.metadata) ? state.metadata : isObject(record.metadata) ? record.metadata : {};
   const title = stringPartValue(state.title) || toolTitle(tool, input);
-  return { tool, title, status, output, input };
+  return { tool, title, status, output, input, metadata, blobSource: record };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

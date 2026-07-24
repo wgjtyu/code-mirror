@@ -2,7 +2,7 @@ import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { messageBlocks } from "./messageRendering";
 import { codeMirrorAttachmentType } from "./api";
 import { ConsoleProvider, type ConsoleContextValue } from "./ConsoleContext";
@@ -40,6 +40,27 @@ function renderBlocks(parts: Array<Record<string, unknown>>, sessionId = "ses_1"
 }
 
 describe("messageBlocks attachment tool predicate", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("renders metadata-only apply_patch details and loads its blob with the exact tuple", async () => {
+    const blobID = "c".repeat(64);
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify({ ok: true, status: 200, body: { blobID, field: "diff", offset: 0, nextOffset: 2, totalBytes: 2, eof: true, encoding: "base64", dataBase64: btoa("ok") } }), { headers: { "Content-Type": "application/json" } })));
+    renderBlocks([{ type: "tool", id: "part_1", tool: "apply_patch", state: { status: "completed", metadata: { files: [{ filePath: "src/a.ts", patch: { type: "code-mirror-message-blob-v1", blobID, size: 2, field: "patch", preview: "preview" } }] } } }]);
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(await screen.findByText("Preview")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Load chunk" }));
+    expect(await screen.findByText("ok")).toBeInTheDocument();
+    const call = (fetch as unknown as { mock: { calls: Array<[RequestInfo, RequestInit]> } }).mock.calls[0];
+    const body = JSON.parse(String(call[1].body));
+    expect(call[0]).toBe("/api/devices/dev_1/opencode");
+    expect(body).toMatchObject({ projectPath: "/tmp/workspace", path: `/session/ses_1/message/msg_1/part/part_1/blob/${blobID}`, query: "offset=0&limit=262144" });
+  });
+
+  it("finds a blob in state input and renders one viewer for a non-tool patch part", () => {
+    const blobID = "d".repeat(64);
+    renderBlocks([{ type: "patch", id: "patch_1", files: [], input: { patchText: { type: "code-mirror-message-blob-v1", blobID, size: 2, field: "patchText", preview: "input preview" } } }]);
+    expect(screen.getByText("input preview")).toBeInTheDocument();
+    expect(screen.getByText("patchText")).toBeInTheDocument();
+  });
   it("renders image attachment card for legacy upload_local_file tool", () => {
     const envelope = {
       type: codeMirrorAttachmentType,

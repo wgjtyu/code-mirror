@@ -4,13 +4,18 @@ import { StandalonePage } from "./StandalonePage";
 import { useWebStore } from "./store";
 import { collectSessionMessages, extractToolDetail, findMessagePart, formatToolInput } from "./messagePartLookup";
 import { truncateText } from "./messageUtils";
+import { useConsoleContext } from "./ConsoleContext";
+import { MessageBlobViewer } from "./MessageBlobViewer";
 
 export function ToolDetailPage() {
-  const { sessionId = "", messageId = "", partId = "" } = useParams();
-  const selectedDeviceId = useWebStore((s) => s.selectedDeviceId);
+  const { deviceId = "", sessionId = "", messageId = "", partId = "" } = useParams();
+  const activeDirectory = useConsoleContext().activeDirectory;
+  const storeDeviceId = useWebStore((s) => s.selectedDeviceId);
   const selectedSessionId = useWebStore((s) => s.selectedSessionId);
   const currentMessages = useWebStore((s) => s.messages);
   const messagesBySessionKey = useWebStore((s) => s.messagesBySessionKey);
+  const sessionProjectPath = useWebStore((s) => s.sessionProjectIndex[sessionId]?.projectPath || "");
+  const selectedDeviceId = deviceId || storeDeviceId;
 
   const messages = collectSessionMessages(messagesBySessionKey, currentMessages, selectedSessionId, selectedDeviceId, sessionId);
   const found = findMessagePart(messages, messageId, partId);
@@ -29,6 +34,7 @@ export function ToolDetailPage() {
 
   const failed = detail.status === "failed" || detail.status === "error";
   const hasInput = Object.keys(detail.input).length > 0;
+  const projectPath = sessionProjectPath || activeDirectory;
 
   return (
     <StandalonePage title={detail.title}>
@@ -49,6 +55,7 @@ export function ToolDetailPage() {
             <Code block>{truncateText(formatToolInput(detail.input), 12000)}</Code>
           </Box>
         )}
+        <MessageBlobViewer metadata={detail.blobSource} location={{ deviceId: selectedDeviceId, projectPath, sessionId, messageId, partId }} rootLabel="" />
       </Stack>
     </StandalonePage>
   );

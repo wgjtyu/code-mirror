@@ -13,6 +13,7 @@ import { useSubAgentMessages } from "./useSubAgentMessages";
 import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 import { subAgentMessageListenerKey } from "./messagePartLookup";
 import { toolDetailPath, subAgentPath } from "./routes";
+import { MessageBlobViewer, extractMessageBlobEntries, type MessageBlobLocation } from "./MessageBlobViewer";
 
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
@@ -26,14 +27,14 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
   if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} />;
-  if (type === "patch") return <PatchBlock key={partKey(part, index)} part={part} />;
+  if (type === "patch") return <BlobAwarePart key={partKey(part, index)} part={part} content={<PatchBlock part={part} />} deviceId={deviceId} projectPath={projectPath} sessionId={sessionId} messageId={messageId} />;
   if (type === "tool") {
     const tool = stringPartValue(part.tool);
     const subAgentSessionId = subAgentTaskSessionId(part);
     if (allowSubAgentModal && tool === "task" && subAgentSessionId) {
       return <SubAgentTaskBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} projectPath={projectPath} registerSubAgentMessageListener={registerSubAgentMessageListener} messageId={messageId} parentSessionId={sessionId} />;
     }
-    return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} part={part} messageId={messageId} sessionId={sessionId} />;
+     return <ToolBlock key={partKey(part, index)} deviceId={deviceId} projectId={projectId} projectPath={projectPath} part={part} messageId={messageId} sessionId={sessionId} />;
   }
   if (type === "file") return <FileBlock key={partKey(part, index)} deviceId={deviceId} part={part} />;
   if (type === "subtask") return <SubtaskBlock key={partKey(part, index)} part={part} />;
@@ -45,7 +46,11 @@ function renderPartBlock(part: MessageBundle["parts"][number], index: number, de
   const text = partText(part);
   if (type === "text" && !text.trim()) return null;
   if (text.trim()) return <MarkdownBlock key={partKey(part, index)} text={text} muted={type === "reasoning"} />;
-  return <UnknownPartBlock key={partKey(part, index)} part={part} />;
+  return <BlobAwarePart key={partKey(part, index)} part={part} content={<UnknownPartBlock part={part} />} deviceId={deviceId} projectPath={projectPath} sessionId={sessionId} messageId={messageId} />;
+}
+
+function BlobAwarePart({ part, content, deviceId, projectPath, sessionId, messageId }: { part: Record<string, unknown>; content: React.ReactNode; deviceId: string; projectPath: string; sessionId: string; messageId: string }) {
+  return <><>{content}</><MessageBlobViewer metadata={part} location={{ deviceId, projectPath, sessionId, messageId, partId: stringPartValue(part.id) }} rootLabel="" /></>;
 }
 
 function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean }) {
@@ -56,16 +61,18 @@ function MarkdownBlock({ text, muted = false }: { text: string; muted?: boolean 
   );
 }
 
-function ToolBlock({ deviceId, projectId, part, messageId, sessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string }) {
+function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionId }: { deviceId: string; projectId: string; projectPath: string; part: MessageBundle["parts"][number]; messageId: string; sessionId: string }) {
   const tool = stringPartValue(part.tool) || "tool";
   const state = isObject(part.state) ? part.state : {};
   const status = stringPartValue(state.status) || "completed";
   const input = isObject(state.input) ? state.input : isObject(part.input) ? part.input : {};
   const rawOutput = state.output ?? part.output;
   const output = formattedPartValue(rawOutput);
+  const metadata = isObject(state.metadata) ? state.metadata : isObject(part.metadata) ? part.metadata : {};
+  const blobSource = isObject(part) ? part : {};
   const title = stringPartValue(state.title) || toolTitle(tool, input);
   const failed = status === "failed" || status === "error";
-  const hasDetails = Boolean(output) || Object.keys(input).length > 0;
+  const hasDetails = Boolean(output) || Object.keys(input).length > 0 || extractMessageBlobEntries(blobSource, "").length > 0;
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { isMobileConsole } = useConsoleContext();
   const navigate = useNavigate();
@@ -119,6 +126,9 @@ function ToolBlock({ deviceId, projectId, part, messageId, sessionId }: { device
         status={status}
         title={title}
         tool={tool}
+        metadata={blobSource}
+        location={{ deviceId, projectPath, sessionId, messageId, partId }}
+        rootLabel=""
       />
     </>
   );
@@ -253,7 +263,7 @@ function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = 
   );
 }
 
-function ToolDetailsModal({ input, opened, onClose, output, status, title, tool }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string }) {
+function ToolDetailsModal({ input, opened, onClose, output, status, title, tool, metadata = {}, location, rootLabel = "metadata" }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string; metadata?: Record<string, unknown>; location?: MessageBlobLocation; rootLabel?: string }) {
   const hasInput = Object.keys(input).length > 0;
   return (
     <Modal opened={opened} onClose={onClose} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title} details` }}>
@@ -274,6 +284,7 @@ function ToolDetailsModal({ input, opened, onClose, output, status, title, tool 
             <Code block>{truncateText(formatJSON(input), 12000)}</Code>
           </Box>
         )}
+        {location && <MessageBlobViewer metadata={metadata} location={location} rootLabel={rootLabel} />}
       </Stack>
     </Modal>
   );
@@ -368,7 +379,7 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
       {!completed && !failed && <Progress aria-label="Sub-agent task running" animated color="blue" mt="sm" radius="xl" size="xs" striped value={100} />}
       <Group gap="xs" mt="sm">
         <Button size="xs" variant="light" onClick={handleViewMessages}>View sub-agent messages</Button>
-        {(output || Object.keys(input).length > 0) && <Button size="xs" variant="subtle" color="gray" onClick={handleDetails}>Details</Button>}
+        {(output || Object.keys(input).length > 0 || extractMessageBlobEntries(metadata).length > 0) && <Button size="xs" variant="subtle" color="gray" onClick={handleDetails}>Details</Button>}
       </Group>
       <ToolDetailsModal
         input={input}
@@ -378,6 +389,9 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
         status={status}
         title={title}
         tool={subagentType}
+        metadata={part}
+        location={{ deviceId, projectPath, sessionId: effectiveParentSessionId, messageId, partId }}
+        rootLabel=""
       />
       <Modal opened={modalOpened && !isMobileConsole} onClose={() => setModalOpened(false)} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title}` }}>
         <Stack gap="sm">

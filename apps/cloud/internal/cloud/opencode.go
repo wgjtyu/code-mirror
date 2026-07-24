@@ -171,10 +171,17 @@ func writeOpencodeRPCResponse(w http.ResponseWriter, r *http.Request, response p
 }
 
 func opencodeRPCTimeout(request protocol.Envelope) time.Duration {
-	if request.Method == http.MethodGet && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") {
+	if request.Method == http.MethodGet && (strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") || isMessageBlobRPCPath(request.Path)) {
 		return 90 * time.Second
 	}
 	return 30 * time.Second
+}
+func isMessageBlobRPCPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) != 8 || parts[0] != "session" || parts[2] != "message" || parts[4] != "part" || parts[6] != "blob" || parts[1] == "" || parts[3] == "" || parts[5] == "" || parts[7] == "" {
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request) {
@@ -684,8 +691,12 @@ func sortedStringKeys(values map[string]string) []string {
 
 func sessionIDFromPath(path string) string {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) >= 2 && parts[0] == "session" && strings.HasPrefix(parts[1], "ses") {
-		return parts[1]
+	if len(parts) >= 2 && parts[0] == "session" {
+		id, err := url.PathUnescape(parts[1])
+		if err != nil || id == "" || strings.ContainsAny(id, "/\x00") || !strings.HasPrefix(id, "ses") {
+			return ""
+		}
+		return id
 	}
 	return ""
 }

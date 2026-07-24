@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +21,11 @@ import (
 )
 
 const (
-	maxPagedUpstreamScan = 128 << 20
-	maxDecodedMessage    = 8 << 20
+	maxPagedUpstreamScan      = 128 << 20
+	maxMessageSourceScan      = 4 << 30
+	maxDecodedMessage         = 8 << 20
+	sharedRehydrateTimeout    = 85 * time.Second
+	rehydrateCompletionMargin = 5 * time.Second
 )
 
 var errPagedScanLimit = errors.New("paged upstream scan limit exceeded")
@@ -63,9 +67,32 @@ type OpencodeProxy struct {
 	attachmentBindings  map[string]persistedAttachmentBinding
 	eventFanoutMu       sync.Mutex
 	eventFanouts        map[string]*eventFanout
+	MessageBlobs        *MessageBlobStore
+	messageBlobOnce     sync.Once
+	messageBlobInitErr  error
+	rehydrateMu         sync.Mutex
+	rehydrateInFlight   map[string]*rehydrateCall
+	rehydrateNegative   map[string]time.Time
+	rehydrateSlot       chan struct{}
+}
+type rehydrateCall struct {
+	done chan struct{}
+	err  error
 }
 
 func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if isMessageBlobNamespace(request.Path) {
+		if request.Method != http.MethodGet {
+			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
+		}
+		if _, ok := messageBlobPathParts(request.Path); !ok {
+			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
+		}
+		if err := p.ensureMessageBlobStore(); err != nil {
+			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
+		}
+		return p.handleMessageBlob(ctx, request)
+	}
 	if request.Path == "/cm/attachments" {
 		return p.handleAttachmentUpload(ctx, request)
 	}
@@ -82,6 +109,244 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}
 	return p.handle(ctx, request, true)
+}
+func (p *OpencodeProxy) ensureMessageBlobStore() error {
+	p.messageBlobOnce.Do(func() {
+		if p.MessageBlobs == nil {
+			p.MessageBlobs, p.messageBlobInitErr = NewMessageBlobStore("", 0, 0)
+		}
+	})
+	if p.MessageBlobs == nil || p.messageBlobInitErr != nil {
+		return fmt.Errorf("message blob store unavailable")
+	}
+	return nil
+}
+
+func (p *OpencodeProxy) handleMessageBlob(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	parts, ok := messageBlobPathParts(request.Path)
+	if !ok {
+		return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
+	}
+	off, lim, err := parseBlobRange(request.Query)
+	if err != nil {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid blob range"}, nil
+	}
+	if p.MessageBlobs == nil || p.messageBlobInitErr != nil {
+		return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
+	}
+	r := messageBlobRef{Project: request.ProjectPath, Session: parts[1], Message: parts[3], Part: parts[5], Blob: parts[7]}
+	b, saved, next, eof, err := p.MessageBlobs.Read(r, off, lim)
+	if errors.Is(err, errBlobObjectMissing) {
+		_ = p.rehydrateMessageBlob(ctx, request, parts[1], parts[3], parts[5], parts[7])
+		b, saved, next, eof, err = p.MessageBlobs.Read(r, off, lim)
+	}
+	if err != nil {
+		if errors.Is(err, errInvalidBlobRange) {
+			return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid blob range"}, nil
+		}
+		return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
+	}
+	body, _ := json.Marshal(map[string]any{"blobID": parts[7], "field": saved.Field, "offset": off, "nextOffset": next, "totalBytes": saved.Size, "eof": eof, "encoding": "base64", "dataBase64": base64.StdEncoding.EncodeToString(b)})
+	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func messageBlobPathParts(path string) ([]string, bool) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) != 8 || parts[0] != "session" || parts[2] != "message" || parts[4] != "part" || parts[6] != "blob" {
+		return nil, false
+	}
+	for i := 1; i < len(parts); i += 2 {
+		decoded, err := url.PathUnescape(parts[i])
+		if err != nil || decoded == "" || len(decoded) > 256 || strings.ContainsAny(decoded, "/\x00") || !safeMessageSegment(decoded) {
+			return nil, false
+		}
+		parts[i] = decoded
+	}
+	if !validBlobID(parts[7]) {
+		return nil, false
+	}
+	return parts, true
+}
+func safeMessageSegment(v string) bool {
+	for _, r := range v {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+func isMessageBlobNamespace(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) >= 7 && parts[0] == "session" && parts[2] == "message" && parts[4] == "part" && parts[6] == "blob"
+}
+
+func parseBlobRange(raw string) (int64, int64, error) {
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return 0, 0, err
+	}
+	for key, values := range q {
+		if key != "offset" && key != "limit" || len(values) != 1 || values[0] == "" {
+			return 0, 0, fmt.Errorf("invalid blob range")
+		}
+	}
+	off, lim := int64(0), int64(defaultBlobChunk)
+	if v, ok := q["offset"]; ok {
+		off, err = strconv.ParseInt(v[0], 10, 64)
+		if err != nil || off < 0 {
+			return 0, 0, fmt.Errorf("invalid blob range")
+		}
+	}
+	if v, ok := q["limit"]; ok {
+		lim, err = strconv.ParseInt(v[0], 10, 64)
+		if err != nil || lim <= 0 || lim > maxBlobChunk {
+			return 0, 0, fmt.Errorf("invalid blob range")
+		}
+	}
+	return off, lim, nil
+}
+
+func (p *OpencodeProxy) rehydrateMessageBlob(ctx context.Context, request protocol.Envelope, sessionID, messageID, partID, blobID string) error {
+	key := strings.Join([]string{request.ProjectPath, sessionID, messageID, partID, blobID}, "\x00")
+	p.rehydrateMu.Lock()
+	if p.rehydrateNegative != nil {
+		if until, ok := p.rehydrateNegative[key]; ok && time.Now().Before(until) {
+			p.rehydrateMu.Unlock()
+			return fmt.Errorf("rehydration negatively cached")
+		}
+		delete(p.rehydrateNegative, key)
+	}
+	if p.rehydrateInFlight == nil {
+		p.rehydrateInFlight = map[string]*rehydrateCall{}
+		p.rehydrateNegative = map[string]time.Time{}
+	}
+	if wait, ok := p.rehydrateInFlight[key]; ok {
+		p.rehydrateMu.Unlock()
+		select {
+		case <-wait.done:
+			return wait.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	duration, admitted := sharedRehydrateDuration(ctx, time.Now())
+	if !admitted {
+		p.rehydrateMu.Unlock()
+		return fmt.Errorf("rehydration deadline unavailable")
+	}
+	if p.rehydrateSlot == nil {
+		p.rehydrateSlot = make(chan struct{}, 1)
+	}
+	select {
+	case p.rehydrateSlot <- struct{}{}:
+	default:
+		p.rehydrateMu.Unlock()
+		return fmt.Errorf("rehydration busy")
+	}
+	call := &rehydrateCall{done: make(chan struct{})}
+	p.rehydrateInFlight[key] = call
+	p.rehydrateMu.Unlock()
+	go func() {
+		sharedCtx, cancel := context.WithTimeout(context.Background(), duration)
+		defer cancel()
+		err := p.MessageBlobs.TouchRef(messageBlobRef{Project: request.ProjectPath, Session: sessionID, Message: messageID, Part: partID, Blob: blobID})
+		if err == nil {
+			err = p.doRehydrateMessageBlob(sharedCtx, request, sessionID, messageID, partID, blobID)
+		}
+		p.rehydrateMu.Lock()
+		<-p.rehydrateSlot
+		delete(p.rehydrateInFlight, key)
+		call.err = err
+		if err != nil {
+			p.rehydrateNegative[key] = time.Now().Add(45 * time.Second)
+			if len(p.rehydrateNegative) > 256 {
+				oldest := ""
+				var when time.Time
+				for k, until := range p.rehydrateNegative {
+					if oldest == "" || until.Before(when) {
+						oldest, when = k, until
+					}
+				}
+				if oldest != "" {
+					delete(p.rehydrateNegative, oldest)
+				}
+			}
+		} else {
+			delete(p.rehydrateNegative, key)
+		}
+		close(call.done)
+		p.rehydrateMu.Unlock()
+	}()
+	select {
+	case <-call.done:
+		return call.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func sharedRehydrateDuration(ctx context.Context, now time.Time) (time.Duration, bool) {
+	duration := sharedRehydrateTimeout
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := deadline.Sub(now) - rehydrateCompletionMargin
+		if remaining <= 0 {
+			return 0, false
+		}
+		if remaining < duration {
+			duration = remaining
+		}
+	}
+	return duration, true
+}
+
+func (p *OpencodeProxy) doRehydrateMessageBlob(ctx context.Context, request protocol.Envelope, sessionID, messageID, partID, blobID string) error {
+	base, err := p.baseURL(ctx, request.ProjectPath)
+	if err != nil {
+		return err
+	}
+	path := "/session/" + sessionID + "/message/" + messageID
+	q, err := p.directoryQuery(path, "", request.ProjectPath)
+	if err != nil {
+		return err
+	}
+	target, err := joinURL(base, path, q)
+	if err != nil {
+		return err
+	}
+	client := p.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(hr)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("rehydrate status %d", resp.StatusCode)
+	}
+	parser := newMessageJSONParser(&pagedLimitReader{r: resp.Body, remaining: maxMessageSourceScan}, p.MessageBlobs, request.ProjectPath)
+	compact, generated, err := parser.message()
+	if err != nil {
+		return err
+	}
+	if err = parser.space(); err != io.EOF {
+		return fmt.Errorf("invalid message response")
+	}
+	_, err = bindAndCleanMessageBlobs(compact, generated, p.MessageBlobs, request.ProjectPath, sessionID, messageID)
+	if err != nil {
+		return err
+	}
+	ref := messageBlobRef{Project: request.ProjectPath, Session: sessionID, Message: messageID, Part: partID, Blob: blobID}
+	if _, _, _, _, err = p.MessageBlobs.Read(ref, 0, 1); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (p *OpencodeProxy) handleRestart(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
@@ -198,7 +463,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	var envelope protocol.Envelope
 	var stats opencodeResponseStats
 	if paging.enabled() && paging.kind == "message" {
-		envelope, stats, err = readPagedMessageResponse(response, paging)
+		envelope, stats, err = p.readPagedMessageResponse(response, paging, request)
 	} else if paging.enabled() && paging.kind == "session" {
 		envelope, stats, err = readPagedSessionResponse(response, paging)
 	} else {
@@ -228,7 +493,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 			return protocol.Envelope{}, fallbackReqErr
 		}
 		defer fallbackResponse.Body.Close()
-		envelope, stats, err = readPagedMessageResponse(fallbackResponse, paging)
+		envelope, stats, err = p.readPagedMessageResponse(fallbackResponse, paging, request)
 	}
 	if err == nil && envelope.OK && p.Manager != nil && request.Method == http.MethodGet && request.Path == "/session/status" {
 		envelope, stats = p.mergeSessionStatusResponse(request.ProjectPath, statusSessionIDs, envelope, stats)
@@ -1023,21 +1288,19 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
 }
 
-func readPagedMessageResponse(response *http.Response, paging messagePaging) (protocol.Envelope, opencodeResponseStats, error) {
+func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging messagePaging, request protocol.Envelope) (protocol.Envelope, opencodeResponseStats, error) {
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return readLimitedResponse(response)
+	}
+	if err := p.ensureMessageBlobStore(); err != nil {
+		return protocol.Envelope{}, opencodeResponseStats{}, err
 	}
 
 	stats := opencodeResponseStats{returnedTail: paging.tail}
 	headers := opencodeResponseHeaders(response)
-	decoder := json.NewDecoder(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
-	token, err := decoder.Token()
-	if err != nil {
+	reader := newMessageArrayReader(&pagedLimitReader{r: response.Body, remaining: maxMessageSourceScan}, p.MessageBlobs, request.ProjectPath)
+	if err := reader.Begin(); err != nil {
 		return protocol.Envelope{}, stats, err
-	}
-	delimiter, ok := token.(json.Delim)
-	if !ok || delimiter != '[' {
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode message response is not an array"}, stats, nil
 	}
 
 	windowSize := paging.tail
@@ -1053,12 +1316,20 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	var beforeMessages []json.RawMessage
 	foundBefore := false
 	count := 0
-	for decoder.More() {
-		var message json.RawMessage
-		if err := decoder.Decode(&message); err != nil {
+	retainedBytes := 0
+	for {
+		message, generated, done, err := reader.Next()
+		if err != nil {
 			if errors.Is(err, errPagedScanLimit) {
 				return oversizedPagedEnvelope(headers), stats, nil
 			}
+			return protocol.Envelope{}, stats, err
+		}
+		if done {
+			break
+		}
+		message, err = bindAndCleanMessageBlobs(message, generated, p.MessageBlobs, request.ProjectPath, messageSessionID(request.Path), "")
+		if err != nil {
 			return protocol.Envelope{}, stats, err
 		}
 		if len(message) > maxDecodedMessage {
@@ -1067,18 +1338,23 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 		if paging.cursor != "" {
 			if len(messages) < windowSize {
 				messages = append(messages, message)
+				retainedBytes += len(message)
 			}
 		} else if paging.before != "" && messageID(message) == paging.before {
 			beforeMessages = orderedRingMessages(ring, count, windowSize)
 			foundBefore = true
 		}
 		if paging.cursor == "" {
+			if old := ring[count%windowSize]; old != nil {
+				retainedBytes -= len(old)
+			}
 			ring[count%windowSize] = message
+			retainedBytes += len(message)
+		}
+		if retainedBytes > protocol.MaxResponseBody {
+			return oversizedPagedEnvelope(headers), stats, nil
 		}
 		count++
-	}
-	if _, err := decoder.Token(); err != nil {
-		return protocol.Envelope{}, stats, err
 	}
 	stats.messageCount = count
 
@@ -1115,6 +1391,13 @@ func readPagedMessageResponse(response *http.Response, paging messagePaging) (pr
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
 }
 
+func messageSessionID(path string) string {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) > 1 && parts[0] == "session" {
+		return parts[1]
+	}
+	return ""
+}
 func oversizedPagedEnvelope(headers map[string]string) protocol.Envelope {
 	return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode paged response exceeds the safety limit", Headers: headers}
 }
