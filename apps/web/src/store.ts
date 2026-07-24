@@ -70,6 +70,7 @@ export type InboxHistoryItem =
 
 export type PendingTaskSession = {
   sessionID: string;
+  deviceId?: string;
   title?: string;
   projectPath?: string;
   createdAt: number;
@@ -179,7 +180,7 @@ type WebState = {
   setPrintFontPreset: (preset: PrintFontPreset) => void;
   setPrintCustomFontFamily: (fontFamily: string) => void;
   setPrintFontSizePt: (fontSizePt: number) => void;
-  addPendingTaskSession: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
+  addPendingTaskSession: (sessionID: string, info?: { title?: string; projectPath?: string; deviceId?: string }) => void;
   removePendingTaskSession: (sessionID: string) => void;
   markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   clearSessionIdleNotice: (sessionID: string) => void;
@@ -390,6 +391,7 @@ export const useWebStore = create<WebState>()(
             [sessionID]: {
               ...(state.pendingTaskSessions[sessionID] || {}),
               sessionID,
+              deviceId: info.deviceId || state.pendingTaskSessions[sessionID]?.deviceId,
               title: info.title || state.pendingTaskSessions[sessionID]?.title,
               projectPath: info.projectPath || state.pendingTaskSessions[sessionID]?.projectPath,
               createdAt: state.pendingTaskSessions[sessionID]?.createdAt || Date.now(),
@@ -684,6 +686,7 @@ function normalizePendingTaskSessions(value: unknown, legacyIds: unknown): Recor
         sessionID,
         title: typeof candidate.title === "string" ? candidate.title : undefined,
         projectPath: typeof candidate.projectPath === "string" ? candidate.projectPath : undefined,
+        deviceId: typeof candidate.deviceId === "string" ? candidate.deviceId : undefined,
         createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
       };
     }

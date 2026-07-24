@@ -3,6 +3,33 @@ import { decodeCompressedValues } from "./compressedValue";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, QuestionOption } from "./store";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 
+export function opencodeEventSessionID(data: string): string {
+  const wrapper = parseJSON(data);
+  if (!isObject(wrapper)) return "";
+  const rawBody = parseEventBody(wrapper.body);
+  const body = isObject(rawBody) && isObject(rawBody.payload) ? rawBody.payload : rawBody;
+  if (!isObject(body)) return stringPartValue(wrapper.sessionID) || stringPartValue(wrapper.sessionId);
+  const properties = isObject(body.properties) ? body.properties : body;
+  const type = stringPartValue(body.type) || stringPartValue(wrapper.event);
+  const direct = eventSessionID(properties);
+  if (direct) return direct;
+  if (type === "session.updated") {
+    const info = isObject(properties.info) ? properties.info : properties;
+    return stringPartValue(info.id);
+  }
+  if (type === "message.updated") {
+    return isObject(properties.info) ? stringPartValue(properties.info.sessionID) : "";
+  }
+  if (type === "message.part.updated") {
+    return isObject(properties.part) ? stringPartValue(properties.part.sessionID) : "";
+  }
+  if (type === "permission.asked" || type === "permission.updated" || type === "question.asked") {
+    const source = isObject(properties.permission) ? properties.permission : isObject(properties.question) ? properties.question : properties;
+    return stringPartValue(source.sessionID) || stringPartValue(source.sessionId);
+  }
+  return "";
+}
+
 export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | null> {
   const wrapper = parseJSON(data);
   if (!isObject(wrapper)) return null;

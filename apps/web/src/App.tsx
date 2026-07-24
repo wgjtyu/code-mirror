@@ -182,6 +182,8 @@ export function App() {
   const openNotificationTargetRef = useRef<(target: NotificationTarget) => void>(() => undefined);
   const { loggedPermissionIdsRef, notifiedPermissionIdsRef, notifiedQuestionIdsRef, resolvingSessionProjectIdsRef } = useInteractionRefs();
   const sseAuthCheckInFlightRef = useRef(false);
+  const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(() => undefined);
+  const sessionActivityVersionRef = useRef(new Map<string, number>());
   const devicesLoadedRef = useRef(false);
   const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
     sessionsRef,
@@ -580,6 +582,7 @@ export function App() {
     projectPathInput,
     pendingTaskSessionIds,
     pendingTaskSessions,
+    sessionActivityVersionRef,
     setSessionStatusDetail,
     hasPendingInteractionForSession,
     notifyTaskCompleted,
@@ -643,6 +646,7 @@ export function App() {
   const { handlePromptChange, handlePromptKeyDown, sendPrompt } = usePromptSubmission({
     activeDirectory,
     addPendingTaskSession,
+    markPendingSessionActivity: (sessionID: string) => markPendingSessionActivityRef.current(sessionID),
     busyAction,
     clearPromptDraft,
     currentPromptAgent,
@@ -741,6 +745,7 @@ export function App() {
     scheduleIdleMessageRefresh,
     scrollMessagesToEndIfNearBottom,
     notifyTaskCompleted,
+    markPendingSessionActivity: (sessionID: string) => markPendingSessionActivityRef.current(sessionID),
     refreshSelectedSessionStatus,
     refreshPendingPermissions,
     refreshPendingQuestions,
@@ -751,13 +756,15 @@ export function App() {
     refreshMyShares,
   });
   useSessionStatusEffects({
-    activeDirectory,
     auth,
     pendingTaskSessionIds,
+    pendingTaskSessions,
     refreshPendingSessionStatuses,
     refreshSelectedSessionStatus,
     selectedDeviceId,
     selectedSessionId,
+    markPendingSessionActivityRef,
+    sessionActivityVersionRef,
   });
 
   useEffect(() => {

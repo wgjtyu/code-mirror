@@ -7,7 +7,8 @@ import { PromptAgent, SelectedModel, SendShortcut } from "./store";
 
 type UsePromptSubmissionOptions = {
   activeDirectory: string;
-  addPendingTaskSession: (sessionID: string, task: { title?: string; projectPath?: string }) => void;
+  addPendingTaskSession: (sessionID: string, task: { title?: string; projectPath?: string; deviceId?: string }) => void;
+  markPendingSessionActivity: (sessionID: string) => void;
   busyAction: BusyAction | null;
   clearPromptDraft: (sessionID: string) => void;
   currentPromptAgent: PromptAgent;
@@ -33,6 +34,7 @@ type UsePromptSubmissionOptions = {
 export function usePromptSubmission({
   activeDirectory,
   addPendingTaskSession,
+  markPendingSessionActivity,
   busyAction,
   clearPromptDraft,
   currentPromptAgent,
@@ -91,7 +93,9 @@ export function usePromptSubmission({
       addPendingTaskSession(selectedSessionId, {
         title: pendingTaskTitle,
         projectPath: pendingTaskProjectPath,
+        deviceId: selectedDeviceId,
       });
+      markPendingSessionActivity(selectedSessionId);
       void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: selectedSessionId, title: pendingTaskTitle });
       setSessionStatus("busy");
       clearPromptDraft(selectedSessionId);

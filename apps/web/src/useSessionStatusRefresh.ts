@@ -11,7 +11,8 @@ type UseSessionStatusRefreshOptions = {
   selectedSession: Session | undefined;
   projectPathInput: string;
   pendingTaskSessionIds: string[];
-  pendingTaskSessions: Record<string, { title?: string; projectPath?: string; createdAt?: number }>;
+  pendingTaskSessions: Record<string, { title?: string; projectPath?: string; createdAt?: number; deviceId?: string }>;
+  sessionActivityVersionRef: MutableRefObject<Map<string, number>>;
   setSessionStatusDetail: (detail: SessionStatusDetail) => void;
   hasPendingInteractionForSession: (sessionID: string) => boolean;
   notifyTaskCompleted: (sessionID: string) => void;
@@ -25,6 +26,7 @@ export function useSessionStatusRefresh({
   projectPathInput,
   pendingTaskSessionIds,
   pendingTaskSessions,
+  sessionActivityVersionRef,
   setSessionStatusDetail,
   hasPendingInteractionForSession,
   notifyTaskCompleted,
@@ -36,6 +38,8 @@ export function useSessionStatusRefresh({
   function statusRefreshGroups(sessionIDs: string[], fallbackProjectPath: string) {
     const groups = new Map<string, string[]>();
     for (const sessionID of sessionIDs) {
+      const deviceId = pendingTaskSessions[sessionID]?.deviceId;
+      if (deviceId && deviceId !== selectedDeviceIdRef.current) continue;
       const projectPath = pendingTaskSessions[sessionID]?.projectPath || fallbackProjectPath;
       const key = projectPath || fallbackProjectPath;
       groups.set(key, [...(groups.get(key) || []), sessionID]);
@@ -49,9 +53,10 @@ export function useSessionStatusRefresh({
     return new URLSearchParams({ cmSessionIds: ids.join(",") }).toString();
   }
 
-  async function refreshSessionStatuses(sessionIDs: string[], reason: string, requestProjectPath = statusRequestDirectory()) {
+  async function refreshSessionStatuses(sessionIDs: string[], reason: string, requestProjectPath = statusRequestDirectory(), shouldApply?: (sessionID: string) => boolean) {
     const deviceID = selectedDeviceIdRef.current;
     if (!deviceID) return;
+    const requestVersions = new Map(sessionIDs.map(id => [id, sessionActivityVersionRef.current.get(id) || 0]));
     void logFrontend("info", "session status refresh request", {
       activeProjectPath: activeDirectoryRef.current,
       deviceID,
@@ -67,7 +72,8 @@ export function useSessionStatusRefresh({
         query: statusQuery(sessionIDs),
         projectPath: requestProjectPath,
       });
-      const returnedSessionIDs = isObject(statuses) ? Object.keys(statuses) : [];
+      if (!isObject(statuses)) return;
+      const returnedSessionIDs = Object.keys(statuses);
       const missingSessionIDs = sessionIDs.filter((sessionID) => !returnedSessionIDs.includes(sessionID));
       void logFrontend("info", "session status refresh response", {
         missingSessionIDs,
@@ -78,13 +84,15 @@ export function useSessionStatusRefresh({
         statusCount: returnedSessionIDs.length,
       });
       for (const sessionID of sessionIDs) {
+        if ((sessionActivityVersionRef.current.get(sessionID) || 0) !== requestVersions.get(sessionID)) continue;
+        if (shouldApply && !shouldApply(sessionID)) continue;
         const statusEntry = statuses?.[sessionID];
         const pendingTask = pendingTaskSessions[sessionID];
         const isPendingTaskSession = Boolean(pendingTask || pendingTaskSessionIds.includes(sessionID));
         const pendingTaskProjectPath = pendingTask?.projectPath || "";
         const projectPathMismatch = Boolean(pendingTaskProjectPath && requestProjectPath && pendingTaskProjectPath !== requestProjectPath);
         if (!statusEntry) {
-          void logFrontend("info", "session missing from status refresh; keeping pending", {
+          void logFrontend("info", "session missing from successful status refresh; treating as completed", {
             activeProjectPath: activeDirectoryRef.current,
             pendingTaskProjectPath,
             pendingTaskTitle: pendingTask?.title || "",
@@ -95,7 +103,10 @@ export function useSessionStatusRefresh({
             selectedSessionId: selectedSessionIdRef.current,
             sessionID,
           });
-          if (sessionID === selectedSessionIdRef.current) setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : isPendingTaskSession ? "unknown" : "idle" });
+          if (isPendingTaskSession) notifyTaskCompleted(sessionID);
+          if (sessionID === selectedSessionIdRef.current) {
+            setSessionStatusDetail({ type: hasPendingInteractionForSession(sessionID) ? "attention" : "idle" });
+          }
           continue;
         }
 
@@ -140,10 +151,13 @@ export function useSessionStatusRefresh({
     await refreshSessionStatuses([sessionID], reason, statusRequestDirectory());
   }
 
-  async function refreshPendingSessionStatuses(reason: string) {
-    const sessionIDs = Array.from(new Set([...pendingTaskSessionIds, selectedSessionIdRef.current].filter(Boolean)));
-    if (sessionIDs.length === 0) return;
-    const groups = statusRefreshGroups(sessionIDs, statusRequestDirectory());
+  async function refreshPendingSessionStatuses(reason: string, sessionIDs = pendingTaskSessionIds, shouldApply?: (sessionID: string) => boolean) {
+    const ids = Array.from(new Set(sessionIDs.filter(Boolean).filter(id => {
+      const deviceId = pendingTaskSessions[id]?.deviceId;
+      return !deviceId || deviceId === selectedDeviceIdRef.current;
+    })));
+    if (ids.length === 0) return;
+    const groups = statusRefreshGroups(ids, statusRequestDirectory());
     void logFrontend("info", "pending session status refresh scheduled", {
       activeProjectPath: activeDirectoryRef.current,
       pendingTaskSessionIDs: pendingTaskSessionIds,
@@ -151,9 +165,9 @@ export function useSessionStatusRefresh({
       reason,
       requestGroups: groups,
       selectedSessionID: selectedSessionIdRef.current,
-      sessionIDs,
+      sessionIDs: ids,
     });
-    await Promise.all(groups.map((group) => refreshSessionStatuses(group.sessionIDs, reason, group.projectPath)));
+    await Promise.all(groups.map((group) => refreshSessionStatuses(group.sessionIDs, reason, group.projectPath, shouldApply)));
   }
 
   return {

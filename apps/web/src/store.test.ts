@@ -195,13 +195,14 @@ describe("web store", () => {
   });
 
   it("stores pending task session metadata", () => {
-    useWebStore.getState().addPendingTaskSession("ses_1", { title: "Implement search", projectPath: "/workspace/app" });
+    useWebStore.getState().addPendingTaskSession("ses_1", { title: "Implement search", projectPath: "/workspace/app", deviceId: "device_1" });
 
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual(["ses_1"]);
     expect(useWebStore.getState().pendingTaskSessions.ses_1).toMatchObject({
       sessionID: "ses_1",
       title: "Implement search",
       projectPath: "/workspace/app",
+      deviceId: "device_1",
     });
 
     useWebStore.getState().removePendingTaskSession("ses_1");

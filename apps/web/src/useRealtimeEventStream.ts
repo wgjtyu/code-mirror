@@ -1,7 +1,7 @@
 import { MutableRefObject, useEffect, useRef } from "react";
 import { logFrontend, me, opencodeEventsURL, opencodeEventsWSURL } from "./api";
 import { decodeOpencodeWSMessage, dispatchSubAgentMessageEvent, errorMessage } from "./appHelpers";
-import { parseOpencodeEvent } from "./opencodeEventParser";
+import { opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParser";
 import { SubAgentMessageListener } from "./messageRendering";
 import { OpencodeEvent } from "./useOpencodeEvents";
 import { useWebStore } from "./store";
@@ -20,6 +20,7 @@ type UseRealtimeEventStreamOptions = {
   scrollMessagesToEndIfNearBottom: () => void;
   notifyTaskCompleted: (sessionID: string) => void;
   refreshSelectedSessionStatus: (reason: string) => Promise<void>;
+  markPendingSessionActivity: (sessionID: string) => void;
   refreshPendingPermissions: () => Promise<void>;
   refreshPendingQuestions: (reason?: string) => Promise<void>;
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
@@ -43,6 +44,7 @@ export function useRealtimeEventStream({
   scrollMessagesToEndIfNearBottom,
   notifyTaskCompleted,
   refreshSelectedSessionStatus,
+  markPendingSessionActivity,
   refreshPendingPermissions,
   refreshPendingQuestions,
   refreshDevices,
@@ -92,11 +94,14 @@ export function useRealtimeEventStream({
     const handleOpencodeEventData = async (data: string) => {
       if (!data) return;
       touchEventStream();
+      const earlySessionID = opencodeEventSessionID(data);
+      if (earlySessionID) markPendingSessionActivity(earlySessionID);
       const opencodeEvent = await parseOpencodeEvent(data).catch((err) => {
         void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
         return null;
       });
       if (!opencodeEvent) return;
+      if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         setEventState("reconnecting");
         void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceIdRef.current, event: opencodeEvent.type });

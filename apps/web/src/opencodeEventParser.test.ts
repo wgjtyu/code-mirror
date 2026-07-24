@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { normalizeQuestionList, normalizeSession, parseOpencodeEvent } from "./opencodeEventParser";
+import { normalizeQuestionList, normalizeSession, opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParser";
 
 describe("opencodeEventParser", () => {
+  it("extracts session ids synchronously from direct and message part events", () => {
+    expect(opencodeEventSessionID(JSON.stringify({ body: { type: "session.status", properties: { sessionID: "direct" } } }))).toBe("direct");
+    expect(opencodeEventSessionID(JSON.stringify({ body: { type: "message.part.updated", properties: { part: { sessionID: "part" } } } }))).toBe("part");
+  });
+
   it("parses question events with wrapper project path", async () => {
     const event = await parseOpencodeEvent(JSON.stringify({
       event: "question.asked",
