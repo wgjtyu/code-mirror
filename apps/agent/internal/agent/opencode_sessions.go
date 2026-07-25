@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"path/filepath"
+	"strings"
 )
 
 func (m *OpencodeManager) RememberSessions(requestDirectory string, body json.RawMessage) {
@@ -49,6 +50,15 @@ func (m *OpencodeManager) RememberSessions(requestDirectory string, body json.Ra
 	m.mu.Unlock()
 }
 
+func (m *OpencodeManager) ForgetSession(sessionID string) {
+	if m == nil || sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.sessionProjects, sessionID)
+	m.mu.Unlock()
+}
+
 func (m *OpencodeManager) ServeRootForEvent(fallbackDirectory string, body json.RawMessage) string {
 	normalized := normalizeOpencodeEvent(body)
 	if eventDirectory := m.validatedEventDirectory(normalized.Directory); eventDirectory != "" {
@@ -90,12 +100,15 @@ func findSessionID(value any) string {
 				return raw
 			}
 		}
-		for _, key := range []string{"body", "properties", "permission", "question"} {
+		for _, key := range []string{"body", "properties", "permission", "question", "info"} {
 			if nested, ok := typed[key]; ok {
 				if sessionID := findSessionID(nested); sessionID != "" {
 					return sessionID
 				}
 			}
+		}
+		if id, ok := typed["id"].(string); ok && strings.HasPrefix(id, "ses") {
+			return id
 		}
 	case []any:
 		for _, item := range typed {

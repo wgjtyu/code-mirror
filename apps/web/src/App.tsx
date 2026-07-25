@@ -608,7 +608,7 @@ export function App() {
     }
   }, [isMobileConsole, selectedDeviceId, selectedSessionId, projectForSelectedSession?.id]);
 
-  const { abortSelectedSession, changeSessionModel, createSession, restartCurrentServe } = useSessionCommands({
+  const { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe } = useSessionCommands({
     activeDirectory,
     addNotificationHistory,
     busyAction,
@@ -816,6 +816,8 @@ export function App() {
     changePromptAgent,
     changeSessionModel,
     createSession,
+    regenerateSessionTitle,
+    regeneratingSessionIds,
     currentPromptAgent,
     currentSessionPermissions,
     currentSessionQuestions,

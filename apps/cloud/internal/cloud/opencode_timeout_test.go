@@ -21,6 +21,10 @@ func TestOpencodeRPCTimeout(t *testing.T) {
 		{http.MethodGet, "/session/ses_1/message/", opencodeDefaultRPCTimeout},
 		{http.MethodGet, "/session/ses_1/message/msg_1/part/part_1/blob", opencodeDefaultRPCTimeout},
 		{http.MethodPost, "/session/ses_1/message", opencodeDefaultRPCTimeout},
+		{http.MethodPost, "/session/ses_1/title/regenerate", opencodeTitleRegenerateTimeout},
+		{http.MethodGet, "/session/ses_1/title/regenerate", opencodeDefaultRPCTimeout},
+		{http.MethodPost, "/session/ses_1/title/regenerate/extra", opencodeDefaultRPCTimeout},
+		{http.MethodPost, "/session/ses%5F1/title/regenerate", opencodeDefaultRPCTimeout},
 	} {
 		if got := opencodeRPCTimeout(protocol.Envelope{Method: tc.method, Path: tc.path}); got != tc.want {
 			t.Fatalf("%s %s timeout=%s want %s", tc.method, tc.path, got, tc.want)

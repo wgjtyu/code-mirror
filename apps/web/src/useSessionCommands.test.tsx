@@ -1,0 +1,97 @@
+import { renderHook, act, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useSessionCommands } from "./useSessionCommands";
+import { useWebStore } from "./store";
+import { opencode } from "./api";
+
+vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), opencode: vi.fn() }));
+const mockedOpencode = vi.mocked(opencode);
+
+const source = { id: "ses_1", title: "Old", directory: "/repo" };
+const other = { id: "ses_2", title: "Other", directory: "/repo" };
+
+function baseOptions() {
+  const state = useWebStore.getState();
+  return {
+    activeDirectory: "/active",
+    addNotificationHistory: vi.fn(), busyAction: null, canCreateSession: true, isMobileConsole: false,
+    loadSessions: vi.fn(async () => {}), promptWithoutSession: "", projectPathInput: "/input",
+    refreshModelLimits: vi.fn(async () => {}), refreshProjectsAndResources: vi.fn(async () => {}), refreshSelectedSessionStatus: vi.fn(async () => {}),
+    rememberSessionProjects: state.rememberSessionProjects, selectedDeviceId: "dev_1", selectedSessionId: "ses_1", selectedSessionViewOnly: false,
+    sessions: [source, other], setBusyAction: vi.fn(), setError: vi.fn(), setMessages: vi.fn(), setOlderMessagesAvailable: vi.fn(),
+    setProjectSessionCache: state.setProjectSessionCache, setPromptDraft: vi.fn(), setPromptWithoutSession: vi.fn(), setSelectedSessionId: vi.fn(),
+    setSelectedSessionModel: vi.fn(), setSessionStatus: vi.fn(), setSessions: state.setSessions, statusRequestDirectory: () => "/status",
+  };
+}
+
+describe("useSessionCommands regenerateSessionTitle", () => {
+  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); });
+
+  it("updates the current and project session caches", async () => {
+    useWebStore.getState().setSessions([source, other]);
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("/repo");
+    const options = baseOptions();
+    const { result } = renderHook(() => useSessionCommands(options));
+    mockedOpencode.mockResolvedValue({ id: "ses_1", title: "New", directory: "/repo" } as never);
+    await act(async () => { await result.current.regenerateSessionTitle(source); });
+    expect(mockedOpencode).toHaveBeenCalledWith("dev_1", { method: "POST", path: "/session/ses_1/title/regenerate", projectPath: "/repo" });
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_1", "ses_2"]);
+    expect(useWebStore.getState().sessions[0].title).toBe("New");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/repo"][0].title).toBe("New");
+    expect(useWebStore.getState().sessionProjectIndex.ses_1.title).toBe("New");
+    expect(result.current.regeneratingSessionIds.size).toBe(0);
+  });
+
+  it("keeps the old title on failure", async () => {
+    useWebStore.getState().setSessions([source]);
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("/repo");
+    const options = baseOptions();
+    const { result } = renderHook(() => useSessionCommands(options));
+    mockedOpencode.mockRejectedValue(new Error("failed"));
+    await act(async () => { await result.current.regenerateSessionTitle(source); });
+    expect(useWebStore.getState().sessions[0].title).toBe("Old");
+    expect(options.setError).toHaveBeenCalled();
+  });
+
+  it("prevents same-session reentry and permits concurrent sessions", async () => {
+    useWebStore.getState().setSessions([source, other]);
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("/repo");
+    let resolveOne!: (value: unknown) => void; let resolveTwo!: (value: unknown) => void;
+    mockedOpencode.mockImplementation((_, request) => new Promise((resolve) => (request.path.endsWith("ses_1/title/regenerate") ? resolveOne = resolve : resolveTwo = resolve)) as never);
+    const options = baseOptions();
+    const { result } = renderHook(() => useSessionCommands(options));
+    let firstPromise!: Promise<void>; let duplicatePromise!: Promise<void>; let secondPromise!: Promise<void>;
+    await act(async () => { firstPromise = result.current.regenerateSessionTitle(source); duplicatePromise = result.current.regenerateSessionTitle(source); secondPromise = result.current.regenerateSessionTitle(other); });
+    expect(mockedOpencode).toHaveBeenCalledTimes(2);
+    await act(async () => { resolveTwo({ id: "ses_2", title: "Two", directory: "/repo" }); });
+    await secondPromise;
+    expect(useWebStore.getState().sessions.find((s) => s.id === "ses_2")?.title).toBe("Two");
+    await act(async () => { resolveOne({ id: "ses_1", title: "One", directory: "/repo" }); });
+    await firstPromise;
+    await duplicatePromise;
+    expect(useWebStore.getState().sessions.find((s) => s.id === "ses_1")?.title).toBe("One");
+  });
+
+  it("does not overwrite the active project when the request completes after switching context", async () => {
+    useWebStore.getState().setSessions([source]);
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("/repo");
+    useWebStore.getState().setProjectSessionCache("dev_1:/repo", [source], "ses_1", false);
+    let resolve!: (value: unknown) => void;
+    mockedOpencode.mockImplementation(() => new Promise((complete) => { resolve = complete; }) as never);
+    const options = baseOptions();
+    const { result } = renderHook(() => useSessionCommands(options));
+    let request!: Promise<void>;
+    await act(async () => { request = result.current.regenerateSessionTitle(source); });
+    useWebStore.getState().setSelectedDeviceId("dev_2");
+    useWebStore.getState().setActiveProjectPath("/other");
+    useWebStore.getState().setSessions([{ id: "ses_other", title: "Other project", directory: "/other" }]);
+    await act(async () => { resolve({ id: "ses_1", title: "Updated old", directory: "/repo" }); });
+    await request;
+    expect(useWebStore.getState().sessions[0].title).toBe("Other project");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/repo"][0].title).toBe("Updated old");
+  });
+});

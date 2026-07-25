@@ -170,4 +170,25 @@ describe("SessionList", () => {
     await userEvent.keyboard("{Enter}");
     expect(onLoadMessages).toHaveBeenCalledTimes(1);
   });
+
+  it("shows regeneration only to operators and does not bubble", async () => {
+    const regenerate = vi.fn();
+    const load = vi.fn();
+    render(<MantineProvider><SessionList {...baseProps} onLoadMessages={load} onRegenerateSessionTitle={regenerate} sessionAccessRoles={{ ses_1: "operator" }} /></MantineProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Regenerate session name for ses_1" }));
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("hides regeneration for viewers and loads only the requested session", async () => {
+    const regenerate = vi.fn();
+    render(<MantineProvider><SessionList {...baseProps} onRegenerateSessionTitle={regenerate} sessionAccessRoles={{ ses_1: "viewer" }} /></MantineProvider>);
+    expect(screen.queryByRole("button", { name: "Regenerate session name for ses_1" })).not.toBeInTheDocument();
+  });
+
+  it("shows loading only for the regenerating session", () => {
+    render(<MantineProvider><SessionList {...baseProps} sessions={[...baseProps.sessions, { id: "ses_2", title: "Second" }]} onRegenerateSessionTitle={vi.fn()} sessionAccessRoles={{ ses_1: "owner", ses_2: "owner" }} regeneratingSessionIds={new Set(["ses_1"])} /></MantineProvider>);
+    expect(screen.getByRole("button", { name: "Regenerate session name for ses_1" })).toHaveAttribute("data-loading");
+    expect(screen.getByRole("button", { name: "Regenerate session name for ses_2" })).not.toHaveAttribute("data-loading");
+  });
 });

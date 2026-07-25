@@ -2584,6 +2584,10 @@ body {
     transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
   }
 
+  .mobile-session-card {
+    cursor: default;
+  }
+
   .mobile-project-card > *,
   .mobile-session-card > * {
     position: relative;
@@ -2595,6 +2599,19 @@ body {
     border-color: rgba(37, 99, 235, 0.42);
     background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), #ffffff);
     box-shadow: inset 4px 0 0 rgba(37, 99, 235, 0.72), 0 10px 24px rgba(37, 99, 235, 0.08);
+  }
+
+  .mobile-session-main-button {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    background: transparent;
+    cursor: pointer;
   }
 
   .mobile-project-card.role-owner,

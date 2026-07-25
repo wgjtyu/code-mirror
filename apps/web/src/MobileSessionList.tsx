@@ -1,13 +1,13 @@
 import { ComponentProps, useEffect, useRef } from "react";
 import { ActionIcon, Badge, Box, Card, Code, Group, Loader, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { IconPlus, IconShare3 } from "@tabler/icons-react";
+import { IconPlus, IconRefresh, IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
 import { SessionStatusBadge } from "./SessionStatusBadge";
 import { SessionStatusType } from "./useOpencodeEvents";
-import { canShare } from "./accessRoles";
+import { canOperate, canShare } from "./accessRoles";
 
 type MobileSessionListProps = {
   activeDirectory: string;
@@ -23,6 +23,8 @@ type MobileSessionListProps = {
   onLoadMessages: (session: Session) => void;
   onCreateSession?: () => void;
   onShareSession: (session: Session) => void;
+  onRegenerateSessionTitle?: (session: Session) => void;
+  regeneratingSessionIds?: Set<string>;
   onVisibleSessionKeysChange?: (keys: string[]) => void;
   refreshing?: boolean;
   selectedDevice?: Device;
@@ -46,6 +48,8 @@ export function MobileSessionList({
   onLoadMessages,
   onCreateSession,
   onShareSession,
+  onRegenerateSessionTitle,
+  regeneratingSessionIds = new Set(),
   onVisibleSessionKeysChange,
   refreshing = false,
   selectedDevice,
@@ -193,22 +197,22 @@ export function MobileSessionList({
               accessRole ? `role-${accessRole}` : "",
             ].filter(Boolean).join(" ");
             return (
-              <button
+              <div
                 key={session.id}
-                type="button"
                 data-session-key={sessionKey(session)}
                 className={className}
-                onClick={() => onLoadMessages(session)}
               >
                 {accessRole && <span className="mobile-session-role-watermark" aria-hidden="true">{accessRole}</span>}
                 <Group justify="space-between" gap="sm" wrap="nowrap">
-                  <Box className="mobile-session-main" miw={0}>
-                    <Group gap={6} wrap="nowrap" className="mobile-session-title-group">
-                      <Text className="mobile-session-title" fw={800} size="sm">{session.title || "Untitled session"}</Text>
-                      {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
-                    </Group>
-                    <Code className="mobile-session-id wrap-code">{session.id}</Code>
-                  </Box>
+                  <button type="button" className="mobile-session-main-button" onClick={() => onLoadMessages(session)}>
+                    <Box className="mobile-session-main" miw={0}>
+                      <Group gap={6} wrap="nowrap" className="mobile-session-title-group">
+                        <Text className="mobile-session-title" fw={800} size="sm">{session.title || "Untitled session"}</Text>
+                        {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
+                      </Group>
+                      <Code className="mobile-session-id wrap-code">{session.id}</Code>
+                    </Box>
+                  </button>
                   <Group gap={6} wrap="nowrap" className="mobile-session-side-actions">
                     {status && <SessionStatusBadge status={status} />}
                     {canShare(accessRole) && (
@@ -225,9 +229,16 @@ export function MobileSessionList({
                         </ActionIcon>
                       </Tooltip>
                     )}
+                    {onRegenerateSessionTitle && canOperate(accessRole) && session.id && (
+                      <Tooltip label="Regenerate session name" openDelay={300} withArrow>
+                        <ActionIcon size="sm" variant="subtle" aria-label={`Regenerate session name for ${session.id}`} loading={regeneratingSessionIds.has(session.id)} onClick={(event) => { event.stopPropagation(); onRegenerateSessionTitle(session); }}>
+                          <IconRefresh size={16} stroke={2} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
                   </Group>
                 </Group>
-              </button>
+              </div>
             );
           })}
           {!loading && olderSessionsLoading && (

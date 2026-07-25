@@ -64,9 +64,9 @@ describe("MobileSessionList", () => {
       </MantineProvider>,
     );
 
-    const activeCard = screen.getByText("First session").closest("button");
+    const activeCard = screen.getByText("First session").closest("[data-session-key]");
     expect(activeCard).toHaveClass("active");
-    const inactiveCard = screen.getByText("Second session").closest("button");
+    const inactiveCard = screen.getByText("Second session").closest("[data-session-key]");
     expect(inactiveCard).not.toHaveClass("active");
   });
 
@@ -248,5 +248,25 @@ describe("MobileSessionList", () => {
     );
 
     expect(screen.getByText("waiting")).toBeInTheDocument();
+  });
+
+  it("renders and handles regeneration without selecting the card", async () => {
+    const regenerate = vi.fn();
+    const load = vi.fn();
+    render(<MantineProvider><MobileSessionList {...baseProps} onLoadMessages={load} onRegenerateSessionTitle={regenerate} sessionAccessRoles={{ ses_1: "owner" }} /></MantineProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Regenerate session name for ses_1" }));
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("hides regeneration for viewers", () => {
+    render(<MantineProvider><MobileSessionList {...baseProps} onRegenerateSessionTitle={vi.fn()} sessionAccessRoles={{ ses_1: "viewer" }} /></MantineProvider>);
+    expect(screen.queryByRole("button", { name: "Regenerate session name for ses_1" })).not.toBeInTheDocument();
+  });
+
+  it("loads only the mobile session whose title is regenerating", () => {
+    render(<MantineProvider><MobileSessionList {...baseProps} onRegenerateSessionTitle={vi.fn()} sessionAccessRoles={{ ses_1: "owner", ses_2: "owner" }} regeneratingSessionIds={new Set(["ses_2"])} /></MantineProvider>);
+    expect(screen.getByRole("button", { name: "Regenerate session name for ses_2" })).toHaveAttribute("data-loading");
+    expect(screen.getByRole("button", { name: "Regenerate session name for ses_1" })).not.toHaveAttribute("data-loading");
   });
 });

@@ -76,6 +76,9 @@ type OpencodeProxy struct {
 	rehydrateSlot       chan struct{}
 	messagePageCache    *messagePageCache
 	messagePageCacheMu  sync.Mutex
+	titleMu             sync.Mutex
+	titleInFlight       map[string]bool
+	titleSuppressed     map[string]bool
 }
 type rehydrateCall struct {
 	done chan struct{}
@@ -103,6 +106,9 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}
 	if request.Path == "/cm/attachments/download" {
 		return p.handleAttachmentDownload(ctx, request)
+	}
+	if request.Method == http.MethodPost && isTitleRegenerationPath(request.Path) {
+		return p.handleTitleRegeneration(ctx, request)
 	}
 	if request.Method == http.MethodPost && request.Path == "/cm/restart" {
 		return p.handleRestart(ctx, request)

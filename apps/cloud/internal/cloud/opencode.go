@@ -25,6 +25,7 @@ const opencodeGzipJSONContentType = "application/x-code-mirror-gzip-json"
 const (
 	opencodeDefaultRPCTimeout      = 30 * time.Second
 	opencodeLargeMessageRPCTimeout = 240 * time.Second
+	opencodeTitleRegenerateTimeout = 120 * time.Second
 )
 
 func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +177,9 @@ func writeOpencodeRPCResponse(w http.ResponseWriter, r *http.Request, response p
 }
 
 func opencodeRPCTimeout(request protocol.Envelope) time.Duration {
+	if request.Method == http.MethodPost && protocol.IsSessionTitleRegenerationPath(request.Path) {
+		return opencodeTitleRegenerateTimeout
+	}
 	if request.Method == http.MethodGet && (strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") || isMessageBlobRPCPath(request.Path)) {
 		return opencodeLargeMessageRPCTimeout
 	}
@@ -715,6 +719,10 @@ func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, requ
 		return
 	}
 	if request.Method == http.MethodPost && request.Path == "/session" {
+		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
+		return
+	}
+	if request.Method == http.MethodPost && protocol.IsSessionTitleRegenerationPath(request.Path) {
 		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
 		return
 	}

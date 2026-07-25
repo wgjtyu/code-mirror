@@ -1,6 +1,9 @@
 package protocol
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 func IsAllowedOpencodeRequest(method string, path string) bool {
 	switch method {
@@ -29,11 +32,40 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 	case "POST":
 		return path == "/cm/restart" ||
 			path == "/session" ||
+			IsSessionTitleRegenerationPath(path) ||
 			(strings.HasPrefix(path, "/session/") &&
 				(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort") || isPermissionResponsePath(path))) ||
 			isQuestionResponsePath(path)
 	}
 	return false
+}
+
+func IsSessionTitleRegenerationPath(path string) bool {
+	parts := strings.Split(path, "/")
+	if len(parts) != 5 || parts[0] != "" || parts[1] != "session" || parts[3] != "title" || parts[4] != "regenerate" {
+		return false
+	}
+	if parts[2] == "" || !strings.HasPrefix(parts[2], "ses") {
+		return false
+	}
+	decoded, err := url.PathUnescape(parts[2])
+	if err != nil || decoded != parts[2] || !safeSessionID(decoded) {
+		return false
+	}
+	return true
+}
+
+func safeSessionID(value string) bool {
+	if !strings.HasPrefix(value, "ses") {
+		return false
+	}
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func isPermissionResponsePath(path string) bool {

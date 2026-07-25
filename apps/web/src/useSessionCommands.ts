@@ -1,7 +1,9 @@
 import { notifications } from "@mantine/notifications";
+import { useRef, useState } from "react";
 import { Session, logFrontend, opencode } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession, projectName } from "./appHelpers";
+import { normalizeSession } from "./opencodeEventParser";
 import { parseModelKey } from "./modelUtils";
 import { SelectedModel, useWebStore } from "./store";
 
@@ -68,6 +70,8 @@ export function useSessionCommands({
   statusRequestDirectory,
   onSessionCreated,
 }: UseSessionCommandsOptions) {
+  const [regeneratingSessionIds, setRegeneratingSessionIds] = useState<Set<string>>(new Set());
+  const regeneratingSessionIdsRef = useRef(new Set<string>());
   async function abortSelectedSession() {
     if (!selectedDeviceId || !selectedSessionId || selectedSessionViewOnly || busyAction === "abortSession") return;
     setBusyAction("abortSession");
@@ -150,6 +154,45 @@ export function useSessionCommands({
     }
   }
 
+  async function regenerateSessionTitle(session: Session) {
+    if (!selectedDeviceId || !session.id || regeneratingSessionIdsRef.current.has(session.id)) return;
+    const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
+    if (!requestDirectory) return;
+    const requestDeviceId = selectedDeviceId;
+    const requestKey = `${requestDeviceId}:${requestDirectory}`;
+    const requestSessions = sessions;
+    regeneratingSessionIdsRef.current.add(session.id);
+    setRegeneratingSessionIds(new Set(regeneratingSessionIdsRef.current));
+    setError("");
+    try {
+      const data = await opencode<unknown>(selectedDeviceId, {
+        method: "POST",
+        path: `/session/${encodeURIComponent(session.id)}/title/regenerate`,
+        projectPath: requestDirectory,
+      });
+      const nextSession = normalizeSession(data as Record<string, unknown>);
+      if (!nextSession.id || !nextSession.title) throw new Error("regenerated session response missing id or title");
+      rememberSessionProjects([nextSession], requestDirectory);
+      const store = useWebStore.getState();
+      const currentRequestSessions = store.sessionsByProjectKey[requestKey] || [];
+      const fallbackSessions = requestSessions.filter((current) => !current.directory || current.directory === requestDirectory);
+      const baseSessions = currentRequestSessions.length > 0 ? currentRequestSessions : (
+        store.selectedDeviceId === requestDeviceId && store.activeProjectPath === requestDirectory ? store.sessions : fallbackSessions
+      );
+      const nextSessions = baseSessions.map((current) => current.id === nextSession.id ? { ...current, ...nextSession } : current);
+      const isCurrentRequest = store.selectedDeviceId === requestDeviceId && store.activeProjectPath === requestDirectory;
+      if (isCurrentRequest) setSessions((current) => current.map((currentSession) => currentSession.id === nextSession.id ? { ...currentSession, ...nextSession } : currentSession));
+      setProjectSessionCache(requestKey, nextSessions, store.selectedSessionIdByProjectKey[requestKey] || selectedSessionId, store.hasOlderSessionsByProjectKey[requestKey] || false);
+      notifications.show({ title: "Session name regenerated", message: nextSession.title, color: "green" });
+    } catch (err) {
+      setError(errorMessage(err));
+      void logFrontend("warn", "session title regeneration failed", { deviceID: selectedDeviceId, sessionID: session.id, error: errorMessage(err) });
+    } finally {
+      regeneratingSessionIdsRef.current.delete(session.id);
+      setRegeneratingSessionIds(new Set(regeneratingSessionIdsRef.current));
+    }
+  }
+
   function changeSessionModel(nextModelKey: string | null) {
     if (!selectedSessionId || !nextModelKey) return;
     const nextModel = parseModelKey(nextModelKey);
@@ -161,5 +204,5 @@ export function useSessionCommands({
     void logFrontend("info", "session model selected", { sessionID: selectedSessionId, modelKey: nextModelKey });
   }
 
-  return { abortSelectedSession, changeSessionModel, createSession, restartCurrentServe };
+  return { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe };
 }

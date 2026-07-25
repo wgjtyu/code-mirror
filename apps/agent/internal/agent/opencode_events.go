@@ -20,6 +20,28 @@ type eventSubscriber struct {
 	emit  func(protocol.Envelope) error
 }
 
+func titleMarkerSessionID(value any) string {
+	m, ok := value.(map[string]any)
+	if !ok {
+		return ""
+	}
+	for _, key := range []string{"properties", "body", "payload"} {
+		if nested, ok := m[key].(map[string]any); ok {
+			if id := titleMarkerSessionID(nested); id != "" {
+				return id
+			}
+		}
+	}
+	if info, ok := m["info"].(map[string]any); ok {
+		if metadata, ok := info["metadata"].(map[string]any); ok && metadata["codeMirrorPurpose"] == "title-regeneration" {
+			if id, ok := info["id"].(string); ok {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 type eventFanout struct {
 	mu                   sync.Mutex
 	subscribers          map[string]eventSubscriber
@@ -220,6 +242,11 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 			body = encoded
 		}
 		normalized := normalizeOpencodeEvent(body)
+		if p.prepareTitleEvent(normalized) {
+			eventName = "message"
+			dataLines = nil
+			return true
+		}
 		requestDirectory := request.ProjectPath
 		if p.Manager != nil {
 			if eventDirectory := p.Manager.validatedEventDirectory(normalized.Directory); eventDirectory != "" {
@@ -329,6 +356,13 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 		return fmt.Errorf("scan event stream: %w", err)
 	}
 	return nil
+}
+
+func (p *OpencodeProxy) prepareTitleEvent(normalized normalizedOpencodeEvent) bool {
+	if markerID := titleMarkerSessionID(normalized.value); markerID != "" {
+		p.suppressTitleSession(markerID)
+	}
+	return p.isTitleSessionSuppressed(eventSessionID(normalized.Body))
 }
 
 type opencodeEventDebugInfo struct {

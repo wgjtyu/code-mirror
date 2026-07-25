@@ -400,6 +400,10 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_project_1","title":"Work","directory":"/workspace/app"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodPost, Path: "/session/ses_project_1/title/regenerate", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`{"id":"ses_project_1","title":"Updated","directory":"/workspace/app"}`)})
+	if session, err := server.resources.sessionByID(sessionID); err != nil || session.Title != "Updated" {
+		t.Fatalf("expected regenerated title in cache, session=%+v err=%v", session, err)
+	}
 
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
 	projectDevices := listDevicesForTest(t, server, memberCookie)
@@ -421,6 +425,13 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	if projectPostRecorder.Code != http.StatusForbidden {
 		t.Fatalf("expected project viewer POST to require operator, got %d", projectPostRecorder.Code)
 	}
+	projectTitleViewerRecorder := httptest.NewRecorder()
+	projectTitleViewerRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_project_1/title/regenerate","projectPath":"/workspace/app"}`))
+	projectTitleViewerRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectTitleViewerRecorder, projectTitleViewerRequest)
+	if projectTitleViewerRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected project viewer title regeneration to require operator, got %d", projectTitleViewerRecorder.Code)
+	}
 	projectCreateRecorder := httptest.NewRecorder()
 	projectCreateRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session","projectPath":"/workspace/app","body":{"directory":"/workspace/app"}}`))
 	projectCreateRequest.AddCookie(memberCookie)
@@ -436,6 +447,13 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	server.Handler().ServeHTTP(projectOperatorRecorder, projectOperatorRequest)
 	if projectOperatorRecorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected project operator POST to pass access and fail offline, got %d", projectOperatorRecorder.Code)
+	}
+	projectTitleOperatorRecorder := httptest.NewRecorder()
+	projectTitleOperatorRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_project_1/title/regenerate","projectPath":"/workspace/app"}`))
+	projectTitleOperatorRequest.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projectTitleOperatorRecorder, projectTitleOperatorRequest)
+	if projectTitleOperatorRecorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected project operator title regeneration to reach offline agent, got %d", projectTitleOperatorRecorder.Code)
 	}
 	projectOperatorCreateRecorder := httptest.NewRecorder()
 	projectOperatorCreateRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session","projectPath":"/workspace/app","body":{"directory":"/workspace/app"}}`))
@@ -474,6 +492,13 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	server.Handler().ServeHTTP(sessionGetRecorder, sessionGetRequest)
 	if sessionGetRecorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected session viewer message GET to pass access and fail offline, got %d", sessionGetRecorder.Code)
+	}
+	sessionTitleViewerRecorder := httptest.NewRecorder()
+	sessionTitleViewerRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"POST","path":"/session/ses_project_1/title/regenerate","projectPath":"/workspace/app"}`))
+	sessionTitleViewerRequest.AddCookie(otherCookie)
+	server.Handler().ServeHTTP(sessionTitleViewerRecorder, sessionTitleViewerRequest)
+	if sessionTitleViewerRecorder.Code != http.StatusForbidden {
+		t.Fatalf("expected session viewer title regeneration to require operator, got %d", sessionTitleViewerRecorder.Code)
 	}
 	sharedBlobRecorder := httptest.NewRecorder()
 	sharedBlobRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", bytes.NewBufferString(`{"method":"GET","path":"`+blobPath+`"}`))

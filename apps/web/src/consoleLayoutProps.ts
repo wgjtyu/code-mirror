@@ -20,6 +20,8 @@ type UseConsoleLayoutPropsOptions = {
   changePromptAgent: (agent: PromptAgent) => void;
   changeSessionModel: (modelKey: string | null) => void;
   createSession: () => Promise<void> | void;
+  regenerateSessionTitle: (session: Session) => Promise<void> | void;
+  regeneratingSessionIds: Set<string>;
   currentPromptAgent: PromptAgent;
   currentSessionPermissions: PendingPermission[];
   currentSessionQuestions: PendingQuestion[];
@@ -102,6 +104,8 @@ export function buildConsoleLayoutProps({
   changePromptAgent,
   changeSessionModel,
   createSession,
+  regenerateSessionTitle,
+  regeneratingSessionIds,
   currentPromptAgent,
   currentSessionPermissions,
   currentSessionQuestions,
@@ -225,6 +229,8 @@ export function buildConsoleLayoutProps({
       onLoadMessages: loadSessionMessages,
       onCreateSession: () => void createSession(),
       onShareSession: openSessionShare,
+      onRegenerateSessionTitle: regenerateSessionTitle,
+      regeneratingSessionIds,
       onVisibleSessionKeysChange: handleVisibleSessionKeysChange,
       idleSessionIds: recentIdleSessionIds,
       selectedDevice,

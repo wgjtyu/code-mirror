@@ -1,13 +1,13 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Badge, Card, Code, Group, Loader, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { IconPlus, IconShare3 } from "@tabler/icons-react";
+import { IconPlus, IconRefresh, IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
 import { SessionStatusBadge } from "./SessionStatusBadge";
 import { SessionStatusType } from "./useOpencodeEvents";
-import { canShare } from "./accessRoles";
+import { canOperate, canShare } from "./accessRoles";
 
 export function SessionList({
   activeDirectory,
@@ -23,6 +23,8 @@ export function SessionList({
   onLoadMessages,
   onCreateSession,
   onShareSession,
+  onRegenerateSessionTitle,
+  regeneratingSessionIds = new Set(),
   onVisibleSessionKeysChange,
   refreshing = false,
   selectedDevice,
@@ -44,6 +46,8 @@ export function SessionList({
   onLoadMessages: (session: Session) => void;
   onCreateSession?: () => void;
   onShareSession: (session: Session) => void;
+  onRegenerateSessionTitle?: (session: Session) => void;
+  regeneratingSessionIds?: Set<string>;
   onVisibleSessionKeysChange?: (keys: string[]) => void;
   refreshing?: boolean;
   selectedDevice?: Device;
@@ -202,6 +206,13 @@ export function SessionList({
                       <Tooltip label="Share session" openDelay={300} withArrow>
                         <ActionIcon size="sm" variant="subtle" className="resource-share-button" aria-label={`Share session ${session.title || session.id}`} onClick={(event) => { event.stopPropagation(); onShareSession(session); }}>
                           <IconShare3 size={16} stroke={2} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                    {onRegenerateSessionTitle && canOperate(accessRole) && session.id && (
+                      <Tooltip label="Regenerate session name" openDelay={300} withArrow>
+                        <ActionIcon size="sm" variant="subtle" aria-label={`Regenerate session name for ${session.id}`} loading={regeneratingSessionIds.has(session.id)} onClick={(event) => { event.stopPropagation(); onRegenerateSessionTitle(session); }}>
+                          <IconRefresh size={16} stroke={2} />
                         </ActionIcon>
                       </Tooltip>
                     )}
