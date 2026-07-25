@@ -4,6 +4,9 @@ import { IconPlus, IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
+import { getSessionCardStatus } from "./sessionCardStatus";
+import { SessionStatusBadge } from "./SessionStatusBadge";
+import { SessionStatusType } from "./useOpencodeEvents";
 import { canShare } from "./accessRoles";
 
 type MobileSessionListProps = {
@@ -25,6 +28,7 @@ type MobileSessionListProps = {
   selectedDevice?: Device;
   selectedSessionId: string;
   sessionAccessRoles: Record<string, ResourceAccessRole>;
+  sessionRuntimeStatuses?: Record<string, SessionStatusType>;
   sessions: Session[];
 };
 
@@ -47,6 +51,7 @@ export function MobileSessionList({
   selectedDevice,
   selectedSessionId,
   sessionAccessRoles,
+  sessionRuntimeStatuses = {},
   sessions,
 }: MobileSessionListProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -179,8 +184,8 @@ export function MobileSessionList({
           )}
           {!loading && sessions.map((session) => {
             const sessionPendingCount = pendingCountForSession(session.id, devicePendingPermissions, devicePendingQuestions);
-            const sessionNeedsInput = sessionPendingCount > 0;
-            const recentlyIdle = Boolean(idleSessionIds?.has(session.id));
+            const status = getSessionCardStatus({ pendingCount: sessionPendingCount, runtimeStatus: sessionRuntimeStatuses[session.id] });
+            const recentlyIdle = !status && Boolean(idleSessionIds?.has(session.id));
             const accessRole = sessionAccessRoles[session.id];
             const className = [
               "mobile-session-card",
@@ -205,7 +210,7 @@ export function MobileSessionList({
                     <Code className="mobile-session-id wrap-code">{session.id}</Code>
                   </Box>
                   <Group gap={6} wrap="nowrap" className="mobile-session-side-actions">
-                    {sessionNeedsInput && <Badge color="orange" variant="filled" size="xs">{sessionPendingCount} input</Badge>}
+                    {status && <SessionStatusBadge status={status} />}
                     {canShare(accessRole) && (
                       <Tooltip label="Share session" openDelay={300} withArrow>
                         <ActionIcon

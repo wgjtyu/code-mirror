@@ -188,7 +188,17 @@ describe("MobileSessionList", () => {
     expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
   });
 
-  it("shows pending input badge for sessions needing attention", () => {
+  it("renders runtime status and suppresses the idle dot", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList {...baseProps} idleSessionIds={new Set(["ses_1"])} sessionRuntimeStatuses={{ ses_1: "retry" }} />
+      </MantineProvider>,
+    );
+    expect(screen.getByText("Retry")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
+  });
+
+  it("shows a unified Needs input badge for sessions needing attention", () => {
     render(
       <MantineProvider>
         <MobileSessionList
@@ -198,7 +208,8 @@ describe("MobileSessionList", () => {
       </MantineProvider>,
     );
 
-    expect(screen.getByText("1 input")).toBeInTheDocument();
+    expect(screen.getByText("Needs input")).toBeInTheDocument();
+    expect(screen.queryByText("1 input")).not.toBeInTheDocument();
   });
 
   it("renders empty state when there are no sessions", () => {

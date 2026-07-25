@@ -1134,7 +1134,8 @@ body {
 }
 
 .project-status-badge,
-.mobile-project-status-badge {
+.mobile-project-status-badge,
+.session-status-badge {
   flex: 0 0 auto;
   font-weight: 800;
   text-transform: none;
@@ -1142,7 +1143,8 @@ body {
 }
 
 .project-status-badge.animate-pulse-unless-reduced,
-.mobile-project-status-badge.animate-pulse-unless-reduced {
+.mobile-project-status-badge.animate-pulse-unless-reduced,
+.session-status-badge.animate-pulse-unless-reduced {
   animation: project-status-pulse 1.6s ease-in-out infinite;
 }
 
@@ -1153,7 +1155,8 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .project-status-badge.animate-pulse-unless-reduced,
-  .mobile-project-status-badge.animate-pulse-unless-reduced {
+  .mobile-project-status-badge.animate-pulse-unless-reduced,
+  .session-status-badge.animate-pulse-unless-reduced {
     animation: none;
   }
 }

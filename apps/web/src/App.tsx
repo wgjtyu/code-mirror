@@ -435,12 +435,13 @@ export function App() {
     devicePendingQuestions,
     sessionProjectIndex,
   );
+  const sessionRuntimeStatuses = sessionRuntimeStatusByProjectKey[`${selectedDeviceId}:${activeDirectory || projectPathInput.trim()}`] || {};
   const { openDeviceShare, openProjectShare, openSessionResourceShare, openSessionShare } = useShareActions({
     activeDirectory,
     canShareSelectedDevice: derived.canShareSelectedDevice,
     openResourceShare,
     selectedDevice: derived.selectedDevice,
-    sessionAccessRoles: derived.sessionAccessRoles,
+     sessionAccessRoles: derived.sessionAccessRoles,
   });
 
   const projectForSelectedSession = selectedSessionId
@@ -454,7 +455,7 @@ export function App() {
     openProject,
     projectPathInput,
     selectedDeviceId,
-    sessionAccessRoles: derived.sessionAccessRoles,
+     sessionAccessRoles: derived.sessionAccessRoles,
     setActiveProjectPath,
     setProjectPath,
     setSelectedSessionId,
@@ -880,8 +881,9 @@ export function App() {
     selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sendPrompt,
     sendShortcut,
-    sessionAccessRoles: derived.sessionAccessRoles,
-    sessionStatus,
+     sessionAccessRoles: derived.sessionAccessRoles,
+     sessionRuntimeStatuses,
+     sessionStatus,
     sessionStatusDetail,
     sessionsRefreshing,
     setDeviceModalOpen,

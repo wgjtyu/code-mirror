@@ -7,7 +7,7 @@ import { RegisterSubAgentMessageListener, messageBlocks } from "./messageRenderi
 import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut } from "./store";
 import { ProjectListMetrics } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
-import { SessionStatusDetail } from "./useOpencodeEvents";
+import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 import { sendShortcutLabel } from "./modelUtils";
 
 type UseConsoleLayoutPropsOptions = {
@@ -80,6 +80,7 @@ type UseConsoleLayoutPropsOptions = {
   sendPrompt: (event: React.FormEvent) => void;
   sendShortcut: SendShortcut;
   sessionAccessRoles: Record<string, ResourceAccessRole>;
+  sessionRuntimeStatuses: Record<string, SessionStatusType>;
   sessionStatus: string;
   sessionStatusDetail: SessionStatusDetail;
   sessionsRefreshing: boolean;
@@ -161,6 +162,7 @@ export function buildConsoleLayoutProps({
   sendPrompt,
   sendShortcut,
   sessionAccessRoles,
+  sessionRuntimeStatuses,
   sessionStatus,
   sessionStatusDetail,
   sessionsRefreshing,
@@ -228,6 +230,7 @@ export function buildConsoleLayoutProps({
       selectedDevice,
       selectedSessionId,
       sessionAccessRoles,
+      sessionRuntimeStatuses,
       sessions: visibleSessions,
     },
     chatPanelProps: {

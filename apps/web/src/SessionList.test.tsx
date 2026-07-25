@@ -107,6 +107,16 @@ describe("SessionList", () => {
     expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
   });
 
+  it("consumes runtime status and suppresses the idle dot", () => {
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} idleSessionIds={new Set(["ses_1"])} sessionRuntimeStatuses={{ ses_1: "busy" }} />
+      </MantineProvider>,
+    );
+    expect(screen.getByText("Busy")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
+  });
+
   it("triggers onLoadMessages when clicking session main button", async () => {
     const onLoadMessages = vi.fn();
     const onShareSession = vi.fn();
