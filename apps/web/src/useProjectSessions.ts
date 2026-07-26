@@ -203,13 +203,13 @@ export function useProjectSessions({
       setSessions(nextSessions);
       setHasOlderSessions(hasOlder);
       setSessionStatus("unknown");
+      if (firstSessionId !== currentState.selectedSessionId) {
+        setMessages([]);
+      }
       setOlderMessagesAvailable(firstSessionId, false);
       setSelectedSessionId(firstSessionId);
       setBusyAction(null);
       setSessionsRefreshing(false);
-      if (firstSessionId) {
-        void loadMessages(firstSessionId, { deviceId: requestDeviceId, requestDirectory, silent: true, scrollToEnd: cachedSessions.length === 0, signal });
-      }
       void refreshModelLimits(requestDirectory, { deviceId: requestDeviceId, signal });
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return;

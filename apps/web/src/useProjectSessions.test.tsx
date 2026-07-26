@@ -44,21 +44,19 @@ describe("useProjectSessions cache handling", () => {
     expect(result.current.projectsRefreshing).toBe(false);
   });
 
-  it("marks cached sessions as refreshing during background loads", async () => {
+  it("refreshes sessions without auto-fetching messages", async () => {
     let resolveSessions: (() => void) | undefined;
-    let resolveMessages: (() => void) | undefined;
-    mockFetch([
+    const fetchMock = mockFetch([
       {
         path: "/api/devices/dev_1/opencode",
         requestBodyPath: "/session",
         delay: new Promise<void>((resolve) => { resolveSessions = resolve; }),
-        body: { ok: true, status: 200, body: [{ id: "ses_cached", title: "Cached", directory: "/workspace/code-mirror" }] },
+        body: { ok: true, status: 200, body: [{ id: "ses_fresh", title: "Fresh", directory: "/workspace/code-mirror" }] },
       },
       {
         path: "/api/devices/dev_1/opencode",
-        requestBodyPath: "/session/ses_cached/message",
-        delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
-        body: { ok: true, status: 200, body: [] },
+        requestBodyPath: "/session/ses_fresh/message",
+        body: { ok: true, status: 200, body: [{ info: { id: "msg_fresh" }, parts: [] }] },
       },
       {
         path: "/api/devices/dev_1/opencode",
@@ -72,7 +70,11 @@ describe("useProjectSessions cache handling", () => {
       sessionsByProjectKey: { "dev_1:/workspace/code-mirror": [{ id: "ses_cached", title: "Cached", directory: "/workspace/code-mirror" }] },
       selectedSessionIdByProjectKey: { "dev_1:/workspace/code-mirror": "ses_cached" },
       selectedSessionId: "ses_cached",
-      messagesBySessionKey: { "dev_1:ses_cached": [{ info: { id: "msg_cached" }, parts: [] }] },
+      messagesBySessionKey: {
+        "dev_1:ses_cached": [{ info: { id: "msg_cached" }, parts: [] }],
+        "dev_1:ses_fresh": [{ info: { id: "msg_fresh_cached" }, parts: [] }],
+      },
+      messages: [{ info: { id: "msg_cached" }, parts: [] }],
     });
     const { result } = renderHook(() => projectSessionsHook());
 
@@ -81,16 +83,18 @@ describe("useProjectSessions cache handling", () => {
       loadSessionsPromise = result.current.loadSessions();
     });
     expect(result.current.sessionsRefreshing).toBe(true);
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_fresh/message"'))).toBe(false);
     resolveSessions?.();
-    await act(async () => undefined);
-    expect(result.current.messagesRefreshing).toBe(false);
-    resolveMessages?.();
     await act(async () => {
       await loadSessionsPromise!;
     });
 
     expect(result.current.sessionsRefreshing).toBe(false);
     expect(result.current.messagesRefreshing).toBe(false);
+    expect(useWebStore.getState().selectedSessionId).toBe("ses_fresh");
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_fresh/message"'))).toBe(false);
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_cached/message"'))).toBe(false);
   });
 
   it("keeps cached projects when refresh fails", async () => {

@@ -87,11 +87,6 @@ describe("request generation and identity guards", () => {
       },
       {
         path: "/api/devices/dev_1/opencode",
-        requestBodyPath: "/session/ses_x/message",
-        body: { ok: true, status: 200, body: [] },
-      },
-      {
-        path: "/api/devices/dev_1/opencode",
         requestBodyPath: "/cm/model-limits",
         body: { ok: true, status: 200, body: {} },
       },
@@ -102,11 +97,6 @@ describe("request generation and identity guards", () => {
           if (!resolveY) resolveY = resolve;
         }),
         body: { ok: true, status: 200, body: [{ id: "ses_y", title: "Y", directory: "/workspace/y" }] },
-      },
-      {
-        path: "/api/devices/dev_1/opencode",
-        requestBodyPath: "/session/ses_y/message",
-        body: { ok: true, status: 200, body: [] },
       },
       {
         path: "/api/devices/dev_1/opencode",
@@ -265,12 +255,16 @@ describe("route-triggered request cancellation", () => {
       {
         path: "/api/resources/projects/projmeta_dev_1_app",
         delay: new Promise<void>((resolve) => { resolveProject = resolve; }),
-        body: { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/Users/alice/work/app", createdAt: "", updatedAt: "" },
+        body: { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/app", createdAt: "", updatedAt: "" },
+      },
+      {
+        path: "/api/resources/sessions/ses_1",
+        body: { id: "ses_1", deviceId: "dev_1", projectId: "projmeta_dev_1_app", ownerUserId: "usr_test", directory: "/app", seenAt: "" },
       },
       {
         path: "/api/devices/dev_1/opencode",
         requestBodyPath: "/session",
-        body: { ok: true, status: 200, body: [{ id: "ses_1", title: "App session", directory: "/Users/alice/work/app" }] },
+        body: { ok: true, status: 200, body: [{ id: "ses_1", title: "App session", directory: "/app" }] },
       },
       {
         path: "/api/devices/dev_1/opencode",
@@ -299,21 +293,39 @@ describe("route-triggered request cancellation", () => {
       String(input).includes("/api/resources/projects/projmeta_dev_1_app"),
     )).toBe(true));
 
-    const projectCall = fetchMock.mock.calls.find(([input]) =>
+    resolveProject?.();
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([, init]) => {
+        try {
+          return JSON.parse(String(init?.body || "{}")).path === "/session/ses_1/message";
+        } catch {
+          return false;
+        }
+      });
+      expect(call).toBeDefined();
+    });
+
+    const projectCalls = fetchMock.mock.calls.filter(([input]) =>
       String(input).includes("/api/resources/projects/projmeta_dev_1_app"),
     );
+    const projectCall = projectCalls[projectCalls.length - 1];
     expect(projectCall).toBeDefined();
     const projectSignal = projectCall?.[1]?.signal as AbortSignal | undefined;
     expect(projectSignal).toBeDefined();
     expect(projectSignal?.aborted).toBe(false);
 
-    resolveProject?.();
-    await waitFor(() => expect(resolveMessage).toBeDefined());
-    const messageCall = fetchMock.mock.calls.find(([, init]) => init?.signal === projectSignal);
-    expect(messageCall).toBeDefined();
+    const messageCalls = fetchMock.mock.calls.filter(([, init]) => {
+      try {
+        return JSON.parse(String(init?.body || "{}")).path === "/session/ses_1/message";
+      } catch {
+        return false;
+      }
+    });
+    const messageCall = messageCalls[messageCalls.length - 1];
     const messageSignal = messageCall?.[1]?.signal as AbortSignal | undefined;
     expect(messageSignal).toBeDefined();
     expect(messageSignal?.aborted).toBe(false);
+    expect(messageSignal).toBe(projectSignal);
     resolveMessage?.();
   });
 });

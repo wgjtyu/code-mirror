@@ -136,7 +136,6 @@ describe("App project interactions", () => {
   });
 
   it("shows recent opencode projects and fills project path", async () => {
-    let resolveMessages: (() => void) | undefined;
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -144,7 +143,6 @@ describe("App project interactions", () => {
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded first session" }] }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
@@ -155,20 +153,13 @@ describe("App project interactions", () => {
     await userEvent.click(screen.getByText("code-mirror"));
     expect(screen.getByLabelText("Project path")).toHaveValue("/Users/alice/work/code-mirror");
     expect(await screen.findAllByText("Project session")).not.toHaveLength(0);
-    resolveMessages?.();
-    expect(await screen.findByText("Loaded first session")).toBeInTheDocument();
     const sessionListCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session"'));
     expect(JSON.parse(String(sessionListCall?.[1]?.body))).toMatchObject({
       path: "/session",
       query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror&cmLimit=30",
       projectPath: "/Users/alice/work/code-mirror",
     });
-    const messageCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'));
-    expect(JSON.parse(String(messageCall?.[1]?.body))).toMatchObject({
-      path: "/session/ses_1/message",
-      query: "cmTail=30",
-      projectPath: "/Users/alice/work/code-mirror",
-    });
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toBe(false);
   });
 
   it("keeps project idle dot until idle sessions are opened", async () => {
@@ -560,6 +551,7 @@ describe("App project interactions", () => {
     const { container } = renderApp();
 
     await userEvent.click(await screen.findByText("code-mirror"));
+    await userEvent.click(await screen.findByRole("button", { name: /Project session/ }));
     expect(await screen.findByText("Message 0")).toBeInTheDocument();
     const viewport = container.querySelector<HTMLDivElement>(".message-scroll-area .mantine-ScrollArea-viewport");
     expect(viewport).not.toBeNull();
@@ -577,9 +569,8 @@ describe("App project interactions", () => {
     expect(olderCall.query).toContain("cmCursor=cur_next");
   });
 
-  it("shows cached project sessions and messages before refreshing them", async () => {
+  it("shows cached project sessions before refreshing them", async () => {
     let resolveSessions: (() => void) | undefined;
-    let resolveMessages: (() => void) | undefined;
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
@@ -587,7 +578,6 @@ describe("App project interactions", () => {
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { resolveSessions = resolve; }), body: { ok: true, status: 200, body: [{ id: "ses_fresh", title: "Fresh session", directory: "/Users/alice/work/code-mirror" }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_fresh/message", delay: new Promise<void>((resolve) => { resolveMessages = resolve; }), body: { ok: true, status: 200, body: [{ info: { id: "msg_fresh", role: "assistant" }, parts: [{ type: "text", text: "Fresh message" }] }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
@@ -605,9 +595,9 @@ describe("App project interactions", () => {
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend project sessions cache checked"'))).toBe(true);
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session"'))).toBe(true));
     resolveSessions?.();
-    resolveMessages?.();
-    expect(await screen.findAllByText("Fresh session")).not.toHaveLength(0);
-    expect(await screen.findByText("Fresh message")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText("Fresh session").length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.queryByText("Cached message")).not.toBeInTheDocument());
+    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_fresh/message"'))).toBe(false);
   });
 });
 

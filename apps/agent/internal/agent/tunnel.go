@@ -195,7 +195,7 @@ func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) er
 	return result
 }
 
-func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, fast, heavy chan<- tunnelJob, jobsMu *sync.Mutex, cancels map[string]context.CancelFunc) error {
+func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, fast, heavy chan tunnelJob, jobsMu *sync.Mutex, cancels map[string]context.CancelFunc) error {
 	subscriptions := map[string]eventSubscription{}
 	var generation uint64
 	var subscriptionsMu sync.Mutex
@@ -305,9 +305,7 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 						return writeErr
 					}}
 					deferAck = true
-					select {
-					case fast <- job:
-					default:
+					if !c.tryEnqueue(fast, job, "fast", message.SubscriptionID) {
 						deferAck = false
 						cancel()
 						jobsMu.Lock()
@@ -349,12 +347,12 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 		cancels[message.ID] = cancel
 		jobsMu.Unlock()
 		queue := fast
+		queueName := "fast"
 		if heavyRequest(message) {
 			queue = heavy
+			queueName = "heavy"
 		}
-		select {
-		case queue <- tunnelJob{ctx: jobCtx, message: message}:
-		default:
+		if !c.tryEnqueue(queue, tunnelJob{ctx: jobCtx, message: message}, queueName, "") {
 			cancel()
 			jobsMu.Lock()
 			delete(cancels, message.ID)
@@ -372,6 +370,29 @@ func heavyRequest(m protocol.Envelope) bool {
 	blobRead := isMessageBlobNamespace(m.Path)
 	attachments := strings.HasPrefix(m.Path, "/cm/attachments") && (m.Path == "/cm/attachments" || strings.HasPrefix(m.Path, "/cm/attachments/"))
 	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || blobRead || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && m.Path == "/file/content"
+}
+
+func (c *TunnelClient) logQueueSaturation(message protocol.Envelope, queueName string, queue chan tunnelJob, subscriptionID string) {
+	c.logger().Warn("agent queue saturated",
+		zap.String("queue", queueName),
+		zap.Int("queueLength", len(queue)),
+		zap.Int("queueCapacity", cap(queue)),
+		zap.String("method", message.Method),
+		zap.String("path", message.Path),
+		zap.String("requestID", message.ID),
+		zap.String("projectPath", message.ProjectPath),
+		zap.String("subscriptionID", subscriptionID),
+	)
+}
+
+func (c *TunnelClient) tryEnqueue(queue chan tunnelJob, job tunnelJob, queueName, subscriptionID string) bool {
+	select {
+	case queue <- job:
+		return true
+	default:
+		c.logQueueSaturation(job.message, queueName, queue, subscriptionID)
+		return false
+	}
 }
 
 func (c *TunnelClient) handleJob(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, message protocol.Envelope) error {
