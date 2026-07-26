@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router";
@@ -240,5 +240,79 @@ describe("image preview lightbox", () => {
     expect(screen.getByText(/text\/plain/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Download" })).toBeInTheDocument();
     expect(document.querySelector("img")).toBeNull();
+  });
+});
+
+describe("SubAgentTaskBlock", () => {
+  const baseTaskPart = {
+    id: "part_task",
+    type: "tool",
+    tool: "task",
+    state: {
+      status: "running",
+      input: { description: "Deploy iOS app to TestFlight", subagent_type: "device-deployer" },
+      metadata: {
+        sessionId: "ses_child_abc123",
+        parentSessionId: "ses_parent",
+        model: { providerID: "tinycat-openai", modelID: "mimo-v2.5-pro" },
+      },
+    },
+  };
+
+  it("renders accessible region with identity eyebrow, status, and chips", () => {
+    renderBlocks([baseTaskPart]);
+    const region = screen.getByRole("region", { name: /Sub-agent task:/ });
+    expect(region).toBeInTheDocument();
+    expect(within(region).getByText("Sub-agent execution")).toBeInTheDocument();
+    expect(within(region).getByText("Running")).toBeInTheDocument();
+    expect(within(region).getByText("device-deployer")).toBeInTheDocument();
+    const viewBtn = within(region).getByRole("button", { name: "View sub-agent messages" });
+    expect(viewBtn).toBeInTheDocument();
+    expect(within(region).queryByRole("button", { name: /Details/ })).not.toBeInTheDocument();
+  });
+
+  it("renders long titles with a tooltip instead of breaking layout", () => {
+    const longTitle = "A".repeat(200);
+    renderBlocks([{
+      ...baseTaskPart,
+      state: { ...baseTaskPart.state, input: { description: longTitle, subagent_type: "device-deployer" } },
+    }]);
+    const titleEl = screen.getByTitle(longTitle);
+    expect(titleEl).toBeInTheDocument();
+    expect(titleEl.textContent).toHaveLength(200);
+  });
+
+  it("does not label decorative progress bar to screen readers", () => {
+    renderBlocks([baseTaskPart]);
+    expect(screen.queryByRole("progressbar", { name: /progress/i })).toBeNull();
+  });
+
+  it("opens sub-agent modal with semantic close label and live region", async () => {
+    const user = userEvent.setup();
+    renderBlocks([{
+      ...baseTaskPart,
+      state: { ...baseTaskPart.state, status: "completed", output: "done" },
+    }]);
+    await user.click(screen.getByRole("button", { name: "View sub-agent messages" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Close sub-agent execution:/ })).toBeInTheDocument();
+    expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeInTheDocument();
+  });
+
+  it("renders modal timeline with role-specific message markers", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      status: 200,
+      body: [{
+        info: { id: "msg_child", role: "assistant" },
+        parts: [{ id: "p1", type: "text", text: "hello" }],
+      }],
+    }), { headers: { "Content-Type": "application/json" } })));
+    renderBlocks([baseTaskPart]);
+    await user.click(screen.getByRole("button", { name: "View sub-agent messages" }));
+    expect(await screen.findByText("hello")).toBeInTheDocument();
+    expect(screen.getByText("Assistant")).toBeInTheDocument();
   });
 });

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
-import { IconDownload } from "@tabler/icons-react";
+import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
+import { IconCheck, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
 import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
 import { formatTokenCount } from "./contextUsage";
@@ -322,9 +322,8 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
   const subAgentStickToBottomRef = useRef(true);
   const subAgentScrollFrameRef = useRef<number | null>(null);
 
-  function markSubAgentStickToBottom() {
-    subAgentStickToBottomRef.current = isElementNearBottom(subAgentViewportRef.current, 80);
-  }
+  const statusClass = failed ? "status-failed" : completed ? "status-completed" : "status-running";
+  const statusLabel = failed ? "Failed" : completed ? "Completed" : "Running";
 
   function scrollSubAgentToBottom() {
     if (subAgentScrollFrameRef.current !== null) window.cancelAnimationFrame(subAgentScrollFrameRef.current);
@@ -336,8 +335,15 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
   }
 
   useEffect(() => {
-    if (modalOpened) markSubAgentStickToBottom();
-  }, [modalOpened]);
+    const viewport = subAgentViewportRef.current;
+    if (!viewport || !modalOpened) return;
+    const handleScroll = () => {
+      subAgentStickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 80;
+    };
+    viewport.addEventListener("scroll", handleScroll, { passive: true });
+    if (subAgentStickToBottomRef.current) scrollSubAgentToBottom();
+    return () => viewport.removeEventListener("scroll", handleScroll);
+  }, [modalOpened, subMessages.length > 0]);
 
   useEffect(() => {
     if (modalOpened && subAgentStickToBottomRef.current) scrollSubAgentToBottom();
@@ -363,24 +369,82 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
     setDetailsOpen(true);
   };
 
+  const StatusIcon = failed ? IconX : completed ? IconCheck : IconCircleDashed;
+
   return (
-    <Card className="tool-card sub-agent-task-card" withBorder>
-      <Group justify="space-between" gap="xs" wrap="nowrap">
-        <Box>
-          <Text fw={700} size="sm">{title}</Text>
-          <Text size="xs" c="dimmed">{subagentType}{sessionId ? ` · ${shortSessionID(sessionId)}` : ""}</Text>
+    <Card className="tool-card sub-agent-task-card" withBorder role="region" aria-label={`Sub-agent task: ${title}`}>
+      <Group justify="space-between" gap="xs" wrap="nowrap" align="flex-start">
+        <Box className="sub-agent-task-head" style={{ flex: "1 1 auto", minWidth: 0 }}>
+          <Box className="sub-agent-eyebrow">
+            <span className="sub-agent-eyebrow-icon">
+              <IconRobot size={12} stroke={2.4} />
+            </span>
+            Sub-agent execution
+          </Box>
+          <Text className="sub-agent-task-title" title={title}>{title}</Text>
+          <Box className="sub-agent-status-row">
+            <span className={`sub-agent-status-dot ${statusClass}`} aria-hidden="true" />
+            <StatusIcon size={12} stroke={2.2} style={{ color: failed ? "#dc2626" : completed ? "#16a34a" : "#2563eb" }} />
+            <span className={`sub-agent-status-text ${statusClass}`}>{statusLabel}</span>
+          </Box>
         </Box>
-        <Badge color={failed ? "red" : completed ? "green" : "blue"} variant="light">{status}</Badge>
       </Group>
-      <Stack gap={4} mt="xs">
-        {modelLabel && <Text size="xs" c="dimmed">Model {modelLabel}</Text>}
-        {parentSessionIdFromMetadata && <Text size="xs" c="dimmed">Parent {shortSessionID(parentSessionIdFromMetadata)}</Text>}
-      </Stack>
-      {!completed && !failed && <Progress aria-label="Sub-agent task running" animated color="blue" mt="sm" radius="xl" size="xs" striped value={100} />}
-      <Group gap="xs" mt="sm">
-        <Button size="xs" variant="light" onClick={handleViewMessages}>View sub-agent messages</Button>
-        {(output || Object.keys(input).length > 0 || extractMessageBlobEntries(metadata).length > 0) && <Button size="xs" variant="subtle" color="gray" onClick={handleDetails}>Details</Button>}
+
+      <Box className="sub-agent-meta-chips">
+        <span className="sub-agent-meta-chip">
+          <span className="sub-agent-meta-chip-label">Agent</span>
+          <span className="sub-agent-meta-chip-value" title={subagentType}>{subagentType}</span>
+        </span>
+        {sessionId && (
+          <span className="sub-agent-meta-chip">
+            <span className="sub-agent-meta-chip-label">Session</span>
+            <span className="sub-agent-meta-chip-value" title={sessionId}>{shortSessionID(sessionId)}</span>
+          </span>
+        )}
+        {modelLabel && (
+          <span className="sub-agent-meta-chip">
+            <span className="sub-agent-meta-chip-label">Model</span>
+            <span className="sub-agent-meta-chip-value" title={modelLabel}>{modelLabel.split(" / ").pop() || modelLabel}</span>
+          </span>
+        )}
+      </Box>
+
+      {!completed && !failed && (
+        <Progress
+          className="sub-agent-task-progress"
+          aria-hidden="true"
+          animated
+          color="blue"
+          radius="xl"
+          size="xs"
+          striped
+          value={100}
+        />
+      )}
+
+      <Group className="sub-agent-task-actions" gap="xs">
+        <Button
+          className="sub-agent-view-btn"
+          size="xs"
+          leftSection={<IconMessage size={14} stroke={2} />}
+          onClick={handleViewMessages}
+          aria-label="View sub-agent messages"
+        >
+          View messages
+        </Button>
+        {(output || Object.keys(input).length > 0 || extractMessageBlobEntries(metadata).length > 0) && (
+          <Button
+            size="xs"
+            variant="subtle"
+            color="gray"
+            onClick={handleDetails}
+            aria-label="View sub-agent task details"
+          >
+            Details
+          </Button>
+        )}
       </Group>
+
       <ToolDetailsModal
         input={input}
         opened={detailsOpen && !isMobileConsole}
@@ -393,38 +457,99 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
         location={{ deviceId, projectPath, sessionId: effectiveParentSessionId, messageId, partId }}
         rootLabel=""
       />
-      <Modal opened={modalOpened && !isMobileConsole} onClose={() => setModalOpened(false)} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title}` }}>
-        <Stack gap="sm">
-          <Group justify="space-between" gap="xs">
-            <Text size="xs" c="dimmed">Sub-agent session {shortSessionID(sessionId)}</Text>
-            <Badge color={failed ? "red" : completed ? "green" : "blue"} variant="light">{status}</Badge>
-          </Group>
-          {loading && subMessages.length === 0 && (
-            <div className="empty-state">
-              <Loader color="blue" size="sm" />
-              <Text size="sm" c="dimmed">Loading sub-agent messages...</Text>
-            </div>
-          )}
-          {loading && subMessages.length > 0 && <Text size="xs" c="dimmed">Refreshing sub-agent messages...</Text>}
-          {error && <Alert color="red" title="Failed to load sub-agent messages">{error}</Alert>}
-          {!loading && !error && subMessages.length === 0 && <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>}
-          {!error && subMessages.length > 0 && (
-            <Box ref={subAgentViewportRef} className="sub-agent-message-viewport">
-              <Stack gap="sm">
+
+      <Modal
+        opened={modalOpened && !isMobileConsole}
+        onClose={() => setModalOpened(false)}
+        title={
+          <Box style={{ minWidth: 0 }}>
+            <Box className="sub-agent-eyebrow" style={{ marginBottom: 4 }}>
+              <span className="sub-agent-eyebrow-icon">
+                <IconRobot size={12} stroke={2.4} />
+              </span>
+              Sub-agent execution
+            </Box>
+            <Text className="sub-agent-modal-title" title={title}>{title}</Text>
+          </Box>
+        }
+        size="auto"
+        centered
+        closeButtonProps={{ "aria-label": `Close sub-agent execution: ${title}` }}
+        classNames={{
+          content: "sub-agent-modal-content",
+          header: "sub-agent-modal-header",
+          body: "sub-agent-modal-body",
+          title: "sub-agent-modal-title",
+        }}
+        radius="lg"
+      >
+        <Box className="sub-agent-modal-toolbar">
+          <Box className="sub-agent-modal-toolbar-left">
+            <span className={`sub-agent-status-dot ${statusClass}`} aria-hidden="true" />
+            <span className={`sub-agent-modal-status ${statusClass}`}>
+              <StatusIcon size={12} stroke={2.2} />
+              {statusLabel}
+            </span>
+            <span className="sub-agent-session-label" title={sessionId || ""}>
+              {sessionId ? `session ${shortSessionID(sessionId)}` : ""}
+            </span>
+            {loading && subMessages.length > 0 && (
+              <span className="sub-agent-refresh-indicator">
+                <span className="sub-agent-refresh-dot" aria-hidden="true" />
+                Refreshing
+              </span>
+            )}
+          </Box>
+        </Box>
+
+        <VisuallyHidden role="status" aria-live="polite">
+          {loading && subMessages.length === 0 && "Loading sub-agent messages"}
+          {loading && subMessages.length > 0 && "Refreshing sub-agent messages"}
+          {error && `Error loading sub-agent messages: ${error}`}
+          {!loading && !error && subMessages.length === 0 && "No sub-agent messages"}
+        </VisuallyHidden>
+
+        {loading && subMessages.length === 0 && (
+          <div className="sub-agent-loading-state">
+            <Loader color="blue" size="sm" />
+            <Text size="sm" c="dimmed">Loading sub-agent messages...</Text>
+          </div>
+        )}
+
+        {error && (
+          <Alert color="red" title="Failed to load sub-agent messages" variant="light">
+            {error}
+          </Alert>
+        )}
+
+        {!loading && !error && subMessages.length === 0 && (
+          <div className="sub-agent-empty-state">
+            <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>
+          </div>
+        )}
+
+        {!error && subMessages.length > 0 && (
+          <Box ref={subAgentViewportRef} className="sub-agent-modal-viewport">
+            <Box className="sub-agent-execution-list">
               {subMessages.map((message) => {
                 const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean);
                 if (blocks.length === 0) return null;
+                const role = message.info.role || "message";
                 return (
-                  <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
-                    <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} mb="xs" variant="light">{message.info.role || "message"}</Badge>
-                    <Stack gap="xs">{blocks}</Stack>
-                  </Card>
+                  <Box key={message.info.id} className={`sub-agent-message-item role-${role}`}>
+                    <span className="sub-agent-message-dot" aria-hidden="true" />
+                    <Card className="sub-agent-message-card" withBorder>
+                      <Box className="sub-agent-message-role-tag">
+                        {role === "assistant" ? "Assistant" : role === "user" ? "User" : "Message"}
+                      </Box>
+                      <Stack gap="xs">{blocks}</Stack>
+                    </Card>
+                  </Box>
                 );
               })}
-              </Stack>
             </Box>
-          )}
-        </Stack>
+          </Box>
+        )}
       </Modal>
     </Card>
   );

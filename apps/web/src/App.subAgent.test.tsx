@@ -209,4 +209,49 @@ describe("App sub-agent task messages", () => {
     });
     expect(JSON.stringify(useWebStore.getState().messagesBySessionKey["dev_1:ses_child"])).toContain("Fetched child report");
   });
+
+  it("entry card and modal expose identity, status text, accessible close, and timeline role markers", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/workspace/app", vcs: "git", lastActivityAt: "2026-06-24T00:00:00Z" }] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_parent", title: "Parent session", directory: "/workspace/app" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_parent/message", body: { ok: true, status: 200, body: [{
+        info: { id: "msg_parent", role: "assistant" },
+        parts: [{
+          id: "part_task",
+          type: "tool",
+          tool: "task",
+          state: {
+            status: "completed",
+            input: { description: "Deploy iOS", subagent_type: "device-deployer" },
+            metadata: { sessionId: "ses_child", parentSessionId: "ses_parent", model: { providerID: "tinycat-openai", modelID: "mimo-v2.5-pro" } },
+            output: "done",
+          },
+        }],
+      }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_child/message", body: { ok: true, status: 200, body: [{
+        info: { id: "msg_child", role: "assistant" },
+        parts: [{ id: "part_child", type: "text", text: "Child deployment report" }],
+      }] } },
+    ], { matchByPath: true });
+
+    renderApp();
+    await userEvent.click(await screen.findByText("app"));
+    const region = await screen.findByRole("region", { name: /Sub-agent task:/ });
+    expect(screen.getByText("Sub-agent execution")).toBeInTheDocument();
+    expect(screen.getByText("Completed")).toBeInTheDocument();
+    expect(screen.getByText("device-deployer")).toBeInTheDocument();
+    expect(region.querySelector(".sub-agent-view-btn")).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "View sub-agent messages" }));
+    expect(await screen.findByText("Child deployment report")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Close sub-agent execution:/ })).toBeInTheDocument();
+    expect(screen.getByText("Assistant")).toBeInTheDocument();
+    expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeInTheDocument();
+  });
 });

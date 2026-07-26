@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { Alert, Badge, Box, Card, Group, Loader, Stack, Text } from "@mantine/core";
+import { Alert, Box, Card, Loader, Stack, Text, VisuallyHidden } from "@mantine/core";
+import { IconCircleDashed, IconRobot, IconX } from "@tabler/icons-react";
 import { useParams } from "react-router";
 import { StandalonePage } from "./StandalonePage";
 import { useConsoleContext } from "./ConsoleContext";
@@ -21,60 +21,92 @@ export function SubAgentPage() {
     registerSubAgentMessageListener,
   });
 
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const stickToBottomRef = useRef(true);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const handleScroll = () => {
-      stickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 80;
-    };
-    viewport.addEventListener("scroll", handleScroll, { passive: true });
-    return () => viewport.removeEventListener("scroll", handleScroll);
-  }, []);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !stickToBottomRef.current) return;
-    viewport.scrollTop = viewport.scrollHeight;
-  }, [messages]);
-
   const parentSession = sessions.find((s) => s.id === parentSessionId);
   const title = parentSession?.title ? `Sub-agent · ${parentSession.title}` : "Sub-agent messages";
 
+  const hasMessages = messages.length > 0;
+  const isRefreshing = loading && hasMessages;
+  const statusLabel = error ? "Error" : isRefreshing ? "Refreshing" : loading ? "Loading" : hasMessages ? "Loaded" : "No messages";
+  const statusClass = error ? "status-failed" : (loading || isRefreshing) ? "status-running" : "status-neutral";
+  const StatusIcon = error ? IconX : IconCircleDashed;
+
   return (
     <StandalonePage title={title}>
-      <Stack gap="sm">
-        <Group justify="space-between" gap="xs">
-          <Text size="xs" c="dimmed">Sub-agent session {shortSessionID(subAgentSessionId)}</Text>
-          {loading && <Badge color="blue" variant="light">loading</Badge>}
-        </Group>
-        {loading && messages.length === 0 && (
-          <div className="empty-state">
+      <Box className="sub-agent-page-panel">
+        <VisuallyHidden role="status" aria-live="polite">
+          {loading && !hasMessages && "Loading sub-agent messages"}
+          {isRefreshing && "Refreshing sub-agent messages"}
+          {error && `Error loading sub-agent messages: ${error}`}
+          {!loading && !error && !hasMessages && "No sub-agent messages"}
+          {!loading && !error && hasMessages && `${messages.length} sub-agent messages loaded`}
+        </VisuallyHidden>
+
+        <Box className="sub-agent-page-header">
+          <Box className="sub-agent-eyebrow">
+            <span className="sub-agent-eyebrow-icon">
+              <IconRobot size={12} stroke={2.4} />
+            </span>
+            Sub-agent session
+          </Box>
+          <Box className="sub-agent-page-status-row">
+            <span className={`sub-agent-status-dot ${statusClass}`} aria-hidden="true" />
+            <StatusIcon
+              size={12}
+              stroke={2.2}
+              style={{ color: error ? "#dc2626" : loading ? "#2563eb" : "#64748b" }}
+            />
+            <span className={`sub-agent-status-text ${statusClass}`}>{statusLabel}</span>
+            {isRefreshing && (
+              <span className="sub-agent-refresh-indicator">
+                <span className="sub-agent-refresh-dot" aria-hidden="true" />
+              </span>
+            )}
+          </Box>
+          <Text className="sub-agent-page-session">
+            session {shortSessionID(subAgentSessionId)}
+          </Text>
+        </Box>
+
+        {loading && !hasMessages && (
+          <div className="sub-agent-loading-state">
             <Loader color="blue" size="sm" />
             <Text size="sm" c="dimmed">Loading sub-agent messages...</Text>
           </div>
         )}
-        {error && <Alert color="red" title="Failed to load sub-agent messages">{error}</Alert>}
-        {!loading && !error && messages.length === 0 && <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>}
-        {!error && messages.length > 0 && (
-          <Box ref={viewportRef} className="sub-agent-page-viewport">
-            <Stack gap="sm">
-              {messages.map((message) => {
-                const blocks = messageBlocks(message, selectedDeviceId, selectedProjectId, activeDirectory, registerSubAgentMessageListener, subAgentSessionId).filter(Boolean);
-                if (blocks.length === 0) return null;
-                return (
-                  <Card key={message.info.id} className={`message-card role-${message.info.role || "message"}`} withBorder>
-                    <Badge className="message-role-badge" color={message.info.role === "assistant" ? "blue" : "cyan"} mb="xs" variant="light">{message.info.role || "message"}</Badge>
+
+        {error && (
+          <Alert color="red" title="Failed to load sub-agent messages" variant="light">
+            {error}
+          </Alert>
+        )}
+
+        {!loading && !error && !hasMessages && (
+          <div className="sub-agent-empty-state">
+            <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>
+          </div>
+        )}
+
+        {!error && hasMessages && (
+          <Box className="sub-agent-execution-list">
+            {messages.map((message) => {
+              const blocks = messageBlocks(message, selectedDeviceId, selectedProjectId, activeDirectory, registerSubAgentMessageListener, subAgentSessionId).filter(Boolean);
+              if (blocks.length === 0) return null;
+              const role = message.info.role || "message";
+              return (
+                <Box key={message.info.id} className={`sub-agent-message-item role-${role}`}>
+                  <span className="sub-agent-message-dot" aria-hidden="true" />
+                  <Card className="sub-agent-message-card" withBorder>
+                    <Box className="sub-agent-message-role-tag">
+                      {role === "assistant" ? "Assistant" : role === "user" ? "User" : "Message"}
+                    </Box>
                     <Stack gap="xs">{blocks}</Stack>
                   </Card>
-                );
-              })}
-            </Stack>
+                </Box>
+              );
+            })}
           </Box>
         )}
-      </Stack>
+      </Box>
     </StandalonePage>
   );
 }
