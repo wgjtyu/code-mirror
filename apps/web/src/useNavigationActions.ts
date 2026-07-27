@@ -14,7 +14,7 @@ type UseNavigationActionsOptions = {
   sessionAccessRoles: Record<string, ResourceAccessRole>;
   setActiveProjectPath: (path: string) => void;
   setProjectPath: (path: string) => void;
-  setSelectedSessionId: (sessionId: string) => void;
+  bindSelectedSession: (deviceId: string, sessionId: string) => void;
 };
 
 export function useNavigationActions({
@@ -26,13 +26,13 @@ export function useNavigationActions({
   sessionAccessRoles,
   setActiveProjectPath,
   setProjectPath,
-  setSelectedSessionId,
+  bindSelectedSession,
 }: UseNavigationActionsOptions) {
   const navigate = useNavigate();
 
   function loadSessionMessages(session: Session, projectId: string) {
     clearSessionIdleNotice(session.id);
-    setSelectedSessionId(session.id);
+    bindSelectedSession(selectedDeviceId, session.id);
     const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
     void logFrontend("info", "frontend session message load requested", {
       deviceID: selectedDeviceId,
@@ -69,7 +69,7 @@ export function useNavigationActions({
       setActiveProjectPath(session.directory);
     }
     clearSessionIdleNotice(session.id);
-    setSelectedSessionId(session.id);
+    bindSelectedSession(session.deviceId, session.id);
     const projectId = session.projectId || "";
     navigate(chatPath(session.deviceId, projectId, session.id));
   }

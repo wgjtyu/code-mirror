@@ -205,7 +205,7 @@ describe("App sub-agent task messages", () => {
     expect(await screen.findByText("Fetched child report")).toBeInTheDocument();
     await waitFor(() => {
       const childCall = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).find((body) => body.path === "/session/ses_child/message");
-      expect(childCall).toMatchObject({ projectPath: "/workspace/app", query: "cmTail=30" });
+      expect(childCall).toMatchObject({ projectPath: "/workspace/app", query: "cmTail=30&cmAfter=msg_cached" });
     });
     expect(JSON.stringify(useWebStore.getState().messagesBySessionKey["dev_1:ses_child"])).toContain("Fetched child report");
   });

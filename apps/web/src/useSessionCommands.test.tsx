@@ -18,8 +18,8 @@ function baseOptions() {
     loadSessions: vi.fn(async () => {}), promptWithoutSession: "", projectPathInput: "/input",
     refreshModelLimits: vi.fn(async () => {}), refreshProjectsAndResources: vi.fn(async () => {}), refreshSelectedSessionStatus: vi.fn(async () => {}),
     rememberSessionProjects: state.rememberSessionProjects, selectedDeviceId: "dev_1", selectedSessionId: "ses_1", selectedSessionViewOnly: false,
-    sessions: [source, other], setBusyAction: vi.fn(), setError: vi.fn(), setMessages: vi.fn(), setOlderMessagesAvailable: vi.fn(),
-    setProjectSessionCache: state.setProjectSessionCache, setPromptDraft: vi.fn(), setPromptWithoutSession: vi.fn(), setSelectedSessionId: vi.fn(),
+    sessions: [source, other], setBusyAction: vi.fn(), setError: vi.fn(), setOlderMessagesAvailable: vi.fn(),
+    setProjectSessionCache: state.setProjectSessionCache, setPromptDraft: vi.fn(), setPromptWithoutSession: vi.fn(), bindSelectedSession: state.bindSelectedSession,
     setSelectedSessionModel: vi.fn(), setSessionStatus: vi.fn(), setSessions: state.setSessions, statusRequestDirectory: () => "/status",
   };
 }

@@ -415,9 +415,20 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		p.Manager.MarkRequest(request.ProjectPath, request.Method, request.Path)
 	}
 	proxyQuery, paging, statusSessionIDs := extractPrivateQuery(request.Method, request.Path, request.Query)
+	if paging.invalid {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid message paging parameters"}, nil
+	}
 	proxyQuery, err = p.directoryQuery(request.Path, proxyQuery, request.ProjectPath)
 	if err != nil {
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: err.Error()}, nil
+	}
+	if paging.after != "" {
+		fallbackValues, fallbackErr := url.ParseQuery(proxyQuery)
+		if fallbackErr != nil {
+			return protocol.Envelope{}, fallbackErr
+		}
+		fallbackValues.Del("limit")
+		paging.fallbackQuery = fallbackValues.Encode()
 	}
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
@@ -429,7 +440,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		mutation = p.pageCache().beginMutation(request.ProjectPath, sessionID)
 		defer p.pageCache().endMutation(mutation)
 	}
-	cacheablePage := request.Method == http.MethodGet && sessionID != "" && paging.enabled() && paging.kind == "message" && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message")
+	cacheablePage := request.Method == http.MethodGet && sessionID != "" && paging.enabled() && paging.after == "" && paging.kind == "message" && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message")
 	serveEpoch := uint64(0)
 	if p.Manager != nil && p.ResolveBaseURL == nil {
 		serveEpoch = p.Manager.ServeEpoch(request.ProjectPath)
@@ -511,6 +522,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		envelope, stats, err = readLimitedResponse(response)
 	}
 	if err == nil && stats.anchorMissing && paging.upstreamLimit > 0 {
+		paging.upstreamLimit = 0
 		fallbackURL, fallbackErr := joinURL(baseURL, request.Path, paging.fallbackQuery)
 		if fallbackErr != nil {
 			return protocol.Envelope{}, fallbackErr
@@ -569,6 +581,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		zap.Int("cmTail", paging.tail),
 		zap.Int("cmLimit", paging.limit),
 		zap.String("cmBefore", paging.before),
+		zap.String("cmAfter", paging.after),
 		zap.String("cmCursor", paging.cursor),
 		zap.Int("cmWindow", paging.upstreamLimit),
 		zap.String("requestDirectory", request.ProjectPath),
@@ -791,20 +804,23 @@ func sanitizeModels(body []byte) (any, error) {
 }
 
 type messagePaging struct {
-	kind          string
-	tail          int
-	limit         int
-	before        string
-	cursor        string
-	upstreamLimit int
-	fallbackQuery string
+	kind           string
+	tail           int
+	limit          int
+	before         string
+	after          string
+	invalid        bool
+	cursor         string
+	upstreamLimit  int
+	fallbackQuery  string
+	ordinaryBefore bool
 }
 
 func (p messagePaging) enabled() bool {
 	if p.kind == "session" {
 		return p.limit > 0
 	}
-	return p.tail > 0 || (p.limit > 0 && (p.before != "" || p.cursor != ""))
+	return p.tail > 0 || (p.limit > 0 && (p.before != "" || p.cursor != "")) || p.after != ""
 }
 
 type opencodeResponseStats struct {
@@ -1139,7 +1155,7 @@ func extractPrivateQuery(method string, path string, rawQuery string) (string, m
 	}
 	query, err := url.ParseQuery(rawQuery)
 	if err != nil {
-		return rawQuery, messagePaging{}, nil
+		return "", messagePaging{invalid: true}, nil
 	}
 	statusSessionIDs := parseStatusSessionIDs(query.Get("cmSessionIds"))
 	query.Del("cmSessionIds")
@@ -1152,6 +1168,7 @@ func extractPrivateQuery(method string, path string, rawQuery string) (string, m
 	query.Del("cmBefore")
 	query.Del("cmCursor")
 	query.Del("cmWindow")
+	query.Del("cmAfter")
 	paging = sanitizePaging(path, paging)
 	paging.fallbackQuery = query.Encode()
 	applyUpstreamPaging(query, path, paging)
@@ -1227,7 +1244,7 @@ func parsePrivatePaging(query url.Values) messagePaging {
 	tail, _ := strconv.Atoi(query.Get("cmTail"))
 	limit, _ := strconv.Atoi(query.Get("cmLimit"))
 	window, _ := strconv.Atoi(query.Get("cmWindow"))
-	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore"), cursor: query.Get("cmCursor"), upstreamLimit: window}
+	return messagePaging{tail: tail, limit: limit, before: query.Get("cmBefore"), cursor: query.Get("cmCursor"), after: query.Get("cmAfter"), upstreamLimit: window, ordinaryBefore: query.Get("before") != ""}
 }
 
 func sanitizePaging(path string, paging messagePaging) messagePaging {
@@ -1241,7 +1258,14 @@ func sanitizePaging(path string, paging messagePaging) messagePaging {
 	} else {
 		paging.kind = "message"
 	}
-	if paging.tail > 0 {
+	if paging.after != "" {
+		if !validPrivateMessageID(paging.after) || paging.kind != "message" || paging.tail <= 0 || paging.before != "" || paging.ordinaryBefore || paging.cursor != "" || paging.limit > 0 {
+			paging.invalid = true
+			return paging
+		}
+		paging.upstreamLimit = paging.tail
+	}
+	if paging.tail > 0 && paging.after == "" {
 		paging.limit = 0
 		paging.before = ""
 		paging.cursor = ""
@@ -1258,6 +1282,11 @@ func sanitizePaging(path string, paging messagePaging) messagePaging {
 		return messagePaging{}
 	}
 	return paging
+}
+
+func validPrivateMessageID(id string) bool {
+	id = strings.TrimSpace(id)
+	return id != "" && len(id) <= 256 && !strings.ContainsAny(id, "/\x00")
 }
 
 func clampPagingLimit(limit int) int {
@@ -1366,10 +1395,13 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 
 	ring := make([]json.RawMessage, windowSize)
 	messages := make([]json.RawMessage, 0, windowSize)
+	afterMessages := make([]json.RawMessage, 0, windowSize)
+	foundAfter := false
 	var beforeMessages []json.RawMessage
 	foundBefore := false
 	count := 0
 	retainedBytes := 0
+	afterBytes := 0
 	for {
 		message, generated, done, err := reader.Next()
 		if err != nil {
@@ -1393,6 +1425,16 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 				messages = append(messages, message)
 				retainedBytes += len(message)
 			}
+		} else if paging.after != "" {
+			if foundAfter {
+				afterMessages = append(afterMessages, message)
+				afterBytes += len(message)
+				if afterBytes > protocol.MaxResponseBody {
+					return oversizedPagedEnvelope(headers), stats, nil
+				}
+			} else if messageID(message) == paging.after {
+				foundAfter = true
+			}
 		} else if paging.before != "" && messageID(message) == paging.before {
 			beforeMessages = orderedRingMessages(ring, count, windowSize)
 			foundBefore = true
@@ -1411,14 +1453,28 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 	}
 	stats.messageCount = count
 
-	if paging.cursor == "" {
+	if paging.after != "" {
+		if headers == nil {
+			headers = map[string]string{}
+		}
+		delete(headers, "X-Code-Mirror-Anchor-Found")
+		delete(headers, "x-code-mirror-anchor-found")
+		if foundAfter {
+			messages = afterMessages
+		} else if paging.upstreamLimit > 0 {
+			stats.anchorMissing = true
+			messages = []json.RawMessage{}
+		} else {
+			messages = orderedRingMessages(ring, count, windowSize)
+		}
+	} else if paging.cursor == "" {
 		messages = beforeMessages
 	}
 	if paging.cursor == "" && paging.before != "" && !foundBefore {
 		stats.anchorMissing = true
 		messages = []json.RawMessage{}
 	}
-	if paging.cursor == "" && paging.before == "" {
+	if paging.cursor == "" && paging.before == "" && paging.after == "" {
 		messages = orderedRingMessages(ring, count, windowSize)
 	}
 	for index, message := range messages {
@@ -1440,6 +1496,13 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 	stats.truncated = count > len(messages)
 	if len(body) > protocol.MaxResponseBody {
 		return oversizedPagedEnvelope(headers), stats, nil
+	}
+	if paging.after != "" {
+		if foundAfter {
+			headers["X-Code-Mirror-Anchor-Found"] = "true"
+		} else if paging.upstreamLimit == 0 {
+			headers["X-Code-Mirror-Anchor-Found"] = "false"
+		}
 	}
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
 }

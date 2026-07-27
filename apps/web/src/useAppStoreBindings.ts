@@ -16,6 +16,7 @@ export function useAppStoreBindings() {
     rememberSessionProjects: useWebStore((state) => state.rememberSessionProjects),
     selectedSessionId: useWebStore((state) => state.selectedSessionId),
     setSelectedSessionId: useWebStore((state) => state.setSelectedSessionId),
+    bindSelectedSession: useWebStore((state) => state.bindSelectedSession),
     messages: useWebStore((state) => state.messages),
     setMessages: useWebStore((state) => state.setMessages),
     setOlderMessagesAvailable: useWebStore((state) => state.setOlderMessagesAvailable),

@@ -26,12 +26,11 @@ type UseSessionCommandsOptions = {
   sessions: Session[];
   setBusyAction: (action: BusyAction | null) => void;
   setError: (error: string) => void;
-  setMessages: (messages: []) => void;
   setOlderMessagesAvailable: (sessionID: string, available: boolean) => void;
   setProjectSessionCache: (key: string, sessions: Session[], selectedSessionId: string, hasOlderSessions: boolean) => void;
   setPromptDraft: (sessionID: string, draft: string) => void;
   setPromptWithoutSession: (draft: string) => void;
-  setSelectedSessionId: (sessionID: string) => void;
+  bindSelectedSession: (deviceId: string, sessionID: string) => void;
   setSelectedSessionModel: (sessionID: string, model: SelectedModel) => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
   setSessions: (updater: Session[] | ((current: Session[]) => Session[])) => void;
@@ -58,12 +57,11 @@ export function useSessionCommands({
   sessions,
   setBusyAction,
   setError,
-  setMessages,
   setOlderMessagesAvailable,
   setProjectSessionCache,
   setPromptDraft,
   setPromptWithoutSession,
-  setSelectedSessionId,
+  bindSelectedSession,
   setSelectedSessionModel,
   setSessionStatus,
   setSessions,
@@ -134,8 +132,7 @@ export function useSessionCommands({
       const nextSessions = [nextSession, ...sessions.filter((session) => session.id !== nextSession.id)];
       setSessions(nextSessions);
       setProjectSessionCache(`${selectedDeviceId}:${requestDirectory}`, nextSessions, nextSession.id, useWebStore.getState().hasOlderSessionsByProjectKey[`${selectedDeviceId}:${requestDirectory}`] || false);
-      setSelectedSessionId(nextSession.id);
-      setMessages([]);
+      bindSelectedSession(selectedDeviceId, nextSession.id);
       setSessionStatus("unknown");
       setOlderMessagesAvailable(nextSession.id, false);
       if (promptWithoutSession.trim()) {

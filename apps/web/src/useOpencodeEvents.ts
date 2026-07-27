@@ -14,6 +14,7 @@ export type SessionStatusDetail = {
 
 export type OpencodeEvent = {
 	type: string;
+	deviceId?: string;
 	projectID?: string;
 	projectPath?: string;
   sessionID?: string;
@@ -68,10 +69,12 @@ type UseOpencodeEventsOptions = {
 
 export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
   function applyOpencodeEvent(event: OpencodeEvent) {
-    const currentDeviceId = options.selectedDeviceIdRef.current;
+    const storeIdentity = useWebStore.getState();
+    const currentDeviceId = event.deviceId || storeIdentity.selectedDeviceId;
     const currentProjectId = options.activeOpencodeProjectIdRef.current;
     const currentProjectPath = options.activeProjectPathRef.current;
-    const currentSessionId = options.selectedSessionIdRef.current;
+    const currentSessionId = storeIdentity.selectedSessionId;
+    if (event.deviceId && event.deviceId !== storeIdentity.selectedDeviceId) return;
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
       const projectPath = options.resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath);
       const permission = {
@@ -436,7 +439,9 @@ function cacheSessionMessages(deviceId: string, sessionId: string, updater: (mes
   if (!deviceId || !sessionId) return;
   const store = useWebStore.getState();
   const key = `${deviceId}:${sessionId}`;
-  const current = sessionId === store.selectedSessionId ? store.messages : store.messagesBySessionKey[key] || [];
+  const current = deviceId === store.selectedDeviceId && sessionId === store.selectedSessionId
+    ? store.messages
+    : store.messagesBySessionKey[key] || [];
   store.setSessionMessageCache(key, updater(current));
 }
 
