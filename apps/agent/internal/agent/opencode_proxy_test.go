@@ -403,7 +403,7 @@ func TestOpencodeProxyPreservesMessageCursorHeaders(t *testing.T) {
 	}
 }
 
-func TestOpencodeProxyAfterAnchorProbeAndFallback(t *testing.T) {
+func TestOpencodeProxyAfterAnchorProbeMissReturnsLatestTail(t *testing.T) {
 	var queries []string
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		queries = append(queries, r.URL.RawQuery)
@@ -429,7 +429,7 @@ func TestOpencodeProxyAfterAnchorProbeAndFallback(t *testing.T) {
 	if err != nil || !response.OK {
 		t.Fatalf("after request: response=%#v err=%v", response, err)
 	}
-	if response.Headers["X-Code-Mirror-Anchor-Found"] != "true" {
+	if response.Headers["X-Code-Mirror-Anchor-Found"] != "false" {
 		t.Fatalf("headers=%#v", response.Headers)
 	}
 	var messages []struct {
@@ -440,10 +440,10 @@ func TestOpencodeProxyAfterAnchorProbeAndFallback(t *testing.T) {
 	if err := json.Unmarshal(response.Body, &messages); err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 39 || messages[0].Info.ID != "opaque-a" {
+	if len(messages) != 30 || messages[0].Info.ID != "opaque-10" || messages[29].Info.ID != "opaque-39" {
 		t.Fatalf("unexpected suffix %#v queries=%#v", messages, queries)
 	}
-	if len(queries) != 2 || queries[0] != "directory=%2Frepo&foo=bar&limit=30" || queries[1] != "directory=%2Frepo&foo=bar" {
+	if len(queries) != 1 || queries[0] != "directory=%2Frepo&foo=bar&limit=30" {
 		t.Fatalf("queries=%#v", queries)
 	}
 }
@@ -484,7 +484,7 @@ func TestOpencodeProxyAfterAnchorLatestReturnsEmpty(t *testing.T) {
 	}
 }
 
-func TestOpencodeProxyAfterAnchorMissingFallsBackToAuthoritativeTail(t *testing.T) {
+func TestOpencodeProxyAfterAnchorOutsideFinalTailReturnsAuthoritativeTail(t *testing.T) {
 	var queries []string
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		queries = append(queries, r.URL.RawQuery)
@@ -496,7 +496,7 @@ func TestOpencodeProxyAfterAnchorMissingFallsBackToAuthoritativeTail(t *testing.
 	}))
 	defer opencode.Close()
 	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
-	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=missing&cmTail=30&foo=bar"})
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=id-0&cmTail=30&foo=bar"})
 	if err != nil || !response.OK || response.Headers["X-Code-Mirror-Anchor-Found"] != "false" {
 		t.Fatalf("response=%#v err=%v", response, err)
 	}
@@ -508,50 +508,8 @@ func TestOpencodeProxyAfterAnchorMissingFallsBackToAuthoritativeTail(t *testing.
 	if err := json.Unmarshal(response.Body, &messages); err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 30 || messages[0].Info.ID != "id-5" || messages[29].Info.ID != "id-34" || len(queries) != 2 || queries[1] != "foo=bar" {
+	if len(messages) != 30 || messages[0].Info.ID != "id-5" || messages[29].Info.ID != "id-34" || len(queries) != 1 || queries[0] != "foo=bar&limit=30" {
 		t.Fatalf("queries=%#v messages=%#v", queries, messages)
-	}
-}
-
-func TestOpencodeProxyAfterAnchorOutsideProbeUsesFullScanInSourceOrder(t *testing.T) {
-	var queries []string
-	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		queries = append(queries, r.URL.RawQuery)
-		start := 0
-		if r.URL.Query().Get("limit") == "30" {
-			start = 2
-		}
-		messages := make([]map[string]any, 0, 5-start)
-		for _, id := range []string{"old", "anchor", "opaque-z", "opaque-a", "opaque-q"}[start:] {
-			messages = append(messages, map[string]any{"info": map[string]any{"id": id}, "parts": []any{}})
-		}
-		_ = json.NewEncoder(w).Encode(messages)
-	}))
-	defer opencode.Close()
-	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
-	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", ProjectPath: "/repo", Query: "cmAfter=anchor&cmTail=30&foo=bar"})
-	if err != nil || !response.OK || response.Headers["X-Code-Mirror-Anchor-Found"] != "true" {
-		t.Fatalf("response=%#v err=%v", response, err)
-	}
-	if len(queries) != 2 || queries[0] != "directory=%2Frepo&foo=bar&limit=30" || queries[1] != "directory=%2Frepo&foo=bar" {
-		t.Fatalf("queries=%#v", queries)
-	}
-	var messages []struct {
-		Info struct {
-			ID string `json:"id"`
-		} `json:"info"`
-	}
-	if err := json.Unmarshal(response.Body, &messages); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"opaque-z", "opaque-a", "opaque-q"}
-	if len(messages) != len(want) {
-		t.Fatalf("messages=%#v", messages)
-	}
-	for i, message := range messages {
-		if message.Info.ID != want[i] {
-			t.Fatalf("message %d = %q, want %q", i, message.Info.ID, want[i])
-		}
 	}
 }
 
@@ -598,32 +556,6 @@ func TestOpencodeProxyAfterAnchorCallsBypassMessagePageCache(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("identical cmAfter calls reached upstream %d times, want 2", calls)
-	}
-}
-
-func TestOpencodeProxyAfterAnchorFallbackFailureDoesNotEmitFalse(t *testing.T) {
-	for _, status := range []int{http.StatusBadGateway, http.StatusOK} {
-		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			calls := 0
-			opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if calls == 1 {
-					_, _ = w.Write([]byte(`[{"info":{"id":"other"},"parts":[]}]`))
-					return
-				}
-				w.Header().Set("X-Code-Mirror-Anchor-Found", "false")
-				w.WriteHeader(status)
-				if status == http.StatusOK {
-					_, _ = w.Write([]byte(`not-json`))
-				}
-			}))
-			defer opencode.Close()
-			proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
-			response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=anchor&cmTail=30"})
-			if err == nil && response.Headers["X-Code-Mirror-Anchor-Found"] == "false" {
-				t.Fatalf("failure emitted false header: %#v", response)
-			}
-		})
 	}
 }
 

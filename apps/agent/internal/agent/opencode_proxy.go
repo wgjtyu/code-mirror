@@ -422,14 +422,6 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if err != nil {
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: err.Error()}, nil
 	}
-	if paging.after != "" {
-		fallbackValues, fallbackErr := url.ParseQuery(proxyQuery)
-		if fallbackErr != nil {
-			return protocol.Envelope{}, fallbackErr
-		}
-		fallbackValues.Del("limit")
-		paging.fallbackQuery = fallbackValues.Encode()
-	}
 	targetURL, err := joinURL(baseURL, request.Path, proxyQuery)
 	if err != nil {
 		return protocol.Envelope{}, err
@@ -521,7 +513,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	} else {
 		envelope, stats, err = readLimitedResponse(response)
 	}
-	if err == nil && stats.anchorMissing && paging.upstreamLimit > 0 {
+	if err == nil && stats.anchorMissing && paging.after == "" && paging.upstreamLimit > 0 {
 		paging.upstreamLimit = 0
 		fallbackURL, fallbackErr := joinURL(baseURL, request.Path, paging.fallbackQuery)
 		if fallbackErr != nil {
@@ -1395,13 +1387,10 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 
 	ring := make([]json.RawMessage, windowSize)
 	messages := make([]json.RawMessage, 0, windowSize)
-	afterMessages := make([]json.RawMessage, 0, windowSize)
-	foundAfter := false
 	var beforeMessages []json.RawMessage
 	foundBefore := false
 	count := 0
 	retainedBytes := 0
-	afterBytes := 0
 	for {
 		message, generated, done, err := reader.Next()
 		if err != nil {
@@ -1424,16 +1413,6 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 			if len(messages) < windowSize {
 				messages = append(messages, message)
 				retainedBytes += len(message)
-			}
-		} else if paging.after != "" {
-			if foundAfter {
-				afterMessages = append(afterMessages, message)
-				afterBytes += len(message)
-				if afterBytes > protocol.MaxResponseBody {
-					return oversizedPagedEnvelope(headers), stats, nil
-				}
-			} else if messageID(message) == paging.after {
-				foundAfter = true
 			}
 		} else if paging.before != "" && messageID(message) == paging.before {
 			beforeMessages = orderedRingMessages(ring, count, windowSize)
@@ -1459,13 +1438,19 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 		}
 		delete(headers, "X-Code-Mirror-Anchor-Found")
 		delete(headers, "x-code-mirror-anchor-found")
-		if foundAfter {
-			messages = afterMessages
-		} else if paging.upstreamLimit > 0 {
-			stats.anchorMissing = true
-			messages = []json.RawMessage{}
+		tail := orderedRingMessages(ring, count, windowSize)
+		anchorIndex := -1
+		for index, message := range tail {
+			if messageID(message) == paging.after {
+				anchorIndex = index
+				break
+			}
+		}
+		if anchorIndex >= 0 {
+			messages = tail[anchorIndex+1:]
 		} else {
-			messages = orderedRingMessages(ring, count, windowSize)
+			stats.anchorMissing = true
+			messages = tail
 		}
 	} else if paging.cursor == "" {
 		messages = beforeMessages
@@ -1498,9 +1483,9 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 		return oversizedPagedEnvelope(headers), stats, nil
 	}
 	if paging.after != "" {
-		if foundAfter {
+		if !stats.anchorMissing {
 			headers["X-Code-Mirror-Anchor-Found"] = "true"
-		} else if paging.upstreamLimit == 0 {
+		} else {
 			headers["X-Code-Mirror-Anchor-Found"] = "false"
 		}
 	}
