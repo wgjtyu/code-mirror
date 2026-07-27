@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
@@ -251,7 +251,17 @@ describe("App sub-agent task messages", () => {
     await userEvent.click(screen.getByRole("button", { name: "View sub-agent messages" }));
     expect(await screen.findByText("Child deployment report")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Close sub-agent execution:/ })).toBeInTheDocument();
-    expect(screen.getByText("Assistant")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Completed")).toBeInTheDocument();
+    expect(dialog.querySelector(".message-card")).not.toBeNull();
+    expect(dialog.querySelector(".message-role-badge")).not.toBeNull();
+    expect(dialog.querySelector(".sub-agent-execution-list")).toBeNull();
+    expect(dialog.querySelector(".sub-agent-message-item")).toBeNull();
+    const modalViewport = dialog.querySelector(".sub-agent-modal-viewport");
+    expect(modalViewport).not.toBeNull();
+    expect(modalViewport?.querySelector(".message-feed")).not.toBeNull();
+    expect(modalViewport?.querySelector(".sub-agent-compact-meta")).toBeNull();
+    expect(modalViewport?.querySelector(".sub-agent-compact-alert")).toBeNull();
     expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeInTheDocument();
   });
 });

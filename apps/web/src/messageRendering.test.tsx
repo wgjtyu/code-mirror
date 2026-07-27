@@ -300,7 +300,7 @@ describe("SubAgentTaskBlock", () => {
     expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeInTheDocument();
   });
 
-  it("renders modal timeline with role-specific message markers", async () => {
+  it("renders modal with shared message card and explicit execution status", async () => {
     const user = userEvent.setup();
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
       ok: true,
@@ -310,9 +310,24 @@ describe("SubAgentTaskBlock", () => {
         parts: [{ id: "p1", type: "text", text: "hello" }],
       }],
     }), { headers: { "Content-Type": "application/json" } })));
-    renderBlocks([baseTaskPart]);
+    renderBlocks([{
+      ...baseTaskPart,
+      state: { ...baseTaskPart.state, status: "completed" },
+    }]);
     await user.click(screen.getByRole("button", { name: "View sub-agent messages" }));
     expect(await screen.findByText("hello")).toBeInTheDocument();
-    expect(screen.getByText("Assistant")).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("Completed")).toBeInTheDocument();
+    expect(dialog.querySelector(".message-card")).not.toBeNull();
+    expect(dialog.querySelector(".message-role-badge")).not.toBeNull();
+    expect(dialog.querySelector(".sub-agent-execution-list")).toBeNull();
+    expect(dialog.querySelector(".sub-agent-message-item")).toBeNull();
+    expect(dialog.querySelector(".sub-agent-message-role-tag")).toBeNull();
+    const modalViewport = dialog.querySelector(".sub-agent-modal-viewport");
+    expect(modalViewport).not.toBeNull();
+    expect(modalViewport?.querySelector(".message-feed")).not.toBeNull();
+    expect(modalViewport?.querySelector(".sub-agent-compact-meta")).toBeNull();
+    expect(modalViewport?.querySelector(".sub-agent-compact-alert")).toBeNull();
   });
 });

@@ -390,6 +390,14 @@ describe("Mobile unified header: session-scoped pages", () => {
     expect(screen.queryByRole("navigation", { name: "Page navigation" })).not.toBeInTheDocument();
     const backButtons = screen.getAllByRole("button", { name: "Back" });
     expect(backButtons).toHaveLength(1);
+    expect(screen.queryByText("SUB-AGENT SESSION")).not.toBeInTheDocument();
+    expect(document.querySelector(".sub-agent-message-view")).not.toBeNull();
+    expect(document.querySelector(".sub-agent-execution-list")).toBeNull();
+    expect(document.querySelector(".sub-agent-message-item")).toBeNull();
+    expect(document.querySelector(".message-card")).not.toBeNull();
+    expect(document.querySelector(".message-role-badge")).not.toBeNull();
+    expect(screen.getByText(/session ses_child/)).toBeInTheDocument();
+    expect(screen.getByText("1 message")).toBeInTheDocument();
   });
 });
 
