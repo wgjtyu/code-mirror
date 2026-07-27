@@ -135,8 +135,9 @@ function notificationSubject(projectName?: string, sessionName?: string) {
 }
 
   function notifyPermissionRequested(permission: PendingPermission) {
-    if (notifiedPermissionIdsRef.current.has(permission.id)) return;
-    notifiedPermissionIdsRef.current.add(permission.id);
+    const key = `${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`;
+    if (notifiedPermissionIdsRef.current.has(key)) return;
+    notifiedPermissionIdsRef.current.add(key);
     const title = permission.title || permission.type || "Permission requested";
     const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
@@ -161,8 +162,9 @@ function notificationSubject(projectName?: string, sessionName?: string) {
   }
 
   function notifyQuestionRequested(question: PendingQuestion) {
-    if (notifiedQuestionIdsRef.current.has(question.id)) return;
-    notifiedQuestionIdsRef.current.add(question.id);
+    const key = `${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`;
+    if (notifiedQuestionIdsRef.current.has(key)) return;
+    notifiedQuestionIdsRef.current.add(key);
     const title = question.questions[0]?.header || "Question requested";
     const context = resolveNotificationContext(question.sessionID, question.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;

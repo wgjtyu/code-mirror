@@ -6,6 +6,7 @@ export type TodosRoute = { name: "todos"; deviceId: string; projectId: string; s
 export type ToolDetailRoute = { name: "toolDetail"; deviceId: string; projectId: string; sessionId: string; messageId: string; partId: string };
 export type SubAgentRoute = { name: "subAgent"; deviceId: string; projectId: string; sessionId: string; subAgentSessionId: string };
 export type InboxRoute = { name: "inbox" };
+export type InboxInteractionRoute = { name: "inboxInteraction"; deviceId: string; kind: "permission" | "question"; interactionId: string };
 export type SharesRoute = { name: "shares" };
 export type NotificationsRoute = { name: "notifications" };
 export type AdminRoute = { name: "admin" };
@@ -19,7 +20,7 @@ export type WorkspaceRoute =
   | ToolDetailRoute
   | SubAgentRoute;
 
-export type AppRoute = WorkspaceRoute | InboxRoute | SharesRoute | NotificationsRoute | AdminRoute;
+export type AppRoute = WorkspaceRoute | InboxRoute | InboxInteractionRoute | SharesRoute | NotificationsRoute | AdminRoute;
 
 export const deviceListPath = "/";
 
@@ -52,6 +53,11 @@ export const sharesPath = "/shares";
 export const notificationsPath = "/notifications";
 export const adminPath = "/admin";
 
+export function inboxInteractionPath(deviceId: string, kind: "permission" | "question", interactionId: string, projectPath?: string): string {
+  const path = `${inboxPath}/${encodeURIComponent(deviceId)}/${encodeURIComponent(kind)}/${encodeURIComponent(interactionId)}`;
+  return projectPath ? `${path}?projectPath=${encodeURIComponent(projectPath)}` : path;
+}
+
 type ParsedRoute =
   | { route: AppRoute; remainingPath: string }
   | null;
@@ -78,6 +84,16 @@ export function parseRoute(pathname: string): AppRoute | null {
   if (pathname === "/shares") return { name: "shares" };
   if (pathname === "/notifications") return { name: "notifications" };
   if (pathname === "/admin") return { name: "admin" };
+
+  const inboxInteractionMatch = pathname.match(/^\/inbox\/([^/]+)\/([^/]+)\/([^/]+)\/?$/);
+  if (inboxInteractionMatch) {
+    const deviceId = decodeSegment(inboxInteractionMatch[1]);
+    const kindSegment = decodeSegment(inboxInteractionMatch[2]);
+    const interactionId = decodeSegment(inboxInteractionMatch[3]);
+    if (deviceId && (kindSegment === "permission" || kindSegment === "question") && interactionId) {
+      return { name: "inboxInteraction", deviceId, kind: kindSegment, interactionId };
+    }
+  }
 
   const legacySessionMatch = pathname.match(/^\/sessions\/([^/]+)(?:\/(.*))?$/);
   if (legacySessionMatch) {
@@ -158,6 +174,8 @@ export function routeToPath(route: AppRoute): string {
       return subAgentPath(route.deviceId, route.projectId, route.sessionId, route.subAgentSessionId);
     case "inbox":
       return inboxPath;
+    case "inboxInteraction":
+      return inboxInteractionPath(route.deviceId, route.kind, route.interactionId);
     case "shares":
       return sharesPath;
     case "notifications":
@@ -201,6 +219,7 @@ export function mobileBackRoute(route: AppRoute, deviceCount?: number): AppRoute
     case "subAgent":
       return { name: "chat", deviceId: route.deviceId, projectId: route.projectId, sessionId: route.sessionId };
     case "inbox":
+    case "inboxInteraction":
     case "shares":
     case "notifications":
       return { name: "devices" };
@@ -226,6 +245,8 @@ export function routeTitle(route: AppRoute, deviceName?: string, projectName?: s
       return sessionTitle ? `Sub-agent · ${sessionTitle}` : "Sub-agent";
     case "inbox":
       return "Inbox";
+    case "inboxInteraction":
+      return route.kind === "permission" ? "Permission request" : "Input needed";
     case "shares":
       return "Shares";
     case "notifications":
@@ -236,11 +257,11 @@ export function routeTitle(route: AppRoute, deviceName?: string, projectName?: s
 }
 
 export function isWorkspaceRoute(route: AppRoute): route is WorkspaceRoute {
-  return route.name !== "inbox" && route.name !== "shares" && route.name !== "notifications" && route.name !== "admin";
+  return route.name !== "inbox" && route.name !== "inboxInteraction" && route.name !== "shares" && route.name !== "notifications" && route.name !== "admin";
 }
 
-export function isUtilityRoute(route: AppRoute | null): route is InboxRoute | SharesRoute | NotificationsRoute {
-  return route !== null && (route.name === "inbox" || route.name === "shares" || route.name === "notifications");
+export function isUtilityRoute(route: AppRoute | null): route is InboxRoute | InboxInteractionRoute | SharesRoute | NotificationsRoute {
+  return route !== null && (route.name === "inbox" || route.name === "inboxInteraction" || route.name === "shares" || route.name === "notifications");
 }
 
 export function isTrustedReturnTo(returnTo: unknown): returnTo is string {

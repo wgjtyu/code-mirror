@@ -299,22 +299,83 @@ describe("useOpencodeEvents", () => {
     });
     expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
   });
+
+  it("calls onInboxInteractionDiscovered on permission.asked but not on updates or duplicates", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+    });
+    const onInboxInteractionDiscovered = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      onInboxInteractionDiscovered,
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledWith("permission", expect.objectContaining({ id: "perm_1" }));
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
+
+    applyOpencodeEvent({
+      type: "permission.updated",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 2 },
+    });
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve again", createdAt: 3 },
+    });
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls onInboxInteractionDiscovered on question.asked but not duplicates", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingQuestions: [],
+    });
+    const onInboxInteractionDiscovered = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      onInboxInteractionDiscovered,
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+
+    applyOpencodeEvent({
+      type: "question.asked",
+      question: { id: "q_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", questions: [{ question: "Pick one", header: "H", options: [{ label: "A", description: "" }] }], createdAt: 1 },
+    });
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledWith("question", expect.objectContaining({ id: "q_1" }));
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
+
+    applyOpencodeEvent({
+      type: "question.asked",
+      question: { id: "q_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", questions: [{ question: "Pick one", header: "H", options: [{ label: "A", description: "" }] }], createdAt: 1 },
+    });
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
+  });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   return useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
     activeProjectPathRef: { current: options.activeProjectPath || "/workspace/app" },
-    notifiedPermissionIdsRef: { current: new Set<string>() },
+    notifiedPermissionIdsRef: options.notifiedPermissionIdsRef || { current: new Set<string>() },
     notifiedQuestionIdsRef: { current: new Set<string>() },
-    selectedDeviceIdRef: { current: "dev_1" },
+    selectedDeviceIdRef: options.selectedDeviceIdRef || { current: "dev_1" },
     selectedSessionIdRef: { current: options.currentSessionId },
     visibleSessionKeysRef: { current: new Set(options.visibleSessionKeys || []) },
     hasPendingInteractionForSession: () => false,
     logPermissionRequested: vi.fn(),
     notifyPermissionRequested: vi.fn(),
     notifyQuestionRequested: vi.fn(),
+    onInboxInteractionDiscovered: options.onInboxInteractionDiscovered,
     removePendingPermission: vi.fn(),
     removePendingQuestion: vi.fn(),
     rememberSessionProjects: (sessions, fallbackProjectPath) => useWebStore.getState().rememberSessionProjects(sessions, fallbackProjectPath),
@@ -329,8 +390,8 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     stringPartValue,
     upsertMessageInfo,
     upsertMessagePart,
-    upsertPendingPermission: vi.fn(),
-    upsertPendingQuestion: vi.fn(),
+    upsertPendingPermission: options.upsertPendingPermission || vi.fn(),
+    upsertPendingQuestion: options.upsertPendingQuestion || vi.fn(),
     upsertSession,
     removeMessagePart,
   });

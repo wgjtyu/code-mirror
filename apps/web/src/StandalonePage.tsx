@@ -5,15 +5,20 @@ import type { ReactNode } from "react";
 import { parentRoute, parseRoute, routeToPath, isTrustedReturnTo } from "./routes";
 import { useConsoleContext } from "./ConsoleContext";
 
-export function StandalonePage({ title, children }: { title: string; children: ReactNode }) {
+export function StandalonePage({ title, children, onBack, backDisabled = false }: { title: string; children: ReactNode; onBack?: () => void; backDisabled?: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const { isMobileConsole } = useConsoleContext();
 
   const handleBack = () => {
+    if (backDisabled) return;
+    if (onBack) {
+      onBack();
+      return;
+    }
     const route = parseRoute(location.pathname);
     if (route && route.name !== "devices" && route.name !== "admin") {
-      if (route.name === "inbox" || route.name === "shares" || route.name === "notifications") {
+      if (route.name === "inbox" || route.name === "inboxInteraction" || route.name === "shares" || route.name === "notifications") {
         const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
         if (isTrustedReturnTo(returnTo)) {
           navigate(returnTo);
@@ -41,6 +46,7 @@ export function StandalonePage({ title, children }: { title: string; children: R
               color="blue"
               variant="light"
               onClick={handleBack}
+              disabled={backDisabled}
             >
               <IconArrowLeft size={20} stroke={2.3} />
             </ActionIcon>

@@ -34,7 +34,7 @@ describe("App pending interactions", () => {
 
     expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
     await userEvent.click(screen.getByText("Inbox(1)"));
-    expect(await screen.findByText("Approve read")).toBeInTheDocument();
+    expect(screen.getAllByText("Approve read").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Current session").length).toBeGreaterThan(1);
     expect(screen.getAllByText("app").length).toBeGreaterThan(1);
     await waitFor(() => expect(useWebStore.getState().pendingPermissions[0]).toMatchObject({ id: "per_1", projectPath: "/Users/alice/work/app" }));
@@ -297,7 +297,8 @@ describe("App pending interactions", () => {
 
     await userEvent.click(await screen.findByText("Inbox(1)"));
     await userEvent.click(await screen.findByRole("radio", { name: /A/ }));
-    const submit = screen.getByText("Submit answer");
+    const submit = screen.getAllByText("Submit answer").find((button) => !button.closest('[data-testid="inbox-interaction-modal"], .inbox-interaction-modal'));
+    if (!submit) throw new Error("expected popover submit answer");
     await waitFor(() => expect(submit).toBeEnabled());
     await userEvent.click(submit);
 

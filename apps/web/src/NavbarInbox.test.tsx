@@ -2,7 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { NavbarInboxContent, NavbarInboxPopover } from "./NavbarInbox";
+import { InboxSingleInteraction, NavbarInboxContent, NavbarInboxPopover } from "./NavbarInbox";
 
 describe("NavbarInboxPopover", () => {
   it("shows recent handled interactions as read-only history", async () => {
@@ -234,5 +234,80 @@ describe("NavbarInboxContent permission command wrapping", () => {
     const commandPre = screen.getByText(longCommand).closest("pre");
     expect(commandPre).not.toBeNull();
     expect(commandPre).toHaveClass("permission-command-code");
+  });
+});
+
+describe("InboxSingleInteraction", () => {
+  const baseProps = {
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    projectResources: [],
+    opencodeProjects: [],
+    sessionProjectIndex: {},
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  } as const;
+
+  it("renders a single permission with action handlers", () => {
+    const onRespondPermission = vi.fn();
+    render(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={{
+            id: "perm_only",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_1",
+            title: "Approve",
+            createdAt: 1,
+          }}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Always allow" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
+  });
+
+  it("renders a single question with submission handlers", async () => {
+    const onRespondQuestion = vi.fn();
+    render(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={{
+            id: "q_only",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_1",
+            questions: [{ question: "Pick one", header: "H", options: [{ label: "A", description: "" }] }],
+            createdAt: 1,
+          }}
+          permission={null}
+          onRespondQuestion={onRespondQuestion}
+        />
+      </MantineProvider>,
+    );
+
+    const option = screen.getByLabelText(/A/);
+    await userEvent.click(option);
+    const submit = screen.getByRole("button", { name: "Submit answer" });
+    expect(submit).toBeInTheDocument();
+    await userEvent.click(submit);
+    expect(onRespondQuestion).toHaveBeenCalledWith(expect.objectContaining({ id: "q_only" }), [["A"]]);
+  });
+
+  it("shows an empty state when both interaction slots are null", () => {
+    render(
+      <MantineProvider>
+        <InboxSingleInteraction {...baseProps} question={null} permission={null} />
+      </MantineProvider>,
+    );
+    expect(screen.getByText("No pending interaction")).toBeInTheDocument();
   });
 });

@@ -17,6 +17,7 @@ import {
   canonicalPathFromLegacySession,
   isTrustedReturnTo,
   isUtilityRoute,
+  inboxInteractionPath,
 } from "./routes";
 
 describe("route codecs", () => {
@@ -129,6 +130,8 @@ describe("route codecs", () => {
       { name: "toolDetail" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", messageId: "msg_1", partId: "part_2" },
       { name: "subAgent" as const, deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789", subAgentSessionId: "ses_child" },
       { name: "inbox" as const },
+      { name: "inboxInteraction" as const, deviceId: "dev_123", kind: "permission" as const, interactionId: "perm_1" },
+      { name: "inboxInteraction" as const, deviceId: "dev_123", kind: "question" as const, interactionId: "q_1" },
       { name: "shares" as const },
       { name: "notifications" as const },
     ];
@@ -317,10 +320,64 @@ describe("route codecs", () => {
       expect(isTrustedReturnTo("javascript:alert(1)")).toBe(false);
     });
 
-    it("rejects paths unparseable by parseRoute", () => {
-      expect(isTrustedReturnTo("/unknown")).toBe(false);
-      expect(isTrustedReturnTo("/devices/dev_1")).toBe(false);
-      expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1")).toBe(false);
+  it("rejects paths unparseable by parseRoute", () => {
+    expect(isTrustedReturnTo("/unknown")).toBe(false);
+    expect(isTrustedReturnTo("/devices/dev_1")).toBe(false);
+    expect(isTrustedReturnTo("/devices/dev_1/projects/proj_1")).toBe(false);
+  });
+});
+
+describe("inbox interaction route codec", () => {
+  it("builds inbox interaction path", () => {
+    expect(inboxInteractionPath("dev_1", "permission", "perm_1")).toBe("/inbox/dev_1/permission/perm_1");
+    expect(inboxInteractionPath("dev_1", "question", "q_1")).toBe("/inbox/dev_1/question/q_1");
+    expect(inboxInteractionPath("dev_1", "permission", "p_1", "/workspace/app")).toBe("/inbox/dev_1/permission/p_1?projectPath=%2Fworkspace%2Fapp");
+  });
+
+  it("parses inbox interaction paths for permissions and questions", () => {
+    expect(parseRoute("/inbox/dev_1/permission/perm_1")).toEqual({
+      name: "inboxInteraction",
+      deviceId: "dev_1",
+      kind: "permission",
+      interactionId: "perm_1",
+    });
+    expect(parseRoute("/inbox/dev_1/question/q_1")).toEqual({
+      name: "inboxInteraction",
+      deviceId: "dev_1",
+      kind: "question",
+      interactionId: "q_1",
     });
   });
+
+  it("returns null for inbox interaction paths with unknown kinds or extra segments", () => {
+    expect(parseRoute("/inbox/dev_1/other/q_1")).toBeNull();
+    expect(parseRoute("/inbox/dev_1/permission/perm_1/extra")).toBeNull();
+  });
+
+  it("round-trips inbox interaction routes", () => {
+    const routes = [
+      { name: "inboxInteraction" as const, deviceId: "dev_1", kind: "permission" as const, interactionId: "perm_1" },
+      { name: "inboxInteraction" as const, deviceId: "dev_1", kind: "question" as const, interactionId: "q_1" },
+    ];
+    for (const route of routes) {
+      const path = routeToPath(route);
+      expect(parseRoute(path)).toEqual(route);
+    }
+  });
+
+  it("uses dedicated inbox interaction titles", () => {
+    expect(routeTitle({ name: "inboxInteraction", deviceId: "d", kind: "permission", interactionId: "p" })).toBe("Permission request");
+    expect(routeTitle({ name: "inboxInteraction", deviceId: "d", kind: "question", interactionId: "q" })).toBe("Input needed");
+  });
+
+  it("uses devices as the mobile back route for inbox interaction", () => {
+    expect(mobileBackRoute({ name: "inboxInteraction", deviceId: "dev_1", kind: "permission", interactionId: "perm_1" })).toEqual({ name: "devices" });
+    expect(mobileBackRoute({ name: "inboxInteraction", deviceId: "dev_1", kind: "question", interactionId: "q_1" }, 2)).toEqual({ name: "devices" });
+  });
+
+  it("treats inbox interaction as a utility route", () => {
+    expect(isUtilityRoute({ name: "inboxInteraction", deviceId: "d", kind: "permission", interactionId: "p" })).toBe(true);
+    expect(isUtilityRoute({ name: "inboxInteraction", deviceId: "d", kind: "question", interactionId: "q" })).toBe(true);
+  });
+});
 });

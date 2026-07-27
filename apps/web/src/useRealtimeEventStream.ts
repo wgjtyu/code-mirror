@@ -21,8 +21,8 @@ type UseRealtimeEventStreamOptions = {
   notifyTaskCompleted: (sessionID: string) => void;
   refreshSelectedSessionStatus: (reason: string) => Promise<void>;
   markPendingSessionActivity: (sessionID: string) => void;
-  refreshPendingPermissions: () => Promise<void>;
-  refreshPendingQuestions: (reason?: string) => Promise<void>;
+  refreshPendingPermissions: () => Promise<boolean>;
+  refreshPendingQuestions: (reason?: string) => Promise<boolean>;
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
   refreshProjects: () => Promise<void>;
   refreshProjectResources: () => Promise<void>;
@@ -100,6 +100,7 @@ export function useRealtimeEventStream({
         void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
         return null;
       });
+      if (cancelled) return;
       if (!opencodeEvent) return;
       if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {

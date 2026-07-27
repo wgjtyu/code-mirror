@@ -19,6 +19,7 @@ type UsePendingInteractionsOptions = {
   normalizeQuestionList: (value: unknown, deviceId: string, projectPath: string) => PendingQuestion[];
   logPermissionRequested: (permission: PendingPermission) => void;
   notifyPermissionRequested: (permission: PendingPermission) => void;
+  onInboxInteractionDiscovered?: (kind: "permission" | "question", item: PendingPermission | PendingQuestion) => void;
   recordInboxQuestionResponse: (question: PendingQuestion, answers: string[][], rejected?: boolean) => void;
   errorMessage: (error: unknown) => string;
 };
@@ -80,14 +81,14 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
     }
   }
 
-  async function refreshPendingQuestions(reason = "manual") {
-    const deviceId = options.selectedDeviceId;
-    if (!deviceId) return;
-    const projectPath = (options.activeProjectPath || options.projectPath).trim();
-    if (!projectPath) return;
+  async function refreshPendingQuestions(reason = "manual", refreshOptions: { deviceId?: string; projectPath?: string; signal?: AbortSignal } = {}): Promise<boolean> {
+    const deviceId = refreshOptions.deviceId || options.selectedDeviceId;
+    if (!deviceId) return false;
+    const projectPath = (refreshOptions.projectPath || options.activeProjectPath || options.projectPath).trim();
+    if (!projectPath) return false;
     try {
       void logFrontend("info", "pending question refresh started", { deviceID: deviceId, projectPath, reason });
-      const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/question", projectPath });
+      const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/question", projectPath }, { signal: refreshOptions.signal });
       const questions = options.normalizeQuestionList(data, deviceId, projectPath).map((question) => ({
         ...question,
         projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath || projectPath),
@@ -100,28 +101,34 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         reason,
       });
       const currentIds = new Set(questions.map((question) => question.id));
-      for (const question of questions) upsertPendingQuestion(question);
+      for (const question of questions) {
+        const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
+        upsertPendingQuestion(question);
+        if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
+      }
       const state = useWebStore.getState();
       for (const question of state.pendingQuestions) {
         if (question.deviceId !== deviceId || currentIds.has(question.id)) continue;
         const questionProjectPath = question.projectPath || state.sessionProjectIndex[question.sessionID]?.projectPath;
         if (!questionProjectPath || questionProjectPath !== projectPath) continue;
-        removePendingQuestion(question.id);
+        removePendingQuestion(question.id, question.deviceId);
       }
       for (const question of questions) {
         if (!question.projectPath) void resolvePendingSessionProject(question.sessionID);
       }
       if (questions.some((question) => question.sessionID === options.selectedSessionId)) options.setSessionAttention();
+      return true;
     } catch (err) {
       void logFrontend("warn", "pending question refresh failed", { deviceID: deviceId, projectPath, reason, error: options.errorMessage(err) });
+      return false;
     }
   }
 
-  async function refreshPendingPermissions(refreshOptions: RefreshPendingPermissionsOptions = {}) {
+  async function refreshPendingPermissions(refreshOptions: RefreshPendingPermissionsOptions = {}): Promise<boolean> {
     const deviceId = refreshOptions.deviceId || options.selectedDeviceId;
-    if (!deviceId) return;
+    if (!deviceId) return false;
     const projectPath = (refreshOptions.projectPath || options.activeProjectPath || options.projectPath).trim();
-    if (!projectPath) return;
+    if (!projectPath) return false;
     try {
       void logFrontend("info", "pending permission refresh started", {
         deviceID: deviceId,
@@ -142,21 +149,24 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
       });
       const currentIds = new Set(permissions.map((permission) => permission.id));
       for (const permission of permissions) {
-        const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
+        const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
         upsertPendingPermission(permission);
         options.logPermissionRequested(permission);
         if (!permission.projectPath) void resolvePendingSessionProject(permission.sessionID);
         if (!alreadyPending) options.notifyPermissionRequested(permission);
+        if (!alreadyPending) options.onInboxInteractionDiscovered?.("permission", permission);
       }
       for (const permission of useWebStore.getState().pendingPermissions) {
         if (permission.deviceId !== deviceId || currentIds.has(permission.id)) continue;
-        if (permission.projectPath && permission.projectPath !== projectPath) continue;
-        removePendingPermission(permission.id);
+        if (!permission.projectPath || permission.projectPath !== projectPath) continue;
+        removePendingPermission(permission.id, permission.deviceId);
       }
       if (permissions.some((permission) => permission.sessionID === options.selectedSessionId)) options.setSessionAttention();
+      return true;
     } catch (err) {
-      if (refreshOptions.signal?.aborted) return;
+      if (refreshOptions.signal?.aborted) return false;
       void logFrontend("warn", "pending permission refresh failed", { deviceID: deviceId, projectPath, reason: refreshOptions.reason || "manual", error: options.errorMessage(err) });
+      return false;
     }
   }
 
@@ -173,8 +183,8 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         body: { answers },
       });
       options.recordInboxQuestionResponse(question, answers);
-      removePendingQuestion(question.id);
-      options.notifiedQuestionIdsRef.current.delete(question.id);
+      removePendingQuestion(question.id, question.deviceId);
+      options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`);
       void logFrontend("info", "question response sent", { questionID: question.id, sessionID: question.sessionID });
     } catch (err) {
       options.setError(options.errorMessage(err));
@@ -196,8 +206,8 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         projectPath: question.projectPath || options.activeProjectPath || options.projectPath.trim(),
       });
       options.recordInboxQuestionResponse(question, [], true);
-      removePendingQuestion(question.id);
-      options.notifiedQuestionIdsRef.current.delete(question.id);
+      removePendingQuestion(question.id, question.deviceId);
+      options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`);
       void logFrontend("info", "question rejected", { questionID: question.id, sessionID: question.sessionID });
     } catch (err) {
       options.setError(options.errorMessage(err));

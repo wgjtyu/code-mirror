@@ -1,0 +1,36 @@
+import { screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup } from "@testing-library/react";
+import { mockFetch, renderAppWithHistory, resetStore, user } from "./App.testUtils";
+import { useWebStore } from "./store";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  resetStore();
+});
+
+describe("InboxInteractionPage direct routes", () => {
+  it("loads a cold permission using the project query", async () => {
+    resetStore();
+    useWebStore.setState({ selectedDeviceId: "dev_1", projectPath: "/workspace/app", activeProjectPath: "/workspace/app" });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
+    ], { matchByPath: true });
+    renderAppWithHistory(["/inbox/dev_1/permission/p_cold?projectPath=%2Fworkspace%2Fapp"]);
+    expect(await screen.findByText("Cold request")).toBeInTheDocument();
+  });
+
+  it("shows confirmed stale state when no project context is available", async () => {
+    resetStore();
+    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    mockFetch([{ path: "/api/me", body: user("alice", "member") }, { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } }], { matchByPath: true });
+    renderAppWithHistory(["/inbox/dev_1/permission/missing"]);
+    await waitFor(() => expect(screen.getByTestId("inbox-interaction-stale")).toBeInTheDocument());
+  });
+});

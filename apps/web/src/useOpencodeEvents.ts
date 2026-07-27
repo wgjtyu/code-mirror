@@ -45,8 +45,9 @@ type UseOpencodeEventsOptions = {
   logPermissionRequested: (permission: PendingPermission) => void;
   notifyPermissionRequested: (permission: PendingPermission) => void;
   notifyQuestionRequested: (question: PendingQuestion) => void;
-  removePendingPermission: (permissionID: string) => void;
-  removePendingQuestion: (questionID: string) => void;
+  onInboxInteractionDiscovered?: (kind: "permission" | "question", item: PendingPermission | PendingQuestion) => void;
+  removePendingPermission: (permissionID: string, deviceId: string) => void;
+  removePendingQuestion: (questionID: string, deviceId: string) => void;
   rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
   resolvePendingProjectPath: (sessionID: string, explicitProjectPath?: string) => string;
   resolvePendingSessionProject: (sessionID: string) => void;
@@ -79,16 +80,20 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         projectPath,
       };
       if (!projectPath) void options.resolvePendingSessionProject(event.permission.sessionID);
-      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id);
+      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
       options.upsertPendingPermission(permission);
       options.logPermissionRequested(permission);
       if (permission.sessionID === currentSessionId) options.setSessionStatus("attention");
       if (!alreadyPending) options.notifyPermissionRequested(permission);
+      if (!alreadyPending && event.type === "permission.asked") {
+        options.onInboxInteractionDiscovered?.("permission", permission);
+      }
       return;
     }
     if (event.type === "permission.replied" && event.permissionID) {
-      options.removePendingPermission(event.permissionID);
-      options.notifiedPermissionIdsRef.current.delete(event.permissionID);
+      const deviceId = event.permission?.deviceId || options.selectedDeviceIdRef.current;
+      options.removePendingPermission(event.permissionID, deviceId);
+      options.notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(event.permissionID)}`);
       return;
     }
     if (event.type === "question.asked" && event.question) {
@@ -99,15 +104,17 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         projectPath,
       };
       if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID);
-      const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id);
+      const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
       options.upsertPendingQuestion(question);
       if (question.sessionID === currentSessionId) options.setSessionStatus("attention");
       if (!alreadyPending) options.notifyQuestionRequested(question);
+      if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
       return;
     }
     if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
-      options.removePendingQuestion(event.questionID);
-      options.notifiedQuestionIdsRef.current.delete(event.questionID);
+      const deviceId = event.question?.deviceId || options.selectedDeviceIdRef.current;
+      options.removePendingQuestion(event.questionID, deviceId);
+      options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(event.questionID)}`);
       return;
     }
     if (event.type === "session.status") {

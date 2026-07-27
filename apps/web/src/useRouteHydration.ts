@@ -59,6 +59,10 @@ export function useRouteHydration({
 
     setError("");
 
+    if (route?.name === "inboxInteraction") {
+      hydrateInboxDevice(route.deviceId, signal, currentRequestId);
+      return () => abortControllerRef.current?.abort();
+    }
     if (!route || !isWorkspaceRoute(route)) {
       if (!route) {
         const legacyMatch = location.pathname.match(/^\/sessions\/([^/]+)\/?$/);
@@ -99,6 +103,20 @@ export function useRouteHydration({
           setError("Session not found or you don't have access");
           navigate(routeToPath({ name: "devices" }), { replace: true });
         }
+      }
+    }
+
+    async function hydrateInboxDevice(deviceId: string, signal: AbortSignal, requestId: number) {
+      if (!devicesLoaded || !devices.some((device) => device.id === deviceId)) return;
+      if (selectedDeviceId !== deviceId) {
+        clearDeviceWorkspaceState();
+        setSelectedDeviceId(deviceId);
+      }
+      if (signal.aborted || requestId !== requestIdRef.current) return;
+      try {
+        await loadProjects(deviceId, { signal });
+      } catch {
+        if (!signal.aborted && requestId === requestIdRef.current) setError("Unable to load this device");
       }
     }
 

@@ -5,14 +5,15 @@ type UseConsoleBootstrapOptions = {
   auth: string;
   refreshDevices: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
-  refreshPendingPermissions: () => Promise<void>;
-  refreshPendingQuestions: (reason?: string) => Promise<void>;
+  refreshPendingPermissions: () => Promise<boolean>;
+  refreshPendingQuestions: (reason?: string) => Promise<boolean>;
   refreshProjectResources: () => Promise<void>;
   refreshProjects: (deviceId?: string) => Promise<void>;
   refreshSessionResources: () => Promise<void>;
   selectedDeviceId: string;
   sessionsLength: number;
   setError: (error: string) => void;
+  setAccessResourcesReady?: (ready: boolean) => void;
 };
 
 export function useConsoleBootstrap({
@@ -27,6 +28,7 @@ export function useConsoleBootstrap({
   selectedDeviceId,
   sessionsLength,
   setError,
+  setAccessResourcesReady,
 }: UseConsoleBootstrapOptions) {
   const refreshPendingPermissionsRef = useRef(refreshPendingPermissions);
   const refreshPendingQuestionsRef = useRef(refreshPendingQuestions);
@@ -39,18 +41,20 @@ export function useConsoleBootstrap({
   }, [auth]);
 
   useEffect(() => {
+    setAccessResourcesReady?.(false);
     if (auth !== "authenticated" || !selectedDeviceId) return;
     let cancelled = false;
     void (async () => {
       await refreshProjects(selectedDeviceId);
       if (!cancelled) await refreshProjectResources();
-      if (!cancelled) await refreshSessionResources();
-      if (!cancelled) await refreshMyShares();
+       if (!cancelled) await refreshSessionResources();
+       if (!cancelled) await refreshMyShares();
+       if (!cancelled) setAccessResourcesReady?.(true);
     })();
     return () => {
       cancelled = true;
     };
-  }, [auth, selectedDeviceId]);
+  }, [auth, selectedDeviceId, setAccessResourcesReady]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || sessionsLength === 0) return;

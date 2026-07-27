@@ -1,0 +1,126 @@
+import { PendingPermission, PendingQuestion } from "./store";
+import { canOperate, effectiveAccessRole, AccessRole } from "./accessRoles";
+import { Device, ProjectResource, SessionResource } from "./api";
+
+export type InboxInteractionKind = "permission" | "question";
+
+export type InboxInteraction =
+  | { kind: "permission"; item: PendingPermission }
+  | { kind: "question"; item: PendingQuestion };
+
+export function inboxInteractionKey(kind: InboxInteractionKind, deviceId: string, interactionId: string): string {
+  const safeDevice = deviceId || "_";
+  const safeId = interactionId || "_";
+  return `${kind}:${encodeURIComponent(safeDevice)}:${encodeURIComponent(safeId)}`;
+}
+
+export function interactionIdentity(kind: InboxInteractionKind, deviceId: string, interactionId: string): string {
+  return inboxInteractionKey(kind, deviceId, interactionId);
+}
+
+export function inboxInteractionKeyForItem(interaction: InboxInteraction): string {
+  return inboxInteractionKey(interaction.kind, interaction.item.deviceId, interaction.item.id);
+}
+
+export function sortInboxInteractions(items: InboxInteraction[]): InboxInteraction[] {
+  return [...items].sort((left, right) => {
+    if (left.item.createdAt !== right.item.createdAt) return left.item.createdAt - right.item.createdAt;
+    const leftKey = inboxInteractionKeyForItem(left);
+    const rightKey = inboxInteractionKeyForItem(right);
+    if (!leftKey && !rightKey) return 0;
+    if (!leftKey) return -1;
+    if (!rightKey) return 1;
+    return leftKey.localeCompare(rightKey);
+  });
+}
+
+export type QueueBuildResult<T> = {
+  queue: T[];
+  active: T | null;
+  skippedDeferred: number;
+  skippedAlreadyActive: number;
+};
+
+export function queueInteractions<T extends { key: string }>(
+  candidates: T[],
+  deferredKeys: ReadonlySet<string>,
+  activeKey: string | null,
+): QueueBuildResult<T> {
+  const seen = new Set<string>();
+  const eligible: T[] = [];
+  let skippedDeferred = 0;
+  for (const candidate of candidates) {
+    if (!candidate.key || seen.has(candidate.key)) continue;
+    seen.add(candidate.key);
+    if (deferredKeys.has(candidate.key)) {
+      skippedDeferred += 1;
+      continue;
+    }
+    eligible.push(candidate);
+  }
+  let active: T | null = null;
+  const queue: T[] = [];
+  let skippedAlreadyActive = 0;
+  if (eligible.length === 0) {
+    return { queue, active, skippedDeferred, skippedAlreadyActive };
+  }
+  if (activeKey) {
+    const matchIndex = eligible.findIndex((candidate) => candidate.key === activeKey);
+    if (matchIndex >= 0) {
+      active = eligible[matchIndex];
+      skippedAlreadyActive += 1;
+      queue.push(...eligible.slice(0, matchIndex), ...eligible.slice(matchIndex + 1));
+    } else {
+      active = eligible[0];
+      queue.push(...eligible.slice(1));
+    }
+  } else {
+    active = eligible[0];
+    queue.push(...eligible.slice(1));
+  }
+  return { queue, active, skippedDeferred, skippedAlreadyActive };
+}
+
+export type InteractionCapability = {
+  canOperate: boolean;
+  role: AccessRole;
+  isCurrentDevice: boolean;
+};
+
+export type InteractionCapabilityInput = {
+  selectedDeviceId: string;
+  itemDeviceId: string;
+  sessionID?: string;
+  projectPath?: string;
+  devices?: readonly Device[];
+  projectResources?: readonly ProjectResource[];
+  sessionResources?: readonly SessionResource[];
+  role?: AccessRole;
+};
+
+export function resolveInboxOperability({ selectedDeviceId, itemDeviceId, sessionID = "", projectPath = "", devices = [], projectResources = [], sessionResources = [], role }: InteractionCapabilityInput): InteractionCapability {
+  const sessionRole = sessionResources.find((resource) => resource.deviceId === itemDeviceId && resource.id === sessionID)?.accessRole;
+  const projectRole = projectResources.find((resource) => resource.deviceId === itemDeviceId && resource.directory === projectPath)?.accessRole;
+  const deviceRole = devices.find((device) => device.id === itemDeviceId)?.accessRole;
+  const deviceKnown = devices.some((device) => device.id === itemDeviceId);
+  const effectiveRole = effectiveAccessRole(sessionRole, projectRole, deviceRole || role);
+  return {
+    canOperate: deviceKnown && canOperate(effectiveRole),
+    role: effectiveRole,
+    isCurrentDevice: Boolean(selectedDeviceId) && Boolean(itemDeviceId) && selectedDeviceId === itemDeviceId,
+  };
+}
+
+export function annotateInboxInteractions(
+  permissions: PendingPermission[],
+  questions: PendingQuestion[],
+): InboxInteraction[] {
+  const interactions: InboxInteraction[] = [];
+  for (const permission of permissions) {
+    interactions.push({ kind: "permission", item: permission });
+  }
+  for (const question of questions) {
+    interactions.push({ kind: "question", item: question });
+  }
+  return sortInboxInteractions(interactions);
+}
