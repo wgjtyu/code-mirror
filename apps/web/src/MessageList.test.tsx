@@ -2,7 +2,7 @@ import { createRef } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { MessageList } from "./MessageList";
+import { MessageFeed, MessageList } from "./MessageList";
 
 describe("MessageList", () => {
   it("treats null messages as empty", () => {
@@ -262,6 +262,51 @@ describe("MessageList", () => {
     fireEvent.scroll(viewportRef.current!);
 
     expect(screen.queryByRole("button", { name: "Scroll to bottom" })).not.toBeInTheDocument();
+  });
+
+  it("renders default empty state copy when used directly via MessageFeed", () => {
+    render(
+      <MantineProvider>
+        <MessageFeed loading={false} messages={[]} renderBlocks={() => []} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("No messages in this view")).toBeInTheDocument();
+    expect(screen.getByText("Select a session to load its latest messages.")).toBeInTheDocument();
+  });
+
+  it("renders custom loading and empty copy via MessageFeed props", () => {
+    const { rerender } = render(
+      <MantineProvider>
+        <MessageFeed
+          loading
+          emptyDescription="No data yet"
+          emptyTitle="Empty title"
+          loadingLabel="Please wait..."
+          messages={[]}
+          renderBlocks={() => []}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Please wait...")).toBeInTheDocument();
+    expect(screen.queryByText("No data yet")).not.toBeInTheDocument();
+
+    rerender(
+      <MantineProvider>
+        <MessageFeed
+          loading={false}
+          emptyDescription="No data yet"
+          emptyTitle="Empty title"
+          loadingLabel="Please wait..."
+          messages={[]}
+          renderBlocks={() => []}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Empty title")).toBeInTheDocument();
+    expect(screen.getByText("No data yet")).toBeInTheDocument();
   });
 
 });

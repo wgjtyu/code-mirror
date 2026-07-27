@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Alert, Anchor, Badge, Box, Button, Card, Code, Group, Loader, Modal, Progress, Stack, Text, UnstyledButton, VisuallyHidden } from "@mantine/core";
+import { Anchor, Badge, Box, Button, Card, Code, Group, Modal, Progress, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconCheck, IconCircleDashed, IconDownload, IconMessage, IconRobot, IconX } from "@tabler/icons-react";
 import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
 import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
@@ -14,6 +14,7 @@ import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 import { subAgentMessageListenerKey } from "./messagePartLookup";
 import { toolDetailPath, subAgentPath } from "./routes";
 import { MessageBlobViewer, extractMessageBlobEntries, type MessageBlobLocation } from "./MessageBlobViewer";
+import { SubAgentMessageView } from "./SubAgentMessageView";
 
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
@@ -483,73 +484,16 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
         }}
         radius="lg"
       >
-        <Box className="sub-agent-modal-toolbar">
-          <Box className="sub-agent-modal-toolbar-left">
-            <span className={`sub-agent-status-dot ${statusClass}`} aria-hidden="true" />
-            <span className={`sub-agent-modal-status ${statusClass}`}>
-              <StatusIcon size={12} stroke={2.2} />
-              {statusLabel}
-            </span>
-            <span className="sub-agent-session-label" title={sessionId || ""}>
-              {sessionId ? `session ${shortSessionID(sessionId)}` : ""}
-            </span>
-            {loading && subMessages.length > 0 && (
-              <span className="sub-agent-refresh-indicator">
-                <span className="sub-agent-refresh-dot" aria-hidden="true" />
-                Refreshing
-              </span>
-            )}
-          </Box>
-        </Box>
-
-        <VisuallyHidden role="status" aria-live="polite">
-          {loading && subMessages.length === 0 && "Loading sub-agent messages"}
-          {loading && subMessages.length > 0 && "Refreshing sub-agent messages"}
-          {error && `Error loading sub-agent messages: ${error}`}
-          {!loading && !error && subMessages.length === 0 && "No sub-agent messages"}
-        </VisuallyHidden>
-
-        {loading && subMessages.length === 0 && (
-          <div className="sub-agent-loading-state">
-            <Loader color="blue" size="sm" />
-            <Text size="sm" c="dimmed">Loading sub-agent messages...</Text>
-          </div>
-        )}
-
-        {error && (
-          <Alert color="red" title="Failed to load sub-agent messages" variant="light">
-            {error}
-          </Alert>
-        )}
-
-        {!loading && !error && subMessages.length === 0 && (
-          <div className="sub-agent-empty-state">
-            <Text size="sm" c="dimmed">No sub-agent messages loaded.</Text>
-          </div>
-        )}
-
-        {!error && subMessages.length > 0 && (
-          <Box ref={subAgentViewportRef} className="sub-agent-modal-viewport">
-            <Box className="sub-agent-execution-list">
-              {subMessages.map((message) => {
-                const blocks = safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean);
-                if (blocks.length === 0) return null;
-                const role = message.info.role || "message";
-                return (
-                  <Box key={message.info.id} className={`sub-agent-message-item role-${role}`}>
-                    <span className="sub-agent-message-dot" aria-hidden="true" />
-                    <Card className="sub-agent-message-card" withBorder>
-                      <Box className="sub-agent-message-role-tag">
-                        {role === "assistant" ? "Assistant" : role === "user" ? "User" : "Message"}
-                      </Box>
-                      <Stack gap="xs">{blocks}</Stack>
-                    </Card>
-                  </Box>
-                );
-              })}
-            </Box>
-          </Box>
-        )}
+        <SubAgentMessageView
+          error={error}
+          loading={loading}
+          messages={subMessages}
+          renderBlocks={(message) => safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean)}
+          sessionId={sessionId}
+          status={{ label: statusLabel, tone: failed ? "failed" : completed ? "completed" : "running" }}
+          viewportClassName="sub-agent-modal-viewport"
+          viewportRef={subAgentViewportRef}
+        />
       </Modal>
     </Card>
   );
