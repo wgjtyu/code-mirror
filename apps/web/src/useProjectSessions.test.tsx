@@ -92,7 +92,7 @@ describe("useProjectSessions cache handling", () => {
     expect(result.current.sessionsRefreshing).toBe(false);
     expect(result.current.messagesRefreshing).toBe(false);
     expect(useWebStore.getState().selectedSessionId).toBe("ses_fresh");
-    expect(useWebStore.getState().messages).toEqual([]);
+    expect(useWebStore.getState().messages).toEqual([{ info: { id: "msg_fresh_cached" }, parts: [] }]);
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_fresh/message"'))).toBe(false);
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_cached/message"'))).toBe(false);
   });
@@ -252,10 +252,11 @@ describe("useProjectSessions cache handling", () => {
     await act(async () => {
       loadMessagesPromise = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror" });
     });
-    useWebStore.getState().setMessages([
+    useWebStore.getState().setSessionMessageCache("dev_1:ses_live", [
       { info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "live text" }] },
       { info: { id: "msg_2", role: "assistant" }, parts: [{ id: "part_2", type: "text", text: "sse only" }] },
     ]);
+    useWebStore.getState().setMessages(useWebStore.getState().messagesBySessionKey["dev_1:ses_live"]);
 
     await act(async () => {
       resolveMessages?.();
@@ -266,6 +267,53 @@ describe("useProjectSessions cache handling", () => {
     expect(messages.map((message) => message.info.id)).toEqual(["msg_1", "msg_2"]);
     expect(messages[0]?.parts[0]?.text).toBe("live text");
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_live"]?.map((message) => message.info.id)).toEqual(["msg_1", "msg_2"]);
+  });
+
+  it("uses the full active runtime history as the refresh anchor", async () => {
+    const activeMessages = Array.from({ length: 600 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [] }));
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_live", activeProjectPath: "/workspace/code-mirror", messages: activeMessages, messagesBySessionKey: { "dev_1:ses_live": activeMessages.slice(-500) } });
+    const fetchMock = mockFetch([{ path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_600" }, parts: [] }], headers: { "X-Code-Mirror-Anchor-Found": "true" } } }], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", silent: true, scrollToEnd: false }); });
+
+    const request = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_live/message"));
+    expect(JSON.parse(String(request?.[1]?.body)).query).toContain("cmAfter=msg_599");
+    expect(useWebStore.getState().messages).toHaveLength(601);
+    expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_600");
+  });
+
+  it("atomically clears the old project context before a cross-device load", async () => {
+    let resolveSessions: (() => void) | undefined;
+    mockFetch([{ path: "/api/devices/dev_2/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { resolveSessions = resolve; }), body: { ok: true, status: 200, body: [] } }], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/old", selectedSessionId: "ses_old", sessions: [{ id: "ses_old" }], messages: [{ info: { id: "msg_old" }, parts: [] }] });
+    const { result } = renderHook(() => projectSessionsHook("ses_old"));
+
+    let loading: Promise<void>;
+    await act(async () => { loading = result.current.loadSessions("/workspace/new", { deviceId: "dev_2" }); });
+    expect(useWebStore.getState()).toMatchObject({ selectedDeviceId: "dev_2", activeProjectPath: "/workspace/new", selectedSessionId: "", sessions: [], messages: [] });
+    resolveSessions?.();
+    await act(async () => { await loading!; });
+  });
+
+  it("appends an anchor delta after live history in response order and preserves its cursor", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_live", activeProjectPath: "/workspace/code-mirror", messages: [{ info: { id: "opaque-z" }, parts: [] }, { info: { id: "opaque-a" }, parts: [] }], messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "opaque-z" }, parts: [] }, { info: { id: "opaque-a" }, parts: [] }] }, messageNextCursorBySessionKey: { "dev_1:ses_live": "keep" } });
+    const fetchMock = mockFetch([{ path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [{ info: { id: "opaque-q" }, parts: [] }, { info: { id: "opaque-b" }, parts: [] }], headers: { "X-Code-Mirror-Anchor-Found": "true" } } }], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+    await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["opaque-z", "opaque-a", "opaque-q", "opaque-b"]);
+    expect(useWebStore.getState().messageNextCursorBySessionKey["dev_1:ses_live"]).toBe("keep");
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/devices/dev_1/opencode"))).toBe(true);
+  });
+
+  it("rebases authoritative tails for both false and missing anchor headers", async () => {
+    for (const headers of [{ "X-Code-Mirror-Anchor-Found": "false" }, {}]) {
+      useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_live", activeProjectPath: "/workspace/code-mirror", messages: [{ info: { id: "current-only", role: "assistant" }, parts: [] }], messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "current-only", role: "user" }, parts: [] }] } });
+      mockFetch([{ path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [{ info: { id: "authoritative" }, parts: [] }], headers } }], { matchByPath: true });
+      const { result } = renderHook(() => projectSessionsHook("ses_live"));
+      await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+      expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["authoritative"]);
+    }
   });
 
   it("hides sub-agent sessions that have a parent_id", async () => {

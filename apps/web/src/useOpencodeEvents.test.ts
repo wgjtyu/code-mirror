@@ -69,6 +69,21 @@ describe("useOpencodeEvents", () => {
     expect(scrollMessagesToEnd).not.toHaveBeenCalled();
   });
 
+  it("uses the current store session when the selected-session ref is stale", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_old" });
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_new", messages: [] });
+    applyOpencodeEvent({ type: "message.updated", sessionID: "ses_new", messageInfo: { id: "msg_new", sessionID: "ses_new" } });
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_new"]);
+  });
+
+  it("drops events tagged for a different device", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current" });
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_current", messages: [] });
+    applyOpencodeEvent({ deviceId: "dev_2", type: "message.updated", sessionID: "ses_current", messageInfo: { id: "msg_old_device", sessionID: "ses_current" } });
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_2:ses_current"]).toBeUndefined();
+  });
+
   it("caches non-current part updates using outer event ids when the part is incomplete", () => {
     const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current" });
     useWebStore.setState({

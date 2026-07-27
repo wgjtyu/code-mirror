@@ -160,6 +160,8 @@ type WebState = {
   setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
   setSessionRuntimeStatus: (deviceId: string, projectPath: string, sessionId: string, status: SessionStatusType) => void;
   setSelectedSessionId: (value: string) => void;
+  bindSelectedSession: (deviceId: string, sessionId: string) => void;
+  bindProjectContext: (deviceId: string, projectPath: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
   setSessionMessageNextCursor: (sessionKey: string, cursor: string) => void;
@@ -330,6 +332,18 @@ export const useWebStore = create<WebState>()(
         return { sessionRuntimeStatusByProjectKey };
       }),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
+      bindSelectedSession: (deviceId, selectedSessionId) => set((state) => {
+        const deviceChanged = state.selectedDeviceId !== deviceId;
+        const sameIdentity = state.selectedDeviceId === deviceId && state.selectedSessionId === selectedSessionId;
+        const key = `${deviceId}:${selectedSessionId}`;
+        return {
+          selectedDeviceId: deviceId,
+          selectedSessionId,
+          ...(deviceChanged ? { sessions: [] } : {}),
+          ...(sameIdentity ? {} : { messages: Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, key) ? safeArray(state.messagesBySessionKey[key]) : [] }),
+        };
+      }),
+      bindProjectContext: (selectedDeviceId, activeProjectPath) => set({ selectedDeviceId, activeProjectPath, sessions: [], selectedSessionId: "", messages: [] }),
       setMessages: (value) => set((state) => ({ messages: safeArray(applyUpdater(value, state.messages)).slice(-MESSAGE_CACHE_LIMIT) })),
       setSessionMessageCache: (sessionKey, messages) => set((state) => {
         if (!sessionKey) return {};

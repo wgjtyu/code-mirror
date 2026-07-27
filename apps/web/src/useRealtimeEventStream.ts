@@ -102,6 +102,7 @@ export function useRealtimeEventStream({
       });
       if (cancelled) return;
       if (!opencodeEvent) return;
+      opencodeEvent.deviceId = selectedDeviceId;
       if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         setEventState("reconnecting");

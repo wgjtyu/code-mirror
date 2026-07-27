@@ -49,6 +49,36 @@ afterEach(() => {
 });
 
 describe("web store", () => {
+  it("restores a target keyed cache when binding a different identity", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_a", selectedSessionId: "ses_a", messages: [{ info: { id: "a" }, parts: [] }], messagesBySessionKey: { "dev_b:ses_b": [{ info: { id: "b" }, parts: [] }] } });
+    useWebStore.getState().bindSelectedSession("dev_b", "ses_b");
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["b"]);
+  });
+
+  it("clears the projection when binding a different identity with no keyed cache", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_a", selectedSessionId: "ses_a", messages: [{ info: { id: "a" }, parts: [] }], messagesBySessionKey: {} });
+    useWebStore.getState().bindSelectedSession("dev_b", "ses_b");
+    expect(useWebStore.getState().messages).toEqual([]);
+  });
+
+  it("clears sessions when binding a different device", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_a", sessions: [{ id: "ses_a" }] });
+    useWebStore.getState().bindSelectedSession("dev_b", "ses_b");
+    expect(useWebStore.getState().sessions).toEqual([]);
+  });
+
+  it("preserves sessions when binding another session on the same device", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_a", sessions: [{ id: "ses_a" }] });
+    useWebStore.getState().bindSelectedSession("dev_a", "ses_b");
+    expect(useWebStore.getState().sessions).toEqual([{ id: "ses_a" }]);
+  });
+
+  it("preserves a 1000-message live projection for the same exact identity", () => {
+    const messages = Array.from({ length: 1000 }, (_, index) => ({ info: { id: `m${index}` }, parts: [] }));
+    useWebStore.setState({ selectedDeviceId: "dev_a", selectedSessionId: "ses_a", messages, messagesBySessionKey: { "dev_a:ses_a": messages.slice(-500) } });
+    useWebStore.getState().bindSelectedSession("dev_a", "ses_a");
+    expect(useWebStore.getState().messages).toHaveLength(1000);
+  });
   it("clears sensitive workspace state on reset and keeps promptAgent", () => {
     useWebStore.setState({
       devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }],

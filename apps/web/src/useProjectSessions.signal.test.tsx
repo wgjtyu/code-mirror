@@ -203,7 +203,7 @@ describe("request generation and identity guards", () => {
     await act(async () => {
       messagesPromise = result.current.loadMessages("ses_live", { deviceId: "dev_1", requestDirectory: "/workspace/code-mirror", force: true });
     });
-    expect(setMessagesLoading).toHaveBeenLastCalledWith(true);
+    expect(setMessagesLoading).toHaveBeenLastCalledWith(false);
 
     setMessagesLoading.mockClear();
     await act(async () => {

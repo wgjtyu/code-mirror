@@ -146,6 +146,7 @@ export function App() {
     setPromptDraft,
     setSelectedDeviceId,
     setSelectedSessionId,
+    bindSelectedSession,
     setSelectedSessionModel,
     setSendShortcut,
     setSessionPromptAgent,
@@ -315,6 +316,7 @@ export function App() {
     devicesLoaded: devicesLoadedRef.current,
     isMobileConsole: Boolean(isMobileConsole),
     projectResources,
+    sessions,
     sessionResources,
     activeDirectory,
     selectedDeviceId,
@@ -336,7 +338,7 @@ export function App() {
     setSelectedDeviceId,
     setActiveProjectPath,
     setProjectPath,
-    setSelectedSessionId,
+    bindSelectedSession,
     setError,
     clearDeviceWorkspaceState,
   });
@@ -466,7 +468,7 @@ export function App() {
      sessionAccessRoles: derived.sessionAccessRoles,
     setActiveProjectPath,
     setProjectPath,
-    setSelectedSessionId,
+    bindSelectedSession,
   });
 
   async function openNotificationTarget(target: NotificationTarget) {
@@ -635,12 +637,11 @@ export function App() {
     sessions,
     setBusyAction,
     setError,
-    setMessages,
     setOlderMessagesAvailable,
     setProjectSessionCache,
     setPromptDraft,
     setPromptWithoutSession,
-    setSelectedSessionId,
+    bindSelectedSession,
     setSelectedSessionModel,
     setSessionStatus,
     setSessions,

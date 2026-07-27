@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { MessageBundle, opencode } from "./api";
+import { MessageBundle, opencodeWithMeta } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
-import { mergeMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { messageTimeValue, stringPartValue } from "./messageUtils";
 import { useWebStore } from "./store";
 import { OpencodeEvent } from "./useOpencodeEvents";
@@ -38,27 +38,36 @@ export function useSubAgentMessages({
     const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
     if (!requestDeviceId || !sessionId) return;
     const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
-    const runtimeCachedMessages = cacheKey ? useWebStore.getState().messagesBySessionKey[cacheKey] || [] : [];
-    if (runtimeCachedMessages.length > 0) setMessages(runtimeCachedMessages);
+    const initialState = useWebStore.getState();
+    const hasRuntimeKey = Boolean(cacheKey && Object.prototype.hasOwnProperty.call(initialState.messagesBySessionKey, cacheKey));
+    const runtimeCachedMessages = hasRuntimeKey ? initialState.messagesBySessionKey[cacheKey!] || [] : [];
+    setMessages(runtimeCachedMessages);
     let cancelled = false;
+    const controller = new AbortController();
     async function load() {
       setLoading(true);
       setError("");
       try {
-        if (runtimeCachedMessages.length === 0 && cacheKey) {
-          const cachedMessages = await getCachedSessionMessages(cacheKey);
-          if (!cancelled && cachedMessages.length > 0) setMessages(cachedMessages);
+        let baseline = hasRuntimeKey ? runtimeCachedMessages : (cacheKey ? await getCachedSessionMessages(cacheKey) : []);
+        if (!hasRuntimeKey && cacheKey) {
+          const latestState = useWebStore.getState();
+          if (Object.prototype.hasOwnProperty.call(latestState.messagesBySessionKey, cacheKey)) {
+            baseline = mergeMessageDelta(baseline, latestState.messagesBySessionKey[cacheKey] || []);
+          }
         }
-        const data = await opencode<MessageBundle[]>(requestDeviceId, {
+        if (!cancelled && !hasRuntimeKey && baseline.length > 0) setMessages((current) => mergeMessageDelta(current, baseline));
+        const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
           method: "GET",
           path: `/session/${sessionId}/message`,
-          query: "cmTail=30",
+          query: messageRefreshQuery(baseline),
           projectPath,
-        });
+        }, { signal: controller.signal });
         if (cancelled) return;
-        const fetchedMessages = normalizeSubAgentMessages(data);
+        const fetchedMessages = normalizeSubAgentMessages(result.body);
         setMessages((current) => {
-          const nextMessages = mergeMessageBundles(current, fetchedMessages);
+          const nextMessages = isAnchorFound(result.headers)
+            ? mergeMessageDelta(current, fetchedMessages)
+            : rebaseMessageBundles(current, fetchedMessages, baseline);
           if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
           return nextMessages;
         });
@@ -71,6 +80,7 @@ export function useSubAgentMessages({
     void load();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [active, deviceId, projectPath, sessionId]);
 
@@ -111,9 +121,11 @@ export function normalizeSubAgentMessages(value: unknown): MessageBundle[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isObject(item) || !isObject(item.info)) return [];
+    const id = stringPartValue(item.info.id);
+    if (!id) return [];
     return [{
       info: {
-        id: stringPartValue(item.info.id) || `msg_${Math.random().toString(36).slice(2)}`,
+        id,
         parentID: stringPartValue(item.info.parentID) || stringPartValue(item.info.parentId) || stringPartValue(item.info.parent_id) || undefined,
         role: stringPartValue(item.info.role),
         time: messageTimeValue(item.info.time),
@@ -121,6 +133,19 @@ export function normalizeSubAgentMessages(value: unknown): MessageBundle[] {
       parts: Array.isArray(item.parts) ? item.parts : [],
     }];
   });
+}
+
+function lastMessageID(messages: MessageBundle[]) {
+  return messages[messages.length - 1]?.info.id || "";
+}
+
+function messageRefreshQuery(messages: MessageBundle[]) {
+  const after = lastMessageID(messages);
+  return new URLSearchParams({ cmTail: "30", ...(after ? { cmAfter: after } : {}) }).toString();
+}
+
+function isAnchorFound(headers: Record<string, string>) {
+  return headers["X-Code-Mirror-Anchor-Found"]?.toLowerCase() === "true";
 }
 
 function normalizedSubAgentMessagePart(event: OpencodeEvent) {

@@ -8,6 +8,7 @@ type RouteHydrationOptions = {
   devicesLoaded: boolean;
   isMobileConsole: boolean;
   projectResources: Array<{ id: string; deviceId: string; directory: string; title?: string }>;
+  sessions: Array<{ id: string }>;
   sessionResources: Array<{ id: string; deviceId: string; projectId?: string; directory?: string; title?: string }>;
   activeDirectory: string;
   selectedDeviceId: string;
@@ -18,7 +19,7 @@ type RouteHydrationOptions = {
   setSelectedDeviceId: (deviceId: string) => void;
   setActiveProjectPath: (path: string) => void;
   setProjectPath: (path: string) => void;
-  setSelectedSessionId: (sessionId: string) => void;
+  bindSelectedSession: (deviceId: string, sessionId: string) => void;
   setError: (error: string) => void;
   clearDeviceWorkspaceState: () => void;
 };
@@ -28,6 +29,7 @@ export function useRouteHydration({
   devicesLoaded,
   isMobileConsole,
   projectResources,
+  sessions,
   sessionResources,
   activeDirectory,
   selectedDeviceId,
@@ -38,7 +40,7 @@ export function useRouteHydration({
   setSelectedDeviceId,
   setActiveProjectPath,
   setProjectPath,
-  setSelectedSessionId,
+  bindSelectedSession,
   setError,
   clearDeviceWorkspaceState,
 }: RouteHydrationOptions) {
@@ -154,7 +156,7 @@ export function useRouteHydration({
             if (signal.aborted || requestId !== requestIdRef.current) return;
           }
           if (selectedSessionId) {
-            setSelectedSessionId("");
+            bindSelectedSession(route.deviceId, "");
           }
           return;
         }
@@ -207,14 +209,15 @@ export function useRouteHydration({
           }
         }
 
-        if (deviceChanged || directoryChanged) {
+        const targetSessionMissing = !sessions.some((item) => item.id === route.sessionId);
+        if (deviceChanged || directoryChanged || targetSessionMissing) {
           await loadSessions(project.directory, { deviceId: route.deviceId, signal });
           if (signal.aborted || requestId !== requestIdRef.current) return;
         }
 
         const sessionChanged = selectedSessionId !== route.sessionId;
         if (sessionChanged) {
-          setSelectedSessionId(route.sessionId);
+          bindSelectedSession(route.deviceId, route.sessionId);
         }
 
         if (route.name === "chat" || route.name === "todos" || route.name === "toolDetail" || route.name === "subAgent") {
@@ -238,6 +241,7 @@ export function useRouteHydration({
     devices.length,
     devices.map((d) => d.id).join(","),
     projectResources.map((p) => p.id).join(","),
+    sessions.map((s) => s.id).join(","),
     sessionResources.map((s) => s.id).join(","),
   ]);
 }

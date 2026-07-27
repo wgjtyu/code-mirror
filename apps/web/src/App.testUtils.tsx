@@ -57,7 +57,7 @@ export async function openUserMenu(username: string) {
   await userEvent.click(screen.getByRole("button", { name: username }));
 }
 
-export function mockFetch(responses: Array<{ path: string; requestBodyPath?: string; status?: number; delay?: Promise<void>; body: unknown }>, options: { matchByPath?: boolean } = {}) {
+export function mockFetch(responses: Array<{ path: string; requestBodyPath?: string; status?: number; delay?: Promise<void>; body: unknown; headers?: Record<string, string> }>, options: { matchByPath?: boolean } = {}) {
   const queue = [...responses];
   const trackedProjects: Array<{ deviceId: string; directory: string; opencodeId: string; id: string }> = [];
   const trackedSessions: Array<{ deviceId: string; sessionId: string; directory: string; projectId: string }> = [];
@@ -255,7 +255,7 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
     }
     return new Response(JSON.stringify(next.body), {
       status: next.status || 200,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(next?.headers || {}) },
     });
   });
   vi.stubGlobal("fetch", fetchMock);

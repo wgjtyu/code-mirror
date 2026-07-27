@@ -403,6 +403,230 @@ func TestOpencodeProxyPreservesMessageCursorHeaders(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxyAfterAnchorProbeAndFallback(t *testing.T) {
+	var queries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		messages := make([]map[string]any, 0, 40)
+		ids := []string{"opaque-z", "opaque-a", "opaque-q"}
+		for len(ids) < 40 {
+			ids = append(ids, "opaque-"+strconv.Itoa(len(ids)))
+		}
+		start := 0
+		if r.URL.Query().Get("limit") == "30" {
+			start = 10
+		}
+		for _, id := range ids[start:] {
+			messages = append(messages, map[string]any{"info": map[string]any{"id": id}, "parts": []any{}})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(messages)
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=opaque-z&cmTail=30&foo=bar", ProjectPath: "/repo"})
+	if err != nil || !response.OK {
+		t.Fatalf("after request: response=%#v err=%v", response, err)
+	}
+	if response.Headers["X-Code-Mirror-Anchor-Found"] != "true" {
+		t.Fatalf("headers=%#v", response.Headers)
+	}
+	var messages []struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 39 || messages[0].Info.ID != "opaque-a" {
+		t.Fatalf("unexpected suffix %#v queries=%#v", messages, queries)
+	}
+	if len(queries) != 2 || queries[0] != "directory=%2Frepo&foo=bar&limit=30" || queries[1] != "directory=%2Frepo&foo=bar" {
+		t.Fatalf("queries=%#v", queries)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorProbeHitExcludesAnchor(t *testing.T) {
+	var calls int
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if got := r.URL.RawQuery; got != "foo=bar&limit=30" {
+			t.Fatalf("query = %q, want foo=bar&limit=30", got)
+		}
+		_, _ = w.Write([]byte(`[{"info":{"id":"before"},"parts":[]},{"info":{"id":"anchor"},"parts":[]},{"info":{"id":"after-1"},"parts":[]},{"info":{"id":"after-2"},"parts":[]}]`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=anchor&cmTail=30&foo=bar"})
+	if err != nil || !response.OK {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+	if calls != 1 || response.Headers["X-Code-Mirror-Anchor-Found"] != "true" {
+		t.Fatalf("calls=%d headers=%#v", calls, response.Headers)
+	}
+	if strings.Contains(string(response.Body), "anchor") || string(response.Body) != `[{"info":{"id":"after-1"},"parts":[]},{"info":{"id":"after-2"},"parts":[]}]` {
+		t.Fatalf("unexpected body %s", response.Body)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorLatestReturnsEmpty(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"info":{"id":"latest"},"parts":[]}]`))
+	}))
+	defer opencode.Close()
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=latest&cmTail=30"})
+	if err != nil || !response.OK || string(response.Body) != "[]" || response.Headers["X-Code-Mirror-Anchor-Found"] != "true" {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorMissingFallsBackToAuthoritativeTail(t *testing.T) {
+	var queries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		messages := make([]map[string]any, 0, 35)
+		for i := 0; i < 35; i++ {
+			messages = append(messages, map[string]any{"info": map[string]any{"id": "id-" + strconv.Itoa(i)}, "parts": []any{}})
+		}
+		_ = json.NewEncoder(w).Encode(messages)
+	}))
+	defer opencode.Close()
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=missing&cmTail=30&foo=bar"})
+	if err != nil || !response.OK || response.Headers["X-Code-Mirror-Anchor-Found"] != "false" {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+	var messages []struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 30 || messages[0].Info.ID != "id-5" || messages[29].Info.ID != "id-34" || len(queries) != 2 || queries[1] != "foo=bar" {
+		t.Fatalf("queries=%#v messages=%#v", queries, messages)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorOutsideProbeUsesFullScanInSourceOrder(t *testing.T) {
+	var queries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.RawQuery)
+		start := 0
+		if r.URL.Query().Get("limit") == "30" {
+			start = 2
+		}
+		messages := make([]map[string]any, 0, 5-start)
+		for _, id := range []string{"old", "anchor", "opaque-z", "opaque-a", "opaque-q"}[start:] {
+			messages = append(messages, map[string]any{"info": map[string]any{"id": id}, "parts": []any{}})
+		}
+		_ = json.NewEncoder(w).Encode(messages)
+	}))
+	defer opencode.Close()
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", ProjectPath: "/repo", Query: "cmAfter=anchor&cmTail=30&foo=bar"})
+	if err != nil || !response.OK || response.Headers["X-Code-Mirror-Anchor-Found"] != "true" {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+	if len(queries) != 2 || queries[0] != "directory=%2Frepo&foo=bar&limit=30" || queries[1] != "directory=%2Frepo&foo=bar" {
+		t.Fatalf("queries=%#v", queries)
+	}
+	var messages []struct {
+		Info struct {
+			ID string `json:"id"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(response.Body, &messages); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"opaque-z", "opaque-a", "opaque-q"}
+	if len(messages) != len(want) {
+		t.Fatalf("messages=%#v", messages)
+	}
+	for i, message := range messages {
+		if message.Info.ID != want[i] {
+			t.Fatalf("message %d = %q, want %q", i, message.Info.ID, want[i])
+		}
+	}
+}
+
+func TestOpencodeProxyAfterAnchorMissingOnEmptyUpstream(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`[]`)) }))
+	defer opencode.Close()
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=missing&cmTail=30"})
+	if err != nil || !response.OK || string(response.Body) != "[]" || response.Headers["X-Code-Mirror-Anchor-Found"] != "false" {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorRejectsPrivateQueryErrorsAndAmbiguity(t *testing.T) {
+	calls := 0
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer opencode.Close()
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	for _, query := range []string{"cmAfter=anchor&cmTail=30&cmLimit=1", "cmAfter=anchor&cmTail=30&cmBefore=old", "cmAfter=anchor&cmTail=30&before=old", "cmAfter=%zz&cmTail=30"} {
+		response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: query})
+		if err != nil || response.Status != http.StatusBadRequest {
+			t.Fatalf("query %q response=%#v err=%v", query, response, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("malformed or ambiguous requests reached upstream %d times", calls)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorCallsBypassMessagePageCache(t *testing.T) {
+	calls := 0
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`[{"info":{"id":"anchor"},"parts":[]},{"info":{"id":"later"},"parts":[]}]`))
+	}))
+	defer opencode.Close()
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	request := protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=anchor&cmTail=30"}
+	for range 2 {
+		response, err := proxy.Handle(context.Background(), request)
+		if err != nil || !response.OK {
+			t.Fatalf("response=%#v err=%v", response, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("identical cmAfter calls reached upstream %d times, want 2", calls)
+	}
+}
+
+func TestOpencodeProxyAfterAnchorFallbackFailureDoesNotEmitFalse(t *testing.T) {
+	for _, status := range []int{http.StatusBadGateway, http.StatusOK} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			calls := 0
+			opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls == 1 {
+					_, _ = w.Write([]byte(`[{"info":{"id":"other"},"parts":[]}]`))
+					return
+				}
+				w.Header().Set("X-Code-Mirror-Anchor-Found", "false")
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					_, _ = w.Write([]byte(`not-json`))
+				}
+			}))
+			defer opencode.Close()
+			proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+			response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/s/message", Query: "cmAfter=anchor&cmTail=30"})
+			if err == nil && response.Headers["X-Code-Mirror-Anchor-Found"] == "false" {
+				t.Fatalf("failure emitted false header: %#v", response)
+			}
+		})
+	}
+}
+
 func TestExtractPagingTranslatesMessageTailToUpstreamLimit(t *testing.T) {
 	tests := []struct {
 		name      string
