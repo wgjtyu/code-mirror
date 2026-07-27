@@ -44,6 +44,7 @@ afterEach(() => {
     pendingPermissions: [],
     pendingQuestions: [],
     inboxHistory: [],
+    deferredInboxKeys: [],
   });
 });
 
@@ -150,8 +151,8 @@ describe("web store", () => {
 
     const history = useWebStore.getState().inboxHistory;
     expect(history).toHaveLength(200);
-    expect(history[0]?.id).toBe("permission:perm_300");
-    expect(history.at(-1)?.id).toBe("permission:perm_101");
+    expect(history[0]?.id).toBe("permission:dev_1:perm_300");
+    expect(history.at(-1)?.id).toBe("permission:dev_1:perm_101");
   });
 
   it("remembers prompt agents per session", () => {
@@ -358,6 +359,97 @@ describe("web store", () => {
     expect(state.projectsByDeviceId.dev_1[0]?.id).toBe("proj_1");
     expect(state.sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "retry" });
     expect(state.mainSessionIDsByProjectKey["dev_1:/workspace/a"]).toEqual(["ses_1"]);
+  });
+
+  it("persists and restores deferred inbox keys for active permissions and questions", () => {
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_1");
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([
+      "permission:dev_1:perm_1",
+      "question:dev_1:q_1",
+    ]);
+  });
+
+  it("drops deferred keys when the underlying permission is removed", () => {
+    useWebStore.getState().upsertPendingPermission({
+      id: "perm_1",
+      deviceId: "dev_1",
+      projectPath: "/workspace/app",
+      sessionID: "ses_1",
+      title: "Approve",
+      createdAt: 1,
+    });
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+
+    expect(useWebStore.getState().deferredInboxKeys).toEqual(["permission:dev_1:perm_1"]);
+
+    useWebStore.getState().removePendingPermission("perm_1", "dev_1");
+
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([]);
+  });
+
+  it("drops deferred keys when the underlying question is removed", () => {
+    useWebStore.getState().upsertPendingQuestion({
+      id: "q_1",
+      deviceId: "dev_1",
+      projectPath: "/workspace/app",
+      sessionID: "ses_1",
+      questions: [{ question: "Q", header: "H", options: [{ label: "A", description: "" }] }],
+      createdAt: 1,
+    });
+    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_1");
+
+    useWebStore.getState().removePendingQuestion("q_1", "dev_1");
+
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([]);
+  });
+
+  it("reconciles deferred keys to only active interactions on demand", () => {
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_active");
+    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_stale");
+
+    useWebStore.getState().reconcileDeferredInboxKeys(["permission:dev_1:perm_active"]);
+
+    expect(useWebStore.getState().deferredInboxKeys).toEqual(["permission:dev_1:perm_active"]);
+  });
+
+  it("clears deferred inbox keys on reset", () => {
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_1");
+
+    useWebStore.getState().resetWorkspaceState();
+
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([]);
+  });
+
+  it("normalizes persisted deferred keys to currently pending interactions", () => {
+    useWebStore.setState({
+      pendingPermissions: [
+        { id: "perm_active", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve", createdAt: 1 },
+      ],
+      pendingQuestions: [
+        { id: "q_active", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", questions: [], createdAt: 1 },
+      ],
+    });
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_active");
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_stale");
+    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_active");
+    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_stale");
+    useWebStore.getState().markInboxInteractionDeferred("not-a-key");
+    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_active");
+
+    useWebStore.getState().reconcileDeferredInboxKeys([
+      "permission:dev_1:perm_active",
+      "question:dev_1:q_active",
+    ]);
+
+    const keys = useWebStore.getState().deferredInboxKeys;
+    expect(keys).toEqual([
+      "permission:dev_1:perm_active",
+      "question:dev_1:q_active",
+    ]);
   });
 
 });

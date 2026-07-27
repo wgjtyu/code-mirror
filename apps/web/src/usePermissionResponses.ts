@@ -9,7 +9,7 @@ type UsePermissionResponsesOptions = {
   notifiedPermissionIdsRef: MutableRefObject<Set<string>>;
   projectPathInput: string;
   recordInboxPermissionResponse: (permission: PendingPermission, response: PermissionResponse) => void;
-  removePendingPermission: (permissionID: string) => void;
+  removePendingPermission: (permissionID: string, deviceId: string) => void;
   selectedDeviceId: string;
   setError: (error: string) => void;
 };
@@ -37,13 +37,13 @@ export function usePermissionResponses({
         body: { response },
       });
       recordInboxPermissionResponse(permission, response);
-      removePendingPermission(permission.id);
-      notifiedPermissionIdsRef.current.delete(permission.id);
+      removePendingPermission(permission.id, permission.deviceId);
+      notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`);
       void logFrontend("info", "permission response sent", { permissionID: permission.id, sessionID: permission.sessionID, response });
     } catch (err) {
       if (err instanceof OpencodeError && err.status === 404) {
-        removePendingPermission(permission.id);
-        notifiedPermissionIdsRef.current.delete(permission.id);
+        removePendingPermission(permission.id, permission.deviceId);
+        notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`);
         void logFrontend("warn", "stale permission request removed", { permissionID: permission.id, sessionID: permission.sessionID, response, error: errorMessage(err) });
         return;
       }

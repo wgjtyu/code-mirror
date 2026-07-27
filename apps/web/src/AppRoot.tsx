@@ -9,6 +9,7 @@ import { canonicalPathFromLegacySession, parseLegacySessionSuffix } from "./rout
 const AdminPage = lazy(() => import("./AdminPage").then((module) => ({ default: module.AdminPage })));
 const IndexPage = lazy(() => import("./IndexPage").then((module) => ({ default: module.IndexPage })));
 const InboxPage = lazy(() => import("./InboxPage").then((module) => ({ default: module.InboxPage })));
+const InboxInteractionPage = lazy(() => import("./InboxInteractionPage").then((module) => ({ default: module.InboxInteractionPage })));
 const SharesPage = lazy(() => import("./SharesPage").then((module) => ({ default: module.SharesPage })));
 const NotificationsPage = lazy(() => import("./NotificationsPage").then((module) => ({ default: module.NotificationsPage })));
 const SessionTodosPage = lazy(() => import("./SessionTodosPage").then((module) => ({ default: module.SessionTodosPage })));
@@ -71,6 +72,7 @@ export function Root() {
             <Route path="/" element={<App />}>
               <Route index element={<Suspense fallback={<RouteLoader label="Loading..." />}><IndexPage /></Suspense>} />
               <Route path="inbox" element={<Suspense fallback={<RouteLoader label="Loading..." />}><InboxPage /></Suspense>} />
+              <Route path="inbox/:deviceId/:kind/:interactionId" element={<Suspense fallback={<RouteLoader label="Loading..." />}><InboxInteractionPage /></Suspense>} />
               <Route path="shares" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SharesPage /></Suspense>} />
               <Route path="notifications" element={<Suspense fallback={<RouteLoader label="Loading..." />}><NotificationsPage /></Suspense>} />
               <Route path="devices/:deviceId/projects" element={<Suspense fallback={<RouteLoader label="Loading projects..." />}><ProjectListPage /></Suspense>} />

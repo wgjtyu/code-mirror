@@ -70,9 +70,13 @@ import { useConsoleUiState } from "./useConsoleUiState";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { MobileOverlayProvider } from "./useMobileOverlayHistory";
-import { AppRoute, parseRoute, routeTitle, mobileBackRoute, routeToPath, projectDirectoryName, chatPath, isUtilityRoute, isTrustedReturnTo } from "./routes";
+import { AppRoute, parseRoute, routeTitle, mobileBackRoute, routeToPath, projectDirectoryName, chatPath, isUtilityRoute, isTrustedReturnTo, inboxInteractionPath, inboxPath } from "./routes";
 import { useRouteHydration } from "./useRouteHydration";
 import { ConsoleLayout } from "./ConsoleLayout";
+import { useInboxPresentation } from "./useInboxPresentation";
+import { InboxInteractionModal } from "./InboxInteractionModal";
+import { effectiveAccessRole } from "./accessRoles";
+import { inboxInteractionKey } from "./inboxPresentation";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -80,6 +84,7 @@ export function App() {
   const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
   const isMobileConsole = useMediaQuery("(max-width: 48em), (max-height: 500px) and (pointer: coarse)");
   const navigate = useNavigate();
+  const [accessResourcesReady, setAccessResourcesReady] = useState(false);
   const location = useLocation();
   const { deviceModalOpen, error, messagesLoading, passwordModalOpen, settingsModalOpen, setDeviceModalOpen, setError, setMessagesLoading, setPasswordModalOpen, setSettingsModalOpen } = useConsoleUiState();
   useGlobalErrorLogging();
@@ -185,6 +190,7 @@ export function App() {
   const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(() => undefined);
   const sessionActivityVersionRef = useRef(new Map<string, number>());
   const devicesLoadedRef = useRef(false);
+  const onInboxInteractionDiscoveredRef = useRef<(kind: "permission" | "question", item: import("./store").PendingPermission | import("./store").PendingQuestion) => void>(() => undefined);
   const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
     sessionsRef,
     pendingTaskSessionsRef,
@@ -255,6 +261,7 @@ export function App() {
     normalizeQuestionList,
     logPermissionRequested,
     notifyPermissionRequested,
+    onInboxInteractionDiscovered: (kind, item) => onInboxInteractionDiscoveredRef.current(kind, item),
     recordInboxQuestionResponse,
     errorMessage,
   });
@@ -382,6 +389,7 @@ export function App() {
     selectedDeviceId,
     sessionsLength: sessions.length,
     setError,
+    setAccessResourcesReady,
   });
   useUnauthorizedReset({
     resetAuthForms,
@@ -705,6 +713,7 @@ export function App() {
     logPermissionRequested,
     notifyPermissionRequested,
     notifyQuestionRequested,
+    onInboxInteractionDiscovered: (kind, item) => onInboxInteractionDiscoveredRef.current(kind, item),
     removePendingPermission,
     removePendingQuestion,
     rememberSessionProjects,
@@ -778,6 +787,28 @@ export function App() {
     });
     setError("");
   }, [auth, error, setError]);
+
+  const inboxPresentation = useInboxPresentation({
+    selectedDeviceId,
+    devices,
+    projectResources,
+    sessionResources,
+    accessResourcesReady,
+  });
+  onInboxInteractionDiscoveredRef.current = inboxPresentation.discover;
+  useEffect(() => {
+    if (!isMobileConsole) return;
+    if (location.pathname === inboxPath) return;
+    if (!inboxPresentation.active) return;
+    const currentRoute = parseRoute(location.pathname);
+    const currentKey = currentRoute?.name === "inboxInteraction" ? inboxInteractionKey(currentRoute.kind, currentRoute.deviceId, currentRoute.interactionId) : null;
+    if (currentKey === inboxPresentation.activeKey) return;
+    const stateReturnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    const stateRoute = isTrustedReturnTo(stateReturnTo) ? parseRoute(new URL(stateReturnTo as string, window.location.origin).pathname) : null;
+    const returnTo = stateRoute?.name !== "inboxInteraction" && isTrustedReturnTo(stateReturnTo) ? stateReturnTo : location.pathname + location.search;
+    const active = inboxPresentation.active;
+    navigate(inboxInteractionPath(active.item.deviceId, active.kind, active.item.id, active.item.projectPath), { state: { returnTo }, replace: Boolean(currentKey) });
+  }, [isMobileConsole, inboxPresentation.active, inboxPresentation.activeKey, location.pathname, location.search, location.state, navigate]);
 
   const authPageProps = buildAuthPageProps({
     ...authForms,
@@ -977,7 +1008,21 @@ export function App() {
   const backRoute = currentRoute ? mobileBackRoute(currentRoute, devices.length) : null;
 
   let onMobileBackHandler: (() => void) | undefined;
-  if (isUtilityRoute(currentRoute)) {
+  if (currentRoute && currentRoute.name === "inboxInteraction") {
+    const deviceId = currentRoute.deviceId;
+    const kind = currentRoute.kind;
+    const interactionId = currentRoute.interactionId;
+    const returnToState = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    onMobileBackHandler = () => {
+      if ((kind === "question" && answeringQuestionId === interactionId) || (kind === "permission" && approvingPermissionAction?.id === interactionId)) return;
+      useWebStore.getState().markInboxInteractionDeferred(inboxInteractionKey(kind, deviceId, interactionId));
+      if (isTrustedReturnTo(returnToState)) {
+        navigate(returnToState as string);
+      } else {
+        navigate("/");
+      }
+    };
+  } else if (isUtilityRoute(currentRoute)) {
     const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
     if (isTrustedReturnTo(returnTo)) {
       onMobileBackHandler = () => navigate(-1);
@@ -1025,7 +1070,7 @@ export function App() {
     mobileTitle,
     pendingInteractionCount,
     permissions: devicePendingPermissions,
-    inboxHistory,
+    inboxHistory: inboxHistory.filter((entry) => entry.item.deviceId === selectedDeviceId),
     projectResources,
     questions: devicePendingQuestions,
     opencodeProjects: derived.visibleProjects,
@@ -1040,7 +1085,7 @@ export function App() {
     count: pendingInteractionCount,
     questions: devicePendingQuestions,
     permissions: devicePendingPermissions,
-    inboxHistory,
+    inboxHistory: inboxHistory.filter((entry) => entry.item.deviceId === selectedDeviceId),
     projectResources,
     answeringQuestionId,
     approvingPermissionAction,
@@ -1084,6 +1129,11 @@ export function App() {
     selectedDeviceId,
     selectedProjectId: selectedProject?.id || "",
     activeDirectory,
+    inboxPresentation,
+    devices,
+    projectResources,
+    sessionResources,
+    accessResourcesReady,
   };
 
   return (
@@ -1095,6 +1145,31 @@ export function App() {
           <DeviceRegisterModal {...deviceRegisterModalProps} />
           <ResourceShareModal {...resourceShareModalProps} />
           <ConsoleHeader {...consoleHeaderProps} />
+          {!isMobileConsole && inboxPresentation.hydrated && !passwordModalOpen && !settingsModalOpen && !deviceModalOpen && !shareModalOpen && (() => {
+            const suppressed = location.pathname === "/inbox" || location.pathname.startsWith("/inbox/");
+            const active = suppressed ? null : inboxPresentation.active;
+            return (
+              <InboxInteractionModal
+                interaction={active}
+                answeringQuestionId={answeringQuestionId}
+                approvingPermissionAction={approvingPermissionAction}
+                projectResources={projectResources}
+                opencodeProjects={derived.visibleProjects}
+                sessionProjectIndex={sessionProjectIndex}
+                pendingQueueCount={inboxPresentation.next.length}
+                onRespondQuestion={respondToQuestion}
+                onRejectQuestion={rejectQuestion}
+                onRespondPermission={respondToPermission}
+                onLater={() => {
+                  if (inboxPresentation.active) inboxPresentation.laterInteraction(inboxPresentation.active);
+                }}
+                dismissDisabled={Boolean(
+                  (inboxPresentation.active?.kind === "question" && answeringQuestionId === inboxPresentation.active.item.id) ||
+                  (inboxPresentation.active?.kind === "permission" && approvingPermissionAction?.id === inboxPresentation.active.item.id)
+                )}
+              />
+            );
+          })()}
           <ConsoleLayout {...consoleLayoutProps}>
             <Outlet />
           </ConsoleLayout>

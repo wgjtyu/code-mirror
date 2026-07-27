@@ -41,4 +41,13 @@ describe("isStandaloneRoute", () => {
   it("returns false for unknown routes", () => {
     expect(isStandaloneRoute("/unknown")).toBe(false);
   });
+
+  it("returns true for inbox interaction detail routes", () => {
+    expect(isStandaloneRoute("/inbox/dev_1/permission/perm_1")).toBe(true);
+    expect(isStandaloneRoute("/inbox/dev_1/question/q_1")).toBe(true);
+  });
+
+  it("returns false for inbox interaction routes with unknown kinds", () => {
+    expect(isStandaloneRoute("/inbox/dev_1/other/q_1")).toBe(false);
+  });
 });

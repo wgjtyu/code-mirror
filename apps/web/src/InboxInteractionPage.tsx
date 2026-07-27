@@ -1,0 +1,233 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router";
+import { Button, Group, Stack, Text } from "@mantine/core";
+import { StandalonePage } from "./StandalonePage";
+import { InboxSingleInteraction } from "./NavbarInbox";
+import { useConsoleContext } from "./ConsoleContext";
+import { inboxInteractionPath, isTrustedReturnTo, parseRoute, routeToPath } from "./routes";
+import { InboxInteraction, inboxInteractionKey, resolveInboxOperability } from "./inboxPresentation";
+import { useWebStore } from "./store";
+import { inboxPath } from "./routes";
+
+function readReturnTo(location: ReturnType<typeof useLocation>): string | null {
+  const state = (location.state as { returnTo?: unknown } | null);
+  if (!isTrustedReturnTo(state?.returnTo)) return null;
+  const route = parseRoute(new URL(state!.returnTo as string, window.location.origin).pathname);
+  if (route?.name === "inboxInteraction") return null;
+  return state!.returnTo as string;
+}
+
+function gotoNextOrReturn(navigate: ReturnType<typeof useNavigate>, next: InboxInteraction | null, returnTo: string | null) {
+  if (next) {
+    const path = inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath);
+    navigate(path, { state: returnTo ? { returnTo } : undefined, replace: true });
+    return;
+  }
+  if (returnTo) {
+    navigate(returnTo, { replace: true });
+    return;
+  }
+  const route = parseRoute(window.location.pathname);
+  if (route && route.name === "inboxInteraction") {
+    navigate(inboxPath, { replace: true });
+  } else {
+    navigate(routeToPath({ name: "inbox" }), { replace: true });
+  }
+}
+
+export function InboxInteractionPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { inboxProps, inboxPresentation, devices, projectResources, sessionResources, accessResourcesReady, refreshPendingPermissions, refreshPendingQuestions } = useConsoleContext();
+  const { later } = inboxPresentation;
+  const params = useParams();
+  const deviceId = params.deviceId || "";
+  const kind = params.kind === "permission" || params.kind === "question" ? params.kind : null;
+  const interactionId = params.interactionId || "";
+  const projectPath = useMemo(() => {
+    const value = new URLSearchParams(location.search).get("projectPath");
+    return value?.trim() || "";
+  }, [location.search]);
+  const routeKey = `${deviceId}:${kind || ""}:${interactionId}:${projectPath}`;
+  const refreshControllerRef = useRef<AbortController | null>(null);
+  const refreshAttemptKeyRef = useRef<string | null>(null);
+  const hadInteractionRef = useRef(false);
+  const [targetedRefreshStatus, setTargetedRefreshStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
+
+  const returnTo = useMemo(() => readReturnTo(location), [location]);
+
+  const permission = useWebStore((state) => (kind === "permission" ? state.pendingPermissions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
+  const question = useWebStore((state) => (kind === "question" ? state.pendingQuestions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
+  const deferredInboxKeys = useWebStore((state) => state.deferredInboxKeys);
+
+  const activeKey = useMemo(() => {
+    if (!kind || !interactionId || !deviceId) return null;
+    return inboxInteractionKey(kind, deviceId, interactionId);
+  }, [kind, interactionId, deviceId]);
+
+  const interaction: InboxInteraction | null = useMemo(() => {
+    if (question) return { kind: "question", item: question };
+    if (permission) return { kind: "permission", item: permission };
+    return null;
+  }, [question, permission]);
+
+  useEffect(() => {
+    refreshControllerRef.current?.abort();
+    refreshControllerRef.current = null;
+    refreshAttemptKeyRef.current = null;
+    hadInteractionRef.current = false;
+    setTargetedRefreshStatus("idle");
+    return () => refreshControllerRef.current?.abort();
+  }, [routeKey]);
+
+  useEffect(() => {
+    if (interaction) hadInteractionRef.current = true;
+  }, [interaction, routeKey]);
+
+  useEffect(() => {
+    if (!inboxPresentation.hydrated || !accessResourcesReady || interaction || !projectPath || !kind || refreshAttemptKeyRef.current === routeKey) return;
+    refreshAttemptKeyRef.current = routeKey;
+    const controller = new AbortController();
+    refreshControllerRef.current = controller;
+    setTargetedRefreshStatus("loading");
+    const refresh = kind === "permission"
+      ? refreshPendingPermissions({ deviceId, projectPath, reason: "inbox-direct-route", signal: controller.signal })
+      : refreshPendingQuestions("inbox-direct-route", { deviceId, projectPath, signal: controller.signal });
+    void refresh.then((success) => {
+      if (!controller.signal.aborted && refreshAttemptKeyRef.current === routeKey) setTargetedRefreshStatus(success ? "success" : "error");
+    });
+    return () => controller.abort();
+  }, [accessResourcesReady, deviceId, interaction, inboxPresentation.hydrated, kind, projectPath, refreshPendingPermissions, refreshPendingQuestions, routeKey]);
+
+  const canOperate = accessResourcesReady && interaction ? resolveInboxOperability({ selectedDeviceId: deviceId, itemDeviceId: interaction.item.deviceId, sessionID: interaction.item.sessionID, projectPath: interaction.item.projectPath, devices, projectResources, sessionResources }).canOperate : false;
+
+  const isStale = useMemo(() => {
+    if (!inboxPresentation.hydrated || (projectPath && !interaction && targetedRefreshStatus !== "success" && targetedRefreshStatus !== "error")) return false;
+    if (!kind || !interactionId || !deviceId) return true;
+    if (kind === "permission" && !permission) return true;
+    if (kind === "question" && !question) return true;
+    if (activeKey && deferredInboxKeys.includes(activeKey)) return true;
+    return false;
+  }, [inboxPresentation.hydrated, projectPath, targetedRefreshStatus, interaction, kind, interactionId, deviceId, permission, question, activeKey, deferredInboxKeys]);
+
+  const isDeferred = Boolean(activeKey && deferredInboxKeys.includes(activeKey));
+  const busy = Boolean(
+    (kind === "question" && inboxProps.answeringQuestionId === interactionId) ||
+    (kind === "permission" && inboxProps.approvingPermissionAction?.id === interactionId),
+  );
+
+  function leaveAfterLater() {
+    if (busy) return;
+    const next = inboxPresentation.next[0] || null;
+    if (activeKey) later(activeKey);
+    if (next) {
+      navigate(inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath), { state: returnTo ? { returnTo } : undefined, replace: true });
+      return;
+    }
+    navigate(returnTo || inboxPath);
+  }
+
+  useEffect(() => {
+    if (!inboxPresentation.hydrated || isDeferred || !activeKey) return;
+    const stillPending = (kind === "permission" && permission) || (kind === "question" && question);
+    if (stillPending || !hadInteractionRef.current) return;
+    if (!inboxPresentation.active) gotoNextOrReturn(navigate, null, returnTo);
+  }, [inboxPresentation.hydrated, isDeferred, activeKey, kind, permission, question, inboxPresentation.active, returnTo, navigate]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onBeforeUnload = () => {
+      if (!busy && !isStale && activeKey) later(activeKey);
+    };
+    const onPopState = () => {
+      if (busy || !activeKey) return;
+      const state = useWebStore.getState();
+      const stillPending = kind === "permission"
+        ? state.pendingPermissions.some((item) => item.deviceId === deviceId && item.id === interactionId)
+        : state.pendingQuestions.some((item) => item.deviceId === deviceId && item.id === interactionId);
+      if (stillPending && !state.deferredInboxKeys.includes(activeKey)) later(activeKey);
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, [busy, isStale, activeKey, later, kind, deviceId, interactionId]);
+
+  function back() {
+    leaveAfterLater();
+  }
+
+  if (!inboxPresentation.hydrated || !accessResourcesReady || (projectPath && !interaction && targetedRefreshStatus === "loading")) {
+    return <StandalonePage title="Inbox"><Text c="dimmed">Loading interaction...</Text></StandalonePage>;
+  }
+
+  if (projectPath && !interaction && targetedRefreshStatus === "error") {
+    return <StandalonePage title="Inbox"><Stack gap="md"><Text fw={700}>Unable to load this request.</Text><Text size="sm" c="dimmed">The device or project could not be refreshed.</Text><Button onClick={() => { refreshAttemptKeyRef.current = null; setTargetedRefreshStatus("idle"); }}>Retry</Button></Stack></StandalonePage>;
+  }
+
+  if (isStale) {
+    return (
+      <StandalonePage title="Inbox">
+        <Stack gap="md" className="inbox-interaction-stale" data-testid="inbox-interaction-stale">
+          <Text fw={700}>This request is no longer pending.</Text>
+          <Text size="sm" c="dimmed">It may have been answered elsewhere or is no longer available on this device.</Text>
+          <Group gap="xs">
+            <Button color="blue" onClick={() => navigate(inboxPath)}>Open Inbox</Button>
+            {returnTo && (
+              <Button variant="light" color="blue" onClick={() => navigate(returnTo)}>
+                Back to previous page
+              </Button>
+            )}
+          </Group>
+        </Stack>
+      </StandalonePage>
+    );
+  }
+
+  return (
+    <StandalonePage title={kind === "permission" ? "Permission request" : "Input needed"} onBack={back} backDisabled={busy}>
+      <Stack gap="md" className="inbox-interaction-page" data-testid="inbox-interaction-page">
+        <InboxSingleInteraction
+          question={question}
+          permission={permission}
+          answeringQuestionId={inboxProps.answeringQuestionId}
+          approvingPermissionAction={inboxProps.approvingPermissionAction}
+          projectResources={inboxProps.projectResources}
+          opencodeProjects={inboxProps.opencodeProjects}
+          sessionProjectIndex={inboxProps.sessionProjectIndex}
+           onRespondQuestion={inboxProps.onRespondQuestion}
+           onRejectQuestion={inboxProps.onRejectQuestion}
+           onRespondPermission={inboxProps.onRespondPermission}
+           readOnly={!canOperate}
+        />
+        <Group gap="xs" className="inbox-interaction-page-actions" justify="space-between">
+          <Button
+            color="blue"
+            variant="light"
+            size="md"
+            data-testid="inbox-interaction-later-button"
+            onClick={leaveAfterLater}
+            disabled={busy}
+          >
+            Later
+          </Button>
+          <Button
+            color="blue"
+            variant="subtle"
+            size="md"
+            onClick={() => {
+              if (busy) return;
+              if (activeKey) later(activeKey);
+              navigate(inboxPath);
+            }}
+            disabled={busy}
+          >
+            Open Inbox
+          </Button>
+        </Group>
+      </Stack>
+    </StandalonePage>
+  );
+}

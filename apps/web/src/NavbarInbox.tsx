@@ -25,10 +25,10 @@ export type NavbarInboxContentProps = {
   questions: PendingQuestion[];
   permissions: PendingPermission[];
   inboxHistory: InboxHistoryItem[];
-  projectResources: ProjectResource[];
+  projectResources: readonly ProjectResource[];
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
-  opencodeProjects: OpencodeProject[];
+  opencodeProjects: readonly OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
@@ -49,7 +49,7 @@ export function NavbarInboxContent({
   onRejectQuestion,
   onRespondPermission,
 }: NavbarInboxContentProps) {
-  const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${question.id}`), ...permissions.map((permission) => `permission:${permission.id}`)]), [permissions, questions]);
+  const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`), ...permissions.map((permission) => `permission:${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`)]), [permissions, questions]);
   const visibleHistory = inboxHistory.filter((item) => !pendingIds.has(item.id));
   const hasContent = count > 0 || visibleHistory.length > 0;
   if (!hasContent) {
@@ -127,7 +127,64 @@ export function NavbarInboxPopover({
   );
 }
 
-function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex }: { history: InboxHistoryItem[]; opencodeProjects: OpencodeProject[]; projectResources: ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo> }) {
+export function InboxSingleInteraction({
+  question,
+  permission,
+  answeringQuestionId,
+  approvingPermissionAction,
+  projectResources,
+  opencodeProjects,
+  sessionProjectIndex,
+  onRespondQuestion,
+  onRejectQuestion,
+  onRespondPermission,
+  emptyState = "No pending interaction",
+  readOnly = false,
+}: {
+  question: PendingQuestion | null;
+  permission: PendingPermission | null;
+  answeringQuestionId: string;
+  approvingPermissionAction: ApprovingPermissionAction;
+  projectResources: readonly ProjectResource[];
+  opencodeProjects: readonly OpencodeProject[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
+  onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
+  onRejectQuestion: (question: PendingQuestion) => void;
+  onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+  emptyState?: string;
+  readOnly?: boolean;
+}) {
+  const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
+  const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
+  if (question) {
+    return (
+      <Stack gap="md" className="inbox-single-interaction">
+          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={answeringQuestionId === question.id} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
+      </Stack>
+    );
+  }
+  if (permission) {
+    return (
+      <Stack gap="md" className="inbox-single-interaction">
+        <PermissionCard
+          busyResponse={approvingPermissionAction?.id === permission.id ? approvingPermissionAction.response : undefined}
+          context={permissionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          permission={permission}
+          onRespond={onRespondPermission}
+          readOnly={readOnly}
+        />
+      </Stack>
+    );
+  }
+  return (
+    <div className="empty-state compact">
+      <strong>{emptyState}</strong>
+      <span>Once opencode requests input or approval, it will appear here.</span>
+    </div>
+  );
+}
+
+function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex }: { history: InboxHistoryItem[]; opencodeProjects: readonly OpencodeProject[]; projectResources: readonly ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo> }) {
   const [visibleCount, setVisibleCount] = useState(INBOX_HISTORY_PAGE_SIZE);
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
@@ -250,11 +307,13 @@ function QuestionCard({
   busy,
   onRespond,
   onReject,
+  readOnly = false,
 }: {
   question: PendingQuestion;
   busy: boolean;
   onRespond: (question: PendingQuestion, answers: string[][]) => void;
   onReject: (question: PendingQuestion) => void;
+  readOnly?: boolean;
 }) {
   const [selected, setSelected] = useState<Record<number, string[]>>({});
   const [custom, setCustom] = useState<Record<number, string>>({});
@@ -306,6 +365,7 @@ function QuestionCard({
                       type={item.multiple ? "checkbox" : "radio"}
                       checked={checked}
                       onChange={() => toggleOption(item, index, option.label)}
+                      disabled={readOnly || busy}
                     />
                     <span>
                       <strong>{option.label}</strong>
@@ -326,14 +386,15 @@ function QuestionCard({
                   setCustom((current) => ({ ...current, [index]: value }));
                 }}
                 placeholder="Type your answer"
+                disabled={readOnly || busy}
               />
             )}
           </Card>
         ))}
       </Stack>
       <Group gap="xs" mt="md">
-        <Button size="xs" color="green" loading={busy} disabled={!canSubmit} onClick={() => onRespond(question, answers)}>Submit answer</Button>
-        <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onReject(question)}>Reject</Button>
+        {!readOnly && <Button size="xs" color="green" loading={busy} disabled={!canSubmit} onClick={() => onRespond(question, answers)}>Submit answer</Button>}
+        {!readOnly && <Button size="xs" color="red" variant="light" loading={busy} onClick={() => onReject(question)}>Reject</Button>}
       </Group>
     </Card>
   );
@@ -349,8 +410,8 @@ function PermissionInbox({
 }: {
   permissions: PendingPermission[];
   approvingPermissionAction: ApprovingPermissionAction;
-  opencodeProjects: OpencodeProject[];
-  projectResources: ProjectResource[];
+  opencodeProjects: readonly OpencodeProject[];
+  projectResources: readonly ProjectResource[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
 }) {
@@ -387,11 +448,13 @@ function PermissionCard({
   context,
   permission,
   onRespond,
+  readOnly = false,
 }: {
   busyResponse?: PermissionResponse;
   context: PermissionDisplayContext;
   permission: PendingPermission;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
+  readOnly?: boolean;
 }) {
   const toolCall = usePermissionToolCall(permission);
   return (
@@ -428,9 +491,9 @@ function PermissionCard({
         </details>
       )}
       <Group gap="xs" mt="md">
-        <Button size="xs" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")}>Allow once</Button>
-        <Button size="xs" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")}>Always allow</Button>
-        <Button size="xs" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")}>Reject</Button>
+        {!readOnly && <Button size="xs" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")}>Allow once</Button>}
+        {!readOnly && <Button size="xs" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")}>Always allow</Button>}
+        {!readOnly && <Button size="xs" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")}>Reject</Button>}
       </Group>
     </Card>
   );

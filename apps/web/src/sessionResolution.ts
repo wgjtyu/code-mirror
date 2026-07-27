@@ -18,8 +18,9 @@ export function createSessionResolution(deps: SessionResolutionDeps) {
   const { sessionsRef, pendingTaskSessionsRef, sessionResourcesRef, projectResourcesRef, loggedPermissionIdsRef } = deps;
 
   function logPermissionRequested(permission: PendingPermission) {
-    if (loggedPermissionIdsRef.current.has(permission.id)) return;
-    loggedPermissionIdsRef.current.add(permission.id);
+    const identity = `${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`;
+    if (loggedPermissionIdsRef.current.has(identity)) return;
+    loggedPermissionIdsRef.current.add(identity);
     const metadataKeys = permission.metadata ? Object.keys(permission.metadata) : [];
     void logFrontend("warn", "permission requested", {
       permissionID: permission.id,

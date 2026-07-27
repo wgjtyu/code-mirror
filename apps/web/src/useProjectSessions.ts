@@ -40,7 +40,7 @@ export function useProjectSessions({
   setError: (value: string) => void;
   setMessagesLoading: (value: boolean) => void;
   setSessionStatus: (value: SessionStatusType) => void;
-  refreshPendingPermissions: (options?: RefreshPendingPermissionsOptions) => Promise<void>;
+  refreshPendingPermissions: (options?: RefreshPendingPermissionsOptions) => Promise<boolean>;
 }) {
   const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
   const setActiveProjectPath = useWebStore((state) => state.setActiveProjectPath);

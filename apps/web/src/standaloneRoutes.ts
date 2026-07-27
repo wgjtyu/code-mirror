@@ -1,5 +1,6 @@
 const STANDALONE_ROUTE_PATTERNS: RegExp[] = [
   /^\/inbox$/,
+  /^\/inbox\/[^/]+\/(permission|question)\/[^/]+$/,
   /^\/shares$/,
   /^\/notifications$/,
   /^\/sessions\/[^/]+\/todos$/,

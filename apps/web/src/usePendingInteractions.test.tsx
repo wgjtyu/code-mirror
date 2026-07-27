@@ -186,9 +186,42 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       .filter((body) => body.path === "/question");
     expect(questionCalls).toHaveLength(0);
   });
+
+  it("invokes onInboxInteractionDiscovered for newly refreshed permissions and questions only", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      sessionProjectIndex: { ses_1: { projectPath: "/workspace/app", title: "App" } },
+    });
+    const onInboxInteractionDiscovered = vi.fn();
+    mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "perm_1", sessionID: "ses_1" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [{ id: "q_1", sessionID: "ses_1", questions: [{ question: "P", header: "H", options: [{ label: "A", description: "" }] }] }] } },
+    ], { matchByPath: true });
+
+    const { result } = renderHook(() => usePendingInteractions(baseOptions(onInboxInteractionDiscovered)));
+
+    await act(async () => {
+      await result.current.refreshPendingPermissions();
+      await result.current.refreshPendingQuestions("test");
+    });
+
+    const kinds = onInboxInteractionDiscovered.mock.calls.map(([kind]) => kind);
+    expect(kinds).toEqual(expect.arrayContaining(["permission", "question"]));
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await result.current.refreshPendingPermissions();
+      await result.current.refreshPendingQuestions("test");
+    });
+
+    expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(2);
+  });
 });
 
-function baseOptions() {
+function baseOptions(onInboxInteractionDiscovered?: (kind: "permission" | "question", item: PendingPermission | PendingQuestion) => void) {
   return {
     selectedDeviceId: useWebStore.getState().selectedDeviceId,
     activeProjectPath: useWebStore.getState().activeProjectPath,
@@ -205,6 +238,7 @@ function baseOptions() {
     normalizeQuestionList: normalizeQuestionList as (value: unknown, deviceId: string, projectPath: string) => PendingQuestion[],
     logPermissionRequested: vi.fn(),
     notifyPermissionRequested: vi.fn(),
+    onInboxInteractionDiscovered,
     recordInboxQuestionResponse: vi.fn(),
     errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   };

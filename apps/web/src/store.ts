@@ -149,6 +149,7 @@ type WebState = {
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
   inboxHistory: InboxHistoryItem[];
+  deferredInboxKeys: string[];
   setDevices: (value: Updater<Device[]>) => void;
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
@@ -188,11 +189,14 @@ type WebState = {
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
-  removePendingPermission: (permissionID: string) => void;
+  removePendingPermission: (permissionID: string, deviceId: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
-  removePendingQuestion: (questionID: string) => void;
+  removePendingQuestion: (questionID: string, deviceId: string) => void;
   recordInboxPermissionResponse: (permission: PendingPermission, response: "once" | "always" | "reject") => void;
   recordInboxQuestionResponse: (question: PendingQuestion, answers: string[][], rejected?: boolean) => void;
+  markInboxInteractionDeferred: (key: string) => void;
+  reconcileDeferredInboxKeys: (activeKeys: string[]) => void;
+  clearDeferredInboxKeys: () => void;
   resetWorkspaceState: () => void;
 };
 
@@ -203,6 +207,7 @@ const PROJECT_CACHE_LIMIT = 50;
 const NOTIFICATION_HISTORY_LIMIT = 200;
 const INBOX_HISTORY_KEEP_LIMIT = 200;
 const INBOX_HISTORY_PRUNE_LIMIT = 300;
+const DEFERRED_INBOX_KEY_LIMIT = 200;
 const PROMPT_DRAFT_LIMIT = 100;
 
 export const useWebStore = create<WebState>()(
@@ -249,6 +254,7 @@ export const useWebStore = create<WebState>()(
       pendingPermissions: [],
       pendingQuestions: [],
       inboxHistory: [],
+      deferredInboxKeys: [],
       setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
@@ -437,29 +443,54 @@ export const useWebStore = create<WebState>()(
       clearNotificationHistory: () => set({ notificationHistory: [], notificationUnreadCount: 0 }),
       markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
       upsertPendingPermission: (permission) => set((state) => ({
-        pendingPermissions: upsertById(state.pendingPermissions, permission),
+        pendingPermissions: upsertByDeviceAndId(state.pendingPermissions, permission),
       })),
-      removePendingPermission: (permissionID) => set((state) => ({
-        pendingPermissions: state.pendingPermissions.filter((permission) => permission.id !== permissionID),
-      })),
+       removePendingPermission: (permissionID, deviceId) => set((state) => {
+        const removed = state.pendingPermissions.find((permission) => permission.id === permissionID && permission.deviceId === deviceId);
+        const pendingPermissions = state.pendingPermissions.filter((permission) => !(permission.id === permissionID && permission.deviceId === deviceId));
+        if (!removed) return { pendingPermissions };
+        const staleKey = pendingKey("permission", removed.deviceId, removed.id);
+        if (!state.deferredInboxKeys.includes(staleKey)) return { pendingPermissions };
+        return { pendingPermissions, deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey) };
+      }),
       upsertPendingQuestion: (question) => set((state) => ({
-        pendingQuestions: upsertById(state.pendingQuestions, question),
+        pendingQuestions: upsertByDeviceAndId(state.pendingQuestions, question),
       })),
-      removePendingQuestion: (questionID) => set((state) => ({
-        pendingQuestions: state.pendingQuestions.filter((question) => question.id !== questionID),
-      })),
+       removePendingQuestion: (questionID, deviceId) => set((state) => {
+        const removed = state.pendingQuestions.find((question) => question.id === questionID && question.deviceId === deviceId);
+        const pendingQuestions = state.pendingQuestions.filter((question) => !(question.id === questionID && question.deviceId === deviceId));
+        if (!removed) return { pendingQuestions };
+        const staleKey = pendingKey("question", removed.deviceId, removed.id);
+        if (!state.deferredInboxKeys.includes(staleKey)) return { pendingQuestions };
+        return { pendingQuestions, deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey) };
+      }),
       recordInboxPermissionResponse: (permission, response) => set((state) => ({
         inboxHistory: pruneInboxHistory([
-          { id: `permission:${permission.id}`, kind: "permission", item: permission, response, respondedAt: Date.now() },
-          ...state.inboxHistory.filter((item) => item.id !== `permission:${permission.id}`),
+           { id: pendingKey("permission", permission.deviceId, permission.id), kind: "permission", item: permission, response, respondedAt: Date.now() },
+           ...state.inboxHistory.filter((item) => item.id !== pendingKey("permission", permission.deviceId, permission.id)),
         ]),
       })),
       recordInboxQuestionResponse: (question, answers, rejected = false) => set((state) => ({
         inboxHistory: pruneInboxHistory([
-          { id: `question:${question.id}`, kind: "question", item: question, answers, rejected, respondedAt: Date.now() },
-          ...state.inboxHistory.filter((item) => item.id !== `question:${question.id}`),
+           { id: pendingKey("question", question.deviceId, question.id), kind: "question", item: question, answers, rejected, respondedAt: Date.now() },
+           ...state.inboxHistory.filter((item) => item.id !== pendingKey("question", question.deviceId, question.id)),
         ]),
       })),
+      markInboxInteractionDeferred: (key) => set((state) => {
+        if (!key || state.deferredInboxKeys.includes(key)) return {};
+        const next = [...state.deferredInboxKeys, key];
+        return {
+          deferredInboxKeys: next.length > DEFERRED_INBOX_KEY_LIMIT ? next.slice(next.length - DEFERRED_INBOX_KEY_LIMIT) : next,
+        };
+      }),
+      reconcileDeferredInboxKeys: (activeKeys) => set((state) => {
+        if (state.deferredInboxKeys.length === 0) return {};
+        const active = new Set(activeKeys);
+        const next = state.deferredInboxKeys.filter((key) => active.has(key));
+        if (next.length === state.deferredInboxKeys.length) return {};
+        return { deferredInboxKeys: next };
+      }),
+      clearDeferredInboxKeys: () => set({ deferredInboxKeys: [] }),
       resetWorkspaceState: () => set({
         devices: [],
         selectedDeviceId: "",
@@ -491,12 +522,13 @@ export const useWebStore = create<WebState>()(
         pendingPermissions: [],
         pendingQuestions: [],
         inboxHistory: [],
+        deferredInboxKeys: [],
       }),
     }),
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-      version: 2,
+       version: 3,
       migrate: (persistedState) => migratePersistedState(persistedState) as WebState,
       partialize: (state) => ({
         devices: safeArray(state.devices),
@@ -538,6 +570,7 @@ export const useWebStore = create<WebState>()(
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
         inboxHistory: normalizeInboxHistory(state.inboxHistory),
+        deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys, state.pendingPermissions, state.pendingQuestions),
       }),
     },
   ),
@@ -555,6 +588,16 @@ function upsertById<T extends { id: string }>(items: T[], item: T) {
   const index = items.findIndex((current) => current.id === item.id);
   if (index < 0) return [item, ...items];
   return items.map((current, currentIndex) => currentIndex === index ? { ...current, ...item } : current);
+}
+
+function upsertByDeviceAndId<T extends { id: string; deviceId: string }>(items: T[], item: T) {
+  const index = items.findIndex((current) => current.id === item.id && current.deviceId === item.deviceId);
+  if (index < 0) return [item, ...items];
+  return items.map((current, currentIndex) => currentIndex === index ? { ...current, ...item } : current);
+}
+
+function pendingKey(kind: "permission" | "question", deviceId: string, id: string) {
+  return `${kind}:${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(id || "_")}`;
 }
 
 function migratePersistedState(persistedState: unknown): Partial<WebState> {
@@ -593,6 +636,7 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
     inboxHistory: normalizeInboxHistory(state.inboxHistory),
+    deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys, state.pendingPermissions, state.pendingQuestions),
   };
 }
 
@@ -753,6 +797,40 @@ function normalizePendingItems<T extends { id: string; sessionID: string; device
   return items.filter((item) => item && item.id && item.sessionID && item.deviceId);
 }
 
+function normalizeDeferredInboxKeys(value: unknown, permissions: unknown, questions: unknown) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "string" || !raw || seen.has(raw)) continue;
+    seen.add(raw);
+    result.push(raw);
+    if (result.length >= DEFERRED_INBOX_KEY_LIMIT) break;
+  }
+  const valid = new Set<string>();
+  if (Array.isArray(permissions)) {
+    for (const permission of permissions) {
+      if (permission && typeof permission === "object" && !Array.isArray(permission)) {
+        const candidate = permission as { id?: unknown; deviceId?: unknown };
+        if (typeof candidate.id === "string" && candidate.id && typeof candidate.deviceId === "string" && candidate.deviceId) {
+          valid.add(pendingKey("permission", candidate.deviceId, candidate.id));
+        }
+      }
+    }
+  }
+  if (Array.isArray(questions)) {
+    for (const question of questions) {
+      if (question && typeof question === "object" && !Array.isArray(question)) {
+        const candidate = question as { id?: unknown; deviceId?: unknown };
+        if (typeof candidate.id === "string" && candidate.id && typeof candidate.deviceId === "string" && candidate.deviceId) {
+          valid.add(pendingKey("question", candidate.deviceId, candidate.id));
+        }
+      }
+    }
+  }
+  return result.filter((key) => valid.has(key));
+}
+
 function pruneInboxHistory(items: InboxHistoryItem[]) {
   return items.length > INBOX_HISTORY_PRUNE_LIMIT ? items.slice(0, INBOX_HISTORY_KEEP_LIMIT) : items;
 }
@@ -766,7 +844,7 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
       const permission = normalizePendingItems([candidate.item as PendingPermission])[0];
       if (!permission || (candidate.response !== "once" && candidate.response !== "always" && candidate.response !== "reject")) return [];
       return [{
-        id: typeof candidate.id === "string" && candidate.id ? candidate.id : `permission:${permission.id}`,
+        id: pendingKey("permission", permission.deviceId, permission.id),
         kind: "permission",
         item: permission,
         response: candidate.response,
@@ -780,7 +858,7 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
         ? candidate.answers.map((answer) => Array.isArray(answer) ? answer.filter((value): value is string => typeof value === "string") : []).filter((answer) => answer.length > 0)
         : undefined;
       return [{
-        id: typeof candidate.id === "string" && candidate.id ? candidate.id : `question:${question.id}`,
+        id: pendingKey("question", question.deviceId, question.id),
         kind: "question",
         item: question,
         answers,

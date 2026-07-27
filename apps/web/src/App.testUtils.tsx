@@ -17,6 +17,7 @@ import { SubAgentPage } from "./SubAgentPage";
 import { ProjectListPage } from "./ProjectListPage";
 import { SessionListPage } from "./SessionListPage";
 import { ChatPage } from "./ChatPage";
+import { InboxInteractionPage } from "./InboxInteractionPage";
 
 export function renderApp(initialRoute: InitialEntry = "/") {
   return renderAppWithHistory([initialRoute]);
@@ -32,6 +33,7 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
             <Route path="/" element={<App />}>
               <Route index element={<IndexPage />} />
               <Route path="inbox" element={<InboxPage />} />
+              <Route path="inbox/:deviceId/:kind/:interactionId" element={<InboxInteractionPage />} />
               <Route path="shares" element={<SharesPage />} />
               <Route path="notifications" element={<NotificationsPage />} />
               <Route path="devices/:deviceId/projects" element={<ProjectListPage />} />
