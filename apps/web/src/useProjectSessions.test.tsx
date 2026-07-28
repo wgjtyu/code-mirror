@@ -138,8 +138,13 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().sessionsByProjectKey[`dev_1:${directory}`].map((session) => session.id)).toEqual(["ses_a", "ses_c"]);
   });
 
-  it("keeps cached projects when refresh fails", async () => {
+  it("keeps project refresh best-effort by default and rejects in strict mode", async () => {
     mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/project",
+        body: { ok: false, status: 500, error: "agent unavailable", body: null },
+      },
       {
         path: "/api/devices/dev_1/opencode",
         requestBodyPath: "/project",
@@ -156,6 +161,42 @@ describe("useProjectSessions cache handling", () => {
     });
 
     expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.worktree)).toEqual(["/workspace/cached"]);
+
+    let strictError: unknown;
+    await act(async () => {
+      try {
+        await result.current.refreshProjects("dev_1", { throwOnError: true });
+      } catch (err) {
+        strictError = err;
+      }
+    });
+    expect(strictError).toEqual(expect.objectContaining({ message: expect.stringContaining("agent unavailable") }));
+  });
+
+  it("keeps Session loading best-effort by default and rejects in strict mode", async () => {
+    mockFetch([
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: false, status: 503, error: "sessions unavailable", body: null } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: false, status: 503, error: "sessions unavailable", body: null } },
+    ], { matchByPath: true });
+    const setError = vi.fn();
+    const { result } = renderHook(() => projectSessionsHook("", setError));
+
+    await act(async () => {
+      await result.current.loadSessions();
+    });
+    expect(setError).toHaveBeenCalledWith(expect.stringContaining("sessions unavailable"));
+    expect(nonEmptyErrors(setError)).toHaveLength(1);
+
+    let strictError: unknown;
+    await act(async () => {
+      try {
+        await result.current.loadSessions(undefined, { throwOnError: true });
+      } catch (err) {
+        strictError = err;
+      }
+    });
+    expect(strictError).toEqual(expect.objectContaining({ message: expect.stringContaining("sessions unavailable") }));
+    expect(nonEmptyErrors(setError)).toHaveLength(1);
   });
 
   it("does not overwrite a project session cache from a message load when the active session list is not for that project", async () => {
@@ -536,7 +577,7 @@ describe("useProjectSessions cache handling", () => {
   });
 });
 
-function projectSessionsHook(selectedSessionId = "") {
+function projectSessionsHook(selectedSessionId = "", setError = vi.fn()) {
   return useProjectSessions({
     activeProjectPath: "/workspace/code-mirror",
     projectPath: "/workspace/code-mirror",
@@ -545,9 +586,13 @@ function projectSessionsHook(selectedSessionId = "") {
     selectedDeviceId: "dev_1",
     selectedSessionId,
     setBusyAction: vi.fn(),
-    setError: vi.fn(),
+    setError,
     setMessagesLoading: vi.fn(),
     setSessionStatus: vi.fn(),
     refreshPendingPermissions: vi.fn(),
   });
+}
+
+function nonEmptyErrors(setError: ReturnType<typeof vi.fn>) {
+  return setError.mock.calls.filter(([message]) => message);
 }

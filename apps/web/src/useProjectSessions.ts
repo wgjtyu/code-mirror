@@ -18,6 +18,17 @@ const SESSION_PAGE_LIMIT = 30;
 
 type BusyAction = "loadSessions" | "loadMessages" | null;
 
+type RefreshProjectsOptions = {
+  force?: boolean;
+  signal?: AbortSignal;
+  throwOnError?: boolean;
+};
+
+export type LoadSessionsOptions = RefreshProjectsOptions & {
+  activateSession?: boolean;
+  deviceId?: string;
+};
+
 export function useProjectSessions({
   activeProjectPath: activeDirectory,
   projectPath: projectPathInput,
@@ -87,7 +98,7 @@ export function useProjectSessions({
 
   const recentProjects = normalizeProjects(projectsByDeviceId[selectedDeviceId] || []);
 
-  async function refreshProjects(deviceId = selectedDeviceId, options: { force?: boolean; signal?: AbortSignal } = {}) {
+  async function refreshProjects(deviceId = selectedDeviceId, options: RefreshProjectsOptions = {}) {
     if (!deviceId) return;
     const generation = ++projectsRequestIdRef.current;
     const signal = options.signal;
@@ -115,6 +126,7 @@ export function useProjectSessions({
       if (isAbortError(err) || signal?.aborted) return;
       if (generation !== projectsRequestIdRef.current) return;
       void logFrontend("warn", "recent projects refresh failed", { deviceID: deviceId, error: errorMessage(err) });
+      if (options.throwOnError) throw err;
     } finally {
       if (generation === projectsRequestIdRef.current) {
         setProjectsRefreshing(false);
@@ -122,12 +134,13 @@ export function useProjectSessions({
     }
   }
 
-  async function loadSessions(pathOverride?: string, options: { deviceId?: string; force?: boolean; signal?: AbortSignal } = {}) {
+  async function loadSessions(pathOverride?: string, options: LoadSessionsOptions = {}) {
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId) return;
     const requestDirectory = (pathOverride ?? projectPathInput).trim();
     if (!requestDirectory) return;
     const signal = options.signal;
+    const activateSession = options.activateSession !== false;
     if (signal?.aborted) return;
     const generation = ++sessionLoadRequestIdRef.current;
     sessionLoadPendingRef.current = true;
@@ -138,6 +151,10 @@ export function useProjectSessions({
     const currentState = useWebStore.getState();
     if (currentState.selectedDeviceId !== requestDeviceId || currentState.activeProjectPath !== requestDirectory) {
       bindProjectContext(requestDeviceId, requestDirectory);
+    }
+    if (!activateSession) {
+      bindSelectedSession(requestDeviceId, "");
+      setMessages([]);
     }
     void refreshPendingPermissions({ deviceId: requestDeviceId, projectPath: requestDirectory, reason: "project_open", signal });
     if (pathOverride !== undefined) setProjectPath(requestDirectory);
@@ -159,15 +176,17 @@ export function useProjectSessions({
       setActiveProjectPath(requestDirectory);
       setSessions(cachedSessions);
       setHasOlderSessions(cachedHasOlderSessions);
-      bindSelectedSession(requestDeviceId, cachedSessionId);
-      setSessionStatus("unknown");
-      const messageGeneration = messageRequestIdRef.current;
-      void restoreCachedMessages(requestDeviceId, cachedSessionId).then((cachedMessages) => {
-        if (!isCurrentSessionLoad(generation, requestDeviceId, requestDirectory, cachedSessionId, signal)
-          || messageGeneration !== messageRequestIdRef.current) return;
-        applyCachedMessages(requestDeviceId, cachedSessionId, cachedMessages);
-      });
-      void loadTodos(cachedSessionId, { deviceId: requestDeviceId, requestDirectory, signal });
+      if (activateSession) {
+        bindSelectedSession(requestDeviceId, cachedSessionId);
+        setSessionStatus("unknown");
+        const messageGeneration = messageRequestIdRef.current;
+        void restoreCachedMessages(requestDeviceId, cachedSessionId).then((cachedMessages) => {
+          if (!isCurrentSessionLoad(generation, requestDeviceId, requestDirectory, cachedSessionId, signal)
+            || messageGeneration !== messageRequestIdRef.current) return;
+          applyCachedMessages(requestDeviceId, cachedSessionId, cachedMessages);
+        });
+        void loadTodos(cachedSessionId, { deviceId: requestDeviceId, requestDirectory, signal });
+      }
       void logFrontend("info", "frontend project sessions cache restored", {
         count: cachedSessions.length,
         deviceID: requestDeviceId,
@@ -210,7 +229,7 @@ export function useProjectSessions({
       rememberSessionProjects(nextSessions, requestDirectory);
       const hasOlder = nextSessions.length >= SESSION_PAGE_LIMIT;
       const currentState = useWebStore.getState();
-      const preferredSessionId = currentState.activeProjectPath === requestDirectory && nextSessions.some((session) => session.id === currentState.selectedSessionId)
+      const preferredSessionId = activateSession && currentState.activeProjectPath === requestDirectory && nextSessions.some((session) => session.id === currentState.selectedSessionId)
         ? currentState.selectedSessionId
         : cachedSelectedSessionId;
       const firstSessionId = nextSessions.some((session) => session.id === preferredSessionId) ? preferredSessionId : nextSessions[0]?.id || "";
@@ -220,11 +239,16 @@ export function useProjectSessions({
       setSessions(nextSessions);
       setHasOlderSessions(hasOlder);
       setSessionStatus("unknown");
-      if (firstSessionId !== currentState.selectedSessionId) {
+      if (activateSession) {
+        if (firstSessionId !== currentState.selectedSessionId) {
+          setMessages([]);
+        }
+        setOlderMessagesAvailable(firstSessionId, false);
+        bindSelectedSession(requestDeviceId, firstSessionId);
+      } else {
+        bindSelectedSession(requestDeviceId, "");
         setMessages([]);
       }
-      setOlderMessagesAvailable(firstSessionId, false);
-      bindSelectedSession(requestDeviceId, firstSessionId);
       setBusyAction(null);
       void refreshModelLimits(requestDirectory, { deviceId: requestDeviceId, signal });
     } catch (err) {
@@ -237,6 +261,7 @@ export function useProjectSessions({
         return;
       }
       if (generation !== sessionLoadRequestIdRef.current) return;
+      if (options.throwOnError) throw err;
       setError(errorMessage(err));
     } finally {
       if (generation === sessionLoadRequestIdRef.current) {

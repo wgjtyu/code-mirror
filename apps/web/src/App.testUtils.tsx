@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { Notifications } from "@mantine/notifications";
-import { MemoryRouter, Route, Routes, type InitialEntry } from "react-router";
+import { MemoryRouter, Route, Routes, type InitialEntry, useLocation } from "react-router";
 import { expect, vi } from "vitest";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
@@ -24,10 +24,13 @@ export function renderApp(initialRoute: InitialEntry = "/") {
 }
 
 export function renderAppWithHistory(initialEntries: InitialEntry[]) {
-  return render(
+  const initialEntry = initialEntries[initialEntries.length - 1];
+  let pathname = typeof initialEntry === "string" ? initialEntry : initialEntry?.pathname || "/";
+  const result = render(
     <MantineProvider>
       <Notifications />
       <MemoryRouter initialEntries={initialEntries} initialIndex={initialEntries.length - 1}>
+        <PathnameObserver onChange={(value) => { pathname = value; }} />
         <AuthProvider>
           <Routes>
             <Route path="/" element={<App />}>
@@ -51,6 +54,12 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
       </MemoryRouter>
     </MantineProvider>,
   );
+  return { ...result, getPathname: () => pathname };
+}
+
+function PathnameObserver({ onChange }: { onChange: (pathname: string) => void }) {
+  onChange(useLocation().pathname);
+  return null;
 }
 
 export async function openUserMenu(username: string) {
@@ -59,8 +68,10 @@ export async function openUserMenu(username: string) {
 
 export function mockFetch(responses: Array<{ path: string; requestBodyPath?: string; status?: number; delay?: Promise<void>; body: unknown; headers?: Record<string, string> }>, options: { matchByPath?: boolean } = {}) {
   const queue = [...responses];
-  const trackedProjects: Array<{ deviceId: string; directory: string; opencodeId: string; id: string }> = [];
+  const trackedProjects: Array<{ deviceId: string; directory: string; opencodeId: string; id: string; project?: Record<string, unknown> }> = [];
   const trackedSessions: Array<{ deviceId: string; sessionId: string; directory: string; projectId: string }> = [];
+  let latestProjectResources: unknown[] = [];
+  let latestSessionResources: unknown[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = requestPath(input);
     const bodyPath = requestBodyPath(init);
@@ -79,28 +90,30 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
     const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
 
     if (path === "/api/resources/projects") {
-      const explicitProjects = next ? ((next.body as any)?.projects || []) : [];
+      if (next) latestProjectResources = (next.body as any)?.projects || [];
+      const explicitProjects = latestProjectResources;
       const existingDirs = new Set(explicitProjects.map((p: any) => `${p.deviceId}:${p.directory}`));
-          const extraProjects = trackedProjects
-            .filter(p => !existingDirs.has(`${p.deviceId}:${p.directory}`))
-            .map(p => ({
-              id: p.id,
-              deviceId: p.deviceId,
-              ownerUserId: "usr_test",
-              directory: p.directory,
-              opencodeProjectId: p.opencodeId,
-              title: p.directory.split("/").pop() || "project",
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            }));
+      const extraProjects = trackedProjects
+        .filter(p => !existingDirs.has(`${p.deviceId}:${p.directory}`))
+        .map(p => ({
+          id: p.id,
+          deviceId: p.deviceId,
+          ownerUserId: "usr_test",
+          directory: p.directory,
+          opencodeProjectId: p.opencodeId,
+          title: p.directory.split("/").pop() || "project",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }));
       return new Response(JSON.stringify({ projects: [...explicitProjects, ...extraProjects] }), {
-        status: 200,
+        status: next?.status || 200,
         headers: { "Content-Type": "application/json" },
       });
     }
 
     if (path === "/api/resources/sessions") {
-      const explicitSessions = next ? ((next.body as any)?.sessions || []) : [];
+      if (next) latestSessionResources = (next.body as any)?.sessions || [];
+      const explicitSessions = latestSessionResources;
       const existingIds = new Set(explicitSessions.map((s: any) => s.id));
       const extraSessions = trackedSessions
         .filter(s => !existingIds.has(s.sessionId))
@@ -126,7 +139,7 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
         const dir = project.worktree;
         if (dir && deviceId && !trackedProjects.some(p => p.deviceId === deviceId && p.directory === dir)) {
           const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
-          trackedProjects.push({ deviceId, directory: dir, opencodeId: project.id, id });
+          trackedProjects.push({ deviceId, directory: dir, opencodeId: project.id, id, project });
         }
       }
     }
@@ -201,7 +214,10 @@ export function mockFetch(responses: Array<{ path: string; requestBodyPath?: str
       });
     }
     if (!next && path.startsWith("/api/devices/") && bodyPath === "/project") {
-      return new Response(JSON.stringify({ ok: true, status: 200, body: [] }), {
+      const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
+      const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
+      const projects = trackedProjects.filter((project) => project.deviceId === deviceId).map((project) => project.project || ({ id: project.opencodeId, worktree: project.directory }));
+      return new Response(JSON.stringify({ ok: true, status: 200, body: projects }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });

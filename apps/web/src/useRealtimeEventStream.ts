@@ -26,7 +26,7 @@ type UseRealtimeEventStreamOptions = {
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
   refreshProjects: () => Promise<void>;
   refreshActiveProjectSessions: (deviceId: string, directory: string) => Promise<void>;
-  refreshProjectResources: () => Promise<void>;
+  refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
 };

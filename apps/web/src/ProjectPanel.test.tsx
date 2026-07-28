@@ -42,4 +42,21 @@ describe("ProjectPanel", () => {
 
     expect(screen.getByRole("button", { name: "Restart serve" })).toBeDisabled();
   });
+
+  it("renders an accessible optional back action", async () => {
+    const onBack = vi.fn();
+    render(
+      <MantineProvider>
+        <ProjectPanel {...baseProps} onBack={onBack} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to devices" }));
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("does not render the back action without a callback", () => {
+    render(<MantineProvider><ProjectPanel {...baseProps} /></MantineProvider>);
+    expect(screen.queryByRole("button", { name: "Back to devices" })).not.toBeInTheDocument();
+  });
 });

@@ -15,8 +15,9 @@ type UseConsoleLayoutPropsOptions = {
   activeDirectory: string;
   busyAction: BusyAction | null;
   canCreateSession: boolean;
-  canPrintMessage: (message: MessageBundle) => boolean;
   canShareSelectedDevice: boolean;
+  canonicalProjectId: string;
+  canPrintMessage: (message: MessageBundle) => boolean;
   changePromptAgent: (agent: PromptAgent) => void;
   changeSessionModel: (modelKey: string | null) => void;
   createSession: () => Promise<void> | void;
@@ -31,6 +32,8 @@ type UseConsoleLayoutPropsOptions = {
   devicesRefreshing: boolean;
   eventState: "offline" | "connecting" | "live" | "reconnecting";
   handleOpenProject: (path: string) => void;
+  onProjectBack?: () => void;
+  onSessionBack?: () => void;
   handleProjectListMetricsChange: (metrics: ProjectListMetrics) => void;
   handlePromptChange: (prompt: string) => void;
   handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -47,12 +50,11 @@ type UseConsoleLayoutPropsOptions = {
   messagesLoading: boolean;
   messagesRefreshing?: boolean;
   messageViewport: RefObject<HTMLDivElement | null>;
-  mobilePane: ConsoleLayoutProps["mobilePane"];
   modelOptions: ModelInfo[];
   olderMessagesLoading: boolean;
   olderSessionsLoading: boolean;
-  openDeviceShare: () => void;
   openProjectShare: (project: ProjectResource) => void;
+  openDeviceShare: () => void;
   openSessionShare: (session: Session) => void;
   printMessage: (message: MessageBundle, contentHTML: string) => void;
   projectPathInput: string;
@@ -65,7 +67,7 @@ type UseConsoleLayoutPropsOptions = {
   recentIdleProjectPaths: Set<string>;
   recentIdleSessionIds: Set<string>;
   refreshDevices: () => Promise<void>;
-  refreshProjectsAndResources: () => Promise<void>;
+  refreshProjectsAndResources: () => Promise<ProjectResource[]>;
   registerSubAgentMessageListener: RegisterSubAgentMessageListener;
   restartCurrentServe: () => Promise<void> | void;
   scrollMessagesToEnd: () => void;
@@ -99,8 +101,9 @@ export function buildConsoleLayoutProps({
   activeDirectory,
   busyAction,
   canCreateSession,
-  canPrintMessage,
   canShareSelectedDevice,
+  canonicalProjectId,
+  canPrintMessage,
   changePromptAgent,
   changeSessionModel,
   createSession,
@@ -115,6 +118,8 @@ export function buildConsoleLayoutProps({
   devicesRefreshing,
   eventState,
   handleOpenProject,
+  onProjectBack,
+  onSessionBack,
   handleProjectListMetricsChange,
   handlePromptChange,
   handlePromptKeyDown,
@@ -131,12 +136,11 @@ export function buildConsoleLayoutProps({
   messagesLoading,
   messagesRefreshing,
   messageViewport,
-  mobilePane,
   modelOptions,
   olderMessagesLoading,
   olderSessionsLoading,
-  openDeviceShare,
   openProjectShare,
+  openDeviceShare,
   openSessionShare,
   printMessage,
   projectPathInput,
@@ -182,14 +186,17 @@ export function buildConsoleLayoutProps({
     refreshing: devicesRefreshing && busyAction !== "refreshDevices",
     selectedDeviceId,
     sharedDeviceIds,
+    shareDisabled: !canShareSelectedDevice,
     onAddDevice: () => setDeviceModalOpen(true),
     onRefresh: () => refreshDevices(),
     onSelectDevice: selectDevice,
+    onShareDevice: openDeviceShare,
   };
   const baseProjectPanelProps = {
     busy: busyAction === "loadSessions",
     currentPath: projectPathInput,
     onPathChange: setProjectPath,
+    onBack: onProjectBack,
     onRefreshProjects: refreshProjectsAndResources,
     onRestartServe: () => void restartCurrentServe(),
     onSelectProject: handleOpenProject,
@@ -203,9 +210,11 @@ export function buildConsoleLayoutProps({
     selectedDeviceId,
     restartBusy: busyAction === "restartServe",
   };
+  const sessionDirectory = selectedSession?.directory || activeDirectory || projectPathInput.trim();
+  const sessionProjectId = projectResourcesByDirectory[sessionDirectory]?.id || canonicalProjectId;
+
   return {
     isMobileConsole,
-    mobilePane,
     mobileDeviceListProps,
     mobileProjectPanelProps: {
       ...baseProjectPanelProps,
@@ -213,7 +222,8 @@ export function buildConsoleLayoutProps({
     },
     desktopProjectPanelProps: {
       ...baseProjectPanelProps,
-      onOpen: () => { void loadSessions(); },
+      busy: false,
+      onOpen: () => handleOpenProject(projectPathInput),
     },
     sessionListProps: {
       activeDirectory,
@@ -226,6 +236,7 @@ export function buildConsoleLayoutProps({
       hasOlderSessions,
       olderSessionsLoading,
       onLoadMoreSessions: () => void loadMoreSessions(),
+      onBack: onSessionBack,
       onLoadMessages: loadSessionMessages,
       onCreateSession: () => void createSession(),
       onShareSession: openSessionShare,
@@ -249,11 +260,7 @@ export function buildConsoleLayoutProps({
       disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
       eventState,
       handlePromptKeyDown,
-      messageBlocks: (message: MessageBundle) => {
-        const projectForSession = projectResourcesByDirectory[selectedSession?.directory || activeDirectory || projectPathInput.trim()];
-        const projectId = projectForSession?.id || "";
-        return messageBlocks(message, selectedDeviceId, projectId, selectedSession?.directory || activeDirectory || projectPathInput.trim(), registerSubAgentMessageListener, selectedSessionId);
-      },
+      messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, sessionProjectId, sessionDirectory, registerSubAgentMessageListener, selectedSessionId),
       messageViewport,
       canPrintMessage,
       hasOlderMessages,
@@ -273,10 +280,7 @@ export function buildConsoleLayoutProps({
       onViewedSelectedSession: handleViewedSelectedSession,
       onStopSession: () => void abortSelectedSession(),
       onSubmit: sendPrompt,
-      projectId: (() => {
-        const projectForSession = projectResourcesByDirectory[selectedSession?.directory || activeDirectory || projectPathInput.trim()];
-        return projectForSession?.id || "";
-      })(),
+      projectId: sessionProjectId,
       prompt,
       promptAttachments,
       promptAgent: currentPromptAgent,
@@ -293,18 +297,6 @@ export function buildConsoleLayoutProps({
       stopSessionDisabled: !selectedSessionId || selectedSessionViewOnly,
       todos: selectedSessionTodos,
       isMobileConsole,
-    },
-    devicePanelProps: {
-      busy: busyAction === "refreshDevices",
-      refreshing: devicesRefreshing && busyAction !== "refreshDevices",
-      devices,
-      onAddDevice: () => setDeviceModalOpen(true),
-      onRefresh: () => refreshDevices(),
-      onShareDevice: openDeviceShare,
-      onSelectDevice: selectDevice,
-      shareDisabled: !canShareSelectedDevice,
-      sharedDeviceIds,
-      selectedDeviceId,
     },
   };
 }

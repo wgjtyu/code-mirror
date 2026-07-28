@@ -6,7 +6,7 @@ import { ShareTarget } from "./ResourceShareModal";
 type UseResourceSharingOptions = {
   addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
   refreshMyShares: () => Promise<void>;
-  refreshProjectResources: () => Promise<void>;
+  refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
 };
 

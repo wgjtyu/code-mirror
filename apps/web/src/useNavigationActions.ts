@@ -1,11 +1,10 @@
 import { useNavigate } from "react-router";
 import { ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
-import { chatPath, projectListPath, sessionListPath } from "./routes";
+import { chatPath, deviceListPath, projectListPath, sessionListPath } from "./routes";
 
 type UseNavigationActionsOptions = {
   activeDirectory: string;
   clearSessionIdleNotice: (sessionID: string) => void;
-  isMobileConsole: boolean;
   projectPathInput: string;
   selectedDeviceId: string;
   sessionAccessRoles: Record<string, ResourceAccessRole>;
@@ -27,8 +26,6 @@ export function useNavigationActions({
   const navigate = useNavigate();
 
   function loadSessionMessages(session: Session, projectId: string) {
-    clearSessionIdleNotice(session.id);
-    bindSelectedSession(selectedDeviceId, session.id);
     const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
     void logFrontend("info", "frontend session message load requested", {
       deviceID: selectedDeviceId,
@@ -37,18 +34,16 @@ export function useNavigationActions({
       knownAccessRole: sessionAccessRoles[session.id],
     });
     if (projectId) {
+      clearSessionIdleNotice(session.id);
+      bindSelectedSession(selectedDeviceId, session.id);
       navigate(chatPath(selectedDeviceId, projectId, session.id));
     }
   }
 
-  function handleOpenProject(projectPath: string, projectId: string) {
+  function openProjectSessions(projectId: string) {
     if (projectId) {
       navigate(sessionListPath(selectedDeviceId, projectId));
     }
-  }
-
-  function handleSelectDevice(deviceId: string) {
-    navigate(projectListPath(deviceId));
   }
 
   function openSharedProject(project: ProjectResource) {
@@ -68,13 +63,13 @@ export function useNavigationActions({
     navigate(chatPath(session.deviceId, projectId, session.id));
   }
 
-  function goToSessionsList(deviceId: string, projectId: string) {
-    navigate(sessionListPath(deviceId, projectId));
-  }
-
-  function goToProjectList(deviceId: string) {
+  function openProjectList(deviceId: string) {
     navigate(projectListPath(deviceId));
   }
 
-  return { handleOpenProject, handleSelectDevice, loadSessionMessages, openSharedProject, openSharedSession, goToSessionsList, goToProjectList };
+  function openDeviceList() {
+    navigate(deviceListPath);
+  }
+
+  return { loadSessionMessages, openDeviceList, openProjectList, openProjectSessions, openSharedProject, openSharedSession };
 }

@@ -4,6 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
+const appProjectId = "projmeta_dev_1_workspaceapp";
+const appChatRoute = `/devices/dev_1/projects/${appProjectId}/sessions/ses_1`;
+
+function appRouteMocks() {
+  return [
+    { path: `/api/resources/projects/${appProjectId}`, body: { id: appProjectId, deviceId: "dev_1", ownerUserId: "usr_admin", directory: "/workspace/app", createdAt: "", updatedAt: "" } },
+    { path: "/api/resources/sessions/ses_1", body: { id: "ses_1", deviceId: "dev_1", projectId: appProjectId, ownerUserId: "usr_admin", directory: "/workspace/app", seenAt: "" } },
+  ];
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
@@ -59,6 +69,7 @@ describe("App attachments", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      ...appRouteMocks(),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
@@ -73,7 +84,7 @@ describe("App attachments", () => {
       messages: [],
     });
 
-    renderApp();
+    renderApp(appChatRoute);
 
     await screen.findByRole("button", { name: "Attach image" });
     const input = document.querySelector<HTMLInputElement>('input[type="file"]');
@@ -99,6 +110,7 @@ describe("App attachments", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("admin", "admin") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_admin", accessRole: "owner", revoked: false, online: true, createdAt: "" }] } },
+      ...appRouteMocks(),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
@@ -117,7 +129,7 @@ describe("App attachments", () => {
       messages: [],
     });
 
-    renderApp();
+    renderApp(appChatRoute);
 
     await userEvent.type(await screen.findByPlaceholderText("Ask opencode to work in the selected project..."), "Use selected model{Shift>}{Enter}{/Shift}");
 

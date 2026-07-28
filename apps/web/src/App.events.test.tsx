@@ -4,6 +4,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
+const workspaceProjectId = "projmeta_dev_1_workspaceproject";
+const workspaceSessionsRoute = `/devices/dev_1/projects/${workspaceProjectId}/sessions`;
+const workspaceChatRoute = `${workspaceSessionsRoute}/ses_1`;
+
+function workspaceRouteMocks(sessionId = "ses_1") {
+  return [
+    { path: `/api/resources/projects/${workspaceProjectId}`, body: { id: workspaceProjectId, deviceId: "dev_1", ownerUserId: "usr_alice", directory: "/workspace/project", accessRole: "owner", createdAt: "", updatedAt: "" } },
+    { path: `/api/resources/sessions/${sessionId}`, body: { id: sessionId, deviceId: "dev_1", projectId: workspaceProjectId, ownerUserId: "usr_alice", directory: "/workspace/project", accessRole: "owner", seenAt: "" } },
+    { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: sessionId, title: "Session", directory: "/workspace/project" }] } },
+  ];
+}
+
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -112,10 +124,11 @@ describe("App event subscriptions", () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      ...workspaceRouteMocks(),
       { path: "/api/me", status: 503, body: { error: { message: "authentication is temporarily unavailable" } } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp(workspaceChatRoute);
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
@@ -156,9 +169,10 @@ describe("App event subscriptions", () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      ...workspaceRouteMocks(),
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp(workspaceChatRoute);
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
@@ -255,11 +269,12 @@ describe("App event subscriptions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      ...workspaceRouteMocks(),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "retry", attempt: 15, message: "Origin Time-out", next: 1781772549941 } } } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "retry", attempt: 15, message: "Origin Time-out", next: 1781772549941 } } } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp(workspaceChatRoute);
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
@@ -289,14 +304,21 @@ describe("App event subscriptions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: workspaceProjectId, deviceId: "dev_1", ownerUserId: "usr_alice", directory: "/workspace/project", createdAt: "", updatedAt: "" }] } },
+      { path: `/api/resources/projects/${workspaceProjectId}`, body: { id: workspaceProjectId, deviceId: "dev_1", ownerUserId: "usr_alice", directory: "/workspace/project", createdAt: "", updatedAt: "" } },
+      { path: "/api/resources/sessions/ses_1", body: { id: "ses_1", deviceId: "dev_1", projectId: workspaceProjectId, ownerUserId: "usr_alice", directory: "/workspace/project", seenAt: "" } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Selectable session", directory: "/workspace/project" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "idle" } } } },
     ], { matchByPath: true });
 
-    renderApp();
+    const { getPathname } = renderApp(workspaceSessionsRoute);
 
+    await waitFor(() => expect(useWebStore.getState().activeProjectPath).toBe("/workspace/project"));
     await userEvent.click(await screen.findByText("Selectable session"));
 
+    await waitFor(() => expect(useWebStore.getState().selectedSessionId).toBe("ses_1"));
+    await waitFor(() => expect(getPathname()).toBe(workspaceChatRoute));
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/status"'))).toBe(true));
     expect(await screen.findByLabelText("Idle")).toBeInTheDocument();
   });
@@ -327,14 +349,17 @@ describe("App event subscriptions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      ...workspaceRouteMocks(),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "busy" } } } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_1", sessionID: "ses_1" }, parts: [{ type: "text", text: "done" }] }] } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp(workspaceChatRoute);
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toBe(true));
+    const initialMessageCalls = fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"')).length;
     vi.useFakeTimers();
     const idleEvent = new MessageEvent("opencode", {
       data: JSON.stringify({
@@ -352,7 +377,7 @@ describe("App event subscriptions", () => {
     });
     vi.useRealTimers();
 
-    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toHaveLength(1));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toHaveLength(initialMessageCalls + 1));
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"query":"cmTail=30"'))).toBe(true);
   });
 
@@ -406,11 +431,16 @@ describe("App event subscriptions", () => {
   });
 
   it("aborts busy or retry sessions from the status control", async () => {
+    const eventSources: CapturingEventSource[] = [];
     class CapturingEventSource extends EventTarget {
       onopen: ((event: Event) => void) | null = null;
       onmessage: ((event: MessageEvent) => void) | null = null;
       onerror: ((event: Event) => void) | null = null;
       readyState = 1;
+      constructor() {
+        super();
+        eventSources.push(this);
+      }
       close() {
         this.readyState = 2;
       }
@@ -426,12 +456,26 @@ describe("App event subscriptions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: { ses_1: { type: "retry", attempt: 1, message: "Origin Time-out" } } } },
+      ...workspaceRouteMocks(),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/abort", body: { ok: true, status: 204, body: null } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp(workspaceChatRoute);
+
+    await waitFor(() => expect(eventSources).toHaveLength(1));
+    act(() => {
+      eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+        data: JSON.stringify({
+          body: {
+            payload: {
+              type: "session.status",
+              properties: { sessionID: "ses_1", status: { type: "retry", attempt: 1, message: "Origin Time-out" } },
+            },
+          },
+        }),
+      }));
+    });
 
     expect(await screen.findByLabelText(/Retrying/)).toBeInTheDocument();
     await userEvent.click(await screen.findByLabelText("Stop current run"));
@@ -466,7 +510,7 @@ describe("App event subscriptions", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [{ id: "q_realtime", sessionID: "ses_1", questions: [{ question: "Proceed?", header: "Confirm", options: [{ label: "Yes", description: "" }] }] }] } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));

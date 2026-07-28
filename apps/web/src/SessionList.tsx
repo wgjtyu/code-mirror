@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Badge, Card, Code, Group, Loader, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
-import { IconPlus, IconRefresh, IconShare3 } from "@tabler/icons-react";
+import { IconArrowLeft, IconPlus, IconRefresh, IconShare3 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
 import { pendingCountForSession } from "./pending";
@@ -20,6 +20,7 @@ export function SessionList({
   loading,
   olderSessionsLoading = false,
   onLoadMoreSessions,
+  onBack,
   onLoadMessages,
   onCreateSession,
   onShareSession,
@@ -43,6 +44,7 @@ export function SessionList({
   loading: boolean;
   olderSessionsLoading?: boolean;
   onLoadMoreSessions?: () => void;
+  onBack?: () => void;
   onLoadMessages: (session: Session) => void;
   onCreateSession?: () => void;
   onShareSession: (session: Session) => void;
@@ -155,7 +157,16 @@ export function SessionList({
   return (
     <Card className="console-panel session-list-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="sm">
-        <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
+        <Group gap="xs" wrap="nowrap">
+          {onBack && (
+            <Tooltip label="Back to projects" openDelay={300} withArrow>
+              <ActionIcon aria-label="Back to projects" variant="subtle" onClick={onBack}>
+                <IconArrowLeft size={18} stroke={2.1} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+          <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
+        </Group>
         <Group gap="xs" wrap="nowrap">
           {onCreateSession && (
             <Tooltip label={canCreateSession ? "New session" : "Operator access required"} openDelay={300} withArrow>

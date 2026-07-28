@@ -191,4 +191,17 @@ describe("SessionList", () => {
     expect(screen.getByRole("button", { name: "Regenerate session name for ses_1" })).toHaveAttribute("data-loading");
     expect(screen.getByRole("button", { name: "Regenerate session name for ses_2" })).not.toHaveAttribute("data-loading");
   });
+
+  it("renders an accessible optional back action", async () => {
+    const onBack = vi.fn();
+    render(<MantineProvider><SessionList {...baseProps} onBack={onBack} /></MantineProvider>);
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to projects" }));
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("does not render the back action without a callback", () => {
+    render(<MantineProvider><SessionList {...baseProps} /></MantineProvider>);
+    expect(screen.queryByRole("button", { name: "Back to projects" })).not.toBeInTheDocument();
+  });
 });

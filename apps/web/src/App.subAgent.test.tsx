@@ -4,6 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
+async function renderParentSession() {
+  renderApp("/devices/dev_1/projects");
+  await userEvent.click(await screen.findByText("app"));
+  await userEvent.click(await screen.findByRole("button", { name: /Parent session/ }));
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
@@ -41,9 +47,7 @@ describe("App sub-agent task messages", () => {
       }] } },
     ], { matchByPath: true });
 
-    renderApp();
-
-    await userEvent.click(await screen.findByText("app"));
+    await renderParentSession();
     expect(await screen.findByText("Deploy iOS")).toBeInTheDocument();
     expect(screen.getAllByText(/device-deployer/).length).toBeGreaterThan(0);
 
@@ -71,9 +75,7 @@ describe("App sub-agent task messages", () => {
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
 
-    renderApp();
-
-    await userEvent.click(await screen.findByText("app"));
+    await renderParentSession();
     expect(await screen.findByText("Task without child")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "View sub-agent messages" })).not.toBeInTheDocument();
   });
@@ -119,9 +121,7 @@ describe("App sub-agent task messages", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_child/message", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
 
-    renderApp();
-
-    await userEvent.click(await screen.findByText("app"));
+    await renderParentSession();
     await userEvent.click(await screen.findByRole("button", { name: "View sub-agent messages" }));
     await waitFor(() => expect(eventSources).toHaveLength(1));
 
@@ -186,9 +186,7 @@ describe("App sub-agent task messages", () => {
       }] } },
     ], { matchByPath: true });
 
-    renderApp();
-
-    await userEvent.click(await screen.findByText("app"));
+    await renderParentSession();
     useWebStore.setState({
       messagesBySessionKey: {
         ...useWebStore.getState().messagesBySessionKey,
@@ -240,8 +238,7 @@ describe("App sub-agent task messages", () => {
       }] } },
     ], { matchByPath: true });
 
-    renderApp();
-    await userEvent.click(await screen.findByText("app"));
+    await renderParentSession();
     const region = await screen.findByRole("region", { name: /Sub-agent task:/ });
     expect(screen.getByText("Sub-agent execution")).toBeInTheDocument();
     expect(screen.getByText("Completed")).toBeInTheDocument();

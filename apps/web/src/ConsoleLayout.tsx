@@ -2,19 +2,17 @@ import { ComponentProps, ReactNode } from "react";
 import { AppShell, Box, Container } from "@mantine/core";
 import { useLocation } from "react-router";
 import { ChatPanel } from "./ChatPanel";
-import { DevicePanel } from "./DevicePanel";
-import { MobileDeviceList, MobilePane } from "./MobileDeviceList";
+import { MobileDeviceList } from "./MobileDeviceList";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
+import { AppRoute, parseRoute } from "./routes";
 import { isStandaloneRoute } from "./standaloneRoutes";
 
 export type ConsoleLayoutProps = {
   chatPanelProps: ComponentProps<typeof ChatPanel>;
   desktopProjectPanelProps: ComponentProps<typeof ProjectPanel>;
-  devicePanelProps: ComponentProps<typeof DevicePanel>;
   isMobileConsole: boolean;
   mobileDeviceListProps: ComponentProps<typeof MobileDeviceList>;
-  mobilePane?: MobilePane;
   mobileProjectPanelProps: ComponentProps<typeof ProjectPanel>;
   sessionListProps: ComponentProps<typeof SessionList>;
   children?: ReactNode;
@@ -23,16 +21,14 @@ export type ConsoleLayoutProps = {
 export function ConsoleLayout({
   chatPanelProps,
   desktopProjectPanelProps,
-  devicePanelProps,
   isMobileConsole,
   mobileDeviceListProps,
-  mobilePane,
-  mobileProjectPanelProps,
   sessionListProps,
   children,
 }: ConsoleLayoutProps) {
   const location = useLocation();
   const isStandalone = isStandaloneRoute(location.pathname);
+  const desktopPane = desktopWorkspacePane(parseRoute(location.pathname));
 
   if (isStandalone) {
     return <>{children}</>;
@@ -47,15 +43,21 @@ export function ConsoleLayout({
           </Box>
         ) : (
           <Box className="console-grid">
-            <Box className="left-sidebar">
-              <DevicePanel {...devicePanelProps} />
-              <ProjectPanel {...desktopProjectPanelProps} />
+            <Box component="nav" aria-label="Workspace navigation" className="workspace-navigator">
+              {desktopPane === "devices" && <MobileDeviceList {...mobileDeviceListProps} showShareAction />}
+              {desktopPane === "projects" && <ProjectPanel {...desktopProjectPanelProps} />}
+              {desktopPane === "sessions" && <SessionList {...sessionListProps} />}
             </Box>
-            <SessionList {...sessionListProps} />
             <ChatPanel {...chatPanelProps} />
           </Box>
         )}
       </Container>
     </AppShell.Main>
   );
+}
+
+export function desktopWorkspacePane(route: AppRoute | null): "devices" | "projects" | "sessions" {
+  if (route?.name === "projects") return "projects";
+  if (route?.name === "sessions" || route?.name === "chat") return "sessions";
+  return "devices";
 }

@@ -40,6 +40,11 @@ describe("route session cache revalidation", () => {
       { matchByPath: true },
     );
     seedSessions(appProject.directory, cachedSessions);
+    useWebStore.setState({
+      messages: [{ info: { id: "msg_cached" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:cached_0": [{ info: { id: "msg_cached" }, parts: [] }] },
+      todosBySessionKey: { "dev_1:cached_0": [{ id: "todo_cached", content: "Cached todo", status: "pending", priority: "medium" }] },
+    });
 
     const { result } = renderHydrationHook(
       "/devices/dev_1/projects/proj_app/sessions",
@@ -49,6 +54,9 @@ describe("route session cache revalidation", () => {
     expect(result.current.sessions.map((session) => session.id)).toEqual(
       cachedSessions.map((session) => session.id),
     );
+    expect(useWebStore.getState().selectedSessionId).toBe("");
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/app"]).toBe("cached_0");
     await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(1));
     const requestSignal = sessionRequests(fetchMock)[0]?.[1]
       ?.signal as AbortSignal;
@@ -84,6 +92,11 @@ describe("route session cache revalidation", () => {
     expect(
       useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/app"],
     ).toHaveLength(11);
+    expect(useWebStore.getState().selectedSessionId).toBe("");
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/app"]).toBe("fresh_0");
+    expect(frontendOpencodePaths(fetchMock)).not.toContain("/session/cached_0/message");
+    expect(frontendOpencodePaths(fetchMock)).not.toContain("/session/cached_0/todo");
     const requestBody = JSON.parse(
       String(sessionRequests(fetchMock)[0]?.[1]?.body || "{}"),
     );
@@ -110,6 +123,90 @@ describe("route session cache revalidation", () => {
     ]);
 
     await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(1));
+  });
+
+  it("keeps the existing mobile sessions-route activation behavior", async () => {
+    const cachedSessions = makeSessions("cached", 1, appProject.directory);
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session",
+      body: { ok: true, status: 200, body: cachedSessions },
+    }], { matchByPath: true });
+    seedSessions(appProject.directory, cachedSessions);
+
+    renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject],
+      [],
+      { devices: [device], devicesLoaded: true },
+      true,
+    );
+
+    await waitFor(() => expect(useWebStore.getState().selectedSessionId).toBe("cached_0"));
+  });
+
+  it("clears the active session when a sessions route switches from mobile to desktop", async () => {
+    const cachedSessions = makeSessions("cached", 1, appProject.directory);
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session",
+      body: { ok: true, status: 200, body: cachedSessions },
+    }], { matchByPath: true });
+    seedSessions(appProject.directory, cachedSessions);
+    useWebStore.setState({
+      messages: [{ info: { id: "msg_cached" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:cached_0": [{ info: { id: "msg_cached" }, parts: [] }] },
+    });
+
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject],
+      [],
+      { devices: [device], devicesLoaded: true },
+      true,
+    );
+
+    await waitFor(() => expect(useWebStore.getState().selectedSessionId).toBe("cached_0"));
+    act(() => result.current.setIsMobileConsole(false));
+
+    await waitFor(() => {
+      expect(useWebStore.getState().selectedSessionId).toBe("");
+      expect(useWebStore.getState().messages).toEqual([]);
+    });
+    expect(result.current.pathname).toBe("/devices/dev_1/projects/proj_app/sessions");
+  });
+
+  it("activates the existing session when a sessions route switches from desktop to mobile", async () => {
+    const cachedSessions = makeSessions("cached", 1, appProject.directory);
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session",
+      body: { ok: true, status: 200, body: cachedSessions },
+    }], { matchByPath: true });
+    seedSessions(appProject.directory, cachedSessions);
+
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject],
+    );
+
+    await waitFor(() => expect(useWebStore.getState().selectedSessionId).toBe(""));
+    act(() => result.current.setIsMobileConsole(true));
+
+    await waitFor(() => expect(useWebStore.getState().selectedSessionId).toBe("cached_0"));
+    expect(result.current.pathname).toBe("/devices/dev_1/projects/proj_app/sessions");
+  });
+
+  it("opens the sole device when the devices route switches from desktop to mobile", async () => {
+    const { result } = renderHydrationHook(
+      "/",
+      [],
+    );
+
+    expect(result.current.pathname).toBe("/");
+    act(() => result.current.setIsMobileConsole(true));
+
+    await waitFor(() => expect(result.current.pathname).toBe("/devices/dev_1/projects"));
   });
 
   it("loads routed target B before its delayed list refresh and preserves B when the page omits it", async () => {
@@ -346,6 +443,7 @@ function renderHydrationHook(
     devices: [device],
     devicesLoaded: true,
   },
+  initialIsMobileConsole = false,
 ) {
   return renderHook(
     () => {
@@ -363,6 +461,7 @@ function renderHydrationHook(
       );
       const [devices, setDevices] = useState(initialDeviceState.devices);
       const [devicesLoaded, setDevicesLoaded] = useState(initialDeviceState.devicesLoaded);
+      const [isMobileConsole, setIsMobileConsole] = useState(initialIsMobileConsole);
       const projectSessions = useProjectSessions({
         activeProjectPath: activeDirectory,
         projectPath: useWebStore.getState().projectPath,
@@ -380,7 +479,7 @@ function renderHydrationHook(
       useRouteHydration({
         devices,
         devicesLoaded,
-        isMobileConsole: false,
+        isMobileConsole,
         projectResources,
         sessionResources,
         activeDirectory,
@@ -408,6 +507,7 @@ function renderHydrationHook(
         setSessionResources,
         setDevices,
         setDevicesLoaded,
+        setIsMobileConsole,
       };
     },
     {

@@ -13,11 +13,11 @@ type UseSessionCommandsOptions = {
   busyAction: BusyAction | null;
   canCreateSession: boolean;
   isMobileConsole: boolean;
-  loadSessions: (projectPath?: string, options?: { force?: boolean }) => Promise<void>;
+  loadSessions: (projectPath?: string, options?: { force?: boolean; throwOnError?: boolean }) => Promise<void>;
   promptWithoutSession: string;
   projectPathInput: string;
   refreshModelLimits: (projectPath: string) => Promise<void>;
-  refreshProjectsAndResources: () => Promise<void>;
+  refreshProjectsAndResources: () => Promise<unknown>;
   refreshSelectedSessionStatus: (reason: string) => Promise<void>;
   rememberSessionProjects: (sessions: Session[], projectPath: string) => void;
   selectedDeviceId: string;

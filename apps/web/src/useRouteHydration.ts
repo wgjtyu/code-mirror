@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { resolveProject, resolveSession } from "./api";
 import { WorkspaceRoute, isWorkspaceRoute, parseRoute, parentRoute, routeToPath } from "./routes";
+import type { LoadSessionsOptions } from "./useProjectSessions";
 
 type RouteHydrationOptions = {
   devices: Array<{ id: string; name: string }>;
@@ -13,7 +14,7 @@ type RouteHydrationOptions = {
   selectedDeviceId: string;
   selectedSessionId: string;
   loadProjects: (deviceId: string, options?: { signal?: AbortSignal }) => Promise<void>;
-  loadSessions: (directory: string, options?: { deviceId?: string; signal?: AbortSignal }) => Promise<void>;
+  loadSessions: (directory: string, options?: LoadSessionsOptions) => Promise<void>;
   revalidateSessions: (directory: string, options?: { deviceId?: string; preserveSessionId?: string; signal?: AbortSignal }) => Promise<void>;
   loadMessages: (sessionId?: string, options?: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean; signal?: AbortSignal }) => Promise<void>;
   setSelectedDeviceId: (deviceId: string) => void;
@@ -50,7 +51,7 @@ export function useRouteHydration({
   const route = parseRoute(location.pathname);
   const routedDeviceId = route && "deviceId" in route ? route.deviceId : "";
   const routedDevicePresent = routedDeviceId ? devices.some((device) => device.id === routedDeviceId) : false;
-  const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}`;
+  const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}|${isMobileConsole ? "mobile" : "desktop"}`;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -60,20 +61,20 @@ export function useRouteHydration({
     setError("");
 
     if (route?.name === "inboxInteraction") {
-      hydrateInboxDevice(route.deviceId, signal, currentRequestId);
+      hydrateInboxDevice(route.deviceId);
       return cancelHydration;
     }
     if (!route || !isWorkspaceRoute(route)) {
       if (!route) {
         const legacyMatch = location.pathname.match(/^\/sessions\/([^/]+)\/?$/);
         if (legacyMatch) {
-          resolveLegacySession(legacyMatch[1], signal, currentRequestId);
+          resolveLegacySession(legacyMatch[1]);
         }
       }
       return cancelHydration;
     }
 
-    hydrateWorkspaceRoute(route, signal, currentRequestId);
+    hydrateWorkspaceRoute(route);
     return cancelHydration;
 
     function cancelHydration() {
@@ -81,10 +82,14 @@ export function useRouteHydration({
       controller.abort();
     }
 
-    async function resolveLegacySession(sessionId: string, signal: AbortSignal, requestId: number) {
+    function isCurrentHydration() {
+      return !signal.aborted && currentRequestId === requestIdRef.current;
+    }
+
+    async function resolveLegacySession(sessionId: string) {
       try {
         const session = await resolveSession(sessionId, { signal });
-        if (signal.aborted || requestId !== requestIdRef.current) return;
+        if (!isCurrentHydration()) return;
 
         const projectId = session.projectId;
         if (!projectId) {
@@ -99,28 +104,28 @@ export function useRouteHydration({
           sessionId: session.id,
         }), { replace: true });
       } catch {
-        if (!signal.aborted && requestId === requestIdRef.current) {
+        if (isCurrentHydration()) {
           setError("Session not found or you don't have access");
           navigate(routeToPath({ name: "devices" }), { replace: true });
         }
       }
     }
 
-    async function hydrateInboxDevice(deviceId: string, signal: AbortSignal, requestId: number) {
+    async function hydrateInboxDevice(deviceId: string) {
       if (!devicesLoaded || !devices.some((device) => device.id === deviceId)) return;
       if (selectedDeviceId !== deviceId) {
         clearDeviceWorkspaceState();
         setSelectedDeviceId(deviceId);
       }
-      if (signal.aborted || requestId !== requestIdRef.current) return;
+      if (!isCurrentHydration()) return;
       try {
         await loadProjects(deviceId, { signal });
       } catch {
-        if (!signal.aborted && requestId === requestIdRef.current) setError("Unable to load this device");
+        if (isCurrentHydration()) setError("Unable to load this device");
       }
     }
 
-    async function hydrateWorkspaceRoute(route: WorkspaceRoute, signal: AbortSignal, requestId: number) {
+    async function hydrateWorkspaceRoute(route: WorkspaceRoute) {
       try {
         if (!devicesLoaded) return;
 
@@ -131,7 +136,9 @@ export function useRouteHydration({
         if (route.name === "devices") {
           if (isMobileConsole && devices.length === 1) {
             navigate(routeToPath({ name: "projects", deviceId: devices[0].id }), { replace: true });
+            return;
           }
+          clearDeviceWorkspaceState();
           return;
         }
 
@@ -150,7 +157,7 @@ export function useRouteHydration({
         if (route.name === "projects") {
           if (deviceChanged || projectResources.every((p) => p.deviceId !== route.deviceId)) {
             await loadProjects(route.deviceId, { signal });
-            if (signal.aborted || requestId !== requestIdRef.current) return;
+            if (!isCurrentHydration()) return;
           }
           if (selectedSessionId) {
             bindSelectedSession(route.deviceId, "");
@@ -162,12 +169,12 @@ export function useRouteHydration({
         if (!project) {
           try {
             project = await resolveProject(route.projectId, { signal });
-            if (signal.aborted || requestId !== requestIdRef.current) return;
+            if (!isCurrentHydration()) return;
             if (project.deviceId !== route.deviceId) {
               throw new Error("Project belongs to different device");
             }
           } catch {
-            if (!signal.aborted && requestId === requestIdRef.current) {
+            if (isCurrentHydration()) {
               setError("Project not found or you don't have access");
               navigate(routeToPath(parentRoute(route)), { replace: true });
             }
@@ -182,8 +189,8 @@ export function useRouteHydration({
         }
 
         if (route.name === "sessions") {
-          await loadSessions(project.directory, { deviceId: route.deviceId, signal });
-          if (signal.aborted || requestId !== requestIdRef.current) return;
+          await loadSessions(project.directory, { activateSession: isMobileConsole, deviceId: route.deviceId, signal });
+          if (!isCurrentHydration()) return;
           return;
         }
 
@@ -191,12 +198,12 @@ export function useRouteHydration({
         if (!session) {
           try {
             session = await resolveSession(route.sessionId, { signal });
-            if (signal.aborted || requestId !== requestIdRef.current) return;
+            if (!isCurrentHydration()) return;
             if (session.deviceId !== route.deviceId) {
               throw new Error("Session belongs to different device");
             }
           } catch {
-            if (!signal.aborted && requestId === requestIdRef.current) {
+            if (isCurrentHydration()) {
               setError("Session not found or you don't have access");
               navigate(routeToPath(parentRoute(route)), { replace: true });
             }
@@ -232,7 +239,7 @@ export function useRouteHydration({
           });
         }
       } catch (err) {
-        if (!signal.aborted && requestId === requestIdRef.current) {
+        if (isCurrentHydration()) {
           setError(err instanceof Error ? err.message : "Failed to load resource");
         }
       }

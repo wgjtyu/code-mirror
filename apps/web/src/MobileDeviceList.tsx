@@ -4,12 +4,26 @@ import { Device, Session } from "./api";
 
 export type MobilePane = "devices" | "projects" | "sessions" | "messages";
 
-export function MobileDeviceList({ devices, refreshing, selectedDeviceId, sharedDeviceIds, onAddDevice, onRefresh, onSelectDevice }: { devices: Device[]; refreshing: boolean; selectedDeviceId: string; sharedDeviceIds: Set<string>; onAddDevice: () => void; onRefresh: () => void; onSelectDevice: (deviceId: string) => void }) {
+type MobileDeviceListProps = {
+  devices: Device[];
+  refreshing: boolean;
+  selectedDeviceId: string;
+  sharedDeviceIds: Set<string>;
+  shareDisabled: boolean;
+  showShareAction?: boolean;
+  onAddDevice: () => void;
+  onRefresh: () => void;
+  onSelectDevice: (deviceId: string) => void;
+  onShareDevice: () => void;
+};
+
+export function MobileDeviceList({ devices, refreshing, selectedDeviceId, sharedDeviceIds, shareDisabled, showShareAction = false, onAddDevice, onRefresh, onSelectDevice, onShareDevice }: MobileDeviceListProps) {
   return (
     <Card className="console-panel mobile-device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="md" wrap="nowrap">
         <Title order={2} size="h4">Devices</Title>
         <Group gap="xs" wrap="nowrap">
+          {showShareAction && <Button size="xs" variant="light" disabled={shareDisabled} onClick={onShareDevice}>Share current</Button>}
           <Button size="xs" variant="light" onClick={onRefresh}>Refresh</Button>
           <Button size="xs" onClick={onAddDevice}>Add</Button>
         </Group>

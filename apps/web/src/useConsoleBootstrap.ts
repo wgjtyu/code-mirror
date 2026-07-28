@@ -7,7 +7,7 @@ type UseConsoleBootstrapOptions = {
   refreshMyShares: () => Promise<void>;
   refreshPendingPermissions: () => Promise<boolean>;
   refreshPendingQuestions: (reason?: string) => Promise<boolean>;
-  refreshProjectResources: () => Promise<void>;
+  refreshProjectResources: () => Promise<unknown>;
   refreshProjects: (deviceId?: string) => Promise<void>;
   refreshSessionResources: () => Promise<void>;
   selectedDeviceId: string;

@@ -8,7 +8,7 @@ import {
 } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { Session, resolveProject, resolveSession } from "./api";
+import { ProjectResource, Session, isAbortError, resolveProject, resolveSession } from "./api";
 import { useAuth } from "./auth";
 import { ConsoleProvider } from "./ConsoleContext";
 import { NotificationHistoryItem, NotificationTarget, PendingQuestion, SendShortcut } from "./store";
@@ -86,6 +86,7 @@ export function App() {
   const navigate = useNavigate();
   const [accessResourcesReady, setAccessResourcesReady] = useState(false);
   const location = useLocation();
+  const currentRoute = parseRoute(location.pathname);
   const { deviceModalOpen, error, messagesLoading, passwordModalOpen, settingsModalOpen, setDeviceModalOpen, setError, setMessagesLoading, setPasswordModalOpen, setSettingsModalOpen } = useConsoleUiState();
   useGlobalErrorLogging();
   const {
@@ -191,7 +192,25 @@ export function App() {
   const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(() => undefined);
   const sessionActivityVersionRef = useRef(new Map<string, number>());
   const devicesLoadedRef = useRef(false);
+  const manualProjectOpenRef = useRef<{ controller: AbortController; deviceId: string; generation: number; pathname: string } | null>(null);
+  const manualProjectOpenGenerationRef = useRef(0);
+  const pathnameRef = useRef(location.pathname);
+  pathnameRef.current = location.pathname;
   const onInboxInteractionDiscoveredRef = useRef<(kind: "permission" | "question", item: import("./store").PendingPermission | import("./store").PendingQuestion) => void>(() => undefined);
+
+  useEffect(() => {
+    const request = manualProjectOpenRef.current;
+    if (request && (request.deviceId !== selectedDeviceId || request.pathname !== location.pathname)) {
+      manualProjectOpenRef.current = null;
+      request.controller.abort();
+    }
+  }, [location.pathname, selectedDeviceId]);
+
+  useEffect(() => () => {
+    ++manualProjectOpenGenerationRef.current;
+    manualProjectOpenRef.current?.controller.abort();
+    manualProjectOpenRef.current = null;
+  }, []);
   const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
     sessionsRef,
     pendingTaskSessionsRef,
@@ -454,14 +473,9 @@ export function App() {
      sessionAccessRoles: derived.sessionAccessRoles,
   });
 
-  const projectForSelectedSession = selectedSessionId
-    ? projectResourcesRef.current.find(p => p.deviceId === selectedDeviceId && sessions.some(s => s.id === selectedSessionId && s.directory === p.directory))
-    : undefined;
-
-  const { handleOpenProject, handleSelectDevice, loadSessionMessages, openSharedProject, openSharedSession, goToSessionsList, goToProjectList } = useNavigationActions({
+  const { loadSessionMessages, openDeviceList, openProjectList, openProjectSessions, openSharedProject, openSharedSession } = useNavigationActions({
     activeDirectory,
     clearSessionIdleNotice,
-    isMobileConsole: Boolean(isMobileConsole),
     projectPathInput,
     selectedDeviceId,
      sessionAccessRoles: derived.sessionAccessRoles,
@@ -469,6 +483,54 @@ export function App() {
     setProjectPath,
     bindSelectedSession,
   });
+
+  async function openProjectPath(path: string) {
+    const directory = path.trim();
+    const deviceId = selectedDeviceId;
+    if (!deviceId || !directory) return;
+
+    const generation = ++manualProjectOpenGenerationRef.current;
+    manualProjectOpenRef.current?.controller.abort();
+    manualProjectOpenRef.current = null;
+
+    const knownProject = projectResourceForDirectory(projectResourcesRef.current, deviceId, directory);
+    if (knownProject) {
+      openProjectSessions(knownProject.id);
+      return;
+    }
+
+    const controller = new AbortController();
+    const request = { controller, deviceId, generation, pathname: location.pathname };
+    manualProjectOpenRef.current = request;
+    const isCurrentRequest = () => manualProjectOpenRef.current === request
+      && generation === manualProjectOpenGenerationRef.current
+      && !controller.signal.aborted
+      && useWebStore.getState().selectedDeviceId === deviceId
+      && pathnameRef.current === request.pathname;
+    let stage = "load sessions";
+
+    try {
+      setError("");
+      await loadSessions(directory, { activateSession: false, deviceId, signal: controller.signal, throwOnError: true });
+      if (!isCurrentRequest()) return;
+      stage = "refresh project metadata";
+      const resources = await refreshProjectsAndResources({ signal: controller.signal, throwOnError: true });
+      if (!isCurrentRequest()) return;
+      const project = projectResourceForDirectory(resources, deviceId, directory);
+      if (!project) {
+        setError(`Unable to open project: no project resource was created for ${directory}`);
+        return;
+      }
+      openProjectSessions(project.id);
+    } catch (err) {
+      if (!isCurrentRequest() || isAbortError(err)) return;
+      setError(`Unable to open project: ${stage} failed: ${errorMessage(err)}`);
+    } finally {
+      if (manualProjectOpenRef.current === request) {
+        manualProjectOpenRef.current = null;
+      }
+    }
+  }
 
   async function openNotificationTarget(target: NotificationTarget) {
     try {
@@ -602,20 +664,6 @@ export function App() {
   const modelOptions = mergeModels(models, modelLimits);
 
   useIdleProjectPromotion({ idleProjectTimes: derived.idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
-
-  useEffect(() => {
-    if (!isMobileConsole && !sessionsRefreshing && derived.selectedDevice && projectForSelectedSession) {
-      const currentPath = routeToPath({
-        name: "chat",
-        deviceId: selectedDeviceId,
-        projectId: projectForSelectedSession.id,
-        sessionId: selectedSessionId,
-      });
-      if (location.pathname !== currentPath) {
-        navigate(currentPath, { replace: true });
-      }
-    }
-  }, [isMobileConsole, sessionsRefreshing, selectedDeviceId, selectedSessionId, projectForSelectedSession?.id]);
 
   const { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe } = useSessionCommands({
     activeDirectory,
@@ -831,20 +879,27 @@ export function App() {
     return <AuthPage {...authPageProps} />;
   }
 
-  const currentRoute = parseRoute(location.pathname);
   const selectedProject = selectedDeviceId
-    ? projectResources.find(p => p.deviceId === selectedDeviceId && p.directory === activeDirectory)
+    ? projectResourceForDirectory(projectResources, selectedDeviceId, activeDirectory)
     : undefined;
+  const routeProjectId = projectIdForDeviceRoute(currentRoute, selectedDeviceId);
+  const canonicalProjectId = currentRoute && "sessionId" in currentRoute && currentRoute.sessionId === selectedSessionId
+    ? routeProjectId
+    : "";
 
-  const mobilePane = isMobileConsole ? getMobilePaneForRoute(currentRoute) : undefined;
+  const onProjectBack = currentRoute?.name === "projects" ? openDeviceList : undefined;
+  const onSessionBack = currentRoute?.name === "sessions" || currentRoute?.name === "chat"
+    ? () => openProjectList(currentRoute.deviceId)
+    : undefined;
 
   const consoleLayoutProps = buildConsoleLayoutProps({
     abortSelectedSession,
     activeDirectory,
     busyAction,
     canCreateSession: derived.canCreateSession,
-    canPrintMessage,
     canShareSelectedDevice: derived.canShareSelectedDevice,
+    canonicalProjectId,
+    canPrintMessage,
     changePromptAgent,
     changeSessionModel,
     createSession,
@@ -858,10 +913,9 @@ export function App() {
     devices,
     devicesRefreshing,
     eventState,
-    handleOpenProject: (path: string) => {
-      const project = projectResourcesRef.current.find(p => p.deviceId === selectedDeviceId && p.directory === path);
-      handleOpenProject(path, project?.id || "");
-    },
+    handleOpenProject: (path: string) => { void openProjectPath(path); },
+    onProjectBack,
+    onSessionBack,
     handleProjectListMetricsChange,
     handlePromptChange,
     handlePromptKeyDown,
@@ -874,14 +928,14 @@ export function App() {
     loadOlderMessages,
     loadSessions,
     loadSessionMessages: (session: Session) => {
-      const project = projectResourcesRef.current.find(p => p.deviceId === selectedDeviceId && p.directory === (session.directory || activeDirectory));
-      loadSessionMessages(session, project?.id || "");
+      const project = projectResourceForDirectory(projectResourcesRef.current, selectedDeviceId, session.directory || activeDirectory);
+      const routedProjectId = !session.directory || session.directory === activeDirectory ? routeProjectId : "";
+      loadSessionMessages(session, project?.id || routedProjectId);
     },
     messages,
     messagesLoading,
     messagesRefreshing,
     messageViewport,
-    mobilePane,
     modelOptions,
     olderMessagesLoading,
     olderSessionsLoading,
@@ -903,7 +957,7 @@ export function App() {
     registerSubAgentMessageListener,
     restartCurrentServe,
     scrollMessagesToEnd,
-    selectDevice: handleSelectDevice,
+    selectDevice: openProjectList,
     selectedDevice: derived.selectedDevice,
     selectedDeviceId,
     selectedContextUsage: derived.selectedContextUsage,
@@ -1128,7 +1182,7 @@ export function App() {
     refreshPendingPermissions,
     refreshPendingQuestions,
     selectedDeviceId,
-    selectedProjectId: selectedProject?.id || "",
+    selectedProjectId: selectedProject?.id || canonicalProjectId,
     activeDirectory,
     inboxPresentation,
     devices,
@@ -1180,25 +1234,6 @@ export function App() {
   );
 }
 
-function getMobilePaneForRoute(route: AppRoute | null): "devices" | "projects" | "sessions" | "messages" {
-  if (!route) return "devices";
-  switch (route.name) {
-    case "devices":
-      return "devices";
-    case "projects":
-      return "projects";
-    case "sessions":
-      return "sessions";
-    case "chat":
-    case "todos":
-    case "toolDetail":
-    case "subAgent":
-      return "messages";
-    default:
-      return "devices";
-  }
-}
-
 function scrollMessageIntoView(messageID: string) {
   window.setTimeout(() => {
     const element = Array.from(document.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === messageID);
@@ -1227,6 +1262,14 @@ function buildProjectStatusByPath(
     if (status) result[project.worktree] = status;
   }
   return result;
+}
+
+function projectIdForDeviceRoute(route: AppRoute | null, deviceId: string) {
+  return route && "projectId" in route && route.deviceId === deviceId ? route.projectId : "";
+}
+
+function projectResourceForDirectory(resources: ProjectResource[], deviceId: string, directory: string) {
+  return resources.find((project) => project.deviceId === deviceId && project.directory === directory);
 }
 
 export function isCurrentNotificationTarget(target: NotificationTarget, currentDeviceId: string, currentProjectPath: string, currentSessionId: string) {

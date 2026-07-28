@@ -1,4 +1,5 @@
-import { Button, Card, Group, Progress, Stack, TextInput, Title } from "@mantine/core";
+import { ActionIcon, Button, Card, Group, Progress, Stack, TextInput, Title, Tooltip } from "@mantine/core";
+import { IconArrowLeft } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { RecentProjectsList } from "./ProjectList";
@@ -8,6 +9,7 @@ export function ProjectPanel({
   busy,
   currentPath,
   onOpen,
+  onBack,
   onPathChange,
   onRefreshProjects,
   onRestartServe,
@@ -25,6 +27,7 @@ export function ProjectPanel({
   busy: boolean;
   currentPath: string;
   onOpen: () => void;
+  onBack?: () => void;
   onPathChange: (value: string) => void;
   onRefreshProjects: () => void;
   onRestartServe: () => void;
@@ -42,7 +45,16 @@ export function ProjectPanel({
   return (
     <Card className="console-panel project-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="md">
-        <Title order={2} size="h4">Project</Title>
+        <Group gap="xs" wrap="nowrap">
+          {onBack && (
+            <Tooltip label="Back to devices" openDelay={300} withArrow>
+              <ActionIcon aria-label="Back to devices" variant="subtle" onClick={onBack}>
+                <IconArrowLeft size={18} stroke={2.1} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+          <Title order={2} size="h4">Project</Title>
+        </Group>
         <Group gap="xs" wrap="nowrap">
           <Button size="xs" variant="light" onClick={onRestartServe} disabled={!selectedDeviceId || !currentPath.trim()} loading={restartBusy}>Restart serve</Button>
           <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>

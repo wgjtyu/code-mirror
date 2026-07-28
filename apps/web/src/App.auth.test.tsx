@@ -100,7 +100,7 @@ describe("App auth interactions", () => {
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
     ]);
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     await screen.findByText("alice");
     await userEvent.keyboard("h");
@@ -173,14 +173,14 @@ describe("App auth interactions", () => {
     renderApp();
 
     await screen.findByText("alice");
-    await userEvent.click(screen.getByRole("button", { name: "Add device" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
 
     expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
     expect(screen.getByLabelText("New device")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Register device" })).toBeInTheDocument();
   });
 
-  it("closes the device dropdown when opening add device modal", async () => {
+  it("opens the add device modal from a populated device list", async () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", ownerUserId: "usr_alice", revoked: false, online: true, createdAt: "" }] } },
@@ -192,14 +192,10 @@ describe("App auth interactions", () => {
 
     renderApp();
 
-    const deviceMenuButton = await screen.findByRole("button", { name: /Select device Mac/ });
-    await userEvent.click(deviceMenuButton);
-    await screen.findByText("Manage devices");
-    await waitFor(() => expect(deviceMenuButton).toHaveAttribute("aria-expanded", "true"));
-    fireEvent.click((await screen.findByText("Add device")).closest("button") as HTMLButtonElement);
+    await screen.findByText("Mac");
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
 
     expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
-    await waitFor(() => expect(deviceMenuButton).toHaveAttribute("aria-expanded", "false"));
   });
 
   it("registers with Turnstile and email verification", async () => {

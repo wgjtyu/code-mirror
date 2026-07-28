@@ -26,16 +26,17 @@ describe("App pending interactions", () => {
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "per_1", sessionID: "ses_1", title: "Approve read", pattern: ".env" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "per_1", sessionID: "ses_1", title: "Approve read", pattern: ".env" }] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
     await userEvent.click(screen.getByText("Inbox(1)"));
-    expect(screen.getAllByText("Approve read").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Current session").length).toBeGreaterThan(1);
+    expect((await screen.findAllByText("Approve read")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Current session").length).toBeGreaterThan(0);
     expect(screen.getAllByText("app").length).toBeGreaterThan(1);
     await waitFor(() => expect(useWebStore.getState().pendingPermissions[0]).toMatchObject({ id: "per_1", projectPath: "/Users/alice/work/app" }));
   });
@@ -178,7 +179,7 @@ describe("App pending interactions", () => {
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: [] } },
     ]);
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
     const otherProject = await screen.findByRole("button", { name: /other/ });
@@ -204,7 +205,7 @@ describe("App pending interactions", () => {
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     await userEvent.click(await screen.findByRole("button", { name: /other/ }));
 
@@ -240,7 +241,7 @@ describe("App pending interactions", () => {
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     await userEvent.click(await screen.findByRole("button", { name: /other/ }));
 
@@ -262,7 +263,7 @@ describe("App pending interactions", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_other", body: { ok: true, status: 200, body: { id: "ses_other", title: "Other", directory: "/Users/alice/work/other" } } },
     ], { matchByPath: true });
 
-    renderApp();
+    renderApp("/devices/dev_1/projects");
 
     expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
     await waitFor(() => expect(useWebStore.getState().pendingQuestions[0]?.projectPath).toBe("/Users/alice/work/other"));
