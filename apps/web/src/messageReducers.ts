@@ -1,5 +1,5 @@
 import { MessageBundle } from "./api";
-import { messageTimeValue } from "./messageUtils";
+import { messageTimeValue, withCompletedTime } from "./messageUtils";
 
 export function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
   const id = stringPartValue(info.id);
@@ -133,12 +133,12 @@ function sameValue(left: unknown, right: unknown) {
 }
 
 function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
-  return {
+  return withCompletedTime({
     id: stringValue(info.id, fallbackId),
     parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
     role: typeof info.role === "string" ? info.role : undefined,
     time: messageTimeValue(info.time),
-  };
+  }, info.time);
 }
 
 function mergePart(existing: Record<string, unknown>, next: Record<string, unknown>, delta?: string) {

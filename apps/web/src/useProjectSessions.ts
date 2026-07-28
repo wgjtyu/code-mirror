@@ -7,7 +7,7 @@ import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
 import { mergeMessageDelta, rebaseMessageBundles } from "./messageReducers";
-import { messageTimeValue } from "./messageUtils";
+import { messageTimeValue, withCompletedTime } from "./messageUtils";
 import { sessionKey } from "./sessionKeys";
 import { sortProjectsByActivity } from "./resourceMerging";
 
@@ -787,12 +787,12 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
     const id = stringValue(info.id, "");
     if (!id) return [];
     return {
-      info: {
+      info: withCompletedTime({
         id,
         parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
         role: typeof info.role === "string" ? info.role : undefined,
         time: messageTimeValue(info.time),
-      },
+      }, info.time),
       parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
     };
   });
