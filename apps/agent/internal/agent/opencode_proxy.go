@@ -24,6 +24,7 @@ const (
 	maxPagedUpstreamScan      = 128 << 20
 	maxMessageSourceScan      = 4 << 30
 	maxDecodedMessage         = 8 << 20
+	sessionUpstreamScanLimit  = 1000
 	sharedRehydrateTimeout    = 85 * time.Second
 	rehydrateCompletionMargin = 5 * time.Second
 )
@@ -1292,6 +1293,10 @@ func clampPagingLimit(limit int) int {
 }
 
 func applyUpstreamPaging(query url.Values, path string, paging messagePaging) {
+	if paging.kind == "session" {
+		query.Set("roots", "true")
+		query.Set("limit", strconv.Itoa(sessionUpstreamScanLimit))
+	}
 	if paging.kind == "message" && paging.tail > 0 {
 		query.Set("limit", strconv.Itoa(paging.tail))
 	}
@@ -1310,9 +1315,8 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 	}
 	stats := opencodeResponseStats{}
 	headers := opencodeResponseHeaders(response)
-	decoder := json.NewDecoder(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
-	var sessions []json.RawMessage
-	if err := decoder.Decode(&sessions); err != nil {
+	sessions, err := readBoundedSessionArray(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
+	if err != nil {
 		if errors.Is(err, errPagedScanLimit) {
 			return oversizedPagedEnvelope(headers), stats, nil
 		}
@@ -1360,6 +1364,36 @@ func readPagedSessionResponse(response *http.Response, paging messagePaging) (pr
 		return oversizedPagedEnvelope(headers), stats, nil
 	}
 	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, stats, nil
+}
+
+func readBoundedSessionArray(reader io.Reader) ([]json.RawMessage, error) {
+	decoder := json.NewDecoder(reader)
+	opening, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if opening != json.Delim('[') {
+		return nil, fmt.Errorf("invalid session response")
+	}
+	sessions := make([]json.RawMessage, 0, sessionUpstreamScanLimit)
+	for len(sessions) < sessionUpstreamScanLimit && decoder.More() {
+		var session json.RawMessage
+		if err := decoder.Decode(&session); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, session)
+	}
+	if len(sessions) == sessionUpstreamScanLimit && decoder.More() {
+		return sessions, nil
+	}
+	closing, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	if closing != json.Delim(']') {
+		return nil, fmt.Errorf("invalid session response")
+	}
+	return sessions, nil
 }
 
 func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging messagePaging, request protocol.Envelope) (protocol.Envelope, opencodeResponseStats, error) {

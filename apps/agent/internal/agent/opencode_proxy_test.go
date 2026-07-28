@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -916,9 +917,9 @@ func TestOpencodeProxyFallsBackWhenBoundedMessagesMissAnchor(t *testing.T) {
 }
 
 func TestOpencodeProxyPagesSessionsByActivityTime(t *testing.T) {
-	var upstreamQuery string
+	var upstreamQueries []string
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamQuery = r.URL.RawQuery
+		upstreamQueries = append(upstreamQueries, r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[
 			{"id":"ses_old","title":"Old","time":{"updated":1781654400000}},
@@ -932,9 +933,6 @@ func TestOpencodeProxyPagesSessionsByActivityTime(t *testing.T) {
 	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/session", Query: "directory=/repo&cmLimit=2"})
 	if err != nil {
 		t.Fatalf("proxy handle: %v", err)
-	}
-	if upstreamQuery != "directory=%2Frepo" {
-		t.Fatalf("expected private query stripped, got %q", upstreamQuery)
 	}
 	var sessions []struct {
 		ID string `json:"id"`
@@ -956,6 +954,267 @@ func TestOpencodeProxyPagesSessionsByActivityTime(t *testing.T) {
 	}
 	if len(sessions) != 1 || sessions[0].ID != "ses_old" {
 		t.Fatalf("unexpected next session page %#v", sessions)
+	}
+	if len(upstreamQueries) != 2 {
+		t.Fatalf("expected two upstream requests, got %#v", upstreamQueries)
+	}
+	for _, query := range upstreamQueries {
+		if query != "directory=%2Frepo&limit=1000&roots=true" {
+			t.Fatalf("expected bounded root scan, got %#v", upstreamQueries)
+		}
+	}
+}
+
+func TestOpencodeProxySessionPagingOverridesRootScanQuery(t *testing.T) {
+	var upstreamQueries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQueries = append(upstreamQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	queries := []string{
+		"directory=/repo&cmLimit=30&roots=false&limit=3",
+		"directory=/repo&roots=false&limit=3",
+	}
+	for _, query := range queries {
+		response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session", Query: query})
+		if err != nil || !response.OK {
+			t.Fatalf("query %q: response=%#v err=%v", query, response, err)
+		}
+	}
+
+	want := []string{
+		"directory=%2Frepo&limit=1000&roots=true",
+		"directory=%2Frepo&limit=3&roots=false",
+	}
+	if len(upstreamQueries) != len(want) {
+		t.Fatalf("upstream queries = %#v, want %#v", upstreamQueries, want)
+	}
+	for index := range want {
+		if upstreamQueries[index] != want[index] {
+			t.Fatalf("upstream queries = %#v, want %#v", upstreamQueries, want)
+		}
+	}
+}
+
+func TestOpencodeProxyPagesBoundedRootSessionScan(t *testing.T) {
+	const sessionCount = 1000
+	const pageSize = 30
+	const latestActivity = int64(2_000_000_000_000)
+
+	sessions := make([]map[string]any, 0, sessionCount)
+	for index := sessionCount - 1; index >= 0; index-- {
+		id := fmt.Sprintf("ses_%04d", index)
+		sessions = append(sessions, map[string]any{
+			"id":        id,
+			"slug":      fmt.Sprintf("root-session-%04d", index),
+			"title":     fmt.Sprintf("Implement bounded root-session paging and verify activity order %04d", index),
+			"version":   "1.17.20",
+			"projectID": "proj_fixture",
+			"directory": "/repo",
+			"time": map[string]any{
+				"created": latestActivity - int64(index)*1000 - 500,
+				"updated": latestActivity - int64(index)*1000,
+			},
+			"summary": map[string]any{"additions": 12, "deletions": 5, "files": 3},
+			"share":   map[string]any{"url": "https://opencode.example/s/" + id},
+			"permission": []map[string]any{
+				{"permission": "edit", "pattern": "*", "action": "allow"},
+				{"permission": "bash", "pattern": "git *", "action": "ask"},
+				{"permission": "external_directory", "pattern": "/repo/**", "action": "allow"},
+			},
+		})
+	}
+	fixture, err := json.Marshal(sessions)
+	if err != nil {
+		t.Fatalf("marshal sessions: %v", err)
+	}
+	averageSessionBytes := (len(fixture) - 2) / sessionCount
+	if averageSessionBytes < 500 || averageSessionBytes > 800 {
+		t.Fatalf("fixture records average %d bytes, want typical 500-800 byte sessions", averageSessionBytes)
+	}
+
+	var upstreamQueries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQueries = append(upstreamQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	type pageSession struct {
+		ID string `json:"id"`
+	}
+	page := func(before string) []pageSession {
+		t.Helper()
+		query := "directory=/repo&cmLimit=30"
+		if before != "" {
+			query += "&cmBefore=" + before
+		}
+		response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session", Query: query})
+		if err != nil || !response.OK {
+			t.Fatalf("before %q: response=%#v err=%v", before, response, err)
+		}
+		var result []pageSession
+		if err := json.Unmarshal(response.Body, &result); err != nil {
+			t.Fatalf("decode page before %q: %v", before, err)
+		}
+		return result
+	}
+	assertPage := func(name string, got []pageSession, start, count int) {
+		t.Helper()
+		if len(got) != count {
+			t.Fatalf("%s page count = %d, want %d", name, len(got), count)
+		}
+		for index, session := range got {
+			if want := fmt.Sprintf("ses_%04d", start+index); session.ID != want {
+				t.Fatalf("%s page session %d = %q, want %q", name, index, session.ID, want)
+			}
+		}
+	}
+
+	initial := page("")
+	assertPage("initial", initial, 0, pageSize)
+	older := page("ses_0029")
+	assertPage("older", older, 30, pageSize)
+	final := page("ses_0989")
+	assertPage("final", final, 990, 10)
+	if len(upstreamQueries) != 3 {
+		t.Fatalf("expected three upstream requests, got %#v", upstreamQueries)
+	}
+	for _, query := range upstreamQueries {
+		if query != "directory=%2Frepo&limit=1000&roots=true" {
+			t.Fatalf("expected bounded root scans, got %#v", upstreamQueries)
+		}
+	}
+}
+
+func TestOpencodeProxyCapsSessionScanWhenUpstreamIgnoresLimit(t *testing.T) {
+	const upstreamSessionCount = sessionUpstreamScanLimit + 5
+	const latestActivity = int64(2_000_000_000_000)
+
+	sessions := make([]map[string]any, 0, upstreamSessionCount)
+	for index := 0; index < upstreamSessionCount; index++ {
+		sessions = append(sessions, map[string]any{
+			"id":   fmt.Sprintf("ses_%04d", index),
+			"time": map[string]any{"updated": latestActivity - int64(index)},
+		})
+	}
+	fixture, err := json.Marshal(sessions)
+	if err != nil {
+		t.Fatalf("marshal sessions: %v", err)
+	}
+
+	var upstreamQueries []string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamQueries = append(upstreamQueries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(fixture)
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session", Query: "directory=/repo&cmLimit=30"})
+	if err != nil || !response.OK {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+	var page []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(response.Body, &page); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(page) != 30 || page[0].ID != "ses_0000" || page[29].ID != "ses_0029" {
+		t.Fatalf("unexpected initial retained page %#v", page)
+	}
+
+	response, err = proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session", Query: "directory=/repo&cmLimit=30&cmBefore=ses_0999"})
+	if err != nil || !response.OK {
+		t.Fatalf("anchored response=%#v err=%v", response, err)
+	}
+	page = nil
+	if err := json.Unmarshal(response.Body, &page); err != nil {
+		t.Fatalf("decode anchored response: %v", err)
+	}
+	if len(page) != 0 {
+		t.Fatalf("sessions after the first %d participated in paging: %#v", sessionUpstreamScanLimit, page)
+	}
+	if len(upstreamQueries) != 2 {
+		t.Fatalf("expected two bounded root scans, got %#v", upstreamQueries)
+	}
+	for _, query := range upstreamQueries {
+		if query != "directory=%2Frepo&limit=1000&roots=true" {
+			t.Fatalf("expected bounded root scans, got %#v", upstreamQueries)
+		}
+	}
+}
+
+func TestReadBoundedSessionArrayRejectsMalformedRetainedRange(t *testing.T) {
+	if _, err := readBoundedSessionArray(strings.NewReader(`[{"id":"ses_ok"},{"id":]`)); err == nil {
+		t.Fatal("expected malformed retained session to fail")
+	}
+}
+
+func TestReadBoundedSessionArrayValidatesExactLimitBoundary(t *testing.T) {
+	records := strings.TrimSuffix(strings.Repeat(`{"id":"ses"},`, sessionUpstreamScanLimit), ",")
+	sessions, err := readBoundedSessionArray(strings.NewReader("[" + records + "]"))
+	if err != nil || len(sessions) != sessionUpstreamScanLimit {
+		t.Fatalf("valid exact-limit array: sessions=%d err=%v", len(sessions), err)
+	}
+
+	for name, body := range map[string]string{
+		"missing closing bracket": "[" + records,
+		"invalid closing bracket": "[" + records + "}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := readBoundedSessionArray(strings.NewReader(body)); err == nil {
+				t.Fatal("expected invalid exact-limit boundary to fail")
+			}
+		})
+	}
+}
+
+func TestOpencodeProxyPagesEqualActivitySessionsByDescendingID(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"id":"ses_b","time":{"updated":2000000000000}},
+			{"id":"ses_d","time":{"updated":2000000000000}},
+			{"id":"ses_a","time":{"updated":2000000000000}},
+			{"id":"ses_c","time":{"updated":2000000000000}}
+		]`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return opencode.URL, nil }}
+	request := func(query string) []struct {
+		ID string `json:"id"`
+	} {
+		t.Helper()
+		response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session", Query: query})
+		if err != nil || !response.OK {
+			t.Fatalf("query %q: response=%#v err=%v", query, response, err)
+		}
+		var page []struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(response.Body, &page); err != nil {
+			t.Fatalf("decode query %q: %v", query, err)
+		}
+		return page
+	}
+
+	initial := request("directory=/repo&cmLimit=2")
+	if len(initial) != 2 || initial[0].ID != "ses_d" || initial[1].ID != "ses_c" {
+		t.Fatalf("unexpected initial equal-activity page %#v", initial)
+	}
+	older := request("directory=/repo&cmLimit=2&cmBefore=ses_c")
+	if len(older) != 2 || older[0].ID != "ses_b" || older[1].ID != "ses_a" {
+		t.Fatalf("unexpected older equal-activity page %#v", older)
 	}
 }
 
