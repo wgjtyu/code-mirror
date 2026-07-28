@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ActionIcon, Badge, Card, Group, Loader, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { IconArrowDown, IconCheck, IconCopy, IconPrinter } from "@tabler/icons-react";
 import type { MessageBundle } from "./api";
+import { canonicalPartOrder } from "./messageReducers";
 import { messageTimeValue, printableMessageMarkdown } from "./messageUtils";
 
 const SCROLL_TO_BOTTOM_THRESHOLD = 160;
@@ -109,7 +110,7 @@ export function MessageFeed({
   onPrintMessage,
   renderBlocks,
 }: MessageFeedProps) {
-  const safeMessages = Array.isArray(messages) ? messages : [];
+  const safeMessages = canonicalMessageParts(messages);
   const messageGroups = groupMessages(safeMessages);
   const [copiedMessageId, setCopiedMessageId] = useState("");
   const resolvedEmptyTitle = emptyTitle ?? "No messages in this view";
@@ -208,6 +209,10 @@ export type MessageFeedProps = {
   renderBlocks: (message: MessageBundle) => ReactNode[];
 };
 
+function canonicalMessageParts(messages: MessageBundle[]) {
+  return Array.isArray(messages) ? messages.map((message) => ({ ...message, parts: canonicalPartOrder(message.parts) })) : [];
+}
+
 export function formatMessageTimestamp(value: unknown) {
   const time = messageTimeValue(value);
   if (!time) return "";
@@ -236,12 +241,12 @@ export function groupMessages(messages: MessageBundle[]): MessageGroup[] {
   for (const message of messages) {
     const parentID = message.info.parentID;
     const lastGroup = groups[groups.length - 1];
-    if (message.info.role === "assistant" && parentID && lastGroup?.id === assistantGroupId(parentID)) {
+    if (message.info.role === "assistant" && parentID && lastGroup?.role === "assistant" && lastGroup.messages[0]?.info.parentID === parentID) {
       lastGroup.messages.push(message);
       continue;
     }
     groups.push({
-      id: message.info.role === "assistant" && parentID ? assistantGroupId(parentID) : message.info.id,
+      id: message.info.role === "assistant" && parentID ? assistantGroupId(parentID, message.info.id) : message.info.id,
       role: message.info.role,
       messages: [message],
     });
@@ -249,8 +254,8 @@ export function groupMessages(messages: MessageBundle[]): MessageGroup[] {
   return groups;
 }
 
-function assistantGroupId(parentID: string) {
-  return `assistant:${parentID}`;
+function assistantGroupId(parentID: string, firstMessageID: string) {
+  return `assistant:${parentID}:${firstMessageID}`;
 }
 
 function cssEscape(value: string) {

@@ -11,7 +11,6 @@ import {
   SESSION_MESSAGE_AUTO_PRUNE_INTERVAL_MS,
   SESSION_MESSAGE_PERSIST_DEBOUNCE_MS,
   SESSION_MESSAGES_STORE_NAME,
-  SESSION_MESSAGES_UPDATED_AT_INDEX_NAME,
   setCachedSessionMessages,
 } from "./messageCacheDb";
 
@@ -38,6 +37,18 @@ describe("messageCacheDb", () => {
     await persist(setCachedSessionMessages("dev_1:ses_1", [message("msg_1"), message("msg_2")]));
 
     expect((await getCachedSessionMessages("dev_1:ses_1")).map((item) => item.info.id)).toEqual(["msg_1", "msg_2"]);
+  });
+
+  it("canonicalizes message and part order at the disk cache boundary", async () => {
+    await persist(setCachedSessionMessages("dev_1:ses_order", [
+      { info: { id: "m2", createdTime: 2 }, parts: [{ id: "p2" }, { id: "p1" }] },
+      { info: { id: "m1", createdTime: 1 }, parts: [{ text: "provisional" }, { id: "p1" }] },
+    ]));
+
+    const messages = await getCachedSessionMessages("dev_1:ses_order");
+    expect(messages.map((item) => item.info.id)).toEqual(["m1", "m2"]);
+    expect(messages[0]?.parts.map((part) => part.id || part.text)).toEqual(["p1", "provisional"]);
+    expect(messages[1]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
   });
 
   it("keeps only the latest 500 messages per session", async () => {
@@ -317,37 +328,6 @@ describe("messageCacheDb", () => {
   });
 });
 
-describe("indexedDbStorage migration", () => {
-  it("adds the updatedAt index when upgrading from v2 to v3", async () => {
-    await createV2Store();
-
-    await getCachedSessionMessages("seed");
-
-    const dbInfo = await new Promise<{ hasIndex: boolean; storedValue: unknown }>((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, 3);
-      request.onsuccess = () => {
-        const db = request.result;
-        const tx = db.transaction(SESSION_MESSAGES_STORE_NAME, "readonly");
-        const store = tx.objectStore(SESSION_MESSAGES_STORE_NAME);
-        const hasIndex = store.indexNames.contains(SESSION_MESSAGES_UPDATED_AT_INDEX_NAME);
-        const getRequest = store.get("seed");
-        getRequest.onsuccess = () => {
-          db.close();
-          resolve({ hasIndex, storedValue: getRequest.result });
-        };
-        getRequest.onerror = () => {
-          db.close();
-          reject(getRequest.error);
-        };
-      };
-      request.onerror = () => reject(request.error);
-    });
-
-    expect(dbInfo.hasIndex).toBe(true);
-    expect((dbInfo.storedValue as { messages?: Array<{ info: { id: string } }> } | undefined)?.messages?.map((m) => m.info.id)).toEqual(["seed"]);
-  });
-});
-
 async function persist(writePromise: Promise<void>) {
   await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
   await flushPendingMessageCacheWrites();
@@ -367,27 +347,6 @@ async function countSessionPuts(run: () => Promise<void>) {
     spy.mockRestore();
   }
   return count;
-}
-
-async function createV2Store() {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 2);
-    request.onupgradeneeded = () => {
-      const database = request.result;
-      if (!database.objectStoreNames.contains(SESSION_MESSAGES_STORE_NAME)) {
-        database.createObjectStore(SESSION_MESSAGES_STORE_NAME, { keyPath: "key" });
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(SESSION_MESSAGES_STORE_NAME, "readwrite");
-    tx.objectStore(SESSION_MESSAGES_STORE_NAME).put({ key: "seed", messages: [message("seed")], updatedAt: 1 });
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  db.close();
 }
 
 function message(id: string) {

@@ -18,6 +18,7 @@ afterEach(() => {
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
+    messageSyncAnchorBySessionKey: {},
     messageNextCursorBySessionKey: {},
     todosBySessionKey: {},
     olderMessagesAvailableBySessionId: {},
@@ -94,6 +95,7 @@ describe("web store", () => {
       selectedSessionId: "ses_1",
       messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }],
       messagesBySessionKey: { "dev_1:ses_1": [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }] },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_1": "msg_1" },
       messageNextCursorBySessionKey: { "dev_1:ses_1": "cur_next" },
       todosBySessionKey: { "dev_1:ses_1": [{ id: "todo_1", content: "Secret task", status: "pending", priority: "high" }] },
       olderMessagesAvailableBySessionId: { ses_1: true },
@@ -138,6 +140,7 @@ describe("web store", () => {
       selectedSessionId: "",
       messages: [],
       messagesBySessionKey: {},
+      messageSyncAnchorBySessionKey: {},
       messageNextCursorBySessionKey: {},
       todosBySessionKey: {},
       olderMessagesAvailableBySessionId: {},
@@ -305,6 +308,68 @@ describe("web store", () => {
     expect(useWebStore.getState().messages).toHaveLength(1000);
     expect(useWebStore.getState().messages[0]?.info.id).toBe("msg_5");
     expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_1004");
+  });
+
+  it("canonicalizes active and keyed message writes before truncation", () => {
+    const messages = [
+      { info: { id: "newer", createdTime: 20 }, parts: [{ id: "p2" }, { id: "p1" }] },
+      { info: { id: "older", createdTime: 10 }, parts: [{ text: "provisional-a" }, { id: "p1" }, { text: "provisional-b" }] },
+    ];
+
+    useWebStore.getState().setMessages(messages);
+    useWebStore.getState().setSessionMessageCache("dev_1:ses_1", messages);
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["older", "newer"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_1"].map((message) => message.info.id)).toEqual(["older", "newer"]);
+    expect(useWebStore.getState().messages[0]?.parts.map((part) => part.id || part.text)).toEqual(["p1", "provisional-a", "provisional-b"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_1"][1]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+  });
+
+  it("keeps sync anchors runtime-only and prunes them to the session cache limit", () => {
+    for (let index = 0; index <= 200; index += 1) {
+      useWebStore.getState().setMessageSyncAnchor(`dev_1:ses_${index}`, `msg_${index}`);
+    }
+
+    const anchors = useWebStore.getState().messageSyncAnchorBySessionKey;
+    expect(Object.keys(anchors)).toHaveLength(200);
+    expect(anchors["dev_1:ses_0"]).toBeUndefined();
+    expect(anchors["dev_1:ses_200"]).toBe("msg_200");
+
+    const partialize = useWebStore.persist.getOptions().partialize!;
+    const persisted = partialize(useWebStore.getState()) as Record<string, unknown>;
+    expect(persisted).not.toHaveProperty("messageSyncAnchorBySessionKey");
+    expect(persisted).not.toHaveProperty("messages");
+  });
+
+  it("migrates v3 without message projections or cursors while preserving selection and settings", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = await migrate({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      sendShortcut: "ctrl-enter",
+      soundAlertsEnabled: false,
+      messages: [{ info: { id: "active" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_1": [{ info: { id: "cached" }, parts: [] }] },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_1": "anchor" },
+      messageNextCursorBySessionKey: { "dev_1:ses_1": "cursor" },
+      olderMessagesAvailableBySessionId: { ses_1: true },
+    }, 3) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated).toMatchObject({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_1",
+      projectPath: "/workspace/project",
+      activeProjectPath: "/workspace/project",
+      sendShortcut: "ctrl-enter",
+      soundAlertsEnabled: false,
+      messages: [],
+      messagesBySessionKey: {},
+      messageSyncAnchorBySessionKey: {},
+      messageNextCursorBySessionKey: {},
+      olderMessagesAvailableBySessionId: {},
+    });
   });
 
   it("does not persist messages to localStorage when IndexedDB is unavailable", () => {

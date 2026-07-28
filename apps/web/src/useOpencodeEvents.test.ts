@@ -23,6 +23,7 @@ afterEach(() => {
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
+    messageSyncAnchorBySessionKey: {},
     messageNextCursorBySessionKey: {},
     todosBySessionKey: {},
     olderMessagesAvailableBySessionId: {},
@@ -64,7 +65,7 @@ describe("useOpencodeEvents", () => {
 
     expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_current"]);
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_other"]).toEqual([
-      { info: { id: "msg_other", role: "assistant", time: 123 }, parts: [] },
+      { info: { id: "msg_other", role: "assistant", time: 123, createdTime: 123 }, parts: [] },
     ]);
     expect(scrollMessagesToEnd).not.toHaveBeenCalled();
   });

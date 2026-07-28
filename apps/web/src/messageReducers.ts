@@ -1,15 +1,15 @@
 import { MessageBundle } from "./api";
-import { messageTimeValue, withCompletedTime } from "./messageUtils";
+import { messageTimeValue, withMessageTimes } from "./messageUtils";
 
 export function upsertMessageInfo(messages: MessageBundle[], info: Record<string, unknown>) {
   const id = stringPartValue(info.id);
   if (!id) return messages;
   const normalized = normalizeMessageInfo(info, id);
   const index = messages.findIndex((message) => message.info.id === id);
-  if (index < 0) return [...messages, { info: normalized, parts: [] }];
-  return messages.map((message, messageIndex) => (
+  if (index < 0) return canonicalMessageOrder([...messages, { info: normalized, parts: [] }]);
+  return canonicalMessageOrder(messages.map((message, messageIndex) => (
     messageIndex === index ? { ...message, info: { ...message.info, ...normalized } } : message
-  ));
+  )));
 }
 
 export function upsertMessagePart(messages: MessageBundle[], part: Record<string, unknown>, delta?: string) {
@@ -20,10 +20,10 @@ export function upsertMessagePart(messages: MessageBundle[], part: Record<string
   const nextPart = { ...part };
   const messageIndex = messages.findIndex((message) => message.info.id === messageID);
   if (messageIndex < 0) {
-    return [...messages, { info: { id: messageID }, parts: [nextPart] }];
+    return canonicalMessageOrder([...messages, { info: { id: messageID }, parts: [nextPart] }]);
   }
 
-  return messages.map((message, index) => {
+  return canonicalMessageOrder(messages.map((message, index) => {
     if (index !== messageIndex) return message;
     const partIndex = message.parts.findIndex((item) => stringPartValue(item.id) === partID);
     if (partIndex < 0) return { ...message, parts: [...message.parts, nextPart] };
@@ -34,21 +34,21 @@ export function upsertMessagePart(messages: MessageBundle[], part: Record<string
       ...message,
       parts: message.parts.map((item, itemIndex) => itemIndex === partIndex ? merged : item),
     };
-  });
+  }));
 }
 
 export function removeMessagePart(messages: MessageBundle[], messageID: string, partID: string) {
-  return messages.map((message) => {
+  return canonicalMessageOrder(messages.map((message) => {
     if (message.info.id !== messageID) return message;
     return { ...message, parts: message.parts.filter((part) => stringPartValue(part.id) !== partID) };
-  });
+  }));
 }
 
 export function mergeMessageBundles(current: MessageBundle[], next: MessageBundle[]) {
   const currentById = new Map(current.map((message) => [message.info.id, message]));
   const nextIds = new Set(next.map((message) => message.info.id));
   const mergedNext = next.map((message) => mergeMessageBundle(currentById.get(message.info.id), message));
-  return [...mergedNext, ...current.filter((message) => !nextIds.has(message.info.id))];
+  return canonicalMessageOrder([...mergedNext, ...current.filter((message) => !nextIds.has(message.info.id))]);
 }
 
 export function mergeMessageDelta(current: MessageBundle[], delta: MessageBundle[]) {
@@ -63,19 +63,20 @@ export function mergeMessageDelta(current: MessageBundle[], delta: MessageBundle
       result[index] = mergeMessageRace(result[index], message);
     }
   }
-  return result;
+  return canonicalMessageOrder(result);
 }
 
 function mergeMessageRace(current: MessageBundle, response: MessageBundle): MessageBundle {
-  const responseParts = new Map(response.parts.map((part) => [stringPartValue(part.id), part]));
-  const currentParts = new Map(current.parts.map((part) => [stringPartValue(part.id), part]));
+  const responseParts = identifiedParts(response.parts);
+  const currentParts = identifiedParts(current.parts);
   const parts = response.parts.map((part) => {
     const partID = stringPartValue(part.id);
-    const currentPart = currentParts.get(partID);
+    const currentPart = partID ? currentParts.get(partID) : undefined;
     return currentPart ? mergeRestPart(responseParts.get(partID), currentPart) : part;
   });
   for (const part of current.parts) {
-    if (!responseParts.has(stringPartValue(part.id))) parts.push(part);
+    const partID = stringPartValue(part.id);
+    if (!partID || !responseParts.has(partID)) parts.push(part);
   }
   return { info: { ...response.info, ...current.info }, parts };
 }
@@ -93,10 +94,39 @@ export function rebaseMessageBundles(current: MessageBundle[], next: MessageBund
     return [mergeThreeWayMessage(message, baselineMessage, currentMessage)];
   });
   const tailIds = new Set(next.map((message) => message.info.id));
-  const modifiedOmitted = current.filter((message) => baselineIds.has(message.info.id) && !tailIds.has(message.info.id)
-    && !sameValue(message, baselineById.get(message.info.id)));
-  const omittedInCurrentOrder = current.filter((message) => modifiedOmitted.some((omitted) => omitted.info.id === message.info.id));
-  return uniqueMessages([...omittedInCurrentOrder, ...authoritative, ...currentOnly]);
+  const modifiedOmittedIds = new Set(current.filter((message) => {
+    const id = message.info.id;
+    return baselineIds.has(id) && !tailIds.has(id) && !sameValue(message, baselineById.get(id));
+  }).map((message) => message.info.id));
+  const omittedInCurrentOrder = current.filter((message) => modifiedOmittedIds.has(message.info.id));
+  return canonicalMessageOrder(uniqueMessages([...omittedInCurrentOrder, ...authoritative, ...currentOnly]));
+}
+
+export function canonicalMessageOrder(messages: MessageBundle[]) {
+  return messages.map((message) => ({
+    ...message,
+    parts: canonicalPartOrder(message.parts),
+  })).sort((left, right) => {
+    const leftCreated = validCreatedTime(left.info.createdTime);
+    const rightCreated = validCreatedTime(right.info.createdTime);
+    if (leftCreated === undefined && rightCreated === undefined) return 0;
+    if (leftCreated === undefined) return 1;
+    if (rightCreated === undefined) return -1;
+    if (leftCreated !== rightCreated) return leftCreated - rightCreated;
+    if (left.info.id === right.info.id) return 0;
+    return left.info.id < right.info.id ? -1 : 1;
+  });
+}
+
+export function canonicalPartOrder(parts: MessageBundle["parts"]) {
+  return [...(Array.isArray(parts) ? parts : [])].sort((left, right) => {
+    const leftID = validPartID(left.id);
+    const rightID = validPartID(right.id);
+    if (leftID === rightID) return 0;
+    if (!leftID) return 1;
+    if (!rightID) return -1;
+    return leftID < rightID ? -1 : 1;
+  });
 }
 
 function uniqueMessages(messages: MessageBundle[]) {
@@ -109,21 +139,24 @@ function uniqueMessages(messages: MessageBundle[]) {
 }
 
 function mergeThreeWayMessage(authoritative: MessageBundle, baseline: MessageBundle, current: MessageBundle): MessageBundle {
-  const baselineParts = new Map(baseline.parts.map((part) => [stringPartValue(part.id), part]));
-  const currentParts = new Map(current.parts.map((part) => [stringPartValue(part.id), part]));
-  const currentChanged = new Set(current.parts
-    .filter((part) => !sameValue(part, baselineParts.get(stringPartValue(part.id))))
-    .map((part) => stringPartValue(part.id)));
+  const baselineParts = identifiedParts(baseline.parts);
+  const currentParts = identifiedParts(current.parts);
+  const changedPartIDs = new Set<string>();
+  for (const part of current.parts) {
+    const partID = stringPartValue(part.id);
+    if (partID && !sameValue(part, baselineParts.get(partID))) changedPartIDs.add(partID);
+  }
   const removed = new Set([...baselineParts.keys()].filter((id) => !currentParts.has(id)));
   const serverParts = authoritative.parts.filter((part) => !removed.has(stringPartValue(part.id)));
   const serverIds = new Set(serverParts.map((part) => stringPartValue(part.id)));
   const parts = serverParts.map((part) => {
     const partID = stringPartValue(part.id);
-    return currentChanged.has(partID) ? currentParts.get(partID)! : part;
+    return changedPartIDs.has(partID) ? currentParts.get(partID)! : part;
   });
   for (const part of current.parts) {
     const partID = stringPartValue(part.id);
-    if (!serverIds.has(partID) && !removed.has(partID)) parts.push(part);
+    const isCurrentOnly = !partID || (!serverIds.has(partID) && !removed.has(partID));
+    if (isCurrentOnly) parts.push(part);
   }
   return { info: { ...authoritative.info, ...(sameValue(current.info, baseline.info) ? {} : current.info) }, parts };
 }
@@ -133,12 +166,32 @@ function sameValue(left: unknown, right: unknown) {
 }
 
 function normalizeMessageInfo(info: Record<string, unknown>, fallbackId: string): MessageBundle["info"] {
-  return withCompletedTime({
+  const parentID = stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, "")));
+  const role = stringValue(info.role, "");
+  const time = messageTimeValue(info.time);
+  return withMessageTimes({
     id: stringValue(info.id, fallbackId),
-    parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
-    role: typeof info.role === "string" ? info.role : undefined,
-    time: messageTimeValue(info.time),
+    ...(parentID ? { parentID } : {}),
+    ...(role ? { role } : {}),
+    ...(time !== undefined ? { time } : {}),
   }, info.time);
+}
+
+function validCreatedTime(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function validPartID(value: unknown) {
+  return typeof value === "string" && value.length > 0 ? value : "";
+}
+
+function identifiedParts(parts: MessageBundle["parts"]) {
+  const result = new Map<string, Record<string, unknown>>();
+  for (const part of parts) {
+    const id = stringPartValue(part.id);
+    if (id) result.set(id, part);
+  }
+  return result;
 }
 
 function mergePart(existing: Record<string, unknown>, next: Record<string, unknown>, delta?: string) {
@@ -151,12 +204,8 @@ function mergePart(existing: Record<string, unknown>, next: Record<string, unkno
 
 function mergeMessageBundle(current: MessageBundle | undefined, next: MessageBundle): MessageBundle {
   if (!current) return next;
-  const nextPartsById = new Set(next.parts.map((part) => stringPartValue(part.id)).filter(Boolean));
-  const currentPartsById = new Map<string, Record<string, unknown>>();
-  for (const part of current.parts) {
-    const id = stringPartValue(part.id);
-    if (id) currentPartsById.set(id, part);
-  }
+  const nextPartsById = new Set(identifiedParts(next.parts).keys());
+  const currentPartsById = identifiedParts(current.parts);
   return {
     info: { ...current.info, ...next.info },
     parts: [

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { MessageBundle, opencodeWithMeta } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
-import { mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { messageTimeValue, stringPartValue, withCompletedTime } from "./messageUtils";
+import { canonicalMessageOrder, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { isMessageAnchorFound, messageRefreshQuery, nextMessageSyncAnchor, validatedMessageSyncAnchor } from "./messageSync";
+import { messageTimeValue, stringPartValue, withMessageTimes } from "./messageUtils";
 import { useWebStore } from "./store";
 import { OpencodeEvent } from "./useOpencodeEvents";
 import { subAgentMessageListenerKey } from "./messagePartLookup";
@@ -41,7 +42,7 @@ export function useSubAgentMessages({
     const initialState = useWebStore.getState();
     const hasRuntimeKey = Boolean(cacheKey && Object.prototype.hasOwnProperty.call(initialState.messagesBySessionKey, cacheKey));
     const runtimeCachedMessages = hasRuntimeKey ? initialState.messagesBySessionKey[cacheKey!] || [] : [];
-    setMessages(runtimeCachedMessages);
+    setMessages(canonicalMessageOrder(runtimeCachedMessages));
     let cancelled = false;
     const controller = new AbortController();
     async function load() {
@@ -56,16 +57,23 @@ export function useSubAgentMessages({
           }
         }
         if (!cancelled && !hasRuntimeKey && baseline.length > 0) setMessages((current) => mergeMessageDelta(current, baseline));
+        const storedAnchor = cacheKey ? useWebStore.getState().messageSyncAnchorBySessionKey[cacheKey] || "" : "";
+        const requestAnchor = validatedMessageSyncAnchor(storedAnchor, baseline);
+        if (cacheKey && storedAnchor && !requestAnchor) useWebStore.getState().setMessageSyncAnchor(cacheKey, "");
         const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
           method: "GET",
           path: `/session/${sessionId}/message`,
-          query: messageRefreshQuery(baseline),
+          query: messageRefreshQuery(requestAnchor),
           projectPath,
         }, { signal: controller.signal });
         if (cancelled) return;
         const fetchedMessages = normalizeSubAgentMessages(result.body);
+        const anchorFound = isMessageAnchorFound(result.headers);
+        if (cacheKey) {
+          useWebStore.getState().setMessageSyncAnchor(cacheKey, nextMessageSyncAnchor(requestAnchor, fetchedMessages, anchorFound));
+        }
         setMessages((current) => {
-          const nextMessages = isAnchorFound(result.headers)
+          const nextMessages = anchorFound
             ? mergeMessageDelta(current, fetchedMessages)
             : rebaseMessageBundles(current, fetchedMessages, baseline);
           if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
@@ -119,12 +127,12 @@ export function useSubAgentMessages({
 
 export function normalizeSubAgentMessages(value: unknown): MessageBundle[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
+  return canonicalMessageOrder(value.flatMap((item) => {
     if (!isObject(item) || !isObject(item.info)) return [];
     const id = stringPartValue(item.info.id);
     if (!id) return [];
     return [{
-      info: withCompletedTime({
+      info: withMessageTimes({
         id,
         parentID: stringPartValue(item.info.parentID) || stringPartValue(item.info.parentId) || stringPartValue(item.info.parent_id) || undefined,
         role: stringPartValue(item.info.role),
@@ -132,20 +140,7 @@ export function normalizeSubAgentMessages(value: unknown): MessageBundle[] {
       }, item.info.time),
       parts: Array.isArray(item.parts) ? item.parts : [],
     }];
-  });
-}
-
-function lastMessageID(messages: MessageBundle[]) {
-  return messages[messages.length - 1]?.info.id || "";
-}
-
-function messageRefreshQuery(messages: MessageBundle[]) {
-  const after = lastMessageID(messages);
-  return new URLSearchParams({ cmTail: "30", ...(after ? { cmAfter: after } : {}) }).toString();
-}
-
-function isAnchorFound(headers: Record<string, string>) {
-  return headers["X-Code-Mirror-Anchor-Found"]?.toLowerCase() === "true";
+  }));
 }
 
 function normalizedSubAgentMessagePart(event: OpencodeEvent) {

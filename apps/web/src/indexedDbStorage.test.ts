@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBDatabase, IDBKeyRange, indexedDB } from "fake-indexeddb";
-import { createIndexedDbStorage, withCodeMirrorStore } from "./indexedDbStorage";
+import {
+  createIndexedDbStorage,
+  openCodeMirrorDB,
+  SESSION_MESSAGES_STORE,
+  SESSION_MESSAGES_UPDATED_AT_INDEX,
+  withCodeMirrorStore,
+} from "./indexedDbStorage";
 
 const originalIndexedDB = globalThis.indexedDB;
 const DB_NAME = "code-mirror-web-state";
@@ -148,6 +154,48 @@ describe("withCodeMirrorStore", () => {
     }
   });
 });
+
+describe("IndexedDB schema v4", () => {
+  it("clears v3 session messages while preserving kv data", async () => {
+    await createV3Database();
+
+    const db = await openCodeMirrorDB();
+    db.close();
+
+    expect(await withCodeMirrorStore("kv", "readonly", (store) => store.get("state"))).toBe("persisted-selection");
+    expect(await withCodeMirrorStore(SESSION_MESSAGES_STORE, "readonly", (store) => store.getAll())).toEqual([]);
+  });
+
+  it("creates the stores and updatedAt index for a fresh v4 database", async () => {
+    const db = await openCodeMirrorDB();
+    expect(Array.from(db.objectStoreNames)).toEqual(expect.arrayContaining(["kv", SESSION_MESSAGES_STORE]));
+    const transaction = db.transaction(SESSION_MESSAGES_STORE, "readonly");
+    expect(transaction.objectStore(SESSION_MESSAGES_STORE).indexNames.contains(SESSION_MESSAGES_UPDATED_AT_INDEX)).toBe(true);
+    db.close();
+  });
+});
+
+async function createV3Database() {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 3);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      database.createObjectStore("kv");
+      const messages = database.createObjectStore(SESSION_MESSAGES_STORE, { keyPath: "key" });
+      messages.createIndex(SESSION_MESSAGES_UPDATED_AT_INDEX, "updatedAt");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(["kv", SESSION_MESSAGES_STORE], "readwrite");
+    transaction.objectStore("kv").put("persisted-selection", "state");
+    transaction.objectStore(SESSION_MESSAGES_STORE).put({ key: "dev_1:ses_1", messages: [{ info: { id: "legacy" }, parts: [] }], updatedAt: 1 });
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+  db.close();
+}
 
 function deleteDatabase(name: string) {
   return new Promise<void>((resolve, reject) => {

@@ -96,15 +96,25 @@ export function messageTimeValue(value: unknown) {
     ?? optionalNumberValue(value.initialized);
 }
 
+export function createdTimeValue(value: unknown) {
+  const created = isObject(value) ? optionalNumberValue(value.created) : optionalNumberValue(value);
+  return created !== undefined && created > 0 ? created : undefined;
+}
+
 export function completedTimeValue(value: unknown) {
   if (!isObject(value)) return undefined;
   const completed = optionalNumberValue(value.completed);
   return completed !== undefined && completed > 0 ? completed : undefined;
 }
 
-export function withCompletedTime<T extends object>(info: T, rawTime: unknown): T & { completedTime?: number } {
+export function withMessageTimes<T extends object>(info: T, rawTime: unknown): T & { createdTime?: number; completedTime?: number } {
+  const createdTime = createdTimeValue(rawTime);
   const completedTime = completedTimeValue(rawTime);
-  return { ...info, ...(completedTime !== undefined ? { completedTime } : {}) };
+  return {
+    ...info,
+    ...(createdTime !== undefined ? { createdTime } : {}),
+    ...(completedTime !== undefined ? { completedTime } : {}),
+  };
 }
 
 export function tokenTotal(tokens?: TokenUsage) {

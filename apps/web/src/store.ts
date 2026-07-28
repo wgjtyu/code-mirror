@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { Device, MessageBundle, ModelLimits, OpencodeProject, Session, Todo } from "./api";
 import { createIndexedDbStorage } from "./indexedDbStorage";
-import { migrateCachedSessionMessages, PERSISTED_SESSION_MESSAGE_LIMIT, SESSION_MESSAGE_CACHE_LIMIT, setCachedSessionMessages } from "./messageCacheDb";
+import { PERSISTED_SESSION_MESSAGE_LIMIT, SESSION_MESSAGE_CACHE_LIMIT, setCachedSessionMessages } from "./messageCacheDb";
+import { canonicalMessageOrder } from "./messageReducers";
 import { displaySessions } from "./sessionFilters";
 import { SessionStatusType } from "./useOpencodeEvents";
 
@@ -123,6 +124,7 @@ type WebState = {
   selectedSessionId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
+  messageSyncAnchorBySessionKey: Record<string, string>;
   messageNextCursorBySessionKey: Record<string, string>;
   todosBySessionKey: Record<string, Todo[]>;
   olderMessagesAvailableBySessionId: Record<string, boolean>;
@@ -164,6 +166,7 @@ type WebState = {
   bindProjectContext: (deviceId: string, projectPath: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
+  setMessageSyncAnchor: (sessionKey: string, anchor: string) => void;
   setSessionMessageNextCursor: (sessionKey: string, cursor: string) => void;
   setSessionTodos: (sessionKey: string, todos: Todo[]) => void;
   setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
@@ -230,6 +233,7 @@ export const useWebStore = create<WebState>()(
       selectedSessionId: "",
       messages: [],
       messagesBySessionKey: {},
+      messageSyncAnchorBySessionKey: {},
       messageNextCursorBySessionKey: {},
       todosBySessionKey: {},
       olderMessagesAvailableBySessionId: {},
@@ -340,16 +344,23 @@ export const useWebStore = create<WebState>()(
           selectedDeviceId: deviceId,
           selectedSessionId,
           ...(deviceChanged ? { sessions: [] } : {}),
-          ...(sameIdentity ? {} : { messages: Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, key) ? safeArray(state.messagesBySessionKey[key]) : [] }),
+          ...(sameIdentity ? {} : { messages: Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, key) ? canonicalMessageOrder(safeArray(state.messagesBySessionKey[key])) : [] }),
         };
       }),
       bindProjectContext: (selectedDeviceId, activeProjectPath) => set({ selectedDeviceId, activeProjectPath, sessions: [], selectedSessionId: "", messages: [] }),
-      setMessages: (value) => set((state) => ({ messages: safeArray(applyUpdater(value, state.messages)).slice(-MESSAGE_CACHE_LIMIT) })),
+      setMessages: (value) => set((state) => ({ messages: canonicalMessageOrder(safeArray(applyUpdater(value, state.messages))).slice(-MESSAGE_CACHE_LIMIT) })),
       setSessionMessageCache: (sessionKey, messages) => set((state) => {
         if (!sessionKey) return {};
-        const nextMessages = safeArray(messages).slice(-PERSISTED_MESSAGE_LIMIT);
+        const nextMessages = canonicalMessageOrder(safeArray(messages)).slice(-PERSISTED_MESSAGE_LIMIT);
         void setCachedSessionMessages(sessionKey, nextMessages);
         return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: nextMessages }, SESSION_MESSAGE_CACHE_LIMIT) };
+      }),
+      setMessageSyncAnchor: (sessionKey, anchor) => set((state) => {
+        if (!sessionKey) return {};
+        const messageSyncAnchorBySessionKey = { ...state.messageSyncAnchorBySessionKey };
+        if (anchor) messageSyncAnchorBySessionKey[sessionKey] = anchor;
+        else delete messageSyncAnchorBySessionKey[sessionKey];
+        return { messageSyncAnchorBySessionKey: pruneRecord(messageSyncAnchorBySessionKey, SESSION_MESSAGE_CACHE_LIMIT) };
       }),
       setSessionMessageNextCursor: (sessionKey, cursor) => set((state) => {
         if (!sessionKey) return {};
@@ -521,6 +532,7 @@ export const useWebStore = create<WebState>()(
         selectedSessionId: "",
         messages: [],
         messagesBySessionKey: {},
+        messageSyncAnchorBySessionKey: {},
         messageNextCursorBySessionKey: {},
         todosBySessionKey: {},
         olderMessagesAvailableBySessionId: {},
@@ -542,8 +554,8 @@ export const useWebStore = create<WebState>()(
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-       version: 3,
-      migrate: (persistedState) => migratePersistedState(persistedState) as WebState,
+      version: 4,
+      migrate: (persistedState, version) => migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
         devices: safeArray(state.devices),
         selectedDeviceId: state.selectedDeviceId,
@@ -556,7 +568,6 @@ export const useWebStore = create<WebState>()(
         sessionProjectIndex: state.sessionProjectIndex,
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
-        messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
         messagesBySessionKey: {},
         messageNextCursorBySessionKey: normalizeStringRecord(state.messageNextCursorBySessionKey),
         todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
@@ -614,10 +625,10 @@ function pendingKey(kind: "permission" | "question", deviceId: string, id: strin
   return `${kind}:${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(id || "_")}`;
 }
 
-function migratePersistedState(persistedState: unknown): Partial<WebState> {
+function migratePersistedState(persistedState: unknown, version: number): Partial<WebState> {
   if (!persistedState || typeof persistedState !== "object") return {};
   const state = persistedState as Partial<WebState>;
-  void migrateCachedSessionMessages(state.messagesBySessionKey);
+  const clearLegacyMessageState = version < 4;
   return {
     ...state,
     devices: safeArray(state.devices),
@@ -627,11 +638,12 @@ function migratePersistedState(persistedState: unknown): Partial<WebState> {
     sessionsByProjectKey: normalizeSessionArrayRecord(state.sessionsByProjectKey),
     selectedSessionIdByProjectKey: normalizeStringRecord(state.selectedSessionIdByProjectKey),
     hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
-    messages: safeArray(state.messages).slice(-PERSISTED_MESSAGE_LIMIT),
+    messages: [],
     messagesBySessionKey: {},
-    messageNextCursorBySessionKey: normalizeStringRecord(state.messageNextCursorBySessionKey),
+    messageSyncAnchorBySessionKey: {},
+    messageNextCursorBySessionKey: clearLegacyMessageState ? {} : normalizeStringRecord(state.messageNextCursorBySessionKey),
     todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
-    olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
+    olderMessagesAvailableBySessionId: clearLegacyMessageState ? {} : normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
     selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
     promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),

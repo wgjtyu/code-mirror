@@ -146,7 +146,7 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/jdp"]).toBe(true);
   });
 
-  it("extracts completedTime into both active messages and the session cache", async () => {
+  it("extracts createdTime and completedTime into active messages and the session cache", async () => {
     const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
     mockFetch([
       {
@@ -167,7 +167,9 @@ describe("useProjectSessions cache handling", () => {
     });
 
     expect(useWebStore.getState().messages[0]?.info.completedTime).toBe(completed);
+    expect(useWebStore.getState().messages[0]?.info.createdTime).toBe(1);
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_completed"][0]?.info.completedTime).toBe(completed);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_completed"][0]?.info.createdTime).toBe(1);
   });
 
   it("does not show message loading for silent forced refreshes", async () => {
@@ -293,18 +295,137 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_live"]?.map((message) => message.info.id)).toEqual(["msg_1", "msg_2"]);
   });
 
-  it("uses the full active runtime history as the refresh anchor", async () => {
-    const activeMessages = Array.from({ length: 600 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [] }));
-    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_live", activeProjectPath: "/workspace/code-mirror", messages: activeMessages, messagesBySessionKey: { "dev_1:ses_live": activeMessages.slice(-500) } });
-    const fetchMock = mockFetch([{ path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_600" }, parts: [] }], headers: { "X-Code-Mirror-Anchor-Found": "true" } } }], { matchByPath: true });
+  it("uses only a REST-confirmed anchor, not cached or realtime messages", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_other",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "other-session" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_live": [
+        { info: { id: "cached-newest", createdTime: 20 }, parts: [] },
+        { info: { id: "realtime-newest", createdTime: 30 }, parts: [] },
+      ] },
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [
+        { info: { id: "opaque-z", time: { created: 10 } }, parts: [] },
+        { info: { id: "opaque-a", time: { created: 20 } }, parts: [] },
+      ] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [], headers: { "X-Code-Mirror-Anchor-Found": "true" } } },
+    ], { matchByPath: true });
     const { result } = renderHook(() => projectSessionsHook("ses_live"));
 
     await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", silent: true, scrollToEnd: false }); });
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("opaque-a");
+    await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", silent: true, scrollToEnd: false }); });
 
-    const request = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes("/session/ses_live/message"));
-    expect(JSON.parse(String(request?.[1]?.body)).query).toContain("cmAfter=msg_599");
-    expect(useWebStore.getState().messages).toHaveLength(601);
-    expect(useWebStore.getState().messages.at(-1)?.info.id).toBe("msg_600");
+    const queries = fetchMock.mock.calls.flatMap(([, init]) => {
+      const body = JSON.parse(String(init?.body || "{}"));
+      return body.path === "/session/ses_live/message" ? [body.query] : [];
+    });
+    expect(queries).toEqual(["cmTail=30", "cmTail=30&cmAfter=opaque-a"]);
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("opaque-a");
+  });
+
+  it("retains an anchor for a true empty delta and clears it for an authoritative empty tail", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "confirmed" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "confirmed" }, parts: [] }] },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_live": "confirmed", "dev_1:ses_other": "other-confirmed" },
+    });
+    mockFetch([
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [], headers: { "X-Code-Mirror-Anchor-Found": "true" } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [], headers: { "X-Code-Mirror-Anchor-Found": "false" } } },
+    ], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("confirmed");
+
+    await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBeUndefined();
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_other"]).toBe("other-confirmed");
+  });
+
+  it("retains the sync anchor when the REST request fails", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "confirmed" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "confirmed" }, parts: [] }] },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_live": "confirmed" },
+    });
+    mockFetch([
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: false, status: 500, body: null, error: "failed" } },
+    ], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("confirmed");
+  });
+
+  it.each([
+    ["empty", []],
+    ["missing the anchor", [{ info: { id: "different" }, parts: [] }]],
+  ])("clears an orphan anchor when the restored main-session baseline is %s", async (_label, baseline) => {
+    let releaseMessages: (() => void) | undefined;
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: baseline,
+      messagesBySessionKey: { "dev_1:ses_live": baseline },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_live": "orphan" },
+    });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/message",
+      delay: new Promise<void>((resolve) => { releaseMessages = resolve; }),
+      body: { ok: true, status: 200, body: [{ info: { id: "fresh-tail" }, parts: [{ id: "p2" }, { id: "p1" }] }] },
+    }], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let loading: Promise<void>;
+    await act(async () => {
+      loading = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false });
+    });
+
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBeUndefined();
+    const request = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).find((body) => body.path === "/session/ses_live/message");
+    expect(request?.query).toBe("cmTail=30");
+
+    await act(async () => {
+      releaseMessages?.();
+      await loading!;
+    });
+
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("fresh-tail");
+    expect(useWebStore.getState().messages[0]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+  });
+
+  it("does not change the latest-sync anchor when loading older messages", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "current", createdTime: 20 }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "current", createdTime: 20 }, parts: [] }] },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_live": "confirmed" },
+      messageNextCursorBySessionKey: { "dev_1:ses_live": "older-cursor" },
+    });
+    mockFetch([
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [{ info: { id: "older", time: { created: 10 } }, parts: [] }] } },
+    ], { matchByPath: true });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    await act(async () => { await result.current.loadOlderMessages("ses_live", { requestDirectory: "/workspace/code-mirror" }); });
+
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("confirmed");
   });
 
   it("atomically clears the old project context before a cross-device load", async () => {
@@ -321,11 +442,12 @@ describe("useProjectSessions cache handling", () => {
   });
 
   it("appends an anchor delta after live history in response order and preserves its cursor", async () => {
-    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_live", activeProjectPath: "/workspace/code-mirror", messages: [{ info: { id: "opaque-z" }, parts: [] }, { info: { id: "opaque-a" }, parts: [] }], messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "opaque-z" }, parts: [] }, { info: { id: "opaque-a" }, parts: [] }] }, messageNextCursorBySessionKey: { "dev_1:ses_live": "keep" } });
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_live", activeProjectPath: "/workspace/code-mirror", messages: [{ info: { id: "opaque-z" }, parts: [] }, { info: { id: "opaque-a" }, parts: [] }], messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "opaque-z" }, parts: [] }, { info: { id: "opaque-a" }, parts: [] }] }, messageSyncAnchorBySessionKey: { "dev_1:ses_live": "opaque-a" }, messageNextCursorBySessionKey: { "dev_1:ses_live": "keep" } });
     const fetchMock = mockFetch([{ path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_live/message", body: { ok: true, status: 200, body: [{ info: { id: "opaque-q" }, parts: [] }, { info: { id: "opaque-b" }, parts: [] }], headers: { "X-Code-Mirror-Anchor-Found": "true" } } }], { matchByPath: true });
     const { result } = renderHook(() => projectSessionsHook("ses_live"));
     await act(async () => { await result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
     expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["opaque-z", "opaque-a", "opaque-q", "opaque-b"]);
+    expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:ses_live"]).toBe("opaque-b");
     expect(useWebStore.getState().messageNextCursorBySessionKey["dev_1:ses_live"]).toBe("keep");
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/api/devices/dev_1/opencode"))).toBe(true);
   });

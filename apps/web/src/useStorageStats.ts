@@ -33,7 +33,7 @@ export function useStorageStats({ addNotificationHistory, settingsModalOpen = fa
     setStorageBusy(true);
     try {
       await clearCachedSessionMessages();
-      useWebStore.setState({ messagesBySessionKey: {}, messageNextCursorBySessionKey: {} });
+      useWebStore.setState({ messagesBySessionKey: {}, messageSyncAnchorBySessionKey: {}, messageNextCursorBySessionKey: {} });
       await refreshStorageStats();
       addNotificationHistory({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
       notifications.show({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });

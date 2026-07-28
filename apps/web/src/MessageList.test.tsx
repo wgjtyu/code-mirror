@@ -2,7 +2,7 @@ import { createRef } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { MessageFeed, MessageList } from "./MessageList";
+import { groupMessages, MessageFeed, MessageList } from "./MessageList";
 
 describe("MessageList", () => {
   it("treats null messages as empty", () => {
@@ -187,6 +187,50 @@ describe("MessageList", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Copy markdown" }).at(-1)!);
 
     expect(writeText).toHaveBeenCalledWith("Last");
+  });
+
+  it("keeps canonical input order and gives non-contiguous assistant groups unique React keys", () => {
+    const messages = [
+      { info: { id: "assistant_1", parentID: "user_1", role: "assistant", createdTime: 1 }, parts: [{ type: "text", text: "First" }] },
+      { info: { id: "user_2", role: "user", createdTime: 2 }, parts: [{ type: "text", text: "Middle" }] },
+      { info: { id: "assistant_2", parentID: "user_1", role: "assistant", createdTime: 3 }, parts: [{ type: "text", text: "Last" }] },
+    ];
+    const groups = groupMessages(messages);
+
+    expect(groups.map((group) => group.messages[0]?.info.id)).toEqual(["assistant_1", "user_2", "assistant_2"]);
+    expect(new Set(groups.map((group) => group.id)).size).toBe(groups.length);
+
+    render(
+      <MantineProvider>
+        <MessageList
+          loading={false}
+          messages={messages}
+          viewportRef={createRef<HTMLDivElement>()}
+          renderBlocks={(message) => [<span key="text">{message.parts[0]?.text as string}</span>]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(Array.from(document.querySelectorAll(".message-card"), (card) => card.getAttribute("data-message-id")))
+      .toEqual(["assistant_1", "user_2", "assistant_2"]);
+  });
+
+  it("passes canonical part order to rendering for main and subagent feeds", () => {
+    const renderedPartIDs: unknown[][] = [];
+    render(
+      <MantineProvider>
+        <MessageFeed
+          loading={false}
+          messages={[{ info: { id: "m1" }, parts: [{ id: "p2" }, { text: "provisional" }, { id: "p1" }] }]}
+          renderBlocks={(message) => {
+            renderedPartIDs.push(message.parts.map((part) => part.id || part.text));
+            return [<span key="parts">parts</span>];
+          }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(renderedPartIDs).toEqual([["p1", "p2", "provisional"]]);
   });
 
   it("prints only the last message in an assistant parentID group", () => {

@@ -6,6 +6,7 @@ import {
   SESSION_MESSAGES_UPDATED_AT_INDEX,
   withCodeMirrorStore,
 } from "./indexedDbStorage";
+import { canonicalMessageOrder } from "./messageReducers";
 
 export const PERSISTED_SESSION_MESSAGE_LIMIT = 500;
 export const SESSION_MESSAGE_CACHE_LIMIT = 200;
@@ -93,13 +94,6 @@ export async function getSessionMessageCacheStats() {
   } catch {
     return { available: false, sessionCount: 0, messageCount: 0, updatedAt: 0 };
   }
-}
-
-export async function migrateCachedSessionMessages(messagesBySessionKey: unknown): Promise<void> {
-  if (!messagesBySessionKey || typeof messagesBySessionKey !== "object" || Array.isArray(messagesBySessionKey)) return;
-  await Promise.all(Object.entries(messagesBySessionKey).map(([key, messages]) => (
-    Array.isArray(messages) ? setCachedSessionMessages(key, messages as MessageBundle[]) : Promise.resolve()
-  )));
 }
 
 export async function pruneCachedSessionMessages(limit: number = SESSION_MESSAGE_CACHE_LIMIT): Promise<void> {
@@ -236,5 +230,5 @@ function scheduleAutoPrune(): void {
 }
 
 function normalizeMessages(value: unknown): MessageBundle[] {
-  return Array.isArray(value) ? value.slice(-PERSISTED_SESSION_MESSAGE_LIMIT) as MessageBundle[] : [];
+  return Array.isArray(value) ? canonicalMessageOrder(value as MessageBundle[]).slice(-PERSISTED_SESSION_MESSAGE_LIMIT) : [];
 }

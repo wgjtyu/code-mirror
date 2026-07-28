@@ -30,10 +30,25 @@ type UseRealtimeEventStreamOptions = {
   refreshMyShares: () => Promise<void>;
 };
 
+export function createSerializedFrameQueue<T>(
+  isCancelled: () => boolean,
+  apply: (value: T) => Promise<void> | void,
+  onError: (error: unknown) => void,
+) {
+  let tail = Promise.resolve();
+  return function enqueueFrame(decode: () => Promise<T> | T, isCurrent: () => boolean = () => true) {
+    tail = tail.then(async () => {
+      if (isCancelled() || !isCurrent()) return;
+      const value = await decode();
+      if (isCancelled() || !isCurrent()) return;
+      await apply(value);
+    }).catch(onError);
+  };
+}
+
 export function useRealtimeEventStream({
   auth,
   selectedDeviceId,
-  selectedDeviceIdRef,
   selectedSessionIdRef,
   activeDirectoryRef,
   sseAuthCheckInFlightRef,
@@ -93,25 +108,24 @@ export function useRealtimeEventStream({
     };
     const handleOpencodeEventData = async (data: string) => {
       if (!data) return;
-      touchEventStream();
       const earlySessionID = opencodeEventSessionID(data);
-      if (earlySessionID) markPendingSessionActivity(earlySessionID);
       const opencodeEvent = await parseOpencodeEvent(data).catch((err) => {
-        void logFrontend("warn", "opencode event decode failed", { message: errorMessage(err) });
+        void logFrontend("warn", "opencode event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
         return null;
       });
       if (cancelled) return;
       if (!opencodeEvent) return;
+      if (earlySessionID) markPendingSessionActivity(earlySessionID);
       opencodeEvent.deviceId = selectedDeviceId;
       if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         setEventState("reconnecting");
-        void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceIdRef.current, event: opencodeEvent.type });
+        void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceId, event: opencodeEvent.type });
         return;
       }
       setEventState("live");
       if (opencodeEvent.type === "resource_grants_changed") {
-        void logFrontend("info", "resource grants changed from realtime", { deviceId: selectedDeviceIdRef.current });
+        void logFrontend("info", "resource grants changed from realtime", { deviceId: selectedDeviceId });
         void refreshDevicesRef.current({ silent: true });
         void refreshProjectResourcesRef.current();
         void refreshSessionResourcesRef.current();
@@ -120,7 +134,7 @@ export function useRealtimeEventStream({
       }
       applyOpencodeEvent(opencodeEvent);
       scheduleIdleMessageRefresh(opencodeEvent);
-      dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceIdRef.current, opencodeEvent);
+      dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceId, opencodeEvent);
       if (opencodeEvent.completed) {
         const sessionID = opencodeEvent.sessionID || "";
         const store = useWebStore.getState();
@@ -177,15 +191,26 @@ export function useRealtimeEventStream({
         if (sessionID === selectedSessionIdRef.current) scrollMessagesToEndIfNearBottom();
       }
     };
+    const enqueueFrame = createSerializedFrameQueue(
+      () => cancelled,
+      handleOpencodeEventData,
+      (err) => {
+        void logFrontend("warn", "opencode realtime event application failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
+      },
+    );
     const startSSE = () => {
       if (cancelled || source) return;
-      source = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
-      source.onopen = () => {
+      const nextSource = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
+      source = nextSource;
+      const isCurrentSource = () => source === nextSource;
+      nextSource.onopen = () => {
+        if (!isCurrentSource()) return;
         touchEventStream();
         setEventState("live");
         refreshRealtimeState("event-open");
       };
-      source.onerror = () => {
+      nextSource.onerror = () => {
+        if (!isCurrentSource()) return;
         setEventState("reconnecting");
         if (sseAuthCheckInFlightRef.current) return;
         sseAuthCheckInFlightRef.current = true;
@@ -195,41 +220,66 @@ export function useRealtimeEventStream({
             if (!cancelled) sseAuthCheckInFlightRef.current = false;
           });
       };
-      source.addEventListener("opencode", (event) => void handleOpencodeEventData(event.data));
-      source.addEventListener("keepalive", touchEventStream);
+      nextSource.addEventListener("opencode", (event) => {
+        if (!isCurrentSource()) return;
+        touchEventStream();
+        enqueueFrame(() => event.data, isCurrentSource);
+      });
+      nextSource.addEventListener("keepalive", () => {
+        if (isCurrentSource()) touchEventStream();
+      });
+    };
+    const retireWebSocket = () => {
+      const currentSocket = socket;
+      if (!currentSocket) return;
+      socket = undefined;
+      currentSocket.onopen = null;
+      currentSocket.onmessage = null;
+      currentSocket.onerror = null;
+      currentSocket.onclose = null;
+      currentSocket.close();
     };
     const startSSEFallback = () => {
       if (fallbackStarted || cancelled) return;
       fallbackStarted = true;
-      void logFrontend("warn", "opencode events websocket fallback to sse", { deviceId: selectedDeviceIdRef.current });
+      retireWebSocket();
+      void logFrontend("warn", "opencode events websocket fallback to sse", { deviceId: selectedDeviceId });
       startSSE();
     };
     if (import.meta.env.MODE !== "test" && typeof WebSocket !== "undefined" && typeof DecompressionStream !== "undefined") {
-      socket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
-      socket.binaryType = "arraybuffer";
-      socket.onopen = () => {
+      const nextSocket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
+      socket = nextSocket;
+      const isCurrentSocket = () => socket === nextSocket;
+      nextSocket.binaryType = "arraybuffer";
+      nextSocket.onopen = () => {
+        if (!isCurrentSocket()) return;
         touchEventStream();
         setEventState("live");
         refreshRealtimeState("event-open");
       };
-      socket.onmessage = (event) => {
+      nextSocket.onmessage = (event) => {
+        if (!isCurrentSocket()) return;
         touchEventStream();
-        void decodeOpencodeWSMessage(event.data)
-          .then(handleOpencodeEventData)
-          .catch((err) => {
-            void logFrontend("warn", "opencode websocket event decode failed", { message: errorMessage(err) });
+        enqueueFrame(async () => {
+          try {
+            return await decodeOpencodeWSMessage(event.data);
+          } catch (err) {
+            if (!isCurrentSocket()) return "";
+            void logFrontend("warn", "opencode websocket event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
             startSSEFallback();
-          });
+            return "";
+          }
+        }, isCurrentSocket);
       };
-      socket.onerror = () => {
+      nextSocket.onerror = () => {
+        if (!isCurrentSocket()) return;
         setEventState("reconnecting");
         startSSEFallback();
       };
-      socket.onclose = () => {
-        if (!cancelled) {
-          setEventState("reconnecting");
-          startSSEFallback();
-        }
+      nextSocket.onclose = () => {
+        if (cancelled || !isCurrentSocket()) return;
+        setEventState("reconnecting");
+        startSSEFallback();
       };
     } else {
       startSSE();
@@ -238,10 +288,8 @@ export function useRealtimeEventStream({
       if (cancelled || Date.now() - lastEventAt < 60_000) return;
       touchEventStream();
       setEventState("reconnecting");
-      void logFrontend("warn", "opencode events heartbeat timeout", { deviceId: selectedDeviceIdRef.current });
+      void logFrontend("warn", "opencode events heartbeat timeout", { deviceId: selectedDeviceId });
       if (socket) {
-        socket.close();
-        socket = undefined;
         startSSEFallback();
         return;
       }
@@ -255,7 +303,7 @@ export function useRealtimeEventStream({
       cancelled = true;
       sseAuthCheckInFlightRef.current = false;
       window.clearInterval(staleTimer);
-      socket?.close();
+      retireWebSocket();
       source?.close();
       setEventState("offline");
     };

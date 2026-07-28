@@ -6,8 +6,9 @@ import { useWebStore } from "./store";
 import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
-import { mergeMessageDelta, rebaseMessageBundles } from "./messageReducers";
-import { messageTimeValue, withCompletedTime } from "./messageUtils";
+import { canonicalMessageOrder, mergeMessageDelta, rebaseMessageBundles } from "./messageReducers";
+import { isMessageAnchorFound, messageRefreshQuery, nextMessageSyncAnchor, validatedMessageSyncAnchor } from "./messageSync";
+import { messageTimeValue, withMessageTimes } from "./messageUtils";
 import { sessionKey } from "./sessionKeys";
 import { sortProjectsByActivity } from "./resourceMerging";
 
@@ -47,6 +48,7 @@ export function useProjectSessions({
   const setDeviceProjects = useWebStore((state) => state.setDeviceProjects);
   const setMessages = useWebStore((state) => state.setMessages);
   const setSessionMessageCache = useWebStore((state) => state.setSessionMessageCache);
+  const setMessageSyncAnchor = useWebStore((state) => state.setMessageSyncAnchor);
   const setSessionMessageNextCursor = useWebStore((state) => state.setSessionMessageNextCursor);
   const setSessionTodos = useWebStore((state) => state.setSessionTodos);
   const setModelLimits = useWebStore((state) => state.setModelLimits);
@@ -397,6 +399,11 @@ export function useProjectSessions({
     if (exactActive) setMessages(restoredMessages);
     else applyCachedMessages(requestDeviceId, sessionId, restoredMessages);
     const cachedMessages = restoredMessages;
+    const key = sessionKey(requestDeviceId, sessionId);
+    const storedAnchor = useWebStore.getState().messageSyncAnchorBySessionKey[key] || "";
+    const requestAnchor = validatedMessageSyncAnchor(storedAnchor, cachedMessages);
+    if (storedAnchor && !requestAnchor) setMessageSyncAnchor(key, "");
+    const query = messageRefreshQuery(requestAnchor, MESSAGE_TAIL_LIMIT);
     void logFrontend("info", "frontend session messages cache restored", {
       cacheCount: cachedMessages.length,
       cacheHit: hadCache,
@@ -404,6 +411,7 @@ export function useProjectSessions({
       cacheLastRole: lastMessageRole(cachedMessages),
       deviceID: requestDeviceId,
       requestDirectory,
+      requestAnchor,
       sessionID: sessionId,
     });
     void loadTodos(sessionId, { deviceId: requestDeviceId, requestDirectory, signal });
@@ -419,7 +427,7 @@ export function useProjectSessions({
       const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
         method: "GET",
         path: `/session/${sessionId}/message`,
-        query: messageRefreshQuery(cachedMessages),
+        query,
         projectPath: requestDirectory,
       }, { signal });
       if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
@@ -433,7 +441,6 @@ export function useProjectSessions({
       }
       const nextMessages = normalizeMessageBundles(data);
       const currentState = useWebStore.getState();
-      const key = sessionKey(requestDeviceId, sessionId);
       const exactActive = currentState.selectedDeviceId === requestDeviceId && currentState.selectedSessionId === sessionId;
       const currentMessages = exactActive ? currentState.messages : safeMessages(currentState.messagesBySessionKey[key]);
       void logFrontend("info", "frontend session messages loaded", {
@@ -447,7 +454,9 @@ export function useProjectSessions({
         returnedLastRole: lastMessageRole(nextMessages),
         sessionID: sessionId,
       });
-      const anchorFound = isAnchorFound(result.headers);
+      const anchorFound = isMessageAnchorFound(result.headers);
+      const nextAnchor = nextMessageSyncAnchor(requestAnchor, nextMessages, anchorFound);
+      setMessageSyncAnchor(key, nextAnchor);
       const mergedMessages = anchorFound
         ? mergeMessageDelta(currentMessages, nextMessages)
         : rebaseMessageBundles(currentMessages, nextMessages, cachedMessages);
@@ -459,6 +468,8 @@ export function useProjectSessions({
         mergedCount: mergedMessages.length,
         mergedLastMessageID: lastMessageID(mergedMessages),
         mergedLastRole: lastMessageRole(mergedMessages),
+        nextAnchor,
+        requestAnchor,
         requestDirectory,
         returnedCount: nextMessages.length,
         returnedLastMessageID: lastMessageID(nextMessages),
@@ -767,27 +778,18 @@ function lastMessageID(messages: MessageBundle[]) {
   return messages[messages.length - 1]?.info?.id || "";
 }
 
-function messageRefreshQuery(messages: MessageBundle[]) {
-  const after = lastMessageID(messages);
-  return new URLSearchParams({ cmTail: String(MESSAGE_TAIL_LIMIT), ...(after ? { cmAfter: after } : {}) }).toString();
-}
-
-function isAnchorFound(headers: Record<string, string>) {
-  return headers["X-Code-Mirror-Anchor-Found"]?.toLowerCase() === "true";
-}
-
 function lastMessageRole(messages: MessageBundle[]) {
   return messages[messages.length - 1]?.info?.role || "";
 }
 
 function normalizeMessageBundles(value: unknown): MessageBundle[] {
   if (!Array.isArray(value)) return [];
-  return value.filter(isObject).flatMap((message) => {
+  return canonicalMessageOrder(value.filter(isObject).flatMap((message) => {
     const info = isObject(message.info) ? message.info : {};
     const id = stringValue(info.id, "");
     if (!id) return [];
     return {
-      info: withCompletedTime({
+      info: withMessageTimes({
         id,
         parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
         role: typeof info.role === "string" ? info.role : undefined,
@@ -795,7 +797,7 @@ function normalizeMessageBundles(value: unknown): MessageBundle[] {
       }, info.time),
       parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
     };
-  });
+  }));
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

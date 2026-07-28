@@ -4,7 +4,7 @@ const DB_NAME = "code-mirror-web-state";
 const STORE_NAME = "kv";
 const SESSION_MESSAGES_STORE_NAME = "sessionMessages";
 export const SESSION_MESSAGES_UPDATED_AT_INDEX = "updatedAt";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 export function createIndexedDbStorage(): StateStorage {
   return {
@@ -57,6 +57,7 @@ export function openCodeMirrorDB() {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = (event) => {
       const db = request.result;
+      const oldVersion = (event as IDBVersionChangeEvent).oldVersion;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
       }
@@ -69,6 +70,9 @@ export function openCodeMirrorDB() {
         if (existingStore && !existingStore.indexNames.contains(SESSION_MESSAGES_UPDATED_AT_INDEX)) {
           existingStore.createIndex(SESSION_MESSAGES_UPDATED_AT_INDEX, "updatedAt");
         }
+      }
+      if (oldVersion > 0 && oldVersion < 4) {
+        (event.target as IDBOpenDBRequest).transaction?.objectStore(SESSION_MESSAGES_STORE_NAME).clear();
       }
     };
     request.onsuccess = () => resolve(request.result);

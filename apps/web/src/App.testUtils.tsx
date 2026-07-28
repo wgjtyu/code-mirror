@@ -319,6 +319,7 @@ export function resetStore() {
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
+    messageSyncAnchorBySessionKey: {},
     messageNextCursorBySessionKey: {},
     todosBySessionKey: {},
     olderMessagesAvailableBySessionId: {},

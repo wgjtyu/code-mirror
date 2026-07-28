@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MessageBundle } from "./api";
-import { mergeMessageBundles, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { canonicalPartOrder, mergeMessageBundles, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 
 describe("messageReducers", () => {
   it("upserts message info without mutating existing messages", () => {
@@ -16,7 +16,7 @@ describe("messageReducers", () => {
     const created = new Date(2026, 6, 9, 18, 23).getTime();
     const next = upsertMessageInfo([], { id: "m1", role: "assistant", time: { created } });
 
-    expect(next[0]?.info).toMatchObject({ id: "m1", role: "assistant", time: created });
+    expect(next[0]?.info).toMatchObject({ id: "m1", role: "assistant", time: created, createdTime: created });
   });
 
   it("extracts completedTime from raw info.time.completed", () => {
@@ -62,12 +62,90 @@ describe("messageReducers", () => {
     expect(next[0]?.info.completedTime).toBe(later);
   });
 
+  it("relocates a part-created placeholder when message info arrives", () => {
+    let messages = upsertMessagePart([], { id: "p2", messageID: "m2", type: "text", text: "second" });
+    messages = upsertMessageInfo(messages, { id: "m1", role: "user", time: { created: 1 } });
+    messages = upsertMessageInfo(messages, { id: "m2", role: "assistant", time: { created: 2 } });
+
+    expect(messages.map((message) => message.info.id)).toEqual(["m1", "m2"]);
+    expect(messages[1]?.parts[0]?.id).toBe("p2");
+  });
+
+  it("positions a late historical REST message before newer messages", () => {
+    const messages: MessageBundle[] = [
+      { info: { id: "m1", createdTime: 10 }, parts: [] },
+      { info: { id: "m2", createdTime: 20 }, parts: [] },
+    ];
+
+    const next = mergeMessageBundles(messages, [{ info: { id: "m0", createdTime: 5 }, parts: [] }]);
+
+    expect(next.map((message) => message.info.id)).toEqual(["m0", "m1", "m2"]);
+  });
+
+  it("uses monotonic message IDs to break equal creation-time ties", () => {
+    const next = upsertMessageInfo(
+      [{ info: { id: "msg_01J_B", createdTime: 10 }, parts: [] }],
+      { id: "msg_01J_A", time: { created: 10 } },
+    );
+
+    expect(next.map((message) => message.info.id)).toEqual(["msg_01J_A", "msg_01J_B"]);
+  });
+
+  it("keeps provisional messages in stable first-seen order after confirmed messages", () => {
+    const messages: MessageBundle[] = [
+      { info: { id: "provisional-2" }, parts: [{ id: "part-2" }] },
+      { info: { id: "provisional-1" }, parts: [] },
+      { info: { id: "newer", createdTime: 2 }, parts: [] },
+      { info: { id: "older", createdTime: 1 }, parts: [] },
+    ];
+
+    const next = upsertMessagePart(messages, { id: "part-2", messageID: "provisional-2" });
+
+    expect(next.map((message) => message.info.id)).toEqual(["older", "newer", "provisional-2", "provisional-1"]);
+  });
+
+  it("does not erase known metadata on partial realtime info", () => {
+    const messages: MessageBundle[] = [{
+      info: { id: "m1", parentID: "parent", role: "assistant", time: 10, createdTime: 10, completedTime: 20 },
+      parts: [],
+    }];
+
+    const next = upsertMessageInfo(messages, { id: "m1" });
+
+    expect(next[0]?.info).toMatchObject({
+      id: "m1",
+      parentID: "parent",
+      role: "assistant",
+      time: 10,
+      createdTime: 10,
+      completedTime: 20,
+    });
+  });
+
   it("creates missing messages and appends parts", () => {
     const next = upsertMessagePart([], { id: "p1", messageID: "m1", type: "text", text: "hello" });
 
     expect(next).toHaveLength(1);
     expect(next[0]?.info.id).toBe("m1");
     expect(next[0]?.parts[0]).toMatchObject({ id: "p1", text: "hello" });
+  });
+
+  it("orders identified parts by monotonic ID and keeps provisional parts stable at the end", () => {
+    const parts = canonicalPartOrder([
+      { id: "p2", text: "second" },
+      { text: "provisional-a" },
+      { id: "p1", text: "first" },
+      { id: "", text: "provisional-b" },
+    ]);
+
+    expect(parts.map((part) => part.text)).toEqual(["first", "second", "provisional-a", "provisional-b"]);
+  });
+
+  it("repairs out-of-order realtime part arrival", () => {
+    let messages = upsertMessagePart([], { id: "p2", messageID: "m1", type: "text", text: "second" });
+    messages = upsertMessagePart(messages, { id: "p1", messageID: "m1", type: "text", text: "first" });
+
+    expect(messages[0]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
   });
 
   it("merges text deltas and removes parts", () => {
@@ -147,6 +225,66 @@ describe("messageReducers", () => {
     ]);
     expect(merged.map((message) => message.info.id)).toEqual(["opaque-z", "opaque-a", "opaque-q", "opaque-b"]);
     expect(merged[1]?.parts[0]).toMatchObject({ state: "running" });
+  });
+
+  it("repairs corrupted current order when merging a delta", () => {
+    const current: MessageBundle[] = [
+      { info: { id: "m2", createdTime: 2 }, parts: [] },
+      { info: { id: "m1", createdTime: 1 }, parts: [] },
+    ];
+
+    const merged = mergeMessageDelta(current, [{ info: { id: "m3", createdTime: 3 }, parts: [] }]);
+
+    expect(merged.map((message) => message.info.id)).toEqual(["m1", "m2", "m3"]);
+  });
+
+  it("uses REST part IDs to repair a race without losing longer realtime text", () => {
+    const merged = mergeMessageDelta(
+      [{ info: { id: "m1" }, parts: [{ id: "p2", type: "text", text: "live second" }, { id: "p1", type: "text", text: "live first" }] }],
+      [{ info: { id: "m1" }, parts: [{ id: "p2", type: "text", text: "" }, { id: "p1", type: "text", text: "" }] }],
+    );
+
+    expect(merged[0]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+    expect(merged[0]?.parts.map((part) => part.text)).toEqual(["live first", "live second"]);
+  });
+
+  it("repairs corrupted current order during authoritative rebase", () => {
+    const current: MessageBundle[] = [
+      { info: { id: "m3", createdTime: 3 }, parts: [] },
+      { info: { id: "m2", createdTime: 2 }, parts: [] },
+    ];
+    const next: MessageBundle[] = [
+      { info: { id: "m2", createdTime: 2 }, parts: [] },
+      { info: { id: "m1", createdTime: 1 }, parts: [] },
+    ];
+
+    const rebased = rebaseMessageBundles(current, next, []);
+
+    expect(rebased.map((message) => message.info.id)).toEqual(["m1", "m2", "m3"]);
+  });
+
+  it("repairs current part order during authoritative rebase", () => {
+    const baseline = [{ info: { id: "m1" }, parts: [{ id: "p1", text: "one" }, { id: "p2", text: "two" }] }];
+    const rebased = rebaseMessageBundles(
+      [{ info: { id: "m1" }, parts: [{ id: "p2", text: "two" }, { id: "p1", text: "one" }] }],
+      [{ info: { id: "m1" }, parts: [{ id: "p2", text: "server two" }, { id: "p1", text: "server one" }] }],
+      baseline,
+    );
+
+    expect(rebased[0]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+    expect(rebased[0]?.parts.map((part) => part.text)).toEqual(["server one", "server two"]);
+  });
+
+  it("does not use completion time as an ordering key", () => {
+    const current: MessageBundle[] = [
+      { info: { id: "m1", createdTime: 1, completedTime: 100 }, parts: [] },
+      { info: { id: "m2", createdTime: 2, completedTime: 10 }, parts: [] },
+    ];
+
+    const merged = upsertMessageInfo(current, { id: "m1", time: { completed: 1_000 } });
+
+    expect(merged.map((message) => message.info.id)).toEqual(["m1", "m2"]);
+    expect(merged[0]?.info.completedTime).toBe(1_000);
   });
 
   it("rebases authoritative removal, part removal, and tool updates against current changes", () => {
