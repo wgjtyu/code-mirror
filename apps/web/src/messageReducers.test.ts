@@ -19,6 +19,49 @@ describe("messageReducers", () => {
     expect(next[0]?.info).toMatchObject({ id: "m1", role: "assistant", time: created });
   });
 
+  it("extracts completedTime from raw info.time.completed", () => {
+    const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
+    const next = upsertMessageInfo([], { id: "m1", role: "assistant", time: { completed } });
+
+    expect(next[0]?.info.completedTime).toBe(completed);
+  });
+
+  it("omits completedTime when raw time.completed is absent", () => {
+    const next = upsertMessageInfo([], { id: "m1", role: "assistant", time: { created: 1 } });
+
+    expect(next[0]?.info).not.toHaveProperty("completedTime");
+  });
+
+  it("omits completedTime when raw time.completed is invalid", () => {
+    const next = upsertMessageInfo([], { id: "m1", role: "assistant", time: { completed: "later" } as unknown as Record<string, unknown> });
+
+    expect(next[0]?.info).not.toHaveProperty("completedTime");
+  });
+
+  it("preserves an existing completedTime across a partial update that omits completed", () => {
+    const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
+    const messages: MessageBundle[] = [
+      { info: { id: "m1", role: "assistant", time: 100, completedTime: completed }, parts: [] },
+    ];
+
+    const next = upsertMessageInfo(messages, { id: "m1", role: "assistant", time: { created: 200 } });
+
+    expect(next[0]?.info.completedTime).toBe(completed);
+    expect(next[0]?.info.time).toBe(200);
+  });
+
+  it("overwrites completedTime when a partial update supplies a new completed value", () => {
+    const earlier = new Date(2026, 0, 2, 18, 23, 41).getTime();
+    const later = new Date(2026, 0, 2, 19, 0, 0).getTime();
+    const messages: MessageBundle[] = [
+      { info: { id: "m1", role: "assistant", time: 100, completedTime: earlier }, parts: [] },
+    ];
+
+    const next = upsertMessageInfo(messages, { id: "m1", role: "assistant", time: { completed: later } });
+
+    expect(next[0]?.info.completedTime).toBe(later);
+  });
+
   it("creates missing messages and appends parts", () => {
     const next = upsertMessagePart([], { id: "p1", messageID: "m1", type: "text", text: "hello" });
 

@@ -21,9 +21,9 @@ const emptyConsoleContext = {
   activeDirectory: "/tmp/workspace",
 } as unknown as ConsoleContextValue;
 
-function renderBlocks(parts: Array<Record<string, unknown>>, sessionId = "ses_1") {
+function renderBlocks(parts: Array<Record<string, unknown>>, sessionId = "ses_1", info: { id: string; role?: string; completedTime?: number } = { id: "msg_1", role: "assistant" }) {
   const blocks = messageBlocks(
-    { info: { id: "msg_1", role: "assistant" }, parts },
+    { info, parts },
     "dev_1",
     "proj_1",
     "/tmp/workspace",
@@ -329,5 +329,43 @@ describe("SubAgentTaskBlock", () => {
     expect(modalViewport?.querySelector(".message-feed")).not.toBeNull();
     expect(modalViewport?.querySelector(".sub-agent-compact-meta")).toBeNull();
     expect(modalViewport?.querySelector(".sub-agent-compact-alert")).toBeNull();
+  });
+});
+
+describe("step finish metadata", () => {
+  it("renders the successful metadata in reason, tokens, cost, time order", () => {
+    const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
+    renderBlocks(
+      [{ id: "step_1", type: "step-finish", reason: "stop", tokens: { total: 143000 }, cost: 0.1234 }],
+      "ses_1",
+      { id: "msg_1", role: "assistant", completedTime: completed },
+    );
+
+    expect(screen.getByText("Completed · 143K context tokens · $0.1234 · 18:23:41")).toBeInTheDocument();
+  });
+
+  it("renders only the segments that are present", () => {
+    renderBlocks(
+      [{ id: "step_2", type: "step-finish", reason: "stop", tokens: { total: 250 } }],
+      "ses_1",
+      { id: "msg_2", role: "assistant" },
+    );
+
+    expect(screen.getByText("Completed · 250 context tokens")).toBeInTheDocument();
+    expect(screen.queryByText(/\$/)).toBeNull();
+    expect(screen.queryByText(/\d{2}:\d{2}:\d{2}/)).toBeNull();
+  });
+
+  it("renders the failed step with reason in title and time at the end of the detail line", () => {
+    const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
+    renderBlocks(
+      [{ id: "step_3", type: "step-finish", reason: "error", tokens: { total: 143000 }, cost: 0.1234 }],
+      "ses_1",
+      { id: "msg_3", role: "assistant", completedTime: completed },
+    );
+
+    expect(screen.getByText("Step failed")).toBeInTheDocument();
+    expect(screen.queryByText(/^Step failed · /)).toBeNull();
+    expect(screen.getByText("Assistant step failed after 143K context tokens · $0.1234 · 18:23:41")).toBeInTheDocument();
   });
 });

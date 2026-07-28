@@ -7,7 +7,7 @@ import { IconCheck, IconCircleDashed, IconDownload, IconMessage, IconRobot, Icon
 import { MessageBundle, attachmentPreviewURL, attachmentTokenPreviewURL, attachmentDownloadURL, isAttachmentImage, type CodeMirrorAttachmentEnvelope } from "./api";
 import { extractAttachmentEnvelopes, formatAttachmentSize } from "./attachmentTokens";
 import { formatTokenCount } from "./contextUsage";
-import { booleanPartValue, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
+import { booleanPartValue, formatCompletedTime, formatJSON, formattedPartValue, normalizeTokens, numberValue, optionalNumberValue, partText, safeParts, shortSessionID, stringPartValue, tokenTotal, truncateText } from "./messageUtils";
 import { useConsoleContext } from "./ConsoleContext";
 import { useSubAgentMessages } from "./useSubAgentMessages";
 import type { RegisterSubAgentMessageListener } from "./useSubAgentMessages";
@@ -20,14 +20,15 @@ export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from ".
 export { subAgentMessageListenerKey };
 
 export function messageBlocks(message: MessageBundle, deviceId: string, projectId: string, projectPath: string, registerSubAgentMessageListener: RegisterSubAgentMessageListener, sessionId = "") {
-  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, sessionId)).filter(Boolean);
+  const completedTime = formatCompletedTime(message.info.completedTime);
+  return safeParts(message).map((part, index) => renderPartBlock(part, index, deviceId, projectId, projectPath, true, registerSubAgentMessageListener, message.info.id, sessionId, completedTime)).filter(Boolean);
 }
 
-function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string) {
+function renderPartBlock(part: MessageBundle["parts"][number], index: number, deviceId: string, projectId: string, projectPath: string, allowSubAgentModal: boolean, registerSubAgentMessageListener: RegisterSubAgentMessageListener | undefined, messageId: string, sessionId: string, completedTime = "") {
   const type = stringPartValue(part.type);
   if (type === "step-start") return null;
   if (type === "reasoning" && !partText(part).trim()) return null;
-  if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} />;
+  if (type === "step-finish") return <StepFinishBlock key={partKey(part, index)} part={part} completedTime={completedTime} />;
   if (type === "patch") return <BlobAwarePart key={partKey(part, index)} part={part} content={<PatchBlock part={part} />} deviceId={deviceId} projectPath={projectPath} sessionId={sessionId} messageId={messageId} />;
   if (type === "tool") {
     const tool = stringPartValue(part.tool);
@@ -488,7 +489,7 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
           error={error}
           loading={loading}
           messages={subMessages}
-          renderBlocks={(message) => safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "")).filter(Boolean)}
+          renderBlocks={(message) => safeParts(message).map((messagePart, index) => renderPartBlock(messagePart, index, deviceId, projectId, projectPath, false, undefined, message.info.id, sessionId || "", formatCompletedTime(message.info.completedTime))).filter(Boolean)}
           sessionId={sessionId}
           status={{ label: statusLabel, tone: failed ? "failed" : completed ? "completed" : "running" }}
           viewportClassName="sub-agent-modal-viewport"
@@ -520,13 +521,14 @@ function PatchBlock({ part }: { part: MessageBundle["parts"][number] }) {
   );
 }
 
-function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
+function StepFinishBlock({ part, completedTime }: { part: MessageBundle["parts"][number]; completedTime: string }) {
   const reason = stringPartValue(part.reason) || "completed";
   const tokens = normalizeTokens(part.tokens);
   const total = tokenTotal(tokens);
   const cost = optionalNumberValue(part.cost);
   const failed = reason === "error";
   const tokenDetail = total > 0 ? `${formatTokenCount(total)} context tokens` : "token usage unavailable";
+  const completedLabel = completedTime ? ` · ${completedTime}` : "";
   if (!failed) {
     return (
       <Box className="step-meta-row">
@@ -534,6 +536,7 @@ function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
           {stepReasonLabel(reason)}
           {total > 0 ? ` · ${tokenDetail}` : ""}
           {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
+          {completedLabel}
         </Text>
       </Box>
     );
@@ -547,6 +550,7 @@ function StepFinishBlock({ part }: { part: MessageBundle["parts"][number] }) {
           <Text size="xs" c="dimmed">
             {detail}
             {cost !== undefined && cost > 0 ? ` · $${cost.toFixed(4)}` : ""}
+            {completedLabel}
           </Text>
         </Box>
         <Badge color={failed ? "red" : "gray"} variant="light">step</Badge>

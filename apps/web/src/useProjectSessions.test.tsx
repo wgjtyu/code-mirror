@@ -146,6 +146,30 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/jdp"]).toBe(true);
   });
 
+  it("extracts completedTime into both active messages and the session cache", async () => {
+    const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session/ses_completed/message",
+        body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant", time: { created: 1, completed } }, parts: [] }] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_completed",
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_completed"));
+
+    await act(async () => {
+      await result.current.loadMessages("ses_completed", { requestDirectory: "/workspace/code-mirror" });
+    });
+
+    expect(useWebStore.getState().messages[0]?.info.completedTime).toBe(completed);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_completed"][0]?.info.completedTime).toBe(completed);
+  });
+
   it("does not show message loading for silent forced refreshes", async () => {
     const setMessagesLoading = vi.fn();
     mockFetch([

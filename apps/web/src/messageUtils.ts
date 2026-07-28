@@ -96,10 +96,28 @@ export function messageTimeValue(value: unknown) {
     ?? optionalNumberValue(value.initialized);
 }
 
+export function completedTimeValue(value: unknown) {
+  if (!isObject(value)) return undefined;
+  const completed = optionalNumberValue(value.completed);
+  return completed !== undefined && completed > 0 ? completed : undefined;
+}
+
+export function withCompletedTime<T extends object>(info: T, rawTime: unknown): T & { completedTime?: number } {
+  const completedTime = completedTimeValue(rawTime);
+  return { ...info, ...(completedTime !== undefined ? { completedTime } : {}) };
+}
+
 export function tokenTotal(tokens?: TokenUsage) {
   if (!tokens) return 0;
   if (tokens.total && tokens.total > 0) return tokens.total;
   return (tokens.input || 0) + (tokens.output || 0) + (tokens.reasoning || 0) + (tokens.cache?.read || 0) + (tokens.cache?.write || 0);
+}
+
+export function formatCompletedTime(value?: number) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return [date.getHours(), date.getMinutes(), date.getSeconds()].map((part) => String(part).padStart(2, "0")).join(":");
 }
 
 export function formatTime(value: number) {

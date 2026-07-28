@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { MessageBundle, opencodeWithMeta } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
-import { messageTimeValue, stringPartValue } from "./messageUtils";
+import { messageTimeValue, stringPartValue, withCompletedTime } from "./messageUtils";
 import { useWebStore } from "./store";
 import { OpencodeEvent } from "./useOpencodeEvents";
 import { subAgentMessageListenerKey } from "./messagePartLookup";
@@ -124,12 +124,12 @@ export function normalizeSubAgentMessages(value: unknown): MessageBundle[] {
     const id = stringPartValue(item.info.id);
     if (!id) return [];
     return [{
-      info: {
+      info: withCompletedTime({
         id,
         parentID: stringPartValue(item.info.parentID) || stringPartValue(item.info.parentId) || stringPartValue(item.info.parent_id) || undefined,
         role: stringPartValue(item.info.role),
         time: messageTimeValue(item.info.time),
-      },
+      }, item.info.time),
       parts: Array.isArray(item.parts) ? item.parts : [],
     }];
   });
