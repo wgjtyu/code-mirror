@@ -55,6 +55,8 @@ describe("completedTimeValue", () => {
 });
 
 describe("formatCompletedTime", () => {
+  const referenceTime = new Date(2026, 6, 15, 12, 0, 0).getTime();
+
   it("returns empty for absent values", () => {
     expect(formatCompletedTime()).toBe("");
     expect(formatCompletedTime(undefined)).toBe("");
@@ -78,12 +80,39 @@ describe("formatCompletedTime", () => {
     expect(formatCompletedTime(-1_000_000)).toBe("");
   });
 
-  it("formats a valid local timestamp using fixed HH:mm:ss", () => {
-    expect(formatCompletedTime(new Date(2026, 0, 2, 18, 23, 41).getTime())).toBe("18:23:41");
+  it("returns empty for invalid date values", () => {
+    expect(formatCompletedTime(Number.MAX_VALUE, referenceTime)).toBe("");
   });
 
-  it("zero-pads single-digit hour, minute, and second values", () => {
-    expect(formatCompletedTime(new Date(2026, 0, 2, 1, 2, 3).getTime())).toBe("01:02:03");
-    expect(formatCompletedTime(new Date(2026, 0, 2, 9, 9, 9).getTime())).toBe("09:09:09");
+  it("formats today using local hours and minutes", () => {
+    expect(formatCompletedTime(new Date(2026, 6, 15, 9, 8, 7).getTime(), referenceTime)).toBe("09:08");
+  });
+
+  it("formats yesterday and the day before yesterday contextually", () => {
+    expect(formatCompletedTime(new Date(2026, 6, 14, 23, 59).getTime(), referenceTime)).toBe("昨天 23:59");
+    expect(formatCompletedTime(new Date(2026, 6, 13, 1, 2).getTime(), referenceTime)).toBe("前天 01:02");
+  });
+
+  it("formats other dates in the current local year without the year", () => {
+    expect(formatCompletedTime(new Date(2026, 0, 2, 18, 23).getTime(), referenceTime)).toBe("01-02 18:23");
+  });
+
+  it("formats dates outside the current local year with the year", () => {
+    expect(formatCompletedTime(new Date(2025, 11, 28, 18, 23).getTime(), referenceTime)).toBe("2025-12-28 18:23");
+  });
+
+  it("gives yesterday precedence across a local year boundary", () => {
+    const newYearReference = new Date(2026, 0, 1, 0, 1).getTime();
+    expect(formatCompletedTime(new Date(2025, 11, 31, 23, 59).getTime(), newYearReference)).toBe("昨天 23:59");
+  });
+
+  it("zero-pads date and time values", () => {
+    expect(formatCompletedTime(new Date(2026, 1, 3, 1, 2).getTime(), referenceTime)).toBe("02-03 01:02");
+  });
+
+  it("formats future timestamps by local calendar date", () => {
+    expect(formatCompletedTime(new Date(2026, 6, 15, 13, 0).getTime(), referenceTime)).toBe("13:00");
+    expect(formatCompletedTime(new Date(2026, 6, 16, 1, 2).getTime(), referenceTime)).toBe("07-16 01:02");
+    expect(formatCompletedTime(new Date(2027, 0, 2, 1, 2).getTime(), referenceTime)).toBe("2027-01-02 01:02");
   });
 });

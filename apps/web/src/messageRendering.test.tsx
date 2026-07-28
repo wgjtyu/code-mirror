@@ -333,7 +333,11 @@ describe("SubAgentTaskBlock", () => {
 });
 
 describe("step finish metadata", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("renders the successful metadata in reason, tokens, cost, time order", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 0, 2, 20, 0));
     const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
     renderBlocks(
       [{ id: "step_1", type: "step-finish", reason: "stop", tokens: { total: 143000 }, cost: 0.1234 }],
@@ -341,7 +345,7 @@ describe("step finish metadata", () => {
       { id: "msg_1", role: "assistant", completedTime: completed },
     );
 
-    expect(screen.getByText("Completed · 143K context tokens · $0.1234 · 18:23:41")).toBeInTheDocument();
+    expect(screen.getByText("Completed · 143K context tokens · $0.1234 · 18:23")).toBeInTheDocument();
   });
 
   it("renders only the segments that are present", () => {
@@ -353,10 +357,12 @@ describe("step finish metadata", () => {
 
     expect(screen.getByText("Completed · 250 context tokens")).toBeInTheDocument();
     expect(screen.queryByText(/\$/)).toBeNull();
-    expect(screen.queryByText(/\d{2}:\d{2}:\d{2}/)).toBeNull();
+    expect(screen.queryByText(/\d{2}:\d{2}/)).toBeNull();
   });
 
   it("renders the failed step with reason in title and time at the end of the detail line", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 0, 3, 12, 0));
     const completed = new Date(2026, 0, 2, 18, 23, 41).getTime();
     renderBlocks(
       [{ id: "step_3", type: "step-finish", reason: "error", tokens: { total: 143000 }, cost: 0.1234 }],
@@ -366,6 +372,6 @@ describe("step finish metadata", () => {
 
     expect(screen.getByText("Step failed")).toBeInTheDocument();
     expect(screen.queryByText(/^Step failed · /)).toBeNull();
-    expect(screen.getByText("Assistant step failed after 143K context tokens · $0.1234 · 18:23:41")).toBeInTheDocument();
+    expect(screen.getByText("Assistant step failed after 143K context tokens · $0.1234 · 昨天 18:23")).toBeInTheDocument();
   });
 });
