@@ -1,20 +1,20 @@
 import { useEffect, useRef } from "react";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { resolveProject, resolveSession } from "./api";
-import { AppRoute, WorkspaceRoute, isWorkspaceRoute, parseRoute, parentRoute, routeToPath } from "./routes";
+import { WorkspaceRoute, isWorkspaceRoute, parseRoute, parentRoute, routeToPath } from "./routes";
 
 type RouteHydrationOptions = {
   devices: Array<{ id: string; name: string }>;
   devicesLoaded: boolean;
   isMobileConsole: boolean;
   projectResources: Array<{ id: string; deviceId: string; directory: string; title?: string }>;
-  sessions: Array<{ id: string }>;
   sessionResources: Array<{ id: string; deviceId: string; projectId?: string; directory?: string; title?: string }>;
   activeDirectory: string;
   selectedDeviceId: string;
   selectedSessionId: string;
   loadProjects: (deviceId: string, options?: { signal?: AbortSignal }) => Promise<void>;
   loadSessions: (directory: string, options?: { deviceId?: string; signal?: AbortSignal }) => Promise<void>;
+  revalidateSessions: (directory: string, options?: { deviceId?: string; preserveSessionId?: string; signal?: AbortSignal }) => Promise<void>;
   loadMessages: (sessionId?: string, options?: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean; signal?: AbortSignal }) => Promise<void>;
   setSelectedDeviceId: (deviceId: string) => void;
   setActiveProjectPath: (path: string) => void;
@@ -29,13 +29,13 @@ export function useRouteHydration({
   devicesLoaded,
   isMobileConsole,
   projectResources,
-  sessions,
   sessionResources,
   activeDirectory,
   selectedDeviceId,
   selectedSessionId,
   loadProjects,
   loadSessions,
+  revalidateSessions,
   loadMessages,
   setSelectedDeviceId,
   setActiveProjectPath,
@@ -47,23 +47,21 @@ export function useRouteHydration({
   const navigate = useNavigate();
   const location = useLocation();
   const requestIdRef = useRef(0);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const route = parseRoute(location.pathname);
+  const routedDeviceId = route && "deviceId" in route ? route.deviceId : "";
+  const routedDevicePresent = routedDeviceId ? devices.some((device) => device.id === routedDeviceId) : false;
+  const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}`;
 
   useEffect(() => {
-    const route = parseRoute(location.pathname);
+    const controller = new AbortController();
     const currentRequestId = ++requestIdRef.current;
-
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    abortControllerRef.current = new AbortController();
-    const signal = abortControllerRef.current.signal;
+    const signal = controller.signal;
 
     setError("");
 
     if (route?.name === "inboxInteraction") {
       hydrateInboxDevice(route.deviceId, signal, currentRequestId);
-      return () => abortControllerRef.current?.abort();
+      return cancelHydration;
     }
     if (!route || !isWorkspaceRoute(route)) {
       if (!route) {
@@ -72,16 +70,16 @@ export function useRouteHydration({
           resolveLegacySession(legacyMatch[1], signal, currentRequestId);
         }
       }
-      return;
+      return cancelHydration;
     }
 
     hydrateWorkspaceRoute(route, signal, currentRequestId);
+    return cancelHydration;
 
-    return () => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
+    function cancelHydration() {
+      ++requestIdRef.current;
+      controller.abort();
+    }
 
     async function resolveLegacySession(sessionId: string, signal: AbortSignal, requestId: number) {
       try {
@@ -137,8 +135,7 @@ export function useRouteHydration({
           return;
         }
 
-        const deviceExists = devices.some((d) => d.id === route.deviceId);
-        if (!deviceExists) {
+        if (!routedDevicePresent) {
           setError("Device not found or you don't have access");
           navigate(routeToPath({ name: "devices" }), { replace: true });
           return;
@@ -185,10 +182,8 @@ export function useRouteHydration({
         }
 
         if (route.name === "sessions") {
-          if (deviceChanged || directoryChanged) {
-            await loadSessions(project.directory, { deviceId: route.deviceId, signal });
-            if (signal.aborted || requestId !== requestIdRef.current) return;
-          }
+          await loadSessions(project.directory, { deviceId: route.deviceId, signal });
+          if (signal.aborted || requestId !== requestIdRef.current) return;
           return;
         }
 
@@ -209,16 +204,23 @@ export function useRouteHydration({
           }
         }
 
-        const targetSessionMissing = !sessions.some((item) => item.id === route.sessionId);
-        if (deviceChanged || directoryChanged || targetSessionMissing) {
-          await loadSessions(project.directory, { deviceId: route.deviceId, signal });
-          if (signal.aborted || requestId !== requestIdRef.current) return;
+        if ((session.directory && session.directory !== project.directory)
+          || (!session.directory && session.projectId && session.projectId !== route.projectId)) {
+          setError("Session does not belong to this project");
+          navigate(routeToPath(parentRoute(route)), { replace: true });
+          return;
         }
 
         const sessionChanged = selectedSessionId !== route.sessionId;
         if (sessionChanged) {
           bindSelectedSession(route.deviceId, route.sessionId);
         }
+
+        void revalidateSessions(project.directory, {
+          deviceId: route.deviceId,
+          preserveSessionId: route.sessionId,
+          signal,
+        });
 
         if (route.name === "chat" || route.name === "todos" || route.name === "toolDetail" || route.name === "subAgent") {
           await loadMessages(route.sessionId, {
@@ -235,13 +237,5 @@ export function useRouteHydration({
         }
       }
     }
-  }, [
-    location.pathname,
-    devicesLoaded,
-    devices.length,
-    devices.map((d) => d.id).join(","),
-    projectResources.map((p) => p.id).join(","),
-    sessions.map((s) => s.id).join(","),
-    sessionResources.map((s) => s.id).join(","),
-  ]);
+  }, [hydrationKey]);
 }

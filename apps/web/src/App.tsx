@@ -267,7 +267,7 @@ export function App() {
     errorMessage,
   });
   const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
-  const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, messagesRefreshing, olderMessagesLoading, olderSessionsLoading, openProject, projectsRefreshing, recentProjects, refreshModelLimits, refreshProjects, sessionsRefreshing } = useProjectSessions({
+  const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, messagesRefreshing, olderMessagesLoading, olderSessionsLoading, projectsRefreshing, recentProjects, refreshModelLimits, refreshProjects, revalidateSessions, sessionsRefreshing } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
     preserveMessagesScrollPosition,
@@ -316,7 +316,6 @@ export function App() {
     devicesLoaded: devicesLoadedRef.current,
     isMobileConsole: Boolean(isMobileConsole),
     projectResources,
-    sessions,
     sessionResources,
     activeDirectory,
     selectedDeviceId,
@@ -334,6 +333,7 @@ export function App() {
       setActiveProjectPath(directory);
       await loadSessions(directory, options);
     },
+    revalidateSessions,
     loadMessages,
     setSelectedDeviceId,
     setActiveProjectPath,
@@ -462,7 +462,6 @@ export function App() {
     activeDirectory,
     clearSessionIdleNotice,
     isMobileConsole: Boolean(isMobileConsole),
-    openProject,
     projectPathInput,
     selectedDeviceId,
      sessionAccessRoles: derived.sessionAccessRoles,
@@ -605,7 +604,7 @@ export function App() {
   useIdleProjectPromotion({ idleProjectTimes: derived.idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
 
   useEffect(() => {
-    if (!isMobileConsole && derived.selectedDevice && projectForSelectedSession) {
+    if (!isMobileConsole && !sessionsRefreshing && derived.selectedDevice && projectForSelectedSession) {
       const currentPath = routeToPath({
         name: "chat",
         deviceId: selectedDeviceId,
@@ -616,7 +615,7 @@ export function App() {
         navigate(currentPath, { replace: true });
       }
     }
-  }, [isMobileConsole, selectedDeviceId, selectedSessionId, projectForSelectedSession?.id]);
+  }, [isMobileConsole, sessionsRefreshing, selectedDeviceId, selectedSessionId, projectForSelectedSession?.id]);
 
   const { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe } = useSessionCommands({
     activeDirectory,
@@ -762,6 +761,7 @@ export function App() {
     refreshPendingQuestions,
     refreshDevices,
     refreshProjects,
+    refreshActiveProjectSessions: (deviceId, directory) => revalidateSessions(directory, { deviceId }),
     refreshProjectResources,
     refreshSessionResources,
     refreshMyShares,

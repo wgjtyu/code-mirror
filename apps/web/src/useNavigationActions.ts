@@ -2,13 +2,10 @@ import { useNavigate } from "react-router";
 import { ProjectResource, ResourceAccessRole, Session, SessionResource, logFrontend } from "./api";
 import { chatPath, projectListPath, sessionListPath } from "./routes";
 
-type OpenProject = (path: string, options?: { deviceId?: string }) => void;
-
 type UseNavigationActionsOptions = {
   activeDirectory: string;
   clearSessionIdleNotice: (sessionID: string) => void;
   isMobileConsole: boolean;
-  openProject: OpenProject;
   projectPathInput: string;
   selectedDeviceId: string;
   sessionAccessRoles: Record<string, ResourceAccessRole>;
@@ -20,7 +17,6 @@ type UseNavigationActionsOptions = {
 export function useNavigationActions({
   activeDirectory,
   clearSessionIdleNotice,
-  openProject,
   projectPathInput,
   selectedDeviceId,
   sessionAccessRoles,
@@ -46,7 +42,6 @@ export function useNavigationActions({
   }
 
   function handleOpenProject(projectPath: string, projectId: string) {
-    openProject(projectPath);
     if (projectId) {
       navigate(sessionListPath(selectedDeviceId, projectId));
     }
@@ -59,7 +54,6 @@ export function useNavigationActions({
   function openSharedProject(project: ProjectResource) {
     setProjectPath(project.directory);
     setActiveProjectPath(project.directory);
-    openProject(project.directory, { deviceId: project.deviceId });
     navigate(sessionListPath(project.deviceId, project.id));
   }
 

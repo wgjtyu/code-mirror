@@ -97,6 +97,47 @@ describe("useProjectSessions cache handling", () => {
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_cached/message"'))).toBe(false);
   });
 
+  it("keeps current session metadata active when background revalidation omits it", async () => {
+    const directory = "/workspace/code-mirror";
+    const currentSessions = [
+      { id: "ses_a", title: "Session A", directory },
+      { id: "ses_selected", title: "Selected session", directory },
+    ];
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        body: { ok: true, status: 200, body: [
+          { id: "ses_a", title: "Fresh A", directory },
+          { id: "ses_c", title: "Fresh C", directory },
+        ] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: directory,
+      activeProjectPath: directory,
+      selectedSessionId: "ses_selected",
+      sessions: currentSessions,
+      sessionsByProjectKey: { [`dev_1:${directory}`]: currentSessions },
+      selectedSessionIdByProjectKey: { [`dev_1:${directory}`]: "ses_selected" },
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_selected"));
+
+    await act(async () => {
+      await result.current.revalidateSessions(directory);
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_a", "ses_selected"]);
+    expect(useWebStore.getState().sessions.find((session) => session.id === "ses_selected")?.title).toBe("Selected session");
+    expect(useWebStore.getState().sessionsByProjectKey[`dev_1:${directory}`].map((session) => session.id)).toEqual(["ses_a", "ses_c"]);
+  });
+
   it("keeps cached projects when refresh fails", async () => {
     mockFetch([
       {

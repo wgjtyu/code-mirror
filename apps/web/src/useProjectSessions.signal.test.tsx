@@ -150,6 +150,52 @@ describe("request generation and identity guards", () => {
     expect(result.current.sessionsRefreshing).toBe(false);
   });
 
+  it("does not let background revalidation invalidate a pending foreground load", async () => {
+    let resolveForeground: (() => void) | undefined;
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: new Promise<void>((resolve) => { resolveForeground = resolve; }),
+        body: { ok: true, status: 200, body: [{ id: "ses_foreground", directory: "/workspace/app" }] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/app",
+      activeProjectPath: "/workspace/app",
+    });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    let foreground: Promise<void>;
+    await act(async () => {
+      foreground = result.current.loadSessions();
+      await result.current.revalidateSessions("/workspace/app");
+    });
+    expect(fetchMock.mock.calls.filter(([, init]) => JSON.parse(String(init?.body || "{}")).path === "/session")).toHaveLength(1);
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(result.current.sessionsRefreshing).toBe(true);
+
+    await act(async () => {
+      resolveForeground?.();
+      await foreground!;
+    });
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_foreground"]);
+    expect(result.current.sessionsRefreshing).toBe(false);
+  });
+
   it("toggles olderMessagesLoading correctly and a stale pagination does not clear messagesLoading", async () => {
     let resolveOlder: (() => void) | undefined;
     let resolveMessages: (() => void) | undefined;

@@ -67,7 +67,10 @@ export function useProjectSessions({
   const [sessionsRefreshing, setSessionsRefreshing] = useState(false);
   const [hasOlderSessions, setHasOlderSessions] = useState(false);
   const messageRequestIdRef = useRef(0);
-  const sessionRequestIdRef = useRef(0);
+  const sessionLoadRequestIdRef = useRef(0);
+  const sessionLoadPendingRef = useRef(false);
+  const sessionRevalidationRequestIdRef = useRef(0);
+  const sessionRevalidationPendingRef = useRef(false);
   const olderMessagesRequestIdRef = useRef(0);
   const olderSessionsRequestIdRef = useRef(0);
   const projectsRequestIdRef = useRef(0);
@@ -124,11 +127,14 @@ export function useProjectSessions({
     if (!requestDeviceId) return;
     const requestDirectory = (pathOverride ?? projectPathInput).trim();
     if (!requestDirectory) return;
-    const generation = ++sessionRequestIdRef.current;
-    ++olderSessionsRequestIdRef.current;
-    setOlderSessionsLoading(false);
     const signal = options.signal;
     if (signal?.aborted) return;
+    const generation = ++sessionLoadRequestIdRef.current;
+    sessionLoadPendingRef.current = true;
+    ++sessionRevalidationRequestIdRef.current;
+    sessionRevalidationPendingRef.current = false;
+    ++olderSessionsRequestIdRef.current;
+    setOlderSessionsLoading(false);
     const currentState = useWebStore.getState();
     if (currentState.selectedDeviceId !== requestDeviceId || currentState.activeProjectPath !== requestDirectory) {
       bindProjectContext(requestDeviceId, requestDirectory);
@@ -147,7 +153,7 @@ export function useProjectSessions({
       force: Boolean(options.force),
       requestDirectory,
     });
-    if (cachedSessions.length > 0 && generation === sessionRequestIdRef.current && identityMatches(useWebStore.getState().selectedDeviceId, requestDeviceId)) {
+    if (cachedSessions.length > 0 && generation === sessionLoadRequestIdRef.current && identityMatches(useWebStore.getState().selectedDeviceId, requestDeviceId)) {
       const cachedSessionId = cachedSessions.some((session) => session.id === cachedSelectedSessionId) ? cachedSelectedSessionId : cachedSessions[0]?.id || "";
       rememberSessionProjects(cachedSessions, requestDirectory);
       setActiveProjectPath(requestDirectory);
@@ -157,7 +163,7 @@ export function useProjectSessions({
       setSessionStatus("unknown");
       const messageGeneration = messageRequestIdRef.current;
       void restoreCachedMessages(requestDeviceId, cachedSessionId).then((cachedMessages) => {
-        if (!isCurrentSessionRequest(generation, requestDeviceId, requestDirectory, cachedSessionId, signal)
+        if (!isCurrentSessionLoad(generation, requestDeviceId, requestDirectory, cachedSessionId, signal)
           || messageGeneration !== messageRequestIdRef.current) return;
         applyCachedMessages(requestDeviceId, cachedSessionId, cachedMessages);
       });
@@ -179,6 +185,11 @@ export function useProjectSessions({
     if (cachedSessions.length === 0) setBusyAction("loadSessions");
     setSessionsRefreshing(true);
     setError("");
+    void logFrontend("info", "frontend project sessions refresh started", {
+      deviceID: requestDeviceId,
+      requestID: generation,
+      requestDirectory,
+    });
     try {
       const data = await opencode<Session[]>(requestDeviceId, {
         method: "GET",
@@ -186,7 +197,7 @@ export function useProjectSessions({
         query: new URLSearchParams({ directory: requestDirectory, cmLimit: String(SESSION_PAGE_LIMIT) }).toString(),
         projectPath: requestDirectory,
       }, { signal });
-      if (!isCurrentSessionRequest(generation, requestDeviceId, requestDirectory, undefined, signal)) return;
+      if (!isCurrentSessionLoad(generation, requestDeviceId, requestDirectory, undefined, signal)) return;
       const nextSessions = normalizeSessions(data);
       void logFrontend("info", "frontend project sessions loaded", {
         deviceID: requestDeviceId,
@@ -204,7 +215,7 @@ export function useProjectSessions({
         : cachedSelectedSessionId;
       const firstSessionId = nextSessions.some((session) => session.id === preferredSessionId) ? preferredSessionId : nextSessions[0]?.id || "";
       setProjectSessionCache(key, nextSessions, firstSessionId, hasOlder);
-      if (!isCurrentSessionRequest(generation, requestDeviceId, requestDirectory)) return;
+      if (!isCurrentSessionLoad(generation, requestDeviceId, requestDirectory)) return;
       setActiveProjectPath(requestDirectory);
       setSessions(nextSessions);
       setHasOlderSessions(hasOlder);
@@ -215,25 +226,91 @@ export function useProjectSessions({
       setOlderMessagesAvailable(firstSessionId, false);
       bindSelectedSession(requestDeviceId, firstSessionId);
       setBusyAction(null);
-      setSessionsRefreshing(false);
       void refreshModelLimits(requestDirectory, { deviceId: requestDeviceId, signal });
     } catch (err) {
-      if (isAbortError(err) || signal?.aborted) return;
-      if (generation !== sessionRequestIdRef.current) return;
+      if (isAbortError(err) || signal?.aborted) {
+        void logFrontend("info", "frontend project sessions refresh aborted", {
+          deviceID: requestDeviceId,
+          requestID: generation,
+          requestDirectory,
+        });
+        return;
+      }
+      if (generation !== sessionLoadRequestIdRef.current) return;
       setError(errorMessage(err));
-      setSessionsRefreshing(false);
     } finally {
-      if (generation === sessionRequestIdRef.current) {
-        setSessionsRefreshing(false);
+      if (generation === sessionLoadRequestIdRef.current) {
+        sessionLoadPendingRef.current = false;
+        if (!sessionRevalidationPendingRef.current) setSessionsRefreshing(false);
         setBusyAction(null);
       }
     }
   }
 
-  function openProject(path: string, options: { deviceId?: string } = {}) {
-    const nextPath = path.trim();
-    if (!nextPath) return;
-    void loadSessions(nextPath, options);
+  async function revalidateSessions(requestDirectory: string, options: { deviceId?: string; preserveSessionId?: string; signal?: AbortSignal } = {}) {
+    const requestDeviceId = options.deviceId || selectedDeviceId;
+    if (!requestDeviceId || !requestDirectory) return;
+    const signal = options.signal;
+    if (signal?.aborted) return;
+    if (sessionLoadPendingRef.current) return;
+    const generation = ++sessionRevalidationRequestIdRef.current;
+    sessionRevalidationPendingRef.current = true;
+    const key = projectKey(requestDeviceId, requestDirectory);
+    void logFrontend("info", "frontend project sessions refresh started", {
+      deviceID: requestDeviceId,
+      requestID: generation,
+      requestDirectory,
+    });
+    setSessionsRefreshing(true);
+    try {
+      const data = await opencode<Session[]>(requestDeviceId, {
+        method: "GET",
+        path: "/session",
+        query: new URLSearchParams({ directory: requestDirectory, cmLimit: String(SESSION_PAGE_LIMIT) }).toString(),
+        projectPath: requestDirectory,
+      }, { signal });
+      if (!isCurrentSessionRevalidation(generation, requestDeviceId, requestDirectory, signal)) return;
+      const nextSessions = normalizeSessions(data);
+      const hasOlder = nextSessions.length >= SESSION_PAGE_LIMIT;
+      const currentState = useWebStore.getState();
+      const cacheSelectedSessionId = options.preserveSessionId || currentState.selectedSessionId;
+      void logFrontend("info", "frontend project sessions loaded", {
+        deviceID: requestDeviceId,
+        requestDirectory,
+        rawSessionIDs: sessionIDsFromValue(data),
+        normalizedSessionIDs: nextSessions.map((session) => session.id),
+        count: nextSessions.length,
+        hasOlderSessions: hasOlder,
+      });
+      rememberSessionProjects(nextSessions, requestDirectory);
+      setProjectSessionCache(key, nextSessions, cacheSelectedSessionId, hasOlder);
+      if (!isCurrentSessionRevalidation(generation, requestDeviceId, requestDirectory, signal)) return;
+      void refreshModelLimits(requestDirectory, { deviceId: requestDeviceId, signal });
+      if (cacheSelectedSessionId && !nextSessions.some((session) => session.id === cacheSelectedSessionId)) return;
+      setSessions(nextSessions);
+      setHasOlderSessions(hasOlder);
+    } catch (err) {
+      if (isAbortError(err) || signal?.aborted) {
+        void logFrontend("info", "frontend project sessions refresh aborted", {
+          deviceID: requestDeviceId,
+          requestID: generation,
+          requestDirectory,
+        });
+        return;
+      }
+      if (generation !== sessionRevalidationRequestIdRef.current) return;
+      void logFrontend("warn", "frontend project sessions background refresh failed", {
+        deviceID: requestDeviceId,
+        requestID: generation,
+        requestDirectory,
+        error: errorMessage(err),
+      });
+    } finally {
+      if (generation === sessionRevalidationRequestIdRef.current) {
+        sessionRevalidationPendingRef.current = false;
+        if (!sessionLoadPendingRef.current) setSessionsRefreshing(false);
+      }
+    }
   }
 
   async function loadMoreSessions(options: { deviceId?: string; signal?: AbortSignal } = {}) {
@@ -643,21 +720,30 @@ export function useProjectSessions({
     hasOlderSessions,
     olderMessagesLoading,
     olderSessionsLoading,
-    openProject,
     projectsRefreshing,
     recentProjects,
     refreshModelLimits,
     refreshProjects,
+    revalidateSessions,
     sessionsRefreshing,
   };
 
-  function isCurrentSessionRequest(generation: number, deviceId: string, directory: string, sessionId?: string, signal?: AbortSignal) {
+  function isCurrentSessionLoad(generation: number, deviceId: string, directory: string, sessionId?: string, signal?: AbortSignal) {
     const state = useWebStore.getState();
-    return generation === sessionRequestIdRef.current
+    return generation === sessionLoadRequestIdRef.current
       && !signal?.aborted
       && identityMatches(state.selectedDeviceId, deviceId)
       && (!sessionId || identityMatches(state.selectedSessionId, sessionId))
       && (!directory || identityMatches(state.activeProjectPath, directory));
+  }
+
+  function isCurrentSessionRevalidation(generation: number, deviceId: string, directory: string, signal?: AbortSignal) {
+    const state = useWebStore.getState();
+    return generation === sessionRevalidationRequestIdRef.current
+      && !sessionLoadPendingRef.current
+      && !signal?.aborted
+      && identityMatches(state.selectedDeviceId, deviceId)
+      && identityMatches(state.activeProjectPath, directory);
   }
 
   function isCurrentMessageRequest(generation: number, deviceId: string, directory: string, sessionId: string, signal?: AbortSignal) {

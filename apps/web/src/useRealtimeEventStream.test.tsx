@@ -64,13 +64,15 @@ function setupHook(options: { webSocket?: boolean } = {}) {
 
   const applyOpencodeEvent = vi.fn();
   const selectedDeviceIdRef = { current: "device-old" };
+  const activeDirectoryRef = { current: "" };
+  const refreshActiveProjectSessions = vi.fn(() => Promise.resolve());
   const subAgentMessageListeners = new Map<string, Set<(event: OpencodeEvent) => void>>();
   const result = renderHook(() => useRealtimeEventStream({
     auth: "authenticated",
     selectedDeviceId: "device-old",
     selectedDeviceIdRef,
     selectedSessionIdRef: { current: "" },
-    activeDirectoryRef: { current: "" },
+    activeDirectoryRef,
     sseAuthCheckInFlightRef: { current: false },
     subAgentMessageListenersRef: { current: subAgentMessageListeners },
     setEventState: vi.fn(),
@@ -84,12 +86,13 @@ function setupHook(options: { webSocket?: boolean } = {}) {
     refreshPendingQuestions: vi.fn(() => Promise.resolve(false)),
     refreshDevices: vi.fn(() => Promise.resolve()),
     refreshProjects: vi.fn(() => Promise.resolve()),
+    refreshActiveProjectSessions,
     refreshProjectResources: vi.fn(() => Promise.resolve()),
     refreshSessionResources: vi.fn(() => Promise.resolve()),
     refreshMyShares: vi.fn(() => Promise.resolve()),
   }));
 
-  return { applyOpencodeEvent, eventSources, result, selectedDeviceIdRef, subAgentMessageListeners, webSockets };
+  return { activeDirectoryRef, applyOpencodeEvent, eventSources, refreshActiveProjectSessions, result, selectedDeviceIdRef, subAgentMessageListeners, webSockets };
 }
 
 afterEach(() => {
@@ -132,6 +135,46 @@ describe("createSerializedFrameQueue", () => {
 });
 
 describe("useRealtimeEventStream frame queue", () => {
+  it("skips the first open and coalesces repeated exact-directory refreshes while a reopen refresh is pending", async () => {
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
+    const source = eventSources[0];
+    const pendingRefresh = deferred<void>();
+    refreshActiveProjectSessions.mockReturnValue(pendingRefresh.promise);
+    activeDirectoryRef.current = "/workspace/code-mirror";
+
+    act(() => source.onopen?.(new Event("open")));
+    expect(refreshActiveProjectSessions).not.toHaveBeenCalled();
+
+    act(() => {
+      source.onopen?.(new Event("open"));
+      source.onopen?.(new Event("open"));
+    });
+
+    await waitFor(() => expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1));
+    expect(refreshActiveProjectSessions).toHaveBeenNthCalledWith(1, "device-old", "/workspace/code-mirror");
+
+    await act(async () => pendingRefresh.resolve());
+    act(() => source.onopen?.(new Event("open")));
+    await waitFor(() => expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(2));
+    expect(refreshActiveProjectSessions).toHaveBeenNthCalledWith(2, "device-old", "/workspace/code-mirror");
+    result.unmount();
+  });
+
+  it("contains a rejected reopen refresh and allows a later reopen to retry", async () => {
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
+    activeDirectoryRef.current = "/workspace/code-mirror";
+    refreshActiveProjectSessions.mockRejectedValueOnce(new Error("offline"));
+    const source = eventSources[0];
+
+    act(() => source.onopen?.(new Event("open")));
+    act(() => source.onopen?.(new Event("open")));
+    await waitFor(() => expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1));
+
+    act(() => source.onopen?.(new Event("open")));
+    await waitFor(() => expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(2));
+    result.unmount();
+  });
+
   it("retires the WebSocket after decode fallback and ignores a later old-socket frame", async () => {
     vi.mocked(parseOpencodeEvent).mockImplementation((data) => Promise.resolve({ type: data, sessionID: "session-1" }));
     const { applyOpencodeEvent, eventSources, result, webSockets } = setupHook({ webSocket: true });

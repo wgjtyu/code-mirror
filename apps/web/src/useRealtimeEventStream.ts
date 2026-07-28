@@ -25,6 +25,7 @@ type UseRealtimeEventStreamOptions = {
   refreshPendingQuestions: (reason?: string) => Promise<boolean>;
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
   refreshProjects: () => Promise<void>;
+  refreshActiveProjectSessions: (deviceId: string, directory: string) => Promise<void>;
   refreshProjectResources: () => Promise<void>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
@@ -64,6 +65,7 @@ export function useRealtimeEventStream({
   refreshPendingQuestions,
   refreshDevices,
   refreshProjects,
+  refreshActiveProjectSessions,
   refreshProjectResources,
   refreshSessionResources,
   refreshMyShares,
@@ -73,6 +75,7 @@ export function useRealtimeEventStream({
   const refreshPendingQuestionsRef = useRef(refreshPendingQuestions);
   const refreshDevicesRef = useRef(refreshDevices);
   const refreshProjectsRef = useRef(refreshProjects);
+  const refreshActiveProjectSessionsRef = useRef(refreshActiveProjectSessions);
   const refreshProjectResourcesRef = useRef(refreshProjectResources);
   const refreshSessionResourcesRef = useRef(refreshSessionResources);
   const refreshMySharesRef = useRef(refreshMyShares);
@@ -82,6 +85,7 @@ export function useRealtimeEventStream({
   refreshPendingQuestionsRef.current = refreshPendingQuestions;
   refreshDevicesRef.current = refreshDevices;
   refreshProjectsRef.current = refreshProjects;
+  refreshActiveProjectSessionsRef.current = refreshActiveProjectSessions;
   refreshProjectResourcesRef.current = refreshProjectResources;
   refreshSessionResourcesRef.current = refreshSessionResources;
   refreshMySharesRef.current = refreshMyShares;
@@ -96,6 +100,8 @@ export function useRealtimeEventStream({
     let source: EventSource | undefined;
     let socket: WebSocket | undefined;
     let fallbackStarted = false;
+    let hasOpened = false;
+    let sessionRefreshInFlight: Promise<void> | undefined;
     let lastEventAt = Date.now();
     const touchEventStream = () => {
       lastEventAt = Date.now();
@@ -105,6 +111,30 @@ export function useRealtimeEventStream({
       void refreshPendingPermissionsRef.current();
       void refreshPendingQuestionsRef.current(reason);
       void refreshProjectsRef.current();
+    };
+    const refreshSessionsAfterReconnect = () => {
+      const activeDirectory = activeDirectoryRef.current;
+      if (!activeDirectory || sessionRefreshInFlight) return;
+      const refresh = Promise.resolve()
+        .then(() => refreshActiveProjectSessionsRef.current(selectedDeviceId, activeDirectory))
+        .catch((err) => {
+          void logFrontend("warn", "active project sessions reconnect refresh failed", {
+            deviceId: selectedDeviceId,
+            directory: activeDirectory,
+            message: errorMessage(err),
+          });
+        })
+        .finally(() => {
+          if (sessionRefreshInFlight === refresh) sessionRefreshInFlight = undefined;
+        });
+      sessionRefreshInFlight = refresh;
+    };
+    const handleStreamOpen = () => {
+      touchEventStream();
+      setEventState("live");
+      refreshRealtimeState("event-open");
+      if (hasOpened) refreshSessionsAfterReconnect();
+      hasOpened = true;
     };
     const handleOpencodeEventData = async (data: string) => {
       if (!data) return;
@@ -205,9 +235,7 @@ export function useRealtimeEventStream({
       const isCurrentSource = () => source === nextSource;
       nextSource.onopen = () => {
         if (!isCurrentSource()) return;
-        touchEventStream();
-        setEventState("live");
-        refreshRealtimeState("event-open");
+        handleStreamOpen();
       };
       nextSource.onerror = () => {
         if (!isCurrentSource()) return;
@@ -253,9 +281,7 @@ export function useRealtimeEventStream({
       nextSocket.binaryType = "arraybuffer";
       nextSocket.onopen = () => {
         if (!isCurrentSocket()) return;
-        touchEventStream();
-        setEventState("live");
-        refreshRealtimeState("event-open");
+        handleStreamOpen();
       };
       nextSocket.onmessage = (event) => {
         if (!isCurrentSocket()) return;
