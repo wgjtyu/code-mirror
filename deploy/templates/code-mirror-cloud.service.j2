@@ -11,6 +11,9 @@ EnvironmentFile={{ code_mirror_env_dir }}/cloud.env
 ExecStartPre=+/usr/bin/setfacl --set u::rwx,u:{{ code_mirror_caddy_user }}:--x,g::---,m::--x,o::---,d:u::rwx,d:u:{{ code_mirror_caddy_user }}:rw-,d:g::---,d:m::rw-,d:o::--- "{{ code_mirror_runtime_dir }}"
 {% endif %}
 ExecStart={{ code_mirror_app_dir }}/{{ code_mirror_binary_name }}
+{% if code_mirror_cloud_socket | default('') | length > 0 %}
+ExecStartPost=+/usr/bin/setfacl --set u::rwx,u:{{ code_mirror_caddy_user }}:--x,g::---,m::--x,o::---,d:u::rwx,d:u:{{ code_mirror_caddy_user }}:rw-,d:g::---,d:m::rw-,d:o::--- "{{ code_mirror_runtime_dir }}"
+{% endif %}
 Restart=always
 RestartSec=5
 RuntimeDirectory={{ code_mirror_runtime_dir | regex_replace('^/run/', '') }}

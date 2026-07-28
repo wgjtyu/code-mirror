@@ -296,7 +296,8 @@
         enabled: true
         state: started
 
-    - name: Validate local Cloud health endpoint over socket
+    - name: Validate Caddy user can access local Cloud health endpoint over socket
+      become_user: "{{ code_mirror_caddy_user }}"
       ansible.builtin.command:
         cmd: "curl --fail --silent --show-error --unix-socket {{ code_mirror_cloud_socket }} http://localhost/healthz"
       changed_when: false
