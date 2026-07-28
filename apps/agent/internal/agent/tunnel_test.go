@@ -48,6 +48,10 @@ func TestHeavyRequestMatrix(t *testing.T) {
 	}{
 		{"session GET", http.MethodGet, "/session/s/message", true},
 		{"session POST", http.MethodPost, "/session/s/message", true},
+		{"canonical exact message GET", http.MethodGet, "/session/ses_1/message/msg_1", true},
+		{"canonical exact message POST", http.MethodPost, "/session/ses_1/message/msg_1", false},
+		{"encoded exact message GET", http.MethodGet, "/session/ses%5F1/message/msg%5F1", false},
+		{"invalid exact message GET", http.MethodGet, "/session/ses_1/message/msg_1/part", false},
 		{"session exact message false positive", http.MethodGet, "/session/s/messages", false},
 		{"attachment POST", http.MethodPost, "/cm/attachments", true},
 		{"attachment child", http.MethodPost, "/cm/attachments/a", true},

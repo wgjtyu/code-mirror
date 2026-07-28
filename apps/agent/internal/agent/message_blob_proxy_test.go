@@ -204,13 +204,129 @@ func TestAgentProxyNormalMessageGetIsForwarded(t *testing.T) {
 		if r.URL.Path != "/session/ses_1/message/msg_1" {
 			t.Errorf("path=%s", r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"info":{"id":"msg_1"},"parts":[]}`)
+		w.Header().Set("Link", "</next>")
+		_, _ = io.WriteString(w, `{"info":{"id":"msg_1","sessionID":"ses_1"},"parts":[]}`)
 	}))
 	defer upstream.Close()
 	p := &OpencodeProxy{MessageBlobs: testStore(t, 4<<10), ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
 	res, err := p.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/ses_1/message/msg_1", ProjectPath: "p"})
 	if err != nil || !called || res.Status != http.StatusOK {
 		t.Fatalf("forwarded=%v status=%d err=%v", called, res.Status, err)
+	}
+	if res.Headers["Link"] != "</next>" || messageID(res.Body) != "msg_1" {
+		t.Fatalf("headers=%v body=%s", res.Headers, res.Body)
+	}
+}
+
+func TestAgentProxyExactMessageBlobRoundTrip(t *testing.T) {
+	patch := strings.Repeat("exact-patch-😀", 4096)
+	store := testStore(t, 4<<10)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/session/ses_1/message/msg_1" {
+			t.Errorf("path=%s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, fmt.Sprintf(`{"info":{"id":"msg_1","sessionID":"ses_1"},"parts":[{"id":"part_1","messageID":"msg_1","sessionID":"ses_1","patch":%q}]}`, patch))
+	}))
+	defer upstream.Close()
+	p := &OpencodeProxy{MessageBlobs: store, ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
+
+	res, err := p.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/ses_1/message/msg_1", ProjectPath: "project"})
+	if err != nil || res.Status != http.StatusOK {
+		t.Fatalf("exact response status=%d err=%v", res.Status, err)
+	}
+	var message map[string]any
+	if err := json.Unmarshal(res.Body, &message); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := message["parts"].([]any)[0].(map[string]any)["patch"].(map[string]any)
+	if descriptor["type"] != messageBlobType || descriptor["field"] != "patch" || int64(descriptor["size"].(float64)) != int64(len([]byte(patch))) {
+		t.Fatalf("descriptor=%#v", descriptor)
+	}
+	blobID := descriptor["blobID"].(string)
+	blobRes, err := p.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/ses_1/message/msg_1/part/part_1/blob/" + blobID, Query: "offset=0&limit=1048576", ProjectPath: "project"})
+	if err != nil || blobRes.Status != http.StatusOK {
+		t.Fatalf("blob response status=%d err=%v", blobRes.Status, err)
+	}
+	var chunk struct {
+		DataBase64 string
+		EOF        bool
+	}
+	if err := json.Unmarshal(blobRes.Body, &chunk); err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+	if err != nil || !chunk.EOF || string(data) != patch {
+		t.Fatalf("blob bytes=%d eof=%v err=%v", len(data), chunk.EOF, err)
+	}
+}
+
+func TestAgentProxyExactMessageFailureAndMalformedResponses(t *testing.T) {
+	t.Run("non-2xx stays limited", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Link", "</error>")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"missing"}`)
+		}))
+		defer upstream.Close()
+		p := &OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
+		res, err := p.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/ses_1/message/msg_1", ProjectPath: "project"})
+		if err != nil || res.OK || res.Status != http.StatusNotFound || res.Headers["Link"] != "</error>" || string(res.Body) != `{"error":"missing"}` || p.MessageBlobs != nil {
+			t.Fatalf("response=%#v err=%v", res, err)
+		}
+	})
+
+	for _, tc := range []struct{ name, body string }{
+		{"malformed", `{`},
+		{"trailing-data", `{"info":{"id":"msg_1"},"parts":[]} true`},
+		{"wrong-message", `{"info":{"id":"msg_other"},"parts":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, tc.body) }))
+			defer upstream.Close()
+			p := &OpencodeProxy{MessageBlobs: testStore(t, 4<<10), ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
+			if _, err := p.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/ses_1/message/msg_1", ProjectPath: "project"}); err == nil {
+				t.Fatal("expected exact message response to fail")
+			}
+		})
+	}
+}
+
+func TestAgentProxyExactMessageRejectsMismatchedBlobIdentityWithoutBinding(t *testing.T) {
+	patch := strings.Repeat("identity-patch", 1024)
+	for _, tc := range []struct {
+		name, infoSession, partSession, partMessage, partID string
+	}{
+		{"info-session", "ses_other", "ses_1", "msg_1", "part_1"},
+		{"part-session", "ses_1", "ses_other", "msg_1", "part_1"},
+		{"part-message", "ses_1", "ses_1", "msg_other", "part_1"},
+		{"invalid-part-id", "ses_1", "ses_1", "msg_1", "part/1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStore(t, 4)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"info":{"id":"msg_1","sessionID":%q},"parts":[{"id":%q,"messageID":%q,"sessionID":%q,"patch":%q}]}`, tc.infoSession, tc.partID, tc.partMessage, tc.partSession, patch))
+			}))
+			defer upstream.Close()
+			p := &OpencodeProxy{MessageBlobs: store, ResolveBaseURL: func(string) (string, error) { return upstream.URL, nil }}
+			if _, err := p.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/session/ses_1/message/msg_1", ProjectPath: "project"}); err == nil {
+				t.Fatal("expected identity mismatch")
+			}
+			store.mu.Lock()
+			refs := len(store.refs)
+			blobID := ""
+			for id := range store.objects {
+				blobID = id
+				break
+			}
+			store.mu.Unlock()
+			if refs != 0 || blobID == "" {
+				t.Fatalf("refs=%d blobID=%q", refs, blobID)
+			}
+			ref := messageBlobRef{Project: "project", Session: "ses_1", Message: "msg_1", Part: "part_1", Blob: blobID}
+			if _, _, _, _, err := store.Read(ref, 0, 1); !errors.Is(err, errBlobNotFound) {
+				t.Fatalf("unbound blob read err=%v", err)
+			}
+		})
 	}
 }
 

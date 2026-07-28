@@ -1,11 +1,15 @@
 import { renderHook, act } from "@testing-library/react";
+import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, resetStore } from "./App.testUtils";
+import { cancelPendingMessageCacheAutoPrune, deleteCachedSessionMessages, flushPendingMessageCacheWrites, getCachedSessionMessages, setCachedSessionMessages } from "./messageCacheDb";
 import { useWebStore } from "./store";
 import { normalizeSubAgentMessages, SubAgentMessageListener, useSubAgentMessages } from "./useSubAgentMessages";
 
 afterEach(() => {
+  cancelPendingMessageCacheAutoPrune();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetStore();
 });
 
@@ -86,6 +90,103 @@ describe("useSubAgentMessages", () => {
 
     expect(useWebStore.getState().messageSyncAnchorBySessionKey["dev_1:sub_1"]).toBe("fresh-tail");
     expect(hook.result.current.messages[0]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+  });
+
+  it("hides orphan realtime parts and follows later canonical cache resolution", async () => {
+    let listener: SubAgentMessageListener | undefined;
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/sub_1/message",
+      body: { ok: true, status: 200, body: [] },
+    }], { matchByPath: true });
+    const registerSubAgentMessageListener = vi.fn((_deviceId: string, _sessionId: string, next: SubAgentMessageListener) => {
+      listener = next;
+      return vi.fn();
+    });
+    const hook = renderHook(() => useSubAgentMessages({ active: true, deviceId: "dev_1", projectPath: "/workspace", sessionId: "sub_1", registerSubAgentMessageListener }));
+    await vi.waitFor(() => expect(listener).toBeDefined());
+    await vi.waitFor(() => expect(hook.result.current.loading).toBe(false));
+
+    act(() => {
+      listener?.({
+        type: "message.part.updated",
+        sessionID: "sub_1",
+        messageID: "msg_orphan",
+        partID: "part_1",
+        part: { id: "part_1", messageID: "msg_orphan", sessionID: "sub_1", type: "text", text: "hidden" },
+      });
+    });
+
+    expect(hook.result.current.messages.some((message) => message.info.id === "msg_orphan")).toBe(false);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:sub_1"]?.some((message) => message.info.id === "msg_orphan")).toBe(false);
+
+    await act(async () => {
+      useWebStore.getState().setSessionMessageCache("dev_1:sub_1", [
+        { info: { id: "msg_new", createdTime: 20 }, parts: [{ id: "part_new", messageID: "msg_new", sessionID: "sub_1", text: "resolved" }] },
+        { info: { id: "msg_old", createdTime: 10 }, parts: [] },
+      ]);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(hook.result.current.messages.map((message) => message.info.id)).toEqual(["msg_old", "msg_new"]));
+    expect(hook.result.current.messages[1]?.parts[0]?.text).toBe("resolved");
+  });
+
+  it("registers an empty runtime window so central resolution survives a pending first load", async () => {
+    let releaseREST!: () => void;
+    const restDelay = new Promise<void>((resolve) => { releaseREST = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/sub_1/message",
+      delay: restDelay,
+      body: { ok: true, status: 200, body: [] },
+    }], { matchByPath: true });
+    const hook = renderHook(() => useSubAgentMessages({ active: true, deviceId: "dev_1", projectPath: "/workspace", sessionId: "sub_1" }));
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(useWebStore.getState().messagesBySessionKey).toHaveProperty("dev_1:sub_1");
+    await act(async () => {
+      useWebStore.getState().setSessionMessageCache("dev_1:sub_1", [{
+        info: { id: "msg_resolved", createdTime: 20 },
+        parts: [{ id: "part_1", messageID: "msg_resolved", sessionID: "sub_1", text: "central snapshot" }],
+      }]);
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(hook.result.current.messages[0]?.info.id).toBe("msg_resolved"));
+
+    releaseREST();
+    await vi.waitFor(() => expect(hook.result.current.loading).toBe(false));
+    expect(hook.result.current.messages[0]?.parts[0]?.text).toBe("central snapshot");
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:sub_1"]?.[0]?.info.id).toBe("msg_resolved");
+  });
+
+  it("registers the runtime window without overwriting a persisted baseline", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const initialWrite = setCachedSessionMessages("dev_1:sub_disk", [{ info: { id: "msg_disk", createdTime: 10 }, parts: [] }]);
+    await flushPendingMessageCacheWrites();
+    await initialWrite;
+    cancelPendingMessageCacheAutoPrune();
+    expect((await getCachedSessionMessages("dev_1:sub_disk")).map((message) => message.info.id)).toEqual(["msg_disk"]);
+
+    let releaseREST!: () => void;
+    const restDelay = new Promise<void>((resolve) => { releaseREST = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/sub_disk/message",
+      delay: restDelay,
+      body: { ok: true, status: 200, body: [] },
+    }], { matchByPath: true });
+    const hook = renderHook(() => useSubAgentMessages({ active: true, deviceId: "dev_1", projectPath: "/workspace", sessionId: "sub_disk" }));
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hook.result.current.messages.map((message) => message.info.id)).toEqual(["msg_disk"]));
+    expect(useWebStore.getState().messagesBySessionKey).toHaveProperty("dev_1:sub_disk");
+    hook.unmount();
+    releaseREST();
+    await flushPendingMessageCacheWrites();
+
+    expect((await getCachedSessionMessages("dev_1:sub_disk")).map((message) => message.info.id)).toEqual(["msg_disk"]);
+    await deleteCachedSessionMessages("dev_1:sub_disk");
   });
 });
 

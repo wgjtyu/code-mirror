@@ -7,8 +7,8 @@ import { normalizeSession, normalizeTodos } from "./opencodeEventParser";
 import { SessionStatusType } from "./useOpencodeEvents";
 import { displaySessions } from "./sessionFilters";
 import { canonicalMessageOrder, mergeMessageDelta, rebaseMessageBundles } from "./messageReducers";
+import { normalizeMessageBundles } from "./messageNormalization";
 import { isMessageAnchorFound, messageRefreshQuery, nextMessageSyncAnchor, validatedMessageSyncAnchor } from "./messageSync";
-import { messageTimeValue, withMessageTimes } from "./messageUtils";
 import { sessionKey } from "./sessionKeys";
 import { sortProjectsByActivity } from "./resourceMerging";
 
@@ -866,24 +866,6 @@ function lastMessageID(messages: MessageBundle[]) {
 
 function lastMessageRole(messages: MessageBundle[]) {
   return messages[messages.length - 1]?.info?.role || "";
-}
-
-function normalizeMessageBundles(value: unknown): MessageBundle[] {
-  if (!Array.isArray(value)) return [];
-  return canonicalMessageOrder(value.filter(isObject).flatMap((message) => {
-    const info = isObject(message.info) ? message.info : {};
-    const id = stringValue(info.id, "");
-    if (!id) return [];
-    return {
-      info: withMessageTimes({
-        id,
-        parentID: stringValue(info.parentID, stringValue(info.parentId, stringValue(info.parent_id, ""))) || undefined,
-        role: typeof info.role === "string" ? info.role : undefined,
-        time: messageTimeValue(info.time),
-      }, info.time),
-      parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
-    };
-  }));
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

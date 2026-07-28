@@ -55,6 +55,39 @@ func IsSessionTitleRegenerationPath(path string) bool {
 	return true
 }
 
+func ExactMessagePathIDs(method, path string) (string, string, bool) {
+	if method != "GET" {
+		return "", "", false
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) != 5 || parts[0] != "" || parts[1] != "session" || parts[3] != "message" {
+		return "", "", false
+	}
+	session, ok := canonicalMessagePathSegment(parts[2], "ses_")
+	if !ok {
+		return "", "", false
+	}
+	message, ok := canonicalMessagePathSegment(parts[4], "msg_")
+	if !ok {
+		return "", "", false
+	}
+	return session, message, true
+}
+
+func canonicalMessagePathSegment(value, prefix string) (string, bool) {
+	decoded, err := url.PathUnescape(value)
+	if err != nil || decoded != value || !strings.HasPrefix(decoded, prefix) || len(decoded) > 256 {
+		return "", false
+	}
+	for _, r := range decoded {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			continue
+		}
+		return "", false
+	}
+	return decoded, true
+}
+
 func safeSessionID(value string) bool {
 	if !strings.HasPrefix(value, "ses") {
 		return false

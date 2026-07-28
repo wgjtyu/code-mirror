@@ -131,7 +131,7 @@ describe("App sub-agent task messages", () => {
         body: {
           payload: {
             type: "message.updated",
-            properties: { sessionID: "ses_child", info: { id: "msg_live", role: "assistant" } },
+            properties: { sessionID: "ses_child", info: { id: "msg_live", role: "assistant", time: { created: 30 } } },
           },
         },
       }),

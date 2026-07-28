@@ -1,5 +1,8 @@
-import { RefObject } from "react";
-import { MessageBundle, Session, Todo, logFrontend } from "./api";
+import { RefObject, useEffect, useRef } from "react";
+import { MessageBundle, Session, Todo, logFrontend, opencode } from "./api";
+import { compareCanonicalMessages, mergeMessageBundles } from "./messageReducers";
+import { normalizeMessageBundle } from "./messageNormalization";
+import { createdTimeValue } from "./messageUtils";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 import { isSubAgentSession } from "./sessionFilters";
 
@@ -34,6 +37,30 @@ export type OpencodeEvent = {
   question?: PendingQuestion;
 };
 
+type PendingMessageLookup = {
+  deviceId: string;
+  sessionID: string;
+  messageID: string;
+  projectPath: string;
+  generation: number;
+  failures: number;
+  staleResponses: number;
+  windowWaits: number;
+  cancelled: boolean;
+  running: boolean;
+  resolvedMessage?: MessageBundle;
+  controller?: AbortController;
+  restartTimer?: ReturnType<typeof setTimeout>;
+};
+
+const MAX_PENDING_MESSAGE_LOOKUPS = 16;
+const MAX_MESSAGE_LOOKUP_FAILURES = 3;
+const MAX_STALE_MESSAGE_RESPONSES = 12;
+const MAX_BATCH_STALE_MESSAGE_RESPONSES = 3;
+const MESSAGE_LOOKUP_RESTART_DELAY_MS = 25;
+const MESSAGE_WINDOW_WAIT_DELAY_MS = 100;
+const MAX_MESSAGE_WINDOW_WAITS = 50;
+
 type UseOpencodeEventsOptions = {
   activeOpencodeProjectIdRef: RefObject<string>;
   activeProjectPathRef: RefObject<string>;
@@ -65,10 +92,25 @@ type UseOpencodeEventsOptions = {
   upsertPendingQuestion: (question: PendingQuestion) => void;
   upsertSession: (sessions: Session[], session: Session) => Session[];
   removeMessagePart: (messages: MessageBundle[], messageID: string, partID: string) => MessageBundle[];
+  fetchExactMessage?: (deviceId: string, sessionID: string, messageID: string, projectPath: string, signal: AbortSignal) => Promise<unknown>;
 };
 
 export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
+  const pendingMessageLookupsRef = useRef<Map<string, PendingMessageLookup>>(new Map());
+  const disposedRef = useRef(false);
+  const pendingMessageLookups = pendingMessageLookupsRef.current;
+
+  useEffect(() => {
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+      for (const lookup of pendingMessageLookups.values()) cancelLookup(lookup);
+      pendingMessageLookups.clear();
+    };
+  }, []);
+
   function applyOpencodeEvent(event: OpencodeEvent) {
+    if (disposedRef.current) return;
     const storeIdentity = useWebStore.getState();
     const currentDeviceId = event.deviceId || storeIdentity.selectedDeviceId;
     const currentProjectId = options.activeOpencodeProjectIdRef.current;
@@ -210,6 +252,14 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_info_missing");
         return;
       }
+      const messageID = options.stringPartValue(messageInfo.id);
+      const lookup = messageID ? pendingMessageLookups.get(messageLookupKey(currentDeviceId, sessionID, messageID)) : undefined;
+      const existing = messageID ? targetMessage(currentDeviceId, sessionID, messageID) : undefined;
+      if (lookup && !hasTrustedCreatedTime(existing) && !hasTrustedMessageInfoTime(messageInfo)) {
+        hideIncompleteMessage(currentDeviceId, sessionID, messageID);
+        logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "orphan_metadata_incomplete");
+        return;
+      }
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => options.upsertMessageInfo(messages, messageInfo));
         logMessageEvent("cached", event, currentSessionId, currentProjectPath, options.stringPartValue);
@@ -232,6 +282,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
         return;
       }
+      cancelPendingMessageLookup(messageLookupKey(currentDeviceId, sessionID, event.messageID));
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => messages.filter((message) => message.info.id !== event.messageID));
         logMessageEvent("cached", event, currentSessionId, currentProjectPath, options.stringPartValue);
@@ -254,7 +305,8 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_id_missing");
         return;
       }
-      if (!options.stringPartValue(part.messageID)) {
+      const messageID = options.stringPartValue(part.messageID);
+      if (!messageID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
         return;
       }
@@ -262,6 +314,16 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_id_missing");
         return;
       }
+      const lookupKey = messageLookupKey(currentDeviceId, sessionID, messageID);
+      const lookup = pendingMessageLookups.get(lookupKey);
+      const parentMessage = targetMessage(currentDeviceId, sessionID, messageID);
+      if (!hasTrustedCreatedTime(parentMessage)) {
+        hideIncompleteMessage(currentDeviceId, sessionID, messageID);
+        scheduleMessageLookup(event, currentDeviceId, sessionID, messageID, lookupKey);
+        logMessageEvent("dropped", { ...event, part }, currentSessionId, currentProjectPath, options.stringPartValue, "orphan_message_part");
+        return;
+      }
+      if (lookup) invalidateMessageLookup(lookupKey, lookup);
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => options.upsertMessagePart(messages, part, event.delta));
         logMessageEvent("cached", { ...event, part }, currentSessionId, currentProjectPath, options.stringPartValue);
@@ -288,6 +350,9 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_id_missing");
         return;
       }
+      const lookupKey = messageLookupKey(currentDeviceId, sessionID, event.messageID);
+      const lookup = pendingMessageLookups.get(lookupKey);
+      if (lookup) invalidateMessageLookup(lookupKey, lookup);
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => options.removeMessagePart(messages, event.messageID!, event.partID!));
         logMessageEvent("cached", event, currentSessionId, currentProjectPath, options.stringPartValue);
@@ -297,6 +362,216 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       options.setMessages((current) => options.removeMessagePart(current, event.messageID!, event.partID!));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
     }
+  }
+
+  function targetMessage(deviceId: string, sessionID: string, messageID: string) {
+    const store = useWebStore.getState();
+    const messages = store.selectedDeviceId === deviceId && store.selectedSessionId === sessionID
+      ? store.messages
+      : store.messagesBySessionKey[`${deviceId}:${sessionID}`] || [];
+    return messages.find((message) => message.info.id === messageID);
+  }
+
+  function resolveMessageProjectPath(event: OpencodeEvent, deviceId: string, sessionID: string) {
+    const resolved = resolveEventProjectPath({ ...event, sessionID }, deviceId);
+    if (resolved) return resolved;
+    const store = useWebStore.getState();
+    return store.selectedDeviceId === deviceId && store.selectedSessionId === sessionID
+      ? options.activeProjectPathRef.current
+      : "";
+  }
+
+  function hideIncompleteMessage(deviceId: string, sessionID: string, messageID: string) {
+    const key = `${deviceId}:${sessionID}`;
+    const store = useWebStore.getState();
+    if (store.selectedDeviceId === deviceId && store.selectedSessionId === sessionID) {
+      const nextMessages = withoutIncompleteMessage(store.messages, messageID);
+      if (nextMessages !== store.messages) options.setMessages(nextMessages);
+    }
+    const cached = useWebStore.getState().messagesBySessionKey[key];
+    if (!Array.isArray(cached)) return;
+    const nextCached = withoutIncompleteMessage(cached, messageID);
+    if (nextCached !== cached) useWebStore.getState().setSessionMessageCache(key, nextCached);
+  }
+
+  function scheduleMessageLookup(event: OpencodeEvent, deviceId: string, sessionID: string, messageID: string, key: string) {
+    const existing = pendingMessageLookups.get(key);
+    if (existing) {
+      invalidateMessageLookup(key, existing);
+      return;
+    }
+    if (pendingMessageLookups.size >= MAX_PENDING_MESSAGE_LOOKUPS) {
+      void logFrontend("warn", "orphan message lookup rejected", { deviceID: deviceId, sessionID, messageID, reason: "pending_limit" });
+      return;
+    }
+    const projectPath = resolveMessageProjectPath(event, deviceId, sessionID);
+    if (!projectPath) {
+      void logFrontend("warn", "orphan message lookup skipped", { deviceID: deviceId, sessionID, messageID, reason: "project_path_missing" });
+      return;
+    }
+    const lookup: PendingMessageLookup = {
+      deviceId,
+      sessionID,
+      messageID,
+      projectPath,
+      generation: 1,
+      failures: 0,
+      staleResponses: 0,
+      windowWaits: 0,
+      cancelled: false,
+      running: false,
+    };
+    pendingMessageLookups.set(key, lookup);
+    void resolveOrphanMessageBatch(deviceId, sessionID, messageID, projectPath, key, lookup);
+  }
+
+  async function resolveOrphanMessageBatch(deviceId: string, sessionID: string, messageID: string, projectPath: string, key: string, lookup: PendingMessageLookup) {
+    if (lookup.running || lookup.cancelled || disposedRef.current || pendingMessageLookups.get(key) !== lookup) return;
+    lookup.running = true;
+    let batchStaleResponses = 0;
+    try {
+      while (lookup.failures < MAX_MESSAGE_LOOKUP_FAILURES && lookup.staleResponses < MAX_STALE_MESSAGE_RESPONSES && batchStaleResponses < MAX_BATCH_STALE_MESSAGE_RESPONSES && !lookup.cancelled && !disposedRef.current) {
+        const generation = lookup.generation;
+        const messageBeforeRequest = targetMessage(deviceId, sessionID, messageID);
+        const controller = new AbortController();
+        lookup.controller = controller;
+        try {
+          const value = options.fetchExactMessage
+            ? await options.fetchExactMessage(deviceId, sessionID, messageID, projectPath, controller.signal)
+            : await opencode<unknown>(deviceId, {
+              method: "GET",
+              path: `/session/${encodeURIComponent(sessionID)}/message/${encodeURIComponent(messageID)}`,
+              projectPath,
+            }, { signal: controller.signal });
+          if (lookup.cancelled || disposedRef.current) return;
+          if (generation !== lookup.generation) {
+            lookup.staleResponses += 1;
+            batchStaleResponses += 1;
+            continue;
+          }
+          if (targetMessage(deviceId, sessionID, messageID) !== messageBeforeRequest) {
+            lookup.staleResponses += 1;
+            batchStaleResponses += 1;
+            continue;
+          }
+          const message = validatedExactMessage(value, sessionID, messageID);
+          if (!message || !hasTrustedCreatedTime(message)) {
+            lookup.failures += 1;
+            void logFrontend("warn", "orphan message lookup returned invalid snapshot", { attempt: lookup.failures, deviceID: deviceId, sessionID, messageID });
+            continue;
+          }
+          if (applyResolvedMessage(deviceId, sessionID, message) === "await-window") {
+            lookup.resolvedMessage = message;
+            lookup.windowWaits = 0;
+          } else {
+            pendingMessageLookups.delete(key);
+          }
+          return;
+        } catch (error) {
+          if (lookup.cancelled || disposedRef.current || controller.signal.aborted) return;
+          lookup.failures += 1;
+          void logFrontend("warn", "orphan message lookup failed", {
+            attempt: lookup.failures,
+            deviceID: deviceId,
+            sessionID,
+            messageID,
+            error: error instanceof Error ? error.message : "unknown error",
+          });
+        } finally {
+          if (lookup.controller === controller) lookup.controller = undefined;
+        }
+      }
+      if (!lookup.cancelled && !disposedRef.current && lookup.failures >= MAX_MESSAGE_LOOKUP_FAILURES) {
+        void logFrontend("warn", "orphan message lookup exhausted", { deviceID: deviceId, sessionID, messageID });
+        pendingMessageLookups.delete(key);
+      } else if (!lookup.cancelled && !disposedRef.current && lookup.staleResponses >= MAX_STALE_MESSAGE_RESPONSES) {
+        lookup.cancelled = true;
+        void logFrontend("warn", "orphan message lookup stability exhausted", { deviceID: deviceId, sessionID, messageID, staleResponses: lookup.staleResponses });
+        pendingMessageLookups.delete(key);
+      }
+    } finally {
+      lookup.running = false;
+      if (!lookup.cancelled && !disposedRef.current && pendingMessageLookups.get(key) === lookup && lookup.failures < MAX_MESSAGE_LOOKUP_FAILURES) {
+        if (lookup.resolvedMessage) scheduleWindowWait(key, lookup);
+        else scheduleLookupRestart(key, lookup);
+      }
+    }
+  }
+
+  function scheduleLookupRestart(key: string, lookup: PendingMessageLookup) {
+    lookup.restartTimer = setTimeout(() => {
+      lookup.restartTimer = undefined;
+      void resolveOrphanMessageBatch(lookup.deviceId, lookup.sessionID, lookup.messageID, lookup.projectPath, key, lookup);
+    }, MESSAGE_LOOKUP_RESTART_DELAY_MS);
+  }
+
+  function scheduleWindowWait(key: string, lookup: PendingMessageLookup) {
+    lookup.restartTimer = setTimeout(() => {
+      lookup.restartTimer = undefined;
+      if (lookup.cancelled || disposedRef.current || pendingMessageLookups.get(key) !== lookup || !lookup.resolvedMessage) return;
+      lookup.windowWaits += 1;
+      if (lookup.windowWaits > MAX_MESSAGE_WINDOW_WAITS) {
+        lookup.cancelled = true;
+        pendingMessageLookups.delete(key);
+        void logFrontend("warn", "orphan message lookup window wait exhausted", {
+          deviceID: lookup.deviceId,
+          sessionID: lookup.sessionID,
+          messageID: lookup.messageID,
+        });
+        return;
+      }
+      if (targetMessage(lookup.deviceId, lookup.sessionID, lookup.messageID)) {
+        pendingMessageLookups.delete(key);
+        return;
+      }
+      const result = applyResolvedMessage(lookup.deviceId, lookup.sessionID, lookup.resolvedMessage);
+      if (result === "await-window") scheduleWindowWait(key, lookup);
+      else pendingMessageLookups.delete(key);
+    }, MESSAGE_WINDOW_WAIT_DELAY_MS);
+  }
+
+  function invalidateMessageLookup(key: string, lookup: PendingMessageLookup) {
+    lookup.generation += 1;
+    if (!lookup.resolvedMessage) return;
+    lookup.resolvedMessage = undefined;
+    lookup.windowWaits = 0;
+    if (lookup.restartTimer) clearTimeout(lookup.restartTimer);
+    lookup.restartTimer = undefined;
+    void resolveOrphanMessageBatch(lookup.deviceId, lookup.sessionID, lookup.messageID, lookup.projectPath, key, lookup);
+  }
+
+  function cancelPendingMessageLookup(key: string) {
+    const lookup = pendingMessageLookups.get(key);
+    if (!lookup) return;
+    cancelLookup(lookup);
+    pendingMessageLookups.delete(key);
+  }
+
+  function applyResolvedMessage(deviceId: string, sessionID: string, message: MessageBundle): "applied" | "ignored" | "await-window" {
+    const store = useWebStore.getState();
+    const key = `${deviceId}:${sessionID}`;
+    const isActive = store.selectedDeviceId === deviceId && store.selectedSessionId === sessionID;
+    const hasCache = Object.prototype.hasOwnProperty.call(store.messagesBySessionKey, key);
+    if (!isActive && !hasCache) return "ignored";
+    const current = isActive ? store.messages : store.messagesBySessionKey[key] || [];
+    const existing = current.some((item) => item.info.id === message.info.id);
+    if (!hasTrustedCreatedTime(message)) return "ignored";
+
+    let shouldScroll = false;
+    if (!existing) {
+      const confirmed = current.filter((item) => validCreatedTime(item.info.createdTime) !== undefined);
+      if (confirmed.length === 0) return !isActive && hasCache ? "await-window" : "ignored";
+      const oldest = confirmed.reduce((left, right) => compareCanonicalMessages(left, right) <= 0 ? left : right);
+      const newest = confirmed.reduce((left, right) => compareCanonicalMessages(left, right) >= 0 ? left : right);
+      if (compareCanonicalMessages(message, oldest) < 0) return "ignored";
+      shouldScroll = isActive && compareCanonicalMessages(message, newest) > 0;
+    }
+
+    const next = mergeMessageBundles(current, [message]);
+    if (isActive) options.setMessages(next);
+    useWebStore.getState().setSessionMessageCache(key, next);
+    if (shouldScroll) options.scrollMessagesToEndIfNearBottom();
+    return "applied";
   }
 
   return { applyOpencodeEvent };
@@ -477,6 +752,54 @@ function resolveEventProjectPath(event: OpencodeEvent, deviceId: string): string
     if (project) return project.worktree;
   }
   return "";
+}
+
+function messageLookupKey(deviceId: string, sessionID: string, messageID: string) {
+  return `${deviceId}:${sessionID}:${messageID}`;
+}
+
+function cancelLookup(lookup: PendingMessageLookup) {
+  lookup.cancelled = true;
+  lookup.controller?.abort();
+  if (lookup.restartTimer) clearTimeout(lookup.restartTimer);
+  lookup.restartTimer = undefined;
+}
+
+function validatedExactMessage(value: unknown, sessionID: string, messageID: string) {
+  if (!isRecord(value) || !isRecord(value.info) || !Array.isArray(value.parts)) return undefined;
+  if (rawString(value.info.id) !== messageID || rawString(value.info.sessionID) !== sessionID) return undefined;
+  if (!value.parts.every((part) => (
+    isRecord(part)
+    && rawString(part.messageID) === messageID
+    && rawString(part.sessionID) === sessionID
+  ))) return undefined;
+  return normalizeMessageBundle(value);
+}
+
+function hasTrustedCreatedTime(message: MessageBundle | undefined) {
+  return validCreatedTime(message?.info.createdTime) !== undefined;
+}
+
+function hasTrustedMessageInfoTime(info: Record<string, unknown>) {
+  return validCreatedTime(info.createdTime) !== undefined || createdTimeValue(info.time) !== undefined;
+}
+
+function withoutIncompleteMessage(messages: MessageBundle[], messageID: string) {
+  const message = messages.find((item) => item.info.id === messageID);
+  if (!message || hasTrustedCreatedTime(message)) return messages;
+  return messages.filter((item) => item.info.id !== messageID);
+}
+
+function validCreatedTime(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function rawString(value: unknown) {
+  return typeof value === "string" ? value : "";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 function isKnownMainSession(deviceId: string, projectPath: string, sessionId: string): boolean {

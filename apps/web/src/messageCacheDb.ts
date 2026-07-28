@@ -7,6 +7,7 @@ import {
   withCodeMirrorStore,
 } from "./indexedDbStorage";
 import { canonicalMessageOrder } from "./messageReducers";
+import { createdTimeValue } from "./messageUtils";
 
 export const PERSISTED_SESSION_MESSAGE_LIMIT = 500;
 export const SESSION_MESSAGE_CACHE_LIMIT = 200;
@@ -230,5 +231,18 @@ function scheduleAutoPrune(): void {
 }
 
 function normalizeMessages(value: unknown): MessageBundle[] {
-  return Array.isArray(value) ? canonicalMessageOrder(value as MessageBundle[]).slice(-PERSISTED_SESSION_MESSAGE_LIMIT) : [];
+  if (!Array.isArray(value)) return [];
+  return canonicalMessageOrder(value.flatMap((message) => {
+    if (!isObject(message) || !isObject(message.info) || typeof message.info.id !== "string" || !message.info.id) return [];
+    const createdTime = createdTimeValue(message.info.createdTime) ?? createdTimeValue(message.info.time);
+    if (createdTime === undefined) return [];
+    return [{
+      info: { ...message.info, id: message.info.id, createdTime },
+      parts: Array.isArray(message.parts) ? message.parts.filter(isObject) : [],
+    } as MessageBundle];
+  })).slice(-PERSISTED_SESSION_MESSAGE_LIMIT);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }

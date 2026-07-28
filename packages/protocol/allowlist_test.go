@@ -53,3 +53,26 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestExactMessagePathIDs(t *testing.T) {
+	for _, tc := range []struct {
+		method, path, session, message string
+		ok                             bool
+	}{
+		{"GET", "/session/ses_1/message/msg_1", "ses_1", "msg_1", true},
+		{"GET", "/session/ses%5F1/message/msg%5F1", "", "", false},
+		{"POST", "/session/ses_1/message/msg_1", "", "", false},
+		{"GET", "/session/ses_1/message", "", "", false},
+		{"GET", "/session/ses_1/message/msg_1/part", "", "", false},
+		{"GET", "/session/ses_1/message/msg_1/", "", "", false},
+		{"GET", "/session/ses%2F1/message/msg_1", "", "", false},
+		{"GET", "/session/ses_1/message/msg%001", "", "", false},
+		{"GET", "/session/session_1/message/msg_1", "", "", false},
+		{"GET", "/session/ses_1/message/message_1", "", "", false},
+	} {
+		session, message, ok := ExactMessagePathIDs(tc.method, tc.path)
+		if session != tc.session || message != tc.message || ok != tc.ok {
+			t.Errorf("%s %s = (%q, %q, %v), want (%q, %q, %v)", tc.method, tc.path, session, message, ok, tc.session, tc.message, tc.ok)
+		}
+	}
+}

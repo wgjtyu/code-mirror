@@ -180,11 +180,14 @@ func opencodeRPCTimeout(request protocol.Envelope) time.Duration {
 	if request.Method == http.MethodPost && protocol.IsSessionTitleRegenerationPath(request.Path) {
 		return opencodeTitleRegenerateTimeout
 	}
-	if request.Method == http.MethodGet && (strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") || isMessageBlobRPCPath(request.Path)) {
+	_, _, exactMessage := protocol.ExactMessagePathIDs(request.Method, request.Path)
+	messageList := strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message")
+	if request.Method == http.MethodGet && (messageList || exactMessage || isMessageBlobRPCPath(request.Path)) {
 		return opencodeLargeMessageRPCTimeout
 	}
 	return opencodeDefaultRPCTimeout
 }
+
 func isMessageBlobRPCPath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) != 8 || parts[0] != "session" || parts[2] != "message" || parts[4] != "part" || parts[6] != "blob" || parts[1] == "" || parts[3] == "" || parts[5] == "" || parts[7] == "" {

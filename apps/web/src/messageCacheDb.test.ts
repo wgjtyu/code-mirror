@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, IDBObjectStore, indexedDB } from "fake-indexeddb";
+import { openCodeMirrorDB } from "./indexedDbStorage";
 import {
   cancelPendingMessageCacheAutoPrune,
   clearCachedSessionMessages,
@@ -49,6 +50,19 @@ describe("messageCacheDb", () => {
     expect(messages.map((item) => item.info.id)).toEqual(["m1", "m2"]);
     expect(messages[0]?.parts.map((part) => part.id || part.text)).toEqual(["p1", "provisional"]);
     expect(messages[1]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+  });
+
+  it("migrates legacy creation time and filters persisted orphan placeholders", async () => {
+    await putRawSessionMessages("dev_1:ses_legacy", [
+      { info: { id: "msg_orphan" }, parts: [{ id: "part_orphan" }] },
+      { info: { id: "msg_raw", time: { created: 20 } }, parts: [{ id: "part_raw" }] },
+      { info: { id: "msg_normal", createdTime: 30 }, parts: [] },
+    ]);
+
+    const messages = await getCachedSessionMessages("dev_1:ses_legacy");
+    expect(messages.map((message) => message.info.id)).toEqual(["msg_raw", "msg_normal"]);
+    expect(messages[0]?.info.createdTime).toBe(20);
+    expect(messages[1]?.info.createdTime).toBe(30);
   });
 
   it("keeps only the latest 500 messages per session", async () => {
@@ -350,12 +364,13 @@ async function countSessionPuts(run: () => Promise<void>) {
 }
 
 function message(id: string) {
-  return { info: { id, role: "assistant" }, parts: [{ type: "text", text: id }] };
+  const createdTime = Number(id.match(/\d+/)?.[0] || 1) + 1;
+  return { info: { id, role: "assistant", createdTime }, parts: [{ type: "text", text: id }] };
 }
 
 function bigMessage(id: string) {
   const text = "x".repeat(50_000);
-  return { info: { id, role: "assistant" }, parts: [{ type: "text", text }] };
+  return { ...message(id), parts: [{ type: "text", text }] };
 }
 
 function deleteDatabase(name: string) {
@@ -365,4 +380,16 @@ function deleteDatabase(name: string) {
     request.onerror = () => reject(request.error);
     request.onblocked = () => resolve();
   });
+}
+
+async function putRawSessionMessages(key: string, messages: unknown[]) {
+  const db = await openCodeMirrorDB();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(SESSION_MESSAGES_STORE_NAME, "readwrite");
+    transaction.objectStore(SESSION_MESSAGES_STORE_NAME).put({ key, messages, updatedAt: Date.now() });
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+  db.close();
 }

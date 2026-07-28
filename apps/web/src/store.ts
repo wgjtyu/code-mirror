@@ -165,6 +165,7 @@ type WebState = {
   bindSelectedSession: (deviceId: string, sessionId: string) => void;
   bindProjectContext: (deviceId: string, projectPath: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
+  ensureSessionMessageRuntimeCache: (sessionKey: string) => void;
   setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
   setMessageSyncAnchor: (sessionKey: string, anchor: string) => void;
   setSessionMessageNextCursor: (sessionKey: string, cursor: string) => void;
@@ -349,6 +350,10 @@ export const useWebStore = create<WebState>()(
       }),
       bindProjectContext: (selectedDeviceId, activeProjectPath) => set({ selectedDeviceId, activeProjectPath, sessions: [], selectedSessionId: "", messages: [] }),
       setMessages: (value) => set((state) => ({ messages: canonicalMessageOrder(safeArray(applyUpdater(value, state.messages))).slice(-MESSAGE_CACHE_LIMIT) })),
+      ensureSessionMessageRuntimeCache: (sessionKey) => set((state) => {
+        if (!sessionKey || Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, sessionKey)) return {};
+        return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: [] }, SESSION_MESSAGE_CACHE_LIMIT) };
+      }),
       setSessionMessageCache: (sessionKey, messages) => set((state) => {
         if (!sessionKey) return {};
         const nextMessages = canonicalMessageOrder(safeArray(messages)).slice(-PERSISTED_MESSAGE_LIMIT);

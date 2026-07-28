@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
 import type { Session } from "./api";
+import { mockFetch } from "./App.testUtils";
 import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
 import { useWebStore } from "./store";
 import { useOpencodeEvents } from "./useOpencodeEvents";
+import { useSubAgentMessages } from "./useSubAgentMessages";
 
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   localStorage.clear();
   useWebStore.setState({
     devices: [],
@@ -91,7 +96,7 @@ describe("useOpencodeEvents", () => {
       selectedDeviceId: "dev_1",
       selectedSessionId: "ses_current",
       messagesBySessionKey: {
-        "dev_1:ses_other": [{ info: { id: "msg_other" }, parts: [{ id: "part_1", messageID: "msg_other", sessionID: "ses_other", type: "text", text: "Hel" }] }],
+        "dev_1:ses_other": [{ info: { id: "msg_other", createdTime: 1 }, parts: [{ id: "part_1", messageID: "msg_other", sessionID: "ses_other", type: "text", text: "Hel" }] }],
       },
     });
 
@@ -116,7 +121,11 @@ describe("useOpencodeEvents", () => {
     const scrollMessagesToEnd = vi.fn();
     const scrollMessagesToEndIfNearBottom = vi.fn();
     const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", scrollMessagesToEnd, scrollMessagesToEndIfNearBottom });
-    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_current", messages: [] });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      messages: [{ info: { id: "msg_current", createdTime: 1 }, parts: [] }],
+    });
 
     applyOpencodeEvent({
       type: "message.part.updated",
@@ -130,6 +139,424 @@ describe("useOpencodeEvents", () => {
     expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"]?.[0]?.parts[0]).toMatchObject({ text: "Hi" });
     expect(scrollMessagesToEnd).not.toHaveBeenCalled();
     expect(scrollMessagesToEndIfNearBottom).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides an orphan from active messages and cache without scrolling", async () => {
+    const pending = deferred<unknown>();
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(() => pending.promise),
+      scrollMessagesToEndIfNearBottom,
+    });
+    const placeholder = { info: { id: "msg_orphan" }, parts: [{ id: "part_1", text: "wrong" }] };
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      messages: [{ info: { id: "msg_old", createdTime: 10 }, parts: [] }, placeholder],
+      messagesBySessionKey: {
+        "dev_1:ses_current": [{ info: { id: "msg_old", createdTime: 10 }, parts: [] }, placeholder],
+      },
+    });
+
+    applyOpencodeEvent(orphanPartEvent("msg_orphan", "delta"));
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_old"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"].map((message) => message.info.id)).toEqual(["msg_old"]);
+    expect(scrollMessagesToEndIfNearBottom).not.toHaveBeenCalled();
+    pending.resolve(undefined);
+    await flushPromises();
+  });
+
+  it("coalesces concurrent orphan updates and refetches until stable without replaying deltas", async () => {
+    const requests = [deferred<unknown>(), deferred<unknown>()];
+    const fetchExactMessage = vi.fn(() => requests[fetchExactMessage.mock.calls.length - 1].promise);
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_new", "lo"));
+    applyOpencodeEvent(orphanPartEvent("msg_new", "!"));
+    expect(fetchExactMessage).toHaveBeenCalledTimes(1);
+
+    requests[0].resolve(exactMessage("msg_new", 30, "Hello"));
+    await flushPromises();
+    expect(fetchExactMessage).toHaveBeenCalledTimes(2);
+    expect(useWebStore.getState().messages.some((message) => message.info.id === "msg_new")).toBe(false);
+
+    requests[1].resolve(exactMessage("msg_new", 30, "Hello!"));
+    await flushPromises();
+    const resolved = useWebStore.getState().messages.find((message) => message.info.id === "msg_new");
+    expect(resolved?.parts[0]?.text).toBe("Hello!");
+    expect(fetchExactMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches when a concurrent REST snapshot changes the target message", async () => {
+    const requests = [deferred<unknown>(), deferred<unknown>()];
+    const fetchExactMessage = vi.fn(() => requests[fetchExactMessage.mock.calls.length - 1].promise);
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_rest_race"));
+    const canonical = { info: { id: "msg_rest_race", createdTime: 30 }, parts: [] };
+    const restMessages = [...useWebStore.getState().messages, canonical];
+    useWebStore.setState({ messages: restMessages, messagesBySessionKey: { "dev_1:ses_current": restMessages } });
+    requests[0].resolve(exactMessage("msg_rest_race", 30, "stale deleted part"));
+    await flushPromises();
+
+    expect(fetchExactMessage).toHaveBeenCalledTimes(2);
+    expect(useWebStore.getState().messages.find((message) => message.info.id === "msg_rest_race")?.parts).toEqual([]);
+    const stable = exactMessage("msg_rest_race", 30, "unused");
+    stable.parts = [];
+    requests[1].resolve(stable);
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.find((message) => message.info.id === "msg_rest_race")?.parts).toEqual([]);
+  });
+
+  it("continues after at least three stale responses until a stable snapshot resolves", async () => {
+    const requests: Array<ReturnType<typeof deferred<unknown>>> = [];
+    const fetchExactMessage = vi.fn(() => {
+      const request = deferred<unknown>();
+      requests.push(request);
+      return request.promise;
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_eventually_stable"));
+    for (let index = 0; index < 3; index += 1) {
+      applyOpencodeEvent(orphanPartEvent("msg_eventually_stable", String(index)));
+      requests[index].resolve(exactMessage("msg_eventually_stable", 30, `stale-${index}`));
+      await flushPromises();
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await flushPromises();
+    expect(fetchExactMessage).toHaveBeenCalledTimes(4);
+    requests[3].resolve(exactMessage("msg_eventually_stable", 30, "stable"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.find((message) => message.info.id === "msg_eventually_stable")?.parts[0]?.text).toBe("stable");
+  });
+
+  it("stops after the cumulative stale budget and allows a later event to start again", async () => {
+    const requests: Array<ReturnType<typeof deferred<unknown>>> = [];
+    const fetchExactMessage = vi.fn(() => {
+      const request = deferred<unknown>();
+      requests.push(request);
+      return request.promise;
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_stale_budget"));
+    for (let index = 0; index < 12; index += 1) {
+      applyOpencodeEvent(orphanPartEvent("msg_stale_budget", String(index)));
+      requests[index].resolve(exactMessage("msg_stale_budget", 30, `stale-${index}`));
+      await flushPromises();
+      if (index % 3 === 2 && index < 11) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        await flushPromises();
+      }
+    }
+
+    expect(fetchExactMessage).toHaveBeenCalledTimes(12);
+    expect(useWebStore.getState().messages.some((message) => message.info.id === "msg_stale_budget")).toBe(false);
+    applyOpencodeEvent(orphanPartEvent("msg_stale_budget", "restart"));
+    expect(fetchExactMessage).toHaveBeenCalledTimes(13);
+  });
+
+  it("refetches after a pending part removal so a stale snapshot cannot revive the part", async () => {
+    const requests = [deferred<unknown>(), deferred<unknown>()];
+    const fetchExactMessage = vi.fn(() => requests[fetchExactMessage.mock.calls.length - 1].promise);
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_part_removed"));
+    applyOpencodeEvent({ type: "message.part.removed", sessionID: "ses_current", messageID: "msg_part_removed", partID: "part_1" });
+    requests[0].resolve(exactMessage("msg_part_removed", 30, "stale part"));
+    await flushPromises();
+    expect(fetchExactMessage).toHaveBeenCalledTimes(2);
+
+    const stable = exactMessage("msg_part_removed", 30, "unused");
+    stable.parts = [];
+    requests[1].resolve(stable);
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.find((message) => message.info.id === "msg_part_removed")?.parts).toEqual([]);
+  });
+
+  it("rejects exact snapshots with mismatched raw message or part identity", async () => {
+    const wrongInfo = exactMessage("msg_identity", 30, "wrong info", "ses_other");
+    const wrongPartMessage = exactMessage("msg_identity", 30, "wrong part message");
+    wrongPartMessage.parts[0].messageID = "msg_other";
+    const wrongPartSession = exactMessage("msg_identity", 30, "wrong part session");
+    wrongPartSession.parts[0].sessionID = "ses_other";
+    const responses = [wrongInfo, wrongPartMessage, wrongPartSession];
+    const fetchExactMessage = vi.fn(async () => responses[fetchExactMessage.mock.calls.length - 1]);
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_identity"));
+    await flushPromises(12);
+
+    expect(fetchExactMessage).toHaveBeenCalledTimes(3);
+    expect(useWebStore.getState().messages.some((message) => message.info.id === "msg_identity")).toBe(false);
+  });
+
+  it("does not inject an exact message older than the loaded window", async () => {
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(async () => exactMessage("msg_historical", 5, "history")),
+    });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_historical"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_old", "msg_tail"]);
+  });
+
+  it("inserts a resolved new tail by createdTime and scrolls only the active session", async () => {
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(async () => exactMessage("msg_new", 30, "new")),
+      scrollMessagesToEndIfNearBottom,
+    });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_new"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_old", "msg_tail", "msg_new"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"].map((message) => message.info.id)).toEqual(["msg_old", "msg_tail", "msg_new"]);
+    expect(scrollMessagesToEndIfNearBottom).toHaveBeenCalledTimes(1);
+  });
+
+  it("places a resolved message inside the loaded window without scrolling", async () => {
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(async () => exactMessage("msg_middle", 15, "middle")),
+      scrollMessagesToEndIfNearBottom,
+    });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_middle"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_old", "msg_middle", "msg_tail"]);
+    expect(scrollMessagesToEndIfNearBottom).not.toHaveBeenCalled();
+  });
+
+  it("does not insert an equal-time message canonically before the oldest loaded message", async () => {
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(async () => exactMessage("msg_a", 10, "outside")),
+    });
+    seedEqualTimeWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_a"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_b", "msg_d"]);
+  });
+
+  it("inserts an equal-time message inside canonical window boundaries without scrolling", async () => {
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(async () => exactMessage("msg_c", 10, "inside")),
+      scrollMessagesToEndIfNearBottom,
+    });
+    seedEqualTimeWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_c"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_b", "msg_c", "msg_d"]);
+    expect(scrollMessagesToEndIfNearBottom).not.toHaveBeenCalled();
+  });
+
+  it("scrolls for an equal-time message only when it is canonically after newest", async () => {
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      fetchExactMessage: vi.fn(async () => exactMessage("msg_e", 10, "new tail")),
+      scrollMessagesToEndIfNearBottom,
+    });
+    seedEqualTimeWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_e"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_b", "msg_d", "msg_e"]);
+    expect(scrollMessagesToEndIfNearBottom).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates a loaded background cache without contaminating active messages", async () => {
+    const scrollMessagesToEndIfNearBottom = vi.fn();
+    const fetchExactMessage = vi.fn(async () => exactMessage("msg_background", 15, "background", "ses_other"));
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage, scrollMessagesToEndIfNearBottom });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      messages: [{ info: { id: "msg_active", createdTime: 1 }, parts: [] }],
+      messagesBySessionKey: {
+        "dev_1:ses_other": [
+          { info: { id: "msg_other_old", createdTime: 10 }, parts: [] },
+          { info: { id: "msg_other_tail", createdTime: 20 }, parts: [] },
+        ],
+      },
+      sessionProjectIndex: { ses_other: { projectPath: "/workspace/other", title: "Other" } },
+    });
+
+    applyOpencodeEvent({ ...orphanPartEvent("msg_background"), sessionID: "ses_other", projectPath: "/workspace/other", part: { sessionID: "ses_other", messageID: "msg_background", id: "part_1", type: "text" } });
+    await flushPromises();
+
+    expect(fetchExactMessage).toHaveBeenCalledWith("dev_1", "ses_other", "msg_background", "/workspace/other", expect.anything());
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_active"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_other"].map((message) => message.info.id)).toEqual(["msg_other_old", "msg_background", "msg_other_tail"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_other"][1]?.parts[0]).toMatchObject({ messageID: "msg_background", sessionID: "ses_other" });
+    expect(scrollMessagesToEndIfNearBottom).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["inside", 15, ["msg_sub_old", "msg_resolved", "msg_sub_tail"]],
+    ["older than", 5, ["msg_sub_old", "msg_sub_tail"]],
+  ])("waits for a sub-agent initial window before placing a snapshot %s that window", async (_label, createdTime, expectedIDs) => {
+    let releaseREST!: () => void;
+    const restDelay = new Promise<void>((resolve) => { releaseREST = resolve; });
+    const fetchExactMessage = vi.fn(async () => exactMessage("msg_resolved", createdTime, "resolved", "sub_1"));
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/sub_1/message",
+      delay: restDelay,
+      body: { ok: true, status: 200, body: [
+        { info: { id: "msg_sub_old", time: { created: 10 } }, parts: [] },
+        { info: { id: "msg_sub_tail", time: { created: 20 } }, parts: [] },
+      ] },
+    }], { matchByPath: true });
+    const subAgent = renderHook(() => useSubAgentMessages({ active: true, deviceId: "dev_1", projectPath: "/workspace/other", sessionId: "sub_1" }));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+
+    applyOpencodeEvent({
+      ...orphanPartEvent("msg_resolved"),
+      sessionID: "sub_1",
+      projectPath: "/workspace/other",
+      part: { sessionID: "sub_1", messageID: "msg_resolved", id: "part_1", type: "text" },
+    });
+    await flushPromises();
+
+    expect(fetchExactMessage).toHaveBeenCalledTimes(1);
+    expect(subAgent.result.current.messages).toEqual([]);
+    releaseREST();
+    await vi.waitFor(() => expect(subAgent.result.current.loading).toBe(false));
+    await vi.waitFor(() => expect(subAgent.result.current.messages.map((message) => message.info.id)).toEqual(expectedIDs));
+  });
+
+  it("keeps failed exact lookups hidden", async () => {
+    const fetchExactMessage = vi.fn(async () => { throw new Error("404"); });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_missing"));
+    await flushPromises(12);
+
+    expect(fetchExactMessage).toHaveBeenCalledTimes(3);
+    expect(useWebStore.getState().messages.some((message) => message.info.id === "msg_missing")).toBe(false);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"].some((message) => message.info.id === "msg_missing")).toBe(false);
+  });
+
+  it("limits concurrent orphan exact lookups and keeps excess tuples hidden", () => {
+    const fetchExactMessage = vi.fn((_deviceId, _sessionID, _messageID, _projectPath, signal: AbortSignal) => new Promise<unknown>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    }));
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    for (let index = 0; index < 24; index += 1) applyOpencodeEvent(orphanPartEvent(`msg_orphan_${index}`));
+
+    expect(fetchExactMessage).toHaveBeenCalledTimes(16);
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_old", "msg_tail"]);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"].map((message) => message.info.id)).toEqual(["msg_old", "msg_tail"]);
+  });
+
+  it("does not revive a message removed during its exact lookup", async () => {
+    const request = deferred<unknown>();
+    let requestSignal: AbortSignal | undefined;
+    const fetchExactMessage = vi.fn((_deviceId, _sessionID, _messageID, _projectPath, signal: AbortSignal) => {
+      requestSignal = signal;
+      return request.promise;
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_removed"));
+    applyOpencodeEvent({ type: "message.removed", sessionID: "ses_current", messageID: "msg_removed" });
+    expect(requestSignal?.aborted).toBe(true);
+    request.resolve(exactMessage("msg_removed", 30, "late"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.some((message) => message.info.id === "msg_removed")).toBe(false);
+    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_current"].some((message) => message.info.id === "msg_removed")).toBe(false);
+  });
+
+  it("aborts pending lookup and ignores its late response after unmount", async () => {
+    const request = deferred<unknown>();
+    let requestSignal: AbortSignal | undefined;
+    const fetchExactMessage = vi.fn((_deviceId, _sessionID, _messageID, _projectPath, signal: AbortSignal) => {
+      requestSignal = signal;
+      return request.promise;
+    });
+    const { applyOpencodeEvent, unmount } = createEvents({ currentSessionId: "ses_current", fetchExactMessage });
+    seedCurrentWindow();
+
+    applyOpencodeEvent(orphanPartEvent("msg_after_unmount"));
+    unmount();
+    expect(requestSignal?.aborted).toBe(true);
+    request.resolve(exactMessage("msg_after_unmount", 30, "late"));
+    await flushPromises();
+
+    expect(useWebStore.getState().messages.some((message) => message.info.id === "msg_after_unmount")).toBe(false);
+  });
+
+  it("sends canonical session and message IDs in the default exact lookup path", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/opencode")) {
+        return new Response(JSON.stringify({ ok: true, status: 200, body: exactMessage("msg_unsafe", 30, "safe") }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current" });
+    vi.stubGlobal("fetch", fetchMock);
+    const messages = [
+      { info: { id: "msg_old", createdTime: 10 }, parts: [] },
+      { info: { id: "msg_tail", createdTime: 20 }, parts: [] },
+    ];
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_current", messages });
+
+    applyOpencodeEvent({
+      type: "message.part.updated",
+      sessionID: "ses_current",
+      messageID: "msg_unsafe",
+      partID: "part_1",
+      part: { sessionID: "ses_current", messageID: "msg_unsafe", id: "part_1", type: "text" },
+    });
+    await flushPromises();
+
+    const opencodeCall = fetchMock.mock.calls.find(([input]) => String(input).includes("/opencode"));
+    expect(JSON.parse(String(opencodeCall?.[1]?.body))).toMatchObject({
+      method: "GET",
+      path: "/session/ses_current/message/msg_unsafe",
+      projectPath: "/workspace/app",
+    });
   });
 
   it("caches todo updates by session", () => {
@@ -377,9 +804,9 @@ describe("useOpencodeEvents", () => {
   });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
-  return useOpencodeEvents({
+  const hook = renderHook(() => useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
     activeProjectPathRef: { current: options.activeProjectPath || "/workspace/app" },
     notifiedPermissionIdsRef: options.notifiedPermissionIdsRef || { current: new Set<string>() },
@@ -410,7 +837,67 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     upsertPendingQuestion: options.upsertPendingQuestion || vi.fn(),
     upsertSession,
     removeMessagePart,
+    fetchExactMessage: options.fetchExactMessage,
+  }));
+  return { ...hook.result.current, unmount: hook.unmount };
+}
+
+function seedCurrentWindow() {
+  const messages = [
+    { info: { id: "msg_old", createdTime: 10 }, parts: [] },
+    { info: { id: "msg_tail", createdTime: 20 }, parts: [] },
+  ];
+  useWebStore.setState({
+    selectedDeviceId: "dev_1",
+    selectedSessionId: "ses_current",
+    messages,
+    messagesBySessionKey: { "dev_1:ses_current": messages },
   });
+}
+
+function seedEqualTimeWindow() {
+  const messages = [
+    { info: { id: "msg_b", createdTime: 10 }, parts: [] },
+    { info: { id: "msg_d", createdTime: 10 }, parts: [] },
+  ];
+  useWebStore.setState({
+    selectedDeviceId: "dev_1",
+    selectedSessionId: "ses_current",
+    messages,
+    messagesBySessionKey: { "dev_1:ses_current": messages },
+  });
+}
+
+function orphanPartEvent(messageID: string, delta?: string) {
+  return {
+    type: "message.part.updated",
+    sessionID: "ses_current",
+    messageID,
+    partID: "part_1",
+    delta,
+    part: { sessionID: "ses_current", messageID, id: "part_1", type: "text" },
+  };
+}
+
+function exactMessage(messageID: string, created: number, text: string, sessionID = "ses_current") {
+  return {
+    info: { id: messageID, sessionID, role: "assistant", time: { created } },
+    parts: [{ id: "part_1", messageID, sessionID, type: "text", text }],
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushPromises(count = 5) {
+  for (let index = 0; index < count; index += 1) await Promise.resolve();
 }
 
 function stringPartValue(value: unknown): string {

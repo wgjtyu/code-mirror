@@ -106,16 +106,18 @@ export function canonicalMessageOrder(messages: MessageBundle[]) {
   return messages.map((message) => ({
     ...message,
     parts: canonicalPartOrder(message.parts),
-  })).sort((left, right) => {
-    const leftCreated = validCreatedTime(left.info.createdTime);
-    const rightCreated = validCreatedTime(right.info.createdTime);
-    if (leftCreated === undefined && rightCreated === undefined) return 0;
-    if (leftCreated === undefined) return 1;
-    if (rightCreated === undefined) return -1;
-    if (leftCreated !== rightCreated) return leftCreated - rightCreated;
-    if (left.info.id === right.info.id) return 0;
-    return left.info.id < right.info.id ? -1 : 1;
-  });
+  })).sort(compareCanonicalMessages);
+}
+
+export function compareCanonicalMessages(left: MessageBundle, right: MessageBundle) {
+  const leftCreated = validCreatedTime(left.info.createdTime);
+  const rightCreated = validCreatedTime(right.info.createdTime);
+  if (leftCreated === undefined && rightCreated === undefined) return 0;
+  if (leftCreated === undefined) return 1;
+  if (rightCreated === undefined) return -1;
+  if (leftCreated !== rightCreated) return leftCreated - rightCreated;
+  if (left.info.id === right.info.id) return 0;
+  return left.info.id < right.info.id ? -1 : 1;
 }
 
 export function canonicalPartOrder(parts: MessageBundle["parts"]) {

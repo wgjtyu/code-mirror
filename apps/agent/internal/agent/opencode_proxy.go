@@ -511,6 +511,8 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		envelope, stats, err = p.readPagedMessageResponse(response, paging, request)
 	} else if paging.enabled() && paging.kind == "session" {
 		envelope, stats, err = readPagedSessionResponse(response, paging)
+	} else if exactSessionID, exactMessageID, exact := protocol.ExactMessagePathIDs(request.Method, request.Path); exact {
+		envelope, stats, err = p.readExactMessageResponse(response, request, exactSessionID, exactMessageID)
 	} else {
 		envelope, stats, err = readLimitedResponse(response)
 	}
@@ -1396,6 +1398,85 @@ func readBoundedSessionArray(reader io.Reader) ([]json.RawMessage, error) {
 	return sessions, nil
 }
 
+func (p *OpencodeProxy) readExactMessageResponse(response *http.Response, request protocol.Envelope, sessionID, messageID string) (protocol.Envelope, opencodeResponseStats, error) {
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return readLimitedResponse(response)
+	}
+	if err := p.ensureMessageBlobStore(); err != nil {
+		return protocol.Envelope{}, opencodeResponseStats{}, err
+	}
+
+	stats := opencodeResponseStats{messageCount: 1, returnedTail: 1}
+	headers := opencodeResponseHeaders(response)
+	ctx := context.Background()
+	if response.Request != nil {
+		ctx = response.Request.Context()
+	}
+	parser := newMessageJSONParserContext(ctx, &pagedLimitReader{r: response.Body, remaining: maxMessageSourceScan}, p.MessageBlobs, request.ProjectPath)
+	message, generated, err := parser.message()
+	if err != nil {
+		return protocol.Envelope{}, stats, err
+	}
+	if err := parser.space(); err != io.EOF {
+		return protocol.Envelope{}, stats, fmt.Errorf("invalid exact message response")
+	}
+	if err = validateExactMessageIdentity(message, sessionID, messageID); err != nil {
+		return protocol.Envelope{}, stats, err
+	}
+	message, err = bindAndCleanMessageBlobs(message, generated, p.MessageBlobs, request.ProjectPath, sessionID, messageID)
+	if err != nil {
+		return protocol.Envelope{}, stats, err
+	}
+	if len(message) > maxDecodedMessage {
+		return oversizedExactMessageEnvelope(headers), stats, nil
+	}
+	stats.bodyBytes = len(message)
+	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: message, Headers: headers}, stats, nil
+}
+
+func validateExactMessageIdentity(message []byte, sessionID, messageID string) error {
+	var root map[string]any
+	if err := json.Unmarshal(message, &root); err != nil {
+		return err
+	}
+	info, ok := root["info"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("exact message identity mismatch")
+	}
+	if stringValue(info["id"]) != messageID || aliasedIdentity(info, "sessionID", "sessionId") != sessionID {
+		return fmt.Errorf("exact message identity mismatch")
+	}
+	parts, ok := root["parts"].([]any)
+	if !ok {
+		return fmt.Errorf("exact message parts missing")
+	}
+	for _, item := range parts {
+		part, ok := item.(map[string]any)
+		if !ok {
+			return fmt.Errorf("exact message part identity mismatch")
+		}
+		if !safeMessageSegment(stringValue(part["id"])) || aliasedIdentity(part, "messageID", "messageId") != messageID || aliasedIdentity(part, "sessionID", "sessionId") != sessionID {
+			return fmt.Errorf("exact message part identity mismatch")
+		}
+	}
+	return nil
+}
+
+func aliasedIdentity(value map[string]any, primary, alternate string) string {
+	first, firstOK := value[primary].(string)
+	second, secondOK := value[alternate].(string)
+	if firstOK && secondOK && first != second {
+		return ""
+	}
+	if firstOK {
+		return first
+	}
+	if secondOK {
+		return second
+	}
+	return ""
+}
+
 func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging messagePaging, request protocol.Envelope) (protocol.Envelope, opencodeResponseStats, error) {
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return readLimitedResponse(response)
@@ -1539,6 +1620,10 @@ func messageSessionID(path string) string {
 }
 func oversizedPagedEnvelope(headers map[string]string) protocol.Envelope {
 	return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode paged response exceeds the safety limit", Headers: headers}
+}
+
+func oversizedExactMessageEnvelope(headers map[string]string) protocol.Envelope {
+	return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "opencode exact message response exceeds the safety limit", Headers: headers}
 }
 
 func orderedRingMessages(ring []json.RawMessage, count int, limit int) []json.RawMessage {

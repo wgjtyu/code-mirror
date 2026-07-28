@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MessageBundle, opencodeWithMeta } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { canonicalMessageOrder, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
@@ -31,35 +31,56 @@ export function useSubAgentMessages({
   registerSubAgentMessageListener?: RegisterSubAgentMessageListener;
 }): SubAgentMessagesState {
   const [messages, setMessages] = useState<MessageBundle[]>([]);
+  const messagesRef = useRef<MessageBundle[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const selectedDeviceId = useWebStore((state) => state.selectedDeviceId);
+  const requestDeviceId = deviceId || selectedDeviceId;
+  const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
+  const runtimeCachedMessages = useWebStore((state) => (
+    cacheKey && Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, cacheKey)
+      ? state.messagesBySessionKey[cacheKey]
+      : undefined
+  ));
+
+  useEffect(() => {
+    if (!active || !runtimeCachedMessages) return;
+    const nextMessages = canonicalMessageOrder(runtimeCachedMessages);
+    messagesRef.current = nextMessages;
+    setMessages(nextMessages);
+  }, [active, runtimeCachedMessages]);
 
   useEffect(() => {
     if (!active) return;
-    const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
     if (!requestDeviceId || !sessionId) return;
-    const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
     const initialState = useWebStore.getState();
-    const hasRuntimeKey = Boolean(cacheKey && Object.prototype.hasOwnProperty.call(initialState.messagesBySessionKey, cacheKey));
-    const runtimeCachedMessages = hasRuntimeKey ? initialState.messagesBySessionKey[cacheKey!] || [] : [];
-    setMessages(canonicalMessageOrder(runtimeCachedMessages));
+    const hasRuntimeKey = Object.prototype.hasOwnProperty.call(initialState.messagesBySessionKey, cacheKey);
+    const initialRuntimeMessages = hasRuntimeKey ? initialState.messagesBySessionKey[cacheKey] || [] : [];
+    if (!hasRuntimeKey) initialState.ensureSessionMessageRuntimeCache(cacheKey);
+    const initialMessages = canonicalMessageOrder(initialRuntimeMessages);
+    messagesRef.current = initialMessages;
+    setMessages(initialMessages);
     let cancelled = false;
     const controller = new AbortController();
     async function load() {
       setLoading(true);
       setError("");
       try {
-        let baseline = hasRuntimeKey ? runtimeCachedMessages : (cacheKey ? await getCachedSessionMessages(cacheKey) : []);
-        if (!hasRuntimeKey && cacheKey) {
+        let baseline = hasRuntimeKey ? initialRuntimeMessages : await getCachedSessionMessages(cacheKey);
+        if (!hasRuntimeKey) {
           const latestState = useWebStore.getState();
           if (Object.prototype.hasOwnProperty.call(latestState.messagesBySessionKey, cacheKey)) {
             baseline = mergeMessageDelta(baseline, latestState.messagesBySessionKey[cacheKey] || []);
           }
         }
-        if (!cancelled && !hasRuntimeKey && baseline.length > 0) setMessages((current) => mergeMessageDelta(current, baseline));
-        const storedAnchor = cacheKey ? useWebStore.getState().messageSyncAnchorBySessionKey[cacheKey] || "" : "";
+        if (!cancelled && !hasRuntimeKey && baseline.length > 0) {
+          const restored = mergeMessageDelta(messagesRef.current, baseline);
+          messagesRef.current = restored;
+          setMessages(restored);
+        }
+        const storedAnchor = useWebStore.getState().messageSyncAnchorBySessionKey[cacheKey] || "";
         const requestAnchor = validatedMessageSyncAnchor(storedAnchor, baseline);
-        if (cacheKey && storedAnchor && !requestAnchor) useWebStore.getState().setMessageSyncAnchor(cacheKey, "");
+        if (storedAnchor && !requestAnchor) useWebStore.getState().setMessageSyncAnchor(cacheKey, "");
         const result = await opencodeWithMeta<MessageBundle[]>(requestDeviceId, {
           method: "GET",
           path: `/session/${sessionId}/message`,
@@ -69,16 +90,13 @@ export function useSubAgentMessages({
         if (cancelled) return;
         const fetchedMessages = normalizeSubAgentMessages(result.body);
         const anchorFound = isMessageAnchorFound(result.headers);
-        if (cacheKey) {
-          useWebStore.getState().setMessageSyncAnchor(cacheKey, nextMessageSyncAnchor(requestAnchor, fetchedMessages, anchorFound));
-        }
-        setMessages((current) => {
-          const nextMessages = anchorFound
-            ? mergeMessageDelta(current, fetchedMessages)
-            : rebaseMessageBundles(current, fetchedMessages, baseline);
-          if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
-          return nextMessages;
-        });
+        useWebStore.getState().setMessageSyncAnchor(cacheKey, nextMessageSyncAnchor(requestAnchor, fetchedMessages, anchorFound));
+        const nextMessages = anchorFound
+          ? mergeMessageDelta(messagesRef.current, fetchedMessages)
+          : rebaseMessageBundles(messagesRef.current, fetchedMessages, baseline);
+        messagesRef.current = nextMessages;
+        setMessages(nextMessages);
+        useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
       } catch (err) {
         if (!cancelled) setError(errorMessage(err));
       } finally {
@@ -90,18 +108,17 @@ export function useSubAgentMessages({
       cancelled = true;
       controller.abort();
     };
-  }, [active, deviceId, projectPath, sessionId]);
+  }, [active, cacheKey, projectPath, requestDeviceId, sessionId]);
 
   useEffect(() => {
-    const requestDeviceId = deviceId || useWebStore.getState().selectedDeviceId;
     if (!active || !requestDeviceId || !sessionId || !registerSubAgentMessageListener) return;
-    const cacheKey = subAgentMessageListenerKey(requestDeviceId, sessionId);
     const updateMessages = (updater: (messages: MessageBundle[]) => MessageBundle[]) => {
-      setMessages((current) => {
-        const nextMessages = updater(current);
-        if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
-        return nextMessages;
-      });
+      const current = messagesRef.current;
+      const nextMessages = updater(current);
+      if (nextMessages === current) return;
+      messagesRef.current = nextMessages;
+      setMessages(nextMessages);
+      if (cacheKey) useWebStore.getState().setSessionMessageCache(cacheKey, nextMessages);
     };
     return registerSubAgentMessageListener(requestDeviceId, sessionId, (event) => {
       if (event.type === "message.updated" && event.messageInfo) {
@@ -109,7 +126,12 @@ export function useSubAgentMessages({
         return;
       }
       if (event.type === "message.part.updated" && event.part) {
-        updateMessages((current) => upsertMessagePart(current, normalizedSubAgentMessagePart(event), event.delta));
+        const part = normalizedSubAgentMessagePart(event);
+        const messageID = stringPartValue(part.messageID);
+        updateMessages((current) => {
+          const parent = current.find((message) => message.info.id === messageID);
+          return hasTrustedCreatedTime(parent) ? upsertMessagePart(current, part, event.delta) : current;
+        });
         return;
       }
       if (event.type === "message.part.removed" && event.messageID && event.partID) {
@@ -120,7 +142,7 @@ export function useSubAgentMessages({
         updateMessages((current) => current.filter((message) => message.info.id !== event.messageID));
       }
     });
-  }, [active, deviceId, registerSubAgentMessageListener, sessionId]);
+  }, [active, cacheKey, registerSubAgentMessageListener, requestDeviceId, sessionId]);
 
   return { messages, loading, error };
 }
@@ -145,14 +167,18 @@ export function normalizeSubAgentMessages(value: unknown): MessageBundle[] {
 
 function normalizedSubAgentMessagePart(event: OpencodeEvent) {
   const part = { ...(event.part || {}) };
-  if (!stringPartValue((part as Record<string, unknown>).sessionID) && event.sessionID) (part as Record<string, unknown>).sessionID = event.sessionID;
-  if (!stringPartValue((part as Record<string, unknown>).messageID) && event.messageID) (part as Record<string, unknown>).messageID = event.messageID;
-  if (!stringPartValue((part as Record<string, unknown>).id) && event.partID) (part as Record<string, unknown>).id = event.partID;
+  if (!stringPartValue(part.sessionID) && event.sessionID) part.sessionID = event.sessionID;
+  if (!stringPartValue(part.messageID) && event.messageID) part.messageID = event.messageID;
+  if (!stringPartValue(part.id) && event.partID) part.id = event.partID;
   return part;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function hasTrustedCreatedTime(message: MessageBundle | undefined) {
+  return typeof message?.info.createdTime === "number" && Number.isFinite(message.info.createdTime) && message.info.createdTime > 0;
 }
 
 function errorMessage(error: unknown) {
