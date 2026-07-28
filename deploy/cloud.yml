@@ -6,6 +6,7 @@
     _code_mirror_caddy_main_config: "{{ code_mirror_caddy_main_config_path | default('/etc/caddy/Caddyfile') }}"
     _code_mirror_caddy_import: "{{ code_mirror_caddy_import_glob | default('/etc/caddy/sites-enabled/*.caddy') }}"
     _code_mirror_caddy_config: "{{ code_mirror_caddy_config_path | default('/etc/caddy/sites-enabled/code-mirror.caddy') }}"
+    _code_mirror_caddy_reload_state: "{{ code_mirror_env_dir }}/caddy-reload.state"
 
   pre_tasks:
     - name: Validate required deployment variables
@@ -18,7 +19,9 @@
           - code_mirror_cloud_password | length > 0
           - code_mirror_resource_secret is defined
           - code_mirror_resource_secret | length > 0
-        fail_msg: "Set code_mirror_domain, https code_mirror_public_url, code_mirror_cloud_password, and code_mirror_resource_secret (a long random string) in inventory or vault."
+          - code_mirror_runtime_dir is match('^/run/[A-Za-z0-9][A-Za-z0-9_.-]*$')
+          - (code_mirror_cloud_socket | default('') | length == 0) or (code_mirror_cloud_socket | dirname == code_mirror_runtime_dir)
+        fail_msg: "Set the required domain, URL, secrets, and a single-level /run/<safe-name> runtime directory; a non-empty code_mirror_cloud_socket must be directly inside code_mirror_runtime_dir."
 
     - name: Update apt cache
       ansible.builtin.apt:
@@ -30,6 +33,12 @@
       ansible.builtin.package:
         name: "{{ code_mirror_base_packages }}"
         state: present
+
+    - name: Install ACL support for the Cloud socket
+      ansible.builtin.package:
+        name: acl
+        state: present
+      when: code_mirror_cloud_socket | default('') | length > 0
 
     - name: Read main Caddy config
       ansible.builtin.slurp:
@@ -99,33 +108,44 @@
         group: "{{ code_mirror_run_group }}"
         home: "{{ code_mirror_app_dir }}"
         shell: /usr/sbin/nologin
-        create_home: true
+        create_home: false
         system: true
         state: present
 
-    - name: Allow Caddy to access the Cloud socket
-      ansible.builtin.user:
-        name: "{{ code_mirror_caddy_user }}"
-        groups: "{{ code_mirror_run_group }}"
-        append: true
-      when: code_mirror_cloud_socket | default('') | length > 0
-      notify: restart caddy
-
-    - name: Ensure application directory exists
-      ansible.builtin.file:
-        path: "{{ code_mirror_app_dir }}"
-        state: directory
-        owner: "{{ code_mirror_run_user }}"
-        group: "{{ code_mirror_run_group }}"
-        mode: "0755"
-
-    - name: Ensure data directory exists
+    - name: Ensure data directory is private
       ansible.builtin.file:
         path: "{{ code_mirror_data_dir }}"
         state: directory
         owner: "{{ code_mirror_run_user }}"
         group: "{{ code_mirror_run_group }}"
-        mode: "0750"
+        mode: "0700"
+
+    - name: Read Code Mirror group membership
+      ansible.builtin.command:
+        argv:
+          - getent
+          - group
+          - "{{ code_mirror_run_group }}"
+      register: code_mirror_run_group_entry
+      changed_when: false
+
+    - name: Remove legacy Caddy membership from Code Mirror group
+      ansible.builtin.command:
+        argv:
+          - gpasswd
+          - --delete
+          - "{{ code_mirror_caddy_user }}"
+          - "{{ code_mirror_run_group }}"
+      when: code_mirror_caddy_user in code_mirror_run_group_entry.stdout.split(':')[-1].split(',')
+      changed_when: true
+
+    - name: Ensure application directory exists
+      ansible.builtin.file:
+        path: "{{ code_mirror_app_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
 
     - name: Ensure env directory exists
       ansible.builtin.file:
@@ -139,8 +159,8 @@
       ansible.builtin.copy:
         src: "{{ code_mirror_local_binary_path }}"
         dest: "{{ code_mirror_app_dir }}/{{ code_mirror_binary_name }}"
-        owner: "{{ code_mirror_run_user }}"
-        group: "{{ code_mirror_run_group }}"
+        owner: root
+        group: root
         mode: "0755"
       notify: restart code mirror cloud
 
@@ -165,6 +185,12 @@
         - reload systemd
         - restart code mirror cloud
 
+    - name: Ensure Caddy service is enabled and started
+      ansible.builtin.service:
+        name: caddy
+        enabled: true
+        state: started
+
     - name: Ensure Caddy TLS directory exists
       ansible.builtin.file:
         path: "{{ code_mirror_tls_dir }}"
@@ -180,7 +206,6 @@
         owner: root
         group: "{{ code_mirror_caddy_user }}"
         mode: "0644"
-      notify: restart caddy
 
     - name: Upload TLS private key for Caddy
       ansible.builtin.copy:
@@ -189,7 +214,6 @@
         owner: root
         group: "{{ code_mirror_caddy_user }}"
         mode: "0440"
-      notify: restart caddy
 
     - name: Ensure Caddy site config directory exists
       ansible.builtin.file:
@@ -206,19 +230,64 @@
         owner: root
         group: root
         mode: "0644"
-      notify: restart caddy
-
-    - name: Format Caddy config
-      ansible.builtin.command:
-        cmd: "caddy fmt --overwrite {{ _code_mirror_caddy_config }}"
-      changed_when: false
 
     - name: Validate Caddy config
       ansible.builtin.command:
-        cmd: "caddy validate --config {{ _code_mirror_caddy_main_config }}"
+        argv:
+          - caddy
+          - validate
+          - --config
+          - "{{ _code_mirror_caddy_main_config }}"
+          - --adapter
+          - caddyfile
       changed_when: false
 
-    - name: Apply pending service changes
+    - name: Calculate Caddy certificate checksum
+      ansible.builtin.stat:
+        path: "{{ code_mirror_tls_cert_path }}"
+        checksum_algorithm: sha256
+      register: code_mirror_caddy_tls_certificate
+
+    - name: Calculate Caddy private key checksum
+      ansible.builtin.stat:
+        path: "{{ code_mirror_tls_key_path }}"
+        checksum_algorithm: sha256
+      register: code_mirror_caddy_tls_private_key
+
+    - name: Calculate Caddy site config checksum
+      ansible.builtin.stat:
+        path: "{{ _code_mirror_caddy_config }}"
+        checksum_algorithm: sha256
+      register: code_mirror_caddy_site_config
+
+    - name: Build current Caddy reload state
+      ansible.builtin.set_fact:
+        code_mirror_caddy_current_reload_state: |-
+          certificate={{ code_mirror_caddy_tls_certificate.stat.checksum }}
+          private_key={{ code_mirror_caddy_tls_private_key.stat.checksum }}
+          site_config={{ code_mirror_caddy_site_config.stat.checksum }}
+
+    - name: Check previous successful Caddy reload state
+      ansible.builtin.stat:
+        path: "{{ _code_mirror_caddy_reload_state }}"
+      register: code_mirror_caddy_reload_state
+
+    - name: Read previous successful Caddy reload state
+      ansible.builtin.slurp:
+        src: "{{ _code_mirror_caddy_reload_state }}"
+      register: code_mirror_caddy_previous_reload_state
+      when: code_mirror_caddy_reload_state.stat.exists
+
+    - name: Determine whether Caddy reload is required
+      ansible.builtin.set_fact:
+        code_mirror_caddy_reload_required: >-
+          {{
+            not code_mirror_caddy_reload_state.stat.exists or
+            (code_mirror_caddy_previous_reload_state.content | default('') | b64decode | trim) !=
+            (code_mirror_caddy_current_reload_state | trim)
+          }}
+
+    - name: Apply Cloud service changes
       ansible.builtin.meta: flush_handlers
 
     - name: Ensure Cloud service is enabled and started
@@ -246,6 +315,28 @@
       delay: 3
       until: code_mirror_local_health.status == 200
       when: code_mirror_cloud_socket | default('') | length == 0
+
+    - name: Apply required Caddy reload
+      ansible.builtin.command:
+        argv:
+          - caddy
+          - reload
+          - --config
+          - "{{ _code_mirror_caddy_main_config }}"
+          - --adapter
+          - caddyfile
+          - --force
+      when: code_mirror_caddy_reload_required
+      changed_when: true
+
+    - name: Record successful Caddy reload state
+      ansible.builtin.copy:
+        content: "{{ code_mirror_caddy_current_reload_state | trim }}\n"
+        dest: "{{ _code_mirror_caddy_reload_state }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when: code_mirror_caddy_reload_required
 
     - name: Validate public Cloud health endpoint
       ansible.builtin.uri:
@@ -275,9 +366,4 @@
     - name: restart code mirror cloud
       ansible.builtin.service:
         name: "{{ code_mirror_service_name }}"
-        state: restarted
-
-    - name: restart caddy
-      ansible.builtin.service:
-        name: caddy
         state: restarted

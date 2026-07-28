@@ -7,16 +7,19 @@ Type=simple
 User={{ code_mirror_run_user }}
 Group={{ code_mirror_run_group }}
 EnvironmentFile={{ code_mirror_env_dir }}/cloud.env
+{% if code_mirror_cloud_socket | default('') | length > 0 %}
+ExecStartPre=+/usr/bin/setfacl --set u::rwx,u:{{ code_mirror_caddy_user }}:--x,g::---,m::--x,o::---,d:u::rwx,d:u:{{ code_mirror_caddy_user }}:rw-,d:g::---,d:m::rw-,d:o::--- "{{ code_mirror_runtime_dir }}"
+{% endif %}
 ExecStart={{ code_mirror_app_dir }}/{{ code_mirror_binary_name }}
 Restart=always
 RestartSec=5
-RuntimeDirectory=code-mirror
-RuntimeDirectoryMode=0750
+RuntimeDirectory={{ code_mirror_runtime_dir | regex_replace('^/run/', '') }}
+RuntimeDirectoryMode=0700
 UMask=0007
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-ReadWritePaths={{ code_mirror_data_dir }} /run/code-mirror
+ReadWritePaths={{ code_mirror_data_dir }} {{ code_mirror_runtime_dir }}
 
 [Install]
 WantedBy=multi-user.target

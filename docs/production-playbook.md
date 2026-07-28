@@ -33,14 +33,21 @@ The script performs these steps:
 - Builds the Web UI.
 - Embeds the Web UI into the Cloud binary.
 - Builds `dist/code-mirror-cloud` for Linux amd64.
-- Uploads the binary to the VPS.
+- Uploads the root-owned binary to the VPS.
 - Uploads the Caddy TLS certificate and private key.
 - Renders `/etc/code-mirror/cloud.env` with production settings.
 - Renders a systemd service.
 - Renders `/etc/caddy/sites-enabled/code-mirror.caddy`.
-- Restarts Cloud and Caddy.
+- Starts Caddy if needed, but never restarts it.
+- Restarts Cloud when needed, verifies the local upstream, and then gracefully reloads Caddy with `--force` when the validated managed-file hashes differ from the last successful reload state.
 
-By default Cloud listens on a Unix socket at `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. The playbook adds the `caddy` user to the `code-mirror` group so it can access the socket. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
+By default `code_mirror_runtime_dir` is `/run/code-mirror`, `code_mirror_cloud_socket` is derived from it as `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. A custom runtime directory must be a single safe path component directly below `/run`, with the socket directly inside it. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
+
+Unix socket mode installs the `acl` package independently of the overridable base-package list. On every Cloud start, the service replaces the runtime directory ACL so the named `caddy` user has traverse-only (`--x`) directory access and new socket nodes inherit `rw-`; Caddy cannot list, create, or delete directory entries. The runtime and data directories use mode `0700`, Cloud uses `UMask=0007`, and the runtime ACL keeps its owning-group entry at `---`.
+
+As a migration from older deployments, the playbook checks the persistent `code-mirror` group entry and uses `gpasswd --delete` only when `caddy` is listed, preserving all other supplementary groups. It does not restart Caddy. An already-running Caddy process may retain the old supplementary GID in memory until it is restarted outside this playbook, but mode `0700` on the data directory and `group::---` on the runtime ACL immediately prevent that credential from granting access. Cloud remains `code-mirror:code-mirror` and receives no access to Caddy's TLS private key.
+
+The application directory and Cloud binary are root-owned mode `0755`. The service user can execute the binary but cannot replace it.
 
 The Cloud build script defaults to `GOOS=linux`, `GOARCH=amd64`, and `CGO_ENABLED=0` because the production VPS target is fixed to Linux amd64. The deploy playbook verifies that the local binary is an x86-64 ELF before uploading it.
 
@@ -105,8 +112,8 @@ import /etc/caddy/sites-enabled/*.caddy
 Then validate and reload Caddy on the VPS:
 
 ```sh
-sudo caddy validate --config /etc/caddy/Caddyfile
-sudo systemctl reload caddy
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --force
 ```
 
 If your server uses a different include directory, override both variables in `deploy/hosts.ini`:
@@ -116,7 +123,11 @@ code_mirror_caddy_import_glob=/etc/caddy/conf.d/*.caddy
 code_mirror_caddy_config_path=/etc/caddy/conf.d/code-mirror.caddy
 ```
 
-The deploy playbook restarts Caddy instead of only reloading it because Unix socket access may depend on newly applied group membership.
+The playbook starts and enables Caddy before modifying managed Caddy files, but never restarts it. After deploying and validating the complete main configuration, it computes SHA-256 hashes of the remote certificate, private key, and site config. These hashes contain no secret file contents and are compared with root-owned mode `0600` state at `/etc/code-mirror/caddy-reload.state`.
+
+Cloud handlers are then flushed, Cloud is started, and its local socket or TCP health endpoint must pass before a required forced graceful reload runs. The successful hash state is written atomically only after reload succeeds. A failed or interrupted reload leaves the state mismatched, so the next run retries; interruption after reload but before the state write can cause one safe repeated reload. Cloud itself may restart when its binary, environment, or unit changes, while Caddy is only started or gracefully reloaded.
+
+Graceful reload depends on Caddy's admin API, which the standard Caddy package enables by default. A main configuration containing `admin off` prevents reload; validation can still succeed, but the hash state remains mismatched until the admin API is restored.
 
 ## Verify Cloud
 
