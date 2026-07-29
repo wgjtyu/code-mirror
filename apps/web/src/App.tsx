@@ -117,6 +117,7 @@ export function App() {
     promptDraftBySessionId,
     recentIdleSessions,
     rememberSessionProjects,
+    reorderDeviceProjects,
     removePendingPermission,
     removePendingQuestion,
     recordInboxPermissionResponse,
@@ -129,7 +130,6 @@ export function App() {
     sessions,
     setActiveProjectPath,
     setDesktopNotificationsEnabled,
-    setDeviceProjects,
     sessionRuntimeStatusByProjectKey,
     setSessionRuntimeStatus,
     setDevices,
@@ -663,7 +663,14 @@ export function App() {
   const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(derived.selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession: derived.selectedSession });
   const modelOptions = mergeModels(models, modelLimits);
 
-  useIdleProjectPromotion({ idleProjectTimes: derived.idleProjectTimes, projectListMetrics, recentProjects, selectedDeviceId, setDeviceProjects });
+  useIdleProjectPromotion({
+    enabled: currentRoute?.name === "projects",
+    idleProjectTimes: derived.idleProjectTimes,
+    projectListMetrics,
+    recentProjects,
+    reorderDeviceProjects,
+    selectedDeviceId,
+  });
 
   const { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe } = useSessionCommands({
     activeDirectory,

@@ -37,40 +37,47 @@ type IdleProjectPromotion = {
 };
 
 export function promoteIdleProjects(projects: OpencodeProject[], idleProjectTimes: Map<string, number>, metrics: ProjectListMetrics) {
-  if (idleProjectTimes.size === 0) return { projects, moves: [] as IdleProjectPromotion[] };
-  const moved = new Set<string>();
-  const nextProjects = [...projects];
+  const visibleCount = Math.floor(metrics.visibleCount);
+  if (idleProjectTimes.size === 0 || visibleCount <= 0) return { projects, moves: [] as IdleProjectPromotion[] };
+  const keyedProjects = projects.map((project, index) => ({ index, key: projectStableKey(project), project }));
+  const promotionCandidates = keyedProjects
+    .filter(({ project }) => project.worktree && idleProjectTimes.has(project.worktree))
+    .sort((left, right) => (
+      (idleProjectTimes.get(right.project.worktree) || 0) - (idleProjectTimes.get(left.project.worktree) || 0)
+      || left.index - right.index
+    ))
+    .slice(0, visibleCount);
+  if (promotionCandidates.length === 0) return { projects, moves: [] as IdleProjectPromotion[] };
+  if (promotionCandidates.every(({ key }) => {
+    const index = keyedProjects.findIndex((project) => project.key === key);
+    return index >= 0 && index < visibleCount;
+  })) {
+    return { projects, moves: [] as IdleProjectPromotion[] };
+  }
+
+  const nextProjects = [...keyedProjects];
   const beforeFirstProjects = projects.slice(0, 8).map((project) => project.worktree);
-  const idleProjects = projects
-    .filter((project) => project.worktree && idleProjectTimes.has(project.worktree))
-    .sort((left, right) => (idleProjectTimes.get(right.worktree) || 0) - (idleProjectTimes.get(left.worktree) || 0));
-  if (idleProjects.length === 0) return { projects, moves: [] as IdleProjectPromotion[] };
   const moves: IdleProjectPromotion[] = [];
-  const visibleCount = Math.max(1, metrics.visibleCount || 1);
-  let insertIndex = 0;
-  for (const project of idleProjects) {
-    const key = projectStableKey(project);
-    if (!key || moved.has(key)) continue;
-    const currentIndex = nextProjects.findIndex((item) => projectStableKey(item) === key);
-    if (currentIndex < 0 || currentIndex < visibleCount) continue;
+  for (let targetIndex = 0; targetIndex < promotionCandidates.length; targetIndex += 1) {
+    const { key, project } = promotionCandidates[targetIndex];
+    const currentIndex = nextProjects.findIndex((item) => item.key === key);
+    if (!key || currentIndex < 0 || currentIndex === targetIndex) continue;
     const [item] = nextProjects.splice(currentIndex, 1);
-    nextProjects.splice(insertIndex, 0, item);
+    nextProjects.splice(targetIndex, 0, item);
     moves.push({
       projectPath: project.worktree,
       projectKey: key,
       fromIndex: currentIndex,
-      toIndex: insertIndex,
+      toIndex: targetIndex,
       visibleCount,
       viewportHeight: metrics.viewportHeight,
       cardHeight: metrics.cardHeight,
       beforeFirstProjects,
-      afterFirstProjects: nextProjects.slice(0, 8).map((nextProject) => nextProject.worktree),
+      afterFirstProjects: nextProjects.slice(0, 8).map((nextProject) => nextProject.project.worktree),
       reason: "recent_idle_invisible",
     });
-    insertIndex += 1;
-    moved.add(key);
   }
-  return { projects: nextProjects, moves };
+  return { projects: nextProjects.map((item) => item.project), moves };
 }
 
 function projectStableKey(project: OpencodeProject) {

@@ -160,6 +160,7 @@ type WebState = {
   setProjectSessionCache: (projectKey: string, sessions: Session[], selectedSessionId?: string, hasOlder?: boolean) => void;
   rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
   setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
+  reorderDeviceProjects: (deviceId: string, orderedProjectKeys: string[]) => void;
   setSessionRuntimeStatus: (deviceId: string, projectPath: string, sessionId: string, status: SessionStatusType) => void;
   setSelectedSessionId: (value: string) => void;
   bindSelectedSession: (deviceId: string, sessionId: string) => void;
@@ -317,6 +318,21 @@ export const useWebStore = create<WebState>()(
           sessionRuntimeStatusByProjectKey,
           mainSessionIDsByProjectKey,
         };
+      }),
+      reorderDeviceProjects: (deviceId, orderedProjectKeys) => set((state) => {
+        const currentProjects = state.projectsByDeviceId[deviceId];
+        if (!currentProjects) return state;
+        const remainingProjects = [...currentProjects];
+        const orderedProjects: OpencodeProject[] = [];
+        for (const key of safeArray(orderedProjectKeys)) {
+          const index = remainingProjects.findIndex((project) => (project.id || project.worktree) === key);
+          if (index < 0) continue;
+          const [project] = remainingProjects.splice(index, 1);
+          orderedProjects.push(project);
+        }
+        const nextProjects = [...orderedProjects, ...remainingProjects];
+        if (nextProjects.every((project, index) => project === currentProjects[index])) return state;
+        return { projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: nextProjects } };
       }),
       setSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) => set((state) => {
         if (!deviceId || !projectPath || !sessionId) return {};

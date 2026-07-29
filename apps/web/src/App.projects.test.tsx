@@ -482,6 +482,47 @@ describe("App project interactions", () => {
     restoreMeasurements();
   });
 
+  it("stabilizes when more idle projects match than fit in the measured visible range", async () => {
+    const restoreMeasurements = mockProjectListMeasurements({ viewportHeight: 160, cardHeight: 80 });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [
+        { id: "proj_code", worktree: "/workspace/code-mirror", vcs: "git", lastActivityAt: "2026-06-24T12:34:13.803Z" },
+        { id: "proj_jdp", worktree: "/workspace/jdp", vcs: "git", lastActivityAt: "2026-06-24T12:32:36.796Z" },
+        { id: "proj_perf", worktree: "/workspace/perf-mini", vcs: "git", lastActivityAt: "2026-06-24T12:06:04.727Z" },
+        { id: "proj_llm", worktree: "/workspace/llmgateway", vcs: "git", lastActivityAt: "2026-06-23T07:24:16.828Z" },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+    ], { matchByPath: true });
+
+    const { container } = renderApp(desktopProjectRoute);
+
+    await screen.findByText("llmgateway");
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(["proj_code", "proj_jdp", "proj_perf", "proj_llm"]));
+
+    act(() => {
+      useWebStore.setState({
+        recentIdleSessions: {
+          ses_code: { sessionID: "ses_code", projectPath: "/workspace/code-mirror", createdAt: 1 },
+          ses_jdp: { sessionID: "ses_jdp", projectPath: "/workspace/jdp", createdAt: 2 },
+          ses_perf: { sessionID: "ses_perf", projectPath: "/workspace/perf-mini", createdAt: 3 },
+          ses_llm: { sessionID: "ses_llm", projectPath: "/workspace/llmgateway", createdAt: 4 },
+        },
+      });
+    });
+
+    const expectedOrder = ["proj_llm", "proj_perf", "proj_code", "proj_jdp"];
+    await waitFor(() => expect(projectKeys(container).slice(0, 4)).toEqual(expectedOrder));
+    await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.id)).toEqual(expectedOrder));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"message":"frontend idle project promoted"'))).toHaveLength(2));
+
+    expect(useWebStore.getState().projectsByDeviceId.dev_1.map((project) => project.id)).toEqual(expectedOrder);
+    restoreMeasurements();
+  });
+
   it("keeps stored project order when recently idle projects are inside the measured visible range", async () => {
     const restoreMeasurements = mockProjectListMeasurements({ viewportHeight: 320, cardHeight: 80 });
     const fetchMock = mockFetch([

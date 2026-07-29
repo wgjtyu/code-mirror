@@ -15,6 +15,8 @@ afterEach(() => {
     hasOlderSessionsByProjectKey: {},
     sessionProjectIndex: {},
     projectsByDeviceId: {},
+    sessionRuntimeStatusByProjectKey: {},
+    mainSessionIDsByProjectKey: {},
     selectedSessionId: "",
     messages: [],
     messagesBySessionKey: {},
@@ -440,6 +442,42 @@ describe("web store", () => {
     expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/b"]).toBeUndefined();
     expect(useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/a"]).toEqual(["ses_9"]);
     expect(useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/b"]).toBeUndefined();
+  });
+
+  it("reorders existing projects without replacing project data or runtime maps", () => {
+    const projects = [
+      { id: "proj_a", worktree: "/workspace/a", vcs: "git" },
+      { id: "proj_b", worktree: "/workspace/b", vcs: "git" },
+      { id: "proj_c", worktree: "/workspace/c", vcs: "git" },
+    ];
+    const sessionRuntimeStatusByProjectKey = { "dev_1:/workspace/a": { ses_1: "busy" as const } };
+    const mainSessionIDsByProjectKey = { "dev_1:/workspace/a": ["ses_1"] };
+    useWebStore.setState({
+      projectsByDeviceId: { dev_1: projects },
+      sessionRuntimeStatusByProjectKey,
+      mainSessionIDsByProjectKey,
+    });
+    const subscriber = vi.fn();
+    const unsubscribe = useWebStore.subscribe(subscriber);
+
+    useWebStore.getState().reorderDeviceProjects("dev_1", ["unknown", "proj_b"]);
+
+    const reorderedState = useWebStore.getState();
+    expect(reorderedState.projectsByDeviceId.dev_1).toEqual([projects[1], projects[0], projects[2]]);
+    expect(reorderedState.projectsByDeviceId.dev_1[0]).toBe(projects[1]);
+    expect(reorderedState.projectsByDeviceId.dev_1[1]).toBe(projects[0]);
+    expect(reorderedState.projectsByDeviceId.dev_1[2]).toBe(projects[2]);
+    expect(reorderedState.sessionRuntimeStatusByProjectKey).toBe(sessionRuntimeStatusByProjectKey);
+    expect(reorderedState.mainSessionIDsByProjectKey).toBe(mainSessionIDsByProjectKey);
+    expect(subscriber).toHaveBeenCalledTimes(1);
+
+    subscriber.mockClear();
+    const reorderedProjects = reorderedState.projectsByDeviceId.dev_1;
+    useWebStore.getState().reorderDeviceProjects("dev_1", ["proj_b", "proj_a"]);
+
+    expect(useWebStore.getState().projectsByDeviceId.dev_1).toBe(reorderedProjects);
+    expect(subscriber).not.toHaveBeenCalled();
+    unsubscribe();
   });
 
   it("strips sessionStatuses and mainSessionIDs from stored projects and keeps maps transient", () => {
