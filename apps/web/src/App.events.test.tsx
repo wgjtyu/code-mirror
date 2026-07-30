@@ -49,7 +49,7 @@ describe("App event subscriptions", () => {
     renderApp();
 
     await screen.findByText("alice");
-    await waitFor(() => expect(eventSourceURLs).toEqual(["/api/devices/dev_1/opencode/events"]));
+    await waitFor(() => expect(eventSourceURLs.filter((url) => url.endsWith("/opencode/events"))).toEqual(["/api/devices/dev_1/opencode/events"]));
   });
 
   it("clears auth and workspace state when event auth probe returns 401", async () => {
@@ -61,7 +61,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -107,7 +107,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -152,7 +152,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -206,7 +206,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -252,7 +252,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -332,7 +332,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -390,7 +390,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -437,9 +437,9 @@ describe("App event subscriptions", () => {
       onmessage: ((event: MessageEvent) => void) | null = null;
       onerror: ((event: Event) => void) | null = null;
       readyState = 1;
-      constructor() {
+      constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -493,7 +493,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;
@@ -532,7 +532,7 @@ describe("App event subscriptions", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;

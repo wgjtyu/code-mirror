@@ -17,14 +17,19 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "schema_migrations"} {
+	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "notifications", "notification_revisions", "schema_migrations"} {
 		if !testTableExists(t, db, table) {
 			t.Fatalf("expected table %s to exist", table)
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 13 {
-		t.Fatalf("expected 13 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 14 {
+		t.Fatalf("expected 14 applied migrations, got %d", count)
+	}
+	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at"} {
+		if !testIndexExists(t, db, index) {
+			t.Fatalf("expected index %s to exist", index)
+		}
 	}
 }
 
@@ -39,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 13 {
-		t.Fatalf("expected 13 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 14 {
+		t.Fatalf("expected 14 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -52,8 +57,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 13 {
-		t.Fatalf("expected 13 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 14 {
+		t.Fatalf("expected 14 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -166,4 +171,17 @@ func testMigrationCount(t *testing.T, db *sql.DB) int {
 		t.Fatalf("count migrations: %v", err)
 	}
 	return count
+}
+
+func testIndexExists(t *testing.T, db *sql.DB, index string) bool {
+	t.Helper()
+	var name string
+	err := db.QueryRow("SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?", index).Scan(&name)
+	if err == sql.ErrNoRows {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("query index %s: %v", index, err)
+	}
+	return name == index
 }

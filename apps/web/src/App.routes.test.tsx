@@ -173,6 +173,7 @@ describe("Desktop notifications behavior", () => {
     });
     mockFetch([
       ...authenticatedMocks,
+      { path: "/api/notifications", body: { revision: 1, unreadCount: 1, notifications: [{ id: "n_1", sourceKey: "task:n_1", kind: "success", title: "Task complete", message: "Build finished", color: "green", createdAt: "2026-01-01T00:00:00Z", createdRevision: 1, target: { deviceId: "dev_1", sessionID: "ses_1" } }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
     renderApp("/notifications");

@@ -231,6 +231,7 @@ describe("App auth interactions", () => {
       "/api/auth/register/verify",
       "/api/me",
       "/api/devices",
+      "/api/notifications",
     ]);
   });
 

@@ -89,7 +89,7 @@ describe("App sub-agent task messages", () => {
       readyState = 1;
       constructor(readonly url: string | URL) {
         super();
-        eventSources.push(this);
+        if (String(this.url).endsWith("/opencode/events")) eventSources.push(this);
       }
       close() {
         this.readyState = 2;

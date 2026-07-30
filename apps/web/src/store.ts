@@ -111,6 +111,10 @@ export type NotificationHistoryItem = {
   color?: string;
   target?: NotificationTarget;
   createdAt: number;
+  sourceKey?: string;
+  kind?: "info" | "success" | "warning" | "error";
+  createdRevision?: number;
+  readAt?: number;
 };
 
 export type NotificationTarget = {
@@ -251,6 +255,9 @@ type WebState = {
     color?: string;
     target?: NotificationTarget;
   }) => void;
+  setNotificationSnapshot: (items: NotificationHistoryItem[], unreadCount: number) => void;
+  upsertNotificationHistory: (item: NotificationHistoryItem) => void;
+  markNotificationHistoryReadThrough: (revision: number) => void;
   removeNotificationHistory: (notificationID: string) => void;
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
@@ -761,35 +768,71 @@ export const useWebStore = create<WebState>()(
               target: normalizeNotificationTarget(item.target),
               createdAt: Date.now(),
             },
-            ...state.notificationHistory,
-          ].slice(0, NOTIFICATION_HISTORY_LIMIT),
-          notificationUnreadCount: Math.min(
+          ...state.notificationHistory,
+        ].slice(0, NOTIFICATION_HISTORY_LIMIT),
+        notificationUnreadCount: Math.min(
+          NOTIFICATION_HISTORY_LIMIT,
+          state.notificationUnreadCount + 1,
+        ),
+      })),
+      setNotificationSnapshot: (notificationHistory, notificationUnreadCount) =>
+        set({
+          notificationHistory: notificationHistory.slice(
+            0,
             NOTIFICATION_HISTORY_LIMIT,
-            state.notificationUnreadCount + 1,
           ),
+          notificationUnreadCount,
+        }),
+      upsertNotificationHistory: (item) =>
+        set((state) => {
+          const existing = state.notificationHistory.filter(
+            (current) =>
+              current.id !== item.id && current.sourceKey !== item.sourceKey,
+          );
+          const notificationHistory = [item, ...existing]
+            .sort(
+              (a, b) =>
+                (b.createdRevision || b.createdAt) -
+                (a.createdRevision || a.createdAt),
+            )
+            .slice(0, NOTIFICATION_HISTORY_LIMIT);
+          return {
+            notificationHistory,
+            notificationUnreadCount: notificationHistory.filter(
+              (current) => !current.readAt,
+            ).length,
+          };
+        }),
+      markNotificationHistoryReadThrough: (revision) =>
+        set((state) => ({
+          notificationHistory: state.notificationHistory.map((item) =>
+            item.createdRevision && item.createdRevision <= revision
+              ? { ...item, readAt: item.readAt || Date.now() }
+              : item,
+          ),
+          notificationUnreadCount: state.notificationHistory.filter(
+            (item) => !item.createdRevision || item.createdRevision > revision,
+          ).length,
         })),
       removeNotificationHistory: (notificationID) =>
         set((state) => {
           const index = state.notificationHistory.findIndex(
             (item) => item.id === notificationID,
           );
-          if (index === -1) return {};
-          const notificationHistory = [
-            ...state.notificationHistory.slice(0, index),
-            ...state.notificationHistory.slice(index + 1),
-          ];
-          return {
-            notificationHistory,
-            notificationUnreadCount: Math.min(
-              notificationHistory.length,
-              Math.max(
-                0,
-                state.notificationUnreadCount -
-                  (index < state.notificationUnreadCount ? 1 : 0),
-              ),
-            ),
-          };
-        }),
+        if (index === -1) return {};
+        const removed = state.notificationHistory[index];
+        const notificationHistory = [
+          ...state.notificationHistory.slice(0, index),
+          ...state.notificationHistory.slice(index + 1),
+        ];
+        return {
+          notificationHistory,
+          notificationUnreadCount: Math.max(
+            0,
+            state.notificationUnreadCount - (removed.readAt ? 0 : 1),
+          ),
+        };
+      }),
       clearNotificationHistory: () =>
         set({ notificationHistory: [], notificationUnreadCount: 0 }),
       markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
@@ -999,7 +1042,7 @@ export const useWebStore = create<WebState>()(
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-      version: 5,
+      version: 6,
       migrate: (persistedState, version) =>
         migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
@@ -1058,13 +1101,6 @@ export const useWebStore = create<WebState>()(
         ),
         recentIdleSessions: normalizeRecentIdleSessions(
           state.recentIdleSessions,
-        ),
-        notificationHistory: normalizeNotificationHistory(
-          state.notificationHistory,
-        ),
-        notificationUnreadCount: normalizeNotificationUnreadCount(
-          state.notificationUnreadCount,
-          state.notificationHistory,
         ),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
@@ -1186,7 +1222,16 @@ function migratePersistedState(
       state.pendingQuestions,
     ),
   };
-  return version < 5 ? migrateV4DeviceAssociations(migrated) : migrated;
+  const withDeviceAssociations =
+    version < 5 ? migrateV4DeviceAssociations(migrated) : migrated;
+  // Version 6 moves notification history to Cloud; discard the old local copy once.
+  return version < 6
+    ? {
+        ...withDeviceAssociations,
+        notificationHistory: [],
+        notificationUnreadCount: 0,
+      }
+    : withDeviceAssociations;
 }
 
 function migrateV4DeviceAssociations(

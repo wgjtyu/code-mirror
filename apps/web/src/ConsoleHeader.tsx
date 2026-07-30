@@ -178,8 +178,7 @@ export function ConsoleHeader({
                       Enable notifications
                     </Button>
                   )}
-                  {desktopPermission === "granted" && (
-                    <Button
+                  <Button
                       component={Link}
                       to="/notifications"
                       state={{ returnTo: location.pathname + location.search }}
@@ -191,7 +190,6 @@ export function ConsoleHeader({
                     >
                       <span>Notifications ({notificationUnreadCount > 0 ? notificationUnreadCount : notificationHistory.length})</span>
                     </Button>
-                  )}
                   {currentUser?.role === "admin" && (
                     <Button component={Link} fullWidth justify="flex-start" leftSection={<IconLayoutDashboard size={18} stroke={2.1} />} to="/admin" variant="light" onClick={menuHandlers.close}>
                       Admin
@@ -215,7 +213,7 @@ export function ConsoleHeader({
             <NavbarInboxPopover {...inboxProps} />
             <NavbarSharedPopover {...sharedProps} />
             {desktopPermission === "default" && <Button variant="light" onClick={onRequestNotifications}>Enable notifications</Button>}
-            {desktopPermission === "granted" && <NavbarNotificationsPopover {...notificationProps} />}
+            <NavbarNotificationsPopover {...notificationProps} />
             {currentUser?.role === "admin" && <Button component={Link} to="/admin" variant="light">后台管理</Button>}
             {currentUser && (
               <Menu position="bottom-end" shadow="md" width={200}>

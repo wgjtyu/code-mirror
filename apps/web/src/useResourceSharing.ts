@@ -1,17 +1,17 @@
 import { FormEvent, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { ResourceGrant, createShare, deleteShare, listShares, updateShareRole } from "./api";
+import { CreateCloudNotification, ResourceGrant, createShare, deleteShare, listShares, updateShareRole } from "./api";
 import { ShareTarget } from "./ResourceShareModal";
 
 type UseResourceSharingOptions = {
-  addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
+  createNotification?: (notification: CreateCloudNotification) => Promise<void>;
   refreshMyShares: () => Promise<void>;
   refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
 };
 
 export function useResourceSharing({
-  addNotificationHistory,
+  createNotification = async () => undefined,
   refreshMyShares,
   refreshProjectResources,
   refreshSessionResources,
@@ -70,12 +70,11 @@ export function useResourceSharing({
     setShareBusy(true);
     setShareError("");
     try {
-      await createShare({ resourceType: shareTarget.resourceType, resourceId: shareTarget.resourceId, user: shareUser.trim(), role: shareRole });
+      const grant = await createShare({ resourceType: shareTarget.resourceType, resourceId: shareTarget.resourceId, user: shareUser.trim(), role: shareRole });
       setShareUser("");
       await refreshResourceShares(shareTarget);
       await refreshShareResources();
-      addNotificationHistory({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
-      notifications.show({ title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
+      void createNotification({ sourceKey: `share:${grant.id}`, kind: "success", title: "Resource shared", message: `${shareTarget.name} is now shared.`, color: "green" });
     } catch (err) {
       setShareError(errorMessage(err));
     } finally {

@@ -716,7 +716,7 @@ describe("web store", () => {
       notificationHistory: [
         { id: "n_3", title: "Newest", message: "", createdAt: 3 },
         { id: "n_2", title: "Middle", message: "", createdAt: 2 },
-        { id: "n_1", title: "Oldest", message: "", createdAt: 1 },
+        { id: "n_1", title: "Oldest", message: "", createdAt: 1, readAt: 1 },
       ],
       notificationUnreadCount: 2,
     });
@@ -918,6 +918,27 @@ describe("web store", () => {
       selected: "keep",
     });
     expect(migrated.pendingTaskSessionIds).toEqual(["cached"]);
+  });
+
+  it("clears locally persisted notification history at version 6 without skipping device migration", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = (await migrate(
+      {
+        selectedDeviceId: "dev_1",
+        sessionsByProjectKey: { "dev_1:/workspace": [{ id: "cached" }] },
+        notificationHistory: [
+          { id: "legacy", title: "Legacy", message: "", createdAt: 1 },
+        ],
+        notificationUnreadCount: 1,
+      },
+      4,
+    )) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated.sessionProjectIndex).toEqual({
+      cached: { projectPath: "/workspace", deviceId: "dev_1" },
+    });
+    expect(migrated.notificationHistory).toEqual([]);
+    expect(migrated.notificationUnreadCount).toBe(0);
   });
 
   it("migrates inferable unindexed sessions and pending task metadata", async () => {

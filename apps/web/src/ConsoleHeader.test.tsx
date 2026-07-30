@@ -11,6 +11,7 @@ function renderHeader(overrides: Partial<{
   mobile: boolean;
   mobileBackVisible: boolean;
   mobileTitle: string;
+  desktopPermission: "default" | "denied" | "granted" | "unsupported";
   onOpenNotifications: () => void;
   onClearNotifications: () => void;
   notificationHistory: any[];
@@ -27,7 +28,7 @@ function renderHeader(overrides: Partial<{
     answeringQuestionId: "",
     approvingPermissionAction: null,
     currentUser: { id: "u_1", username: "demo", role: "member" },
-    desktopPermission: "granted" as const,
+    desktopPermission: overrides.desktopPermission ?? "granted",
     deviceNames: {},
     onChangePassword: noop,
     onClearNotifications: overrides.onClearNotifications ?? noop,
@@ -118,6 +119,12 @@ describe("ConsoleHeader mobile menu navigation", () => {
   it("does not render drawer/dialog elements for inbox/shares/notifications", () => {
     renderHeader({ pendingInteractionCount: 1 });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it.each(["default", "denied", "unsupported"] as const)("keeps notification history available on mobile when permission is %s", async (desktopPermission) => {
+    renderHeader({ desktopPermission });
+    await userEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    expect(await screen.findByRole("link", { name: /Notifications \(0\)/ })).toBeInTheDocument();
   });
 });
 

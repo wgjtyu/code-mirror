@@ -36,6 +36,7 @@ import {
 } from "./messageReducers";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
+import { useCloudNotifications } from "./useCloudNotifications";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
@@ -142,16 +143,14 @@ export function App() {
   useGlobalErrorLogging();
   const {
     activeDirectory,
-    addNotificationHistory,
     addPendingTaskSession,
-    clearNotificationHistory,
+    addNotificationHistory,
     clearPromptDraft,
     clearSessionIdleNotice,
     desktopNotificationsEnabled,
     devices,
     messages,
     modelLimits,
-    markNotificationsRead,
     notificationHistory,
     inboxHistory,
     notificationUnreadCount,
@@ -169,7 +168,6 @@ export function App() {
     recentIdleSessions,
     rememberSessionProjects,
     reorderDeviceProjects,
-    removeNotificationHistory,
     removePendingPermission,
     removePendingQuestion,
     recordInboxPermissionResponse,
@@ -250,7 +248,7 @@ export function App() {
     setSessionStatusValue,
   } = useSessionStatusState();
   const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } =
-    useStorageStats({ addNotificationHistory, settingsModalOpen });
+    useStorageStats({ settingsModalOpen });
   const {
     activeDirectoryRef,
     activeOpencodeProjectIdRef,
@@ -278,6 +276,15 @@ export function App() {
     notifiedQuestionIdsRef,
     resolvingSessionProjectIdsRef,
   } = useInteractionRefs();
+  const presentNotificationRef = useRef<(item: NotificationHistoryItem) => void>(
+    () => undefined,
+  );
+  const {
+    createNotification,
+    clearNotificationHistory,
+    markNotificationsRead,
+    removeNotificationHistory,
+  } = useCloudNotifications({ currentUser, presentRef: presentNotificationRef });
   const sseAuthCheckInFlightRef = useRef(false);
   const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(
     () => undefined,
@@ -357,8 +364,10 @@ export function App() {
     notifyQuestionRequested,
     notifyTaskCompleted,
     playAlertSound,
+    presentNotification,
     requestNotifications,
   } = useNotifications({
+    createNotification,
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
     openNotificationTarget: (target) =>
@@ -368,6 +377,7 @@ export function App() {
     scrollMessagesToEnd,
     sessionsRef,
   });
+  presentNotificationRef.current = presentNotification;
 
   const {
     currentSessionPermissions,
@@ -532,7 +542,6 @@ export function App() {
     submitDevice,
     submitLogout,
   } = useAccountDeviceActions({
-    addNotificationHistory,
     clearLocalAuth,
     refreshDevices,
     resetAuthForms,
@@ -567,7 +576,7 @@ export function App() {
     submitResourceShare,
     updateResourceShareRole,
   } = useResourceSharing({
-    addNotificationHistory,
+    createNotification,
     refreshMyShares,
     refreshProjectResources,
     refreshSessionResources,
@@ -932,7 +941,7 @@ export function App() {
     restartCurrentServe,
   } = useSessionCommands({
     activeDirectory,
-    addNotificationHistory,
+    createNotification,
     busyAction,
     canCreateSession: derived.canCreateSession,
     isMobileConsole: Boolean(isMobileConsole),

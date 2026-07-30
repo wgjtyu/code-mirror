@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useWebStore } from "./store";
-import { useNotifications } from "./useNotifications";
+import { notificationSourceKey, useNotifications } from "./useNotifications";
 
 const showNotification = vi.fn();
 
@@ -26,6 +26,19 @@ afterEach(() => {
 });
 
 describe("useNotifications", () => {
+  it("keeps valid source keys and hashes normalized collisions", () => {
+    expect(notificationSourceKey("task", "dev_1", "ses_1")).toBe("task:dev_1:ses_1");
+    const punctuationA = notificationSourceKey("permission", "a/b");
+    const punctuationB = notificationSourceKey("permission", "a?b");
+    const longA = notificationSourceKey("task", "x".repeat(140), "a");
+    const longB = notificationSourceKey("task", "x".repeat(140), "b");
+    expect(punctuationA).not.toBe(punctuationB);
+    expect(longA).not.toBe(longB);
+    for (const key of [punctuationA, punctuationB, longA, longB]) {
+      expect(key).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    }
+  });
+
   it("uses pending task metadata for completion titles", () => {
     useWebStore.setState({ soundAlertsEnabled: false });
     useWebStore.getState().addPendingTaskSession("ses_1", { title: "Build checkout flow", projectPath: "/workspace/app" });

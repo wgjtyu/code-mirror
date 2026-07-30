@@ -6,11 +6,10 @@ import { emptyStorageStats, StorageStats } from "./SettingsModal";
 import { useWebStore } from "./store";
 
 type UseStorageStatsOptions = {
-  addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
   settingsModalOpen?: boolean;
 };
 
-export function useStorageStats({ addNotificationHistory, settingsModalOpen = false }: UseStorageStatsOptions) {
+export function useStorageStats({ settingsModalOpen = false }: UseStorageStatsOptions) {
   const [storageBusy, setStorageBusy] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats>(() => emptyStorageStats());
 
@@ -35,7 +34,6 @@ export function useStorageStats({ addNotificationHistory, settingsModalOpen = fa
       await clearCachedSessionMessages();
       useWebStore.setState({ messagesBySessionKey: {}, messageSyncAnchorBySessionKey: {}, messageNextCursorBySessionKey: {} });
       await refreshStorageStats();
-      addNotificationHistory({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
       notifications.show({ title: "Message cache cleared", message: "IndexedDB session message cache was cleared.", color: "blue" });
     } finally {
       setStorageBusy(false);

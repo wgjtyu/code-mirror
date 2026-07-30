@@ -1,6 +1,6 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { logFrontend, Session } from "./api";
+import { CreateCloudNotification, logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingQuestion, useWebStore } from "./store";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -13,6 +13,7 @@ export function useNotifications({
   openNotificationTarget,
   scrollMessagesToEnd,
   sessionsRef,
+  createNotification,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
@@ -21,6 +22,7 @@ export function useNotifications({
   openNotificationTarget?: (target: NotificationTarget) => void;
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
+  createNotification?: (notification: CreateCloudNotification) => Promise<void>;
 }) {
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
   const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
@@ -31,6 +33,9 @@ export function useNotifications({
   ));
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const persistNotification = createNotification || (async (notification: CreateCloudNotification) => {
+    presentNotification(notification);
+  });
 
   useEffect(() => {
     notificationPermissionRef.current = notificationPermission;
@@ -77,7 +82,9 @@ export function useNotifications({
     const notificationTitle = `${notificationSubject(context.projectName, title)} is idle`;
     const target = notificationTarget({ sessionID, projectPath: pendingTask?.projectPath });
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
-    store.addNotificationHistory({ title: notificationTitle, message: "", color: "green", target });
+    const notification = { sourceKey: sourceKey("task", pendingTask?.deviceId, sessionID, String(pendingTask?.createdAt || Date.now())), kind: "success" as const, title: notificationTitle, message: "", color: "green", target: { ...target, deviceId: pendingTask?.deviceId } };
+    if (!createNotification) store.addNotificationHistory(notification);
+    void persistNotification(notification);
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -94,34 +101,6 @@ export function useNotifications({
       toastNotificationsEnabled,
       visibilityState: document.visibilityState,
     });
-    if (toastNotificationsEnabled) {
-      showToast({ title: notificationTitle, message: "", color: "green", target });
-    }
-    playAlertSound("done");
-    if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { notificationPermission, pageFocused, sessionID, visibilityState: document.visibilityState });
-      return;
-    }
-    if (pageFocused) {
-      void logFrontend("info", "desktop notification skipped: page focused", { sessionID, visibilityState: document.visibilityState, pageFocused });
-      return;
-    }
-    if (notificationPermission !== "granted") {
-      void logFrontend("info", "desktop notification skipped: permission not granted", { sessionID, permission: notificationPermission, visibilityState: document.visibilityState, pageFocused });
-      return;
-    }
-    if (!("Notification" in window)) {
-      void logFrontend("warn", "desktop notification skipped: unsupported", { sessionID, visibilityState: document.visibilityState, pageFocused });
-      return;
-    }
-    const notification = new window.Notification(notificationTitle);
-    void logFrontend("info", "desktop notification shown", { sessionID, visibilityState: document.visibilityState, pageFocused });
-    notification.onclick = () => {
-      window.focus();
-      if (target && openNotificationTarget) openNotificationTarget(target);
-      else scrollMessagesToEnd();
-      notification.close();
-    };
   }
 
 function shortSessionID(sessionID: string) {
@@ -142,22 +121,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
     const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
-    if (toastNotificationsEnabled) {
-      showToast({ title: "opencode needs approval", message, color: "orange", target });
-    }
-    playAlertSound("input");
-    if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { permissionID: permission.id });
-      return;
-    }
-    const pageFocused = document.hasFocus();
-    if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
-    const notification = new window.Notification("opencode needs approval", { body: message });
-    notification.onclick = () => {
-      window.focus();
-      if (target && openNotificationTarget) openNotificationTarget(target);
-      notification.close();
-    };
+    void persistNotification({ sourceKey: sourceKey("permission", permission.deviceId, permission.id), kind: "warning", title: "opencode needs approval", message, color: "orange", target });
   }
 
   function notifyQuestionRequested(question: PendingQuestion) {
@@ -168,22 +132,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(question.sessionID, question.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
     const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
-    if (toastNotificationsEnabled) {
-      showToast({ title: "opencode needs input", message, color: "orange", target });
-    }
-    playAlertSound("input");
-    if (!desktopNotificationsEnabled) {
-      void logFrontend("info", "desktop notification skipped: disabled by user", { questionID: question.id });
-      return;
-    }
-    const pageFocused = document.hasFocus();
-    if (pageFocused || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
-    const notification = new window.Notification("opencode needs input", { body: message });
-    notification.onclick = () => {
-      window.focus();
-      if (target && openNotificationTarget) openNotificationTarget(target);
-      notification.close();
-    };
+    void persistNotification({ sourceKey: sourceKey("question", question.deviceId, question.id), kind: "warning", title: "opencode needs input", message, color: "orange", target });
   }
 
   function playAlertSound(kind: "done" | "input") {
@@ -201,24 +150,28 @@ function notificationSubject(projectName?: string, sessionName?: string) {
       return;
     }
     const play = () => {
-      const now = context.currentTime;
-      const frequencies = kind === "done" ? [660, 880] : [880, 660];
-      const peakGain = 0.28 * Math.min(1, Math.max(0, soundAlertVolume));
-      frequencies.forEach((frequency, index) => {
-        const start = now + index * 0.12;
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
-        oscillator.type = "sine";
-        oscillator.frequency.setValueAtTime(frequency, start);
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(peakGain, start + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.11);
-        oscillator.connect(gain);
-        gain.connect(context.destination);
-        oscillator.start(start);
-        oscillator.stop(start + 0.12);
-      });
-      void logFrontend("info", "alert sound played", { kind, volume: soundAlertVolume });
+      try {
+        const now = context.currentTime;
+        const frequencies = kind === "done" ? [660, 880] : [880, 660];
+        const peakGain = 0.28 * Math.min(1, Math.max(0, soundAlertVolume));
+        frequencies.forEach((frequency, index) => {
+          const start = now + index * 0.12;
+          const oscillator = context.createOscillator();
+          const gain = context.createGain();
+          oscillator.type = "sine";
+          oscillator.frequency.setValueAtTime(frequency, start);
+          gain.gain.setValueAtTime(0.0001, start);
+          gain.gain.exponentialRampToValueAtTime(peakGain, start + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.11);
+          oscillator.connect(gain);
+          gain.connect(context.destination);
+          oscillator.start(start);
+          oscillator.stop(start + 0.12);
+        });
+        void logFrontend("info", "alert sound played", { kind, volume: soundAlertVolume });
+      } catch (err) {
+        void logFrontend("warn", "alert sound skipped: playback failed", { kind, error: errorMessage(err) });
+      }
     };
     if (context.state === "suspended") {
       context.resume().then(play).catch((err) => {
@@ -253,14 +206,46 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     });
   }
 
+  function presentNotification(item: { title: string; message: string; color?: string; target?: NotificationTarget; kind?: string; sourceKey?: string }) {
+    const target = item.target;
+    if (toastNotificationsEnabled) showToast({ title: item.title, message: item.message, color: item.color || "blue", target });
+    if (item.sourceKey?.startsWith("share:") || item.sourceKey?.startsWith("restart:")) return;
+    playAlertSound(item.kind === "success" ? "done" : "input");
+    if (!desktopNotificationsEnabled || document.hasFocus() || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
+    const notification = new window.Notification(item.title, { body: item.message });
+    notification.onclick = () => { window.focus(); if (target && openNotificationTarget) openNotificationTarget(target); else scrollMessagesToEnd(); notification.close(); };
+  }
+
   return {
     notificationPermission,
     notifyPermissionRequested,
     notifyQuestionRequested,
     notifyTaskCompleted,
     playAlertSound,
+    presentNotification,
     requestNotifications,
   };
+}
+
+export function notificationSourceKey(...parts: Array<string | undefined>) {
+  const raw = parts.filter(Boolean).join(":");
+  if (/^[A-Za-z0-9._:-]{1,128}$/.test(raw)) return raw;
+  const normalized = raw.replace(/[^A-Za-z0-9._:-]/g, "_");
+  const suffix = `-${stableSourceKeyHash(raw)}`;
+  return `${normalized.slice(0, 128 - suffix.length)}${suffix}`;
+}
+
+function sourceKey(...parts: Array<string | undefined>) {
+  return notificationSourceKey(...parts);
+}
+
+function stableSourceKeyHash(value: string) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36).padStart(7, "0");
 }
 
 function errorMessage(error: unknown) {

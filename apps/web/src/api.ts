@@ -130,6 +130,22 @@ export type CurrentUser = {
   updatedAt?: string;
 };
 
+export type CloudNotificationTarget = { deviceId?: string; projectPath?: string; sessionID?: string; messageID?: string };
+export type CloudNotification = {
+  id: string;
+  sourceKey: string;
+  kind: "info" | "success" | "warning" | "error";
+  title: string;
+  message: string;
+  color?: string;
+  target?: CloudNotificationTarget;
+  readAt?: string;
+  deletedAt?: string;
+  createdRevision: number;
+  createdAt: string;
+};
+export type CreateCloudNotification = Omit<CloudNotification, "id" | "readAt" | "deletedAt" | "createdRevision" | "createdAt">;
+
 export type AdminUser = {
   id: string;
   username: string;
@@ -487,6 +503,30 @@ export async function logout() {
   return request<{ ok: boolean }>("/api/auth/logout", {
     method: "POST",
   });
+}
+
+export function listNotifications(options: RequestSignalOptions = {}) {
+  return request<{ notifications: CloudNotification[]; unreadCount: number; revision: number }>("/api/notifications", { signal: options.signal });
+}
+
+export function createNotification(payload: CreateCloudNotification) {
+  return request<{ created: boolean; notification: CloudNotification; revision: number }>("/api/notifications", { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function markNotificationsRead(throughRevision: number) {
+  return request<{ revision: number; changed: boolean }>("/api/notifications/read", { method: "POST", body: JSON.stringify({ throughRevision }) });
+}
+
+export function deleteNotification(id: string) {
+  return request<{ revision: number }>(`/api/notifications/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function clearNotifications(throughRevision: number) {
+  return request<{ revision: number; changed: boolean }>(`/api/notifications?${new URLSearchParams({ throughRevision: String(throughRevision) })}`, { method: "DELETE" });
+}
+
+export function notificationEventsURL() {
+  return "/api/notifications/events";
 }
 
 export async function listAdminUsers() {

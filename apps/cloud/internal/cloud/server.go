@@ -19,20 +19,22 @@ var BuildTime = "unknown"
 type currentUserContextKey struct{}
 
 type Server struct {
-	config            Config
-	auth              *authStore
-	mailer            mailer
-	turnstile         turnstileVerifier
-	devices           *deviceStore
-	resources         *resourceStore
-	tunnels           *tunnelRegistry
-	events            *eventHub
-	grantEvents       *grantEventHub
-	preferenceEvents  *sessionPreferenceEventHub
-	eventBridges      *deviceEventBridges
-	deviceLifecycleMu sync.Mutex
-	mux               *http.ServeMux
-	startupErr        error
+	config             Config
+	auth               *authStore
+	mailer             mailer
+	turnstile          turnstileVerifier
+	devices            *deviceStore
+	resources          *resourceStore
+	notifications      *notificationStore
+	notificationEvents *notificationHub
+	tunnels            *tunnelRegistry
+	events             *eventHub
+	grantEvents        *grantEventHub
+	preferenceEvents   *sessionPreferenceEventHub
+	eventBridges       *deviceEventBridges
+	deviceLifecycleMu  sync.Mutex
+	mux                *http.ServeMux
+	startupErr         error
 }
 
 func NewServer(config Config) *Server {
@@ -56,19 +58,21 @@ func NewServer(config Config) *Server {
 		auth, _ = newAuthStore(config, nil)
 	}
 	server := &Server{
-		config:           config,
-		auth:             auth,
-		mailer:           newMailsDevMailer(config),
-		turnstile:        newTurnstileVerifier(config),
-		devices:          devices,
-		resources:        newResourceStore(db, config.ResourceHMACSecret),
-		tunnels:          newTunnelRegistry(),
-		events:           newEventHub(),
-		grantEvents:      newGrantEventHub(),
-		preferenceEvents: newSessionPreferenceEventHub(),
-		eventBridges:     newDeviceEventBridges(),
-		mux:              http.NewServeMux(),
-		startupErr:       startupErr,
+		config:             config,
+		auth:               auth,
+		mailer:             newMailsDevMailer(config),
+		turnstile:          newTurnstileVerifier(config),
+		devices:            devices,
+		resources:          newResourceStore(db, config.ResourceHMACSecret),
+		tunnels:            newTunnelRegistry(),
+		events:             newEventHub(),
+		notifications:      newNotificationStore(db),
+		notificationEvents: newNotificationHub(),
+		grantEvents:        newGrantEventHub(),
+		preferenceEvents:   newSessionPreferenceEventHub(),
+		eventBridges:       newDeviceEventBridges(),
+		mux:                http.NewServeMux(),
+		startupErr:         startupErr,
 	}
 	server.routes()
 	return server
@@ -118,6 +122,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/admin/invites/{id}/enable", s.requireAdmin(s.handleAdminEnableInvite))
 	s.mux.HandleFunc("DELETE /api/admin/invites/{id}", s.requireAdmin(s.handleAdminDeleteInvite))
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
+	s.mux.HandleFunc("GET /api/notifications", s.requireAuth(s.handleListNotifications))
+	s.mux.HandleFunc("POST /api/notifications", s.requireAuth(s.handleCreateNotification))
+	s.mux.HandleFunc("POST /api/notifications/read", s.requireAuth(s.handleReadNotifications))
+	s.mux.HandleFunc("DELETE /api/notifications/{id}", s.requireAuth(s.handleDeleteNotification))
+	s.mux.HandleFunc("DELETE /api/notifications", s.requireAuth(s.handleClearNotifications))
+	s.mux.HandleFunc("GET /api/notifications/events", s.requireAuth(s.handleNotificationEvents))
 	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
 	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}/session-preferences", s.requireAuth(s.handleListSessionPreferences))

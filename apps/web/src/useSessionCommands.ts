@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { Session, logFrontend, opencode } from "./api";
+import { CreateCloudNotification, Session, logFrontend, opencode } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession, projectName } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
@@ -9,7 +9,7 @@ import { SelectedModel, useWebStore } from "./store";
 
 type UseSessionCommandsOptions = {
   activeDirectory: string;
-  addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
+  createNotification?: (notification: CreateCloudNotification) => Promise<void>;
   busyAction: BusyAction | null;
   canCreateSession: boolean;
   isMobileConsole: boolean;
@@ -40,7 +40,7 @@ type UseSessionCommandsOptions = {
 
 export function useSessionCommands({
   activeDirectory,
-  addNotificationHistory,
+  createNotification = async () => undefined,
   busyAction,
   canCreateSession,
   isMobileConsole,
@@ -99,8 +99,7 @@ export function useSessionCommands({
         path: "/cm/restart",
         projectPath: requestDirectory,
       });
-      addNotificationHistory({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
-      notifications.show({ title: "opencode serve restarted", message: projectName(requestDirectory), color: "green" });
+      void createNotification({ sourceKey: `restart:${selectedDeviceId}:${Date.now()}`, kind: "success", title: "opencode serve restarted", message: projectName(requestDirectory), color: "green", target: { deviceId: selectedDeviceId, projectPath: requestDirectory } });
       await Promise.all([
         loadSessions(requestDirectory, { force: true }),
         refreshProjectsAndResources(),

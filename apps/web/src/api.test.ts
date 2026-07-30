@@ -18,6 +18,12 @@ import {
   resolveSession,
   rotateDeviceCredentials,
   updateSessionPreference,
+  clearNotifications,
+  createNotification,
+  deleteNotification,
+  listNotifications,
+  markNotificationsRead,
+  notificationEventsURL,
 } from "./api";
 
 const gzipJSONContentType = "application/x-code-mirror-gzip-json";
@@ -349,6 +355,25 @@ describe("device lifecycle api", () => {
       "/api/devices",
       expect.objectContaining({ method: "POST", cache: "no-store" }),
     );
+  });
+});
+
+describe("notification api", () => {
+  it("uses authenticated notification endpoints and revision payloads", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ notifications: [], unreadCount: 0, revision: 4 }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await listNotifications();
+    await createNotification({ sourceKey: "permission:dev_1:perm_1", kind: "warning", title: "Approval", message: "Needed" });
+    await markNotificationsRead(4);
+    await deleteNotification("notification_1");
+    await clearNotifications(4);
+    const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo, RequestInit]>;
+    expect(calls.map((call) => call[0])).toEqual([
+      "/api/notifications", "/api/notifications", "/api/notifications/read", "/api/notifications/notification_1", "/api/notifications?throughRevision=4",
+    ]);
+    expect(JSON.parse(String(calls[1]?.[1]?.body))).toMatchObject({ sourceKey: "permission:dev_1:perm_1" });
+    expect(JSON.parse(String(calls[2]?.[1]?.body))).toEqual({ throughRevision: 4 });
+    expect(notificationEventsURL()).toBe("/api/notifications/events");
   });
 });
 

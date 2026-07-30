@@ -7,7 +7,6 @@ import { useWebStore } from "./store";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 
 type UseAccountDeviceActionsOptions = {
-  addNotificationHistory: (notification: { title: string; message: string; color?: string }) => void;
   clearLocalAuth: () => void;
   refreshDevices: (options?: { silent?: boolean }) => Promise<void>;
   resetAuthForms: () => void;
@@ -27,7 +26,6 @@ type UseAccountDeviceActionsOptions = {
 };
 
 export function useAccountDeviceActions({
-  addNotificationHistory,
   clearLocalAuth,
   refreshDevices,
   resetAuthForms,
@@ -75,7 +73,6 @@ export function useAccountDeviceActions({
       setSessionStatusDetailValue({ type: "unknown" });
       setEventState("offline");
       resetPasswordForm();
-      addNotificationHistory({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
       notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
     }
   }

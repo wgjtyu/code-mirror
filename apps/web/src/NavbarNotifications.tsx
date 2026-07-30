@@ -45,7 +45,7 @@ export function NavbarNotificationsContent({
         <Group justify="space-between" gap="xs" className="notifications-content-header">
           <Box>
             <Text fw={900}>Notifications ({count})</Text>
-            <Text size="xs" c="dimmed">Latest local notification history</Text>
+            <Text size="xs" c="dimmed">Latest account-synced notifications</Text>
           </Box>
           <Button size="xs" variant="light" disabled={count === 0} onClick={onClear}>Clear</Button>
         </Group>

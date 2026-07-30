@@ -68,10 +68,8 @@ describe("App device cache", () => {
     expect(notification.closest(".app-main")).toBeNull();
     expect(within(notification).getByText("Request failed")).toBeInTheDocument();
     expect(within(notification).getByText("devices unavailable")).toBeInTheDocument();
-    expect(useWebStore.getState().notificationHistory).toEqual([
-      { id: "existing", title: "Existing", message: "old", color: "blue", createdAt: 1 },
-    ]);
-    expect(useWebStore.getState().notificationUnreadCount).toBe(4);
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(0);
     const failureCall = showSpy.mock.calls.find(([options]) => options && (options as { title?: unknown }).title === "Request failed");
     expect(failureCall).toBeDefined();
     const options = failureCall?.[0] as { title: string; message: string; color: string; autoClose: unknown };
