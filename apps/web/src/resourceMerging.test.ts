@@ -135,21 +135,90 @@ describe("mergeProjectResources", () => {
 });
 
 describe("mergeSessionResources", () => {
-  it("gives resource-only shared sessions canonical activity time from updatedAt", () => {
-    const resource: SessionResource = {
-      id: "shared",
+  function resource(partial: Partial<SessionResource> & { id: string }): SessionResource {
+    return {
       deviceId: "dev_1",
       opencodeProjectId: "project_1",
       ownerUserId: "owner_1",
       accessRole: "viewer",
       seenAt: "2026-02-05T00:00:00Z",
-      updatedAt: "2026-02-06T00:00:00Z",
+      ...partial,
     };
+  }
 
-    expect(mergeSessionResources([], [resource], "dev_1", "project_1")).toMatchObject([{
+  it("preserves distinct canonical activity times when matching resources share seenAt", () => {
+    const sessions = [
+      { id: "first", lastActivityTime: Date.parse("2026-02-01T00:00:00Z") },
+      { id: "second", lastActivityTime: Date.parse("2026-02-02T00:00:00Z") },
+    ];
+    const resources = [resource({ id: "first" }), resource({ id: "second" })];
+
+    expect(mergeSessionResources(sessions, resources, "dev_1", "project_1").map((session) => session.lastActivityTime)).toEqual([
+      Date.parse("2026-02-01T00:00:00Z"),
+      Date.parse("2026-02-02T00:00:00Z"),
+    ]);
+  });
+
+  it("preserves an existing session's canonical time.updated over resource seenAt", () => {
+    const session = { id: "existing", time: { updated: 1_770_000_000 } };
+    const merged = mergeSessionResources([session], [resource({ id: "existing" })], "dev_1", "project_1");
+
+    expect(merged[0]).toMatchObject({
+      id: "existing",
+      lastActivityTime: 1_770_000_000_000,
+    });
+  });
+
+  it("gives resource-only shared sessions canonical activity time from updatedAt", () => {
+    const sharedResource = resource({ id: "shared", updatedAt: "2026-02-06T00:00:00Z" });
+
+    expect(mergeSessionResources([], [sharedResource], "dev_1", "project_1")).toMatchObject([{
       id: "shared",
       updatedAt: "2026-02-06T00:00:00Z",
       lastActivityTime: Date.parse("2026-02-06T00:00:00Z"),
     }]);
+  });
+
+  it("prefers resource lastActivityTime for resource-only shared sessions", () => {
+    const sharedResource = resource({
+      id: "shared",
+      lastActivityTime: Date.parse("2026-02-07T00:00:00Z"),
+      updatedAt: "2026-02-06T00:00:00Z",
+    });
+    const newerSharedResource = resource({
+      id: "newer-shared",
+      lastActivityTime: Date.parse("2026-02-08T00:00:00Z"),
+      updatedAt: "2026-02-01T00:00:00Z",
+    });
+
+    expect(mergeSessionResources([], [sharedResource, newerSharedResource], "dev_1", "project_1")).toMatchObject([
+      { id: "newer-shared", lastActivityTime: Date.parse("2026-02-08T00:00:00Z") },
+      {
+        id: "shared",
+        seenAt: "2026-02-05T00:00:00Z",
+        lastActivityTime: Date.parse("2026-02-07T00:00:00Z"),
+      },
+    ]);
+  });
+
+  it("falls back from invalid canonical values", () => {
+    const session = { id: "existing", lastActivityTime: 0, updatedAt: "invalid" };
+    const matchingResource = resource({
+      id: "existing",
+      lastActivityTime: 0,
+      updatedAt: "invalid",
+      seenAt: "2026-02-04T00:00:00Z",
+    });
+    const resourceOnly = resource({
+      id: "shared",
+      lastActivityTime: 0,
+      updatedAt: "invalid",
+      seenAt: "2026-02-03T00:00:00Z",
+    });
+
+    expect(mergeSessionResources([session], [matchingResource, resourceOnly], "dev_1", "project_1")).toMatchObject([
+      { id: "existing", lastActivityTime: Date.parse("2026-02-04T00:00:00Z") },
+      { id: "shared", lastActivityTime: Date.parse("2026-02-03T00:00:00Z") },
+    ]);
   });
 });

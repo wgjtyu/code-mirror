@@ -212,6 +212,7 @@ export type SessionResource = {
   directory?: string;
   title?: string;
   accessRole?: ResourceAccessRole;
+  lastActivityTime?: number;
   updatedAt?: string;
   seenAt: string;
 };
