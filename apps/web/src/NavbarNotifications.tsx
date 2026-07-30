@@ -168,8 +168,8 @@ function NotificationHistoryDetails({ item }: { item: NotificationHistoryItem })
   return (
     <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
       <Box className="notification-history-details">
-        <Text fw={800} size="sm" mb={4} truncate>{item.title}</Text>
-        {item.message && <Text size="sm" truncate>{item.message}</Text>}
+        <Text fw={800} size="sm" mb={4}>{item.title}</Text>
+        {item.message && <Text size="sm">{item.message}</Text>}
       </Box>
       <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
     </Group>

@@ -196,4 +196,24 @@ describe("NavbarNotificationsContent pagination", () => {
 
     expect(screen.queryByText(/Load more/)).not.toBeInTheDocument();
   });
+
+  it("wraps long notification titles and messages without truncating them", () => {
+    const title = "very-long-notification-title-without-any-spaces-that-must-wrap";
+    const message = "very-long-notification-message-without-any-spaces-that-must-wrap";
+    render(
+      <MantineProvider>
+        <NavbarNotificationsContent
+          notifications={[{ id: "n_1", title, message, createdAt: 1 }]}
+          unreadCount={0}
+          onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
+          onOpen={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText(title)).not.toHaveAttribute("data-truncate");
+    expect(screen.getByText(message)).not.toHaveAttribute("data-truncate");
+    expect(screen.getByRole("button", { name: `Delete notification: ${title}` })).toBeInTheDocument();
+  });
 });
