@@ -1,22 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "react-router";
-import {
-  AppShell,
-  Box,
-  Loader,
-  Text,
-} from "@mantine/core";
+import { AppShell, Box, Loader, Text } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
-import { ProjectResource, Session, isAbortError, resolveProject, resolveSession } from "./api";
+import {
+  ProjectResource,
+  Session,
+  isAbortError,
+  resolveProject,
+  resolveSession,
+} from "./api";
 import { useAuth } from "./auth";
 import { ConsoleProvider } from "./ConsoleContext";
-import { NotificationHistoryItem, NotificationTarget, PendingQuestion, SendShortcut } from "./store";
-import { aggregateProjectCardStatus, ProjectCardStatus } from "./projectCardStatus";
+import {
+  NotificationHistoryItem,
+  NotificationTarget,
+  PendingQuestion,
+  SendShortcut,
+} from "./store";
+import {
+  aggregateProjectCardStatus,
+  ProjectCardStatus,
+} from "./projectCardStatus";
 import { usePendingInteractions } from "./usePendingInteractions";
 import { useOpencodeEvents } from "./useOpencodeEvents";
-import { normalizePermissionList, normalizeQuestionList, normalizeSession } from "./opencodeEventParser";
-import { removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import {
+  normalizePermissionList,
+  normalizeQuestionList,
+  normalizeSession,
+} from "./opencodeEventParser";
+import {
+  removeMessagePart,
+  upsertMessageInfo,
+  upsertMessagePart,
+} from "./messageReducers";
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { BusyAction } from "./appTypes";
@@ -70,7 +87,19 @@ import { useConsoleUiState } from "./useConsoleUiState";
 import { createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { MobileOverlayProvider } from "./useMobileOverlayHistory";
-import { AppRoute, parseRoute, routeTitle, mobileBackRoute, routeToPath, projectDirectoryName, chatPath, isUtilityRoute, isTrustedReturnTo, inboxInteractionPath, inboxPath } from "./routes";
+import {
+  AppRoute,
+  parseRoute,
+  routeTitle,
+  mobileBackRoute,
+  routeToPath,
+  projectDirectoryName,
+  chatPath,
+  isUtilityRoute,
+  isTrustedReturnTo,
+  inboxInteractionPath,
+  inboxPath,
+} from "./routes";
 import { useRouteHydration } from "./useRouteHydration";
 import { ConsoleLayout } from "./ConsoleLayout";
 import { useInboxPresentation } from "./useInboxPresentation";
@@ -81,13 +110,33 @@ import { inboxInteractionKey } from "./inboxPresentation";
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
 export function App() {
-  const { auth, currentUser, signIn, signOut, clearLocalAuth, refreshCurrentUser } = useAuth();
-  const isMobileConsole = useMediaQuery("(max-width: 48em), (max-height: 500px) and (pointer: coarse)");
+  const {
+    auth,
+    currentUser,
+    signIn,
+    signOut,
+    clearLocalAuth,
+    refreshCurrentUser,
+  } = useAuth();
+  const isMobileConsole = useMediaQuery(
+    "(max-width: 48em), (max-height: 500px) and (pointer: coarse)",
+  );
   const navigate = useNavigate();
   const [accessResourcesReady, setAccessResourcesReady] = useState(false);
   const location = useLocation();
   const currentRoute = parseRoute(location.pathname);
-  const { deviceModalOpen, error, messagesLoading, passwordModalOpen, settingsModalOpen, setDeviceModalOpen, setError, setMessagesLoading, setPasswordModalOpen, setSettingsModalOpen } = useConsoleUiState();
+  const {
+    deviceModalOpen,
+    error,
+    messagesLoading,
+    passwordModalOpen,
+    settingsModalOpen,
+    setDeviceModalOpen,
+    setError,
+    setMessagesLoading,
+    setPasswordModalOpen,
+    setSettingsModalOpen,
+  } = useConsoleUiState();
   useGlobalErrorLogging();
   const {
     activeDirectory,
@@ -163,17 +212,42 @@ export function App() {
     upsertPendingQuestion,
   } = useAppStoreBindings();
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
-  const prompt = selectedSessionId ? promptDraftBySessionId[selectedSessionId] || "" : promptWithoutSession;
+  const prompt = selectedSessionId
+    ? promptDraftBySessionId[selectedSessionId] || ""
+    : promptWithoutSession;
   const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
-  const { changePromptAgent, currentPromptAgent } = usePromptAgentSelection({ promptAgent, promptAgentBySessionId, selectedSessionId, setPromptAgent, setSessionPromptAgent });
+  const { changePromptAgent, currentPromptAgent } = usePromptAgentSelection({
+    promptAgent,
+    promptAgentBySessionId,
+    selectedSessionId,
+    setPromptAgent,
+    setSessionPromptAgent,
+  });
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
-  const authForms = useAuthForms({ auth, refreshCurrentUser, setBusyAction, setError, signIn });
+  const authForms = useAuthForms({
+    auth,
+    refreshCurrentUser,
+    setBusyAction,
+    setError,
+    signIn,
+  });
   const { resetAuthForms, resetPasswordForm } = authForms;
   const [answeringQuestionId, setAnsweringQuestionId] = useState("");
-  const [eventState, setEventState] = useState<"offline" | "connecting" | "live" | "reconnecting">("offline");
-  const { handleProjectListMetricsChange, projectListMetrics } = useProjectListMetrics();
-  const { sessionStatus, sessionStatusDetail, setSessionStatus, setSessionStatusDetail, setSessionStatusDetailValue, setSessionStatusValue } = useSessionStatusState();
-  const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } = useStorageStats({ addNotificationHistory, settingsModalOpen });
+  const [eventState, setEventState] = useState<
+    "offline" | "connecting" | "live" | "reconnecting"
+  >("offline");
+  const { handleProjectListMetricsChange, projectListMetrics } =
+    useProjectListMetrics();
+  const {
+    sessionStatus,
+    sessionStatusDetail,
+    setSessionStatus,
+    setSessionStatusDetail,
+    setSessionStatusDetailValue,
+    setSessionStatusValue,
+  } = useSessionStatusState();
+  const { clearMessageCache, refreshStorageStats, storageBusy, storageStats } =
+    useStorageStats({ addNotificationHistory, settingsModalOpen });
   const {
     activeDirectoryRef,
     activeOpencodeProjectIdRef,
@@ -185,50 +259,88 @@ export function App() {
     sessionResourcesRef,
     sessionsRef,
     visibleSessionKeysRef,
-  } = useAppRuntimeRefs({ activeDirectory, selectedDeviceId, selectedSessionId, sessions });
+  } = useAppRuntimeRefs({
+    activeDirectory,
+    selectedDeviceId,
+    selectedSessionId,
+    sessions,
+  });
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const openNotificationTargetRef = useRef<(target: NotificationTarget) => void>(() => undefined);
-  const { loggedPermissionIdsRef, notifiedPermissionIdsRef, notifiedQuestionIdsRef, resolvingSessionProjectIdsRef } = useInteractionRefs();
+  const openNotificationTargetRef = useRef<
+    (target: NotificationTarget) => void
+  >(() => undefined);
+  const {
+    loggedPermissionIdsRef,
+    notifiedPermissionIdsRef,
+    notifiedQuestionIdsRef,
+    resolvingSessionProjectIdsRef,
+  } = useInteractionRefs();
   const sseAuthCheckInFlightRef = useRef(false);
-  const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(() => undefined);
+  const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(
+    () => undefined,
+  );
   const sessionActivityVersionRef = useRef(new Map<string, number>());
   const devicesLoadedRef = useRef(false);
-  const manualProjectOpenRef = useRef<{ controller: AbortController; deviceId: string; generation: number; pathname: string } | null>(null);
+  const manualProjectOpenRef = useRef<{
+    controller: AbortController;
+    deviceId: string;
+    generation: number;
+    pathname: string;
+  } | null>(null);
   const manualProjectOpenGenerationRef = useRef(0);
   const pathnameRef = useRef(location.pathname);
   pathnameRef.current = location.pathname;
-  const onInboxInteractionDiscoveredRef = useRef<(kind: "permission" | "question", item: import("./store").PendingPermission | import("./store").PendingQuestion) => void>(() => undefined);
+  const onInboxInteractionDiscoveredRef = useRef<
+    (
+      kind: "permission" | "question",
+      item:
+        import("./store").PendingPermission | import("./store").PendingQuestion,
+    ) => void
+  >(() => undefined);
 
   useEffect(() => {
     const request = manualProjectOpenRef.current;
-    if (request && (request.deviceId !== selectedDeviceId || request.pathname !== location.pathname)) {
+    if (
+      request &&
+      (request.deviceId !== selectedDeviceId ||
+        request.pathname !== location.pathname)
+    ) {
       manualProjectOpenRef.current = null;
       request.controller.abort();
     }
   }, [location.pathname, selectedDeviceId]);
 
-  useEffect(() => () => {
-    ++manualProjectOpenGenerationRef.current;
-    manualProjectOpenRef.current?.controller.abort();
-    manualProjectOpenRef.current = null;
-  }, []);
-  const { logPermissionRequested, resolveSessionTitle, resolveNotificationContext } = createSessionResolution({
+  useEffect(
+    () => () => {
+      ++manualProjectOpenGenerationRef.current;
+      manualProjectOpenRef.current?.controller.abort();
+      manualProjectOpenRef.current = null;
+    },
+    [],
+  );
+  const {
+    logPermissionRequested,
+    resolveSessionTitle,
+    resolveNotificationContext,
+  } = createSessionResolution({
     sessionsRef,
     pendingTaskSessionsRef,
     sessionResourcesRef,
     projectResourcesRef,
     loggedPermissionIdsRef,
   });
-  const { registerSubAgentMessageListener, subAgentMessageListenersRef } = useSubAgentMessageListeners();
-  const { approvingPermissionAction, respondToPermission } = usePermissionResponses({
-    activeDirectory,
-    notifiedPermissionIdsRef,
-    projectPathInput,
-    recordInboxPermissionResponse,
-    removePendingPermission,
-    selectedDeviceId,
-    setError,
-  });
+  const { registerSubAgentMessageListener, subAgentMessageListenersRef } =
+    useSubAgentMessageListeners();
+  const { approvingPermissionAction, respondToPermission } =
+    usePermissionResponses({
+      activeDirectory,
+      notifiedPermissionIdsRef,
+      projectPathInput,
+      recordInboxPermissionResponse,
+      removePendingPermission,
+      selectedDeviceId,
+      setError,
+    });
   const {
     markPinnedToCurrentPosition,
     messageViewport,
@@ -246,7 +358,8 @@ export function App() {
   } = useNotifications({
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
-    openNotificationTarget: (target) => openNotificationTargetRef.current(target),
+    openNotificationTarget: (target) =>
+      openNotificationTargetRef.current(target),
     resolveNotificationContext,
     resolveSessionTitle,
     scrollMessagesToEnd,
@@ -282,18 +395,53 @@ export function App() {
     normalizeQuestionList,
     logPermissionRequested,
     notifyPermissionRequested,
-    onInboxInteractionDiscovered: (kind, item) => onInboxInteractionDiscoveredRef.current(kind, item),
+    onInboxInteractionDiscovered: (kind, item) =>
+      onInboxInteractionDiscoveredRef.current(kind, item),
     recordInboxQuestionResponse,
     errorMessage,
   });
-  const pendingInteractionCount = devicePendingPermissions.length + devicePendingQuestions.length;
-  const { hasOlderMessages, hasOlderSessions, loadMessages, loadMoreSessions, loadOlderMessages, loadSessions, messagesRefreshing, olderMessagesLoading, olderSessionsLoading, projectsRefreshing, recentProjects, refreshModelLimits, refreshProjects, revalidateSessions, sessionsRefreshing } = useProjectSessions({
+  const pendingInteractionCount =
+    devicePendingPermissions.length + devicePendingQuestions.length;
+  const routeProjectId = projectIdForDeviceRoute(currentRoute, selectedDeviceId);
+  const routeProjectResourceId = projectResourcesRef.current.find(
+    (project) =>
+      project.deviceId === selectedDeviceId &&
+      (project.id === routeProjectId || project.opencodeProjectId === routeProjectId),
+  )?.id || "";
+  const {
+    archivedCount,
+    archivedExpanded,
+    archivedLoading,
+    archivedSessions,
+    hasOlderArchivedSessions,
+    hasOlderMessages,
+    hasOlderSessions,
+    loadMessages,
+    loadMoreArchivedSessions,
+    loadMoreSessions,
+    loadOlderMessages,
+    loadSessions,
+    messagesRefreshing,
+    olderMessagesLoading,
+    olderSessionsLoading,
+    preferencePendingSessionIds,
+    projectsRefreshing,
+    recentProjects,
+    refreshModelLimits,
+    refreshSessionPreferences,
+    refreshProjects,
+    revalidateSessions,
+    sessionsRefreshing,
+    setSessionPreference,
+    toggleArchived,
+  } = useProjectSessions({
     activeProjectPath: activeDirectory,
     projectPath: projectPathInput,
     preserveMessagesScrollPosition,
     scrollMessagesToEnd,
     selectedDeviceId,
     selectedSessionId,
+    projectResourceId: routeProjectResourceId,
     setBusyAction,
     setError,
     setMessagesLoading,
@@ -363,7 +511,15 @@ export function App() {
     clearDeviceWorkspaceState,
   });
 
-  const { deviceName, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, submitDevice, submitLogout } = useAccountDeviceActions({
+  const {
+    deviceName,
+    newDeviceId,
+    newDeviceToken,
+    resetRegisteredDevice,
+    setDeviceName,
+    submitDevice,
+    submitLogout,
+  } = useAccountDeviceActions({
     addNotificationHistory,
     clearLocalAuth,
     refreshDevices,
@@ -398,7 +554,12 @@ export function App() {
     shareUser,
     submitResourceShare,
     updateResourceShareRole,
-  } = useResourceSharing({ addNotificationHistory, refreshMyShares, refreshProjectResources, refreshSessionResources });
+  } = useResourceSharing({
+    addNotificationHistory,
+    refreshMyShares,
+    refreshProjectResources,
+    refreshSessionResources,
+  });
   useConsoleBootstrap({
     auth,
     refreshDevices,
@@ -457,29 +618,45 @@ export function App() {
     sessions,
     sessionStatus,
   });
-  const projectStatusByPath: Record<string, ProjectCardStatus> = buildProjectStatusByPath(
-    derived.visibleProjects,
-    selectedDeviceId,
-    sessionRuntimeStatusByProjectKey,
-    devicePendingPermissions,
-    devicePendingQuestions,
-    sessionProjectIndex,
-  );
-  const sessionRuntimeStatuses = sessionRuntimeStatusByProjectKey[`${selectedDeviceId}:${activeDirectory || projectPathInput.trim()}`] || {};
-  const { openDeviceShare, openProjectShare, openSessionResourceShare, openSessionShare } = useShareActions({
+  const projectStatusByPath: Record<string, ProjectCardStatus> =
+    buildProjectStatusByPath(
+      derived.visibleProjects,
+      selectedDeviceId,
+      sessionRuntimeStatusByProjectKey,
+      devicePendingPermissions,
+      devicePendingQuestions,
+      sessionProjectIndex,
+    );
+  const sessionRuntimeStatuses =
+    sessionRuntimeStatusByProjectKey[
+      `${selectedDeviceId}:${activeDirectory || projectPathInput.trim()}`
+    ] || {};
+  const {
+    openDeviceShare,
+    openProjectShare,
+    openSessionResourceShare,
+    openSessionShare,
+  } = useShareActions({
     activeDirectory,
     canShareSelectedDevice: derived.canShareSelectedDevice,
     openResourceShare,
     selectedDevice: derived.selectedDevice,
-     sessionAccessRoles: derived.sessionAccessRoles,
+    sessionAccessRoles: derived.sessionAccessRoles,
   });
 
-  const { loadSessionMessages, openDeviceList, openProjectList, openProjectSessions, openSharedProject, openSharedSession } = useNavigationActions({
+  const {
+    loadSessionMessages,
+    openDeviceList,
+    openProjectList,
+    openProjectSessions,
+    openSharedProject,
+    openSharedSession,
+  } = useNavigationActions({
     activeDirectory,
     clearSessionIdleNotice,
     projectPathInput,
     selectedDeviceId,
-     sessionAccessRoles: derived.sessionAccessRoles,
+    sessionAccessRoles: derived.sessionAccessRoles,
     setActiveProjectPath,
     setProjectPath,
     bindSelectedSession,
@@ -494,32 +671,56 @@ export function App() {
     manualProjectOpenRef.current?.controller.abort();
     manualProjectOpenRef.current = null;
 
-    const knownProject = projectResourceForDirectory(projectResourcesRef.current, deviceId, directory);
+    const knownProject = projectResourceForDirectory(
+      projectResourcesRef.current,
+      deviceId,
+      directory,
+    );
     if (knownProject) {
       openProjectSessions(knownProject.id);
       return;
     }
 
     const controller = new AbortController();
-    const request = { controller, deviceId, generation, pathname: location.pathname };
+    const request = {
+      controller,
+      deviceId,
+      generation,
+      pathname: location.pathname,
+    };
     manualProjectOpenRef.current = request;
-    const isCurrentRequest = () => manualProjectOpenRef.current === request
-      && generation === manualProjectOpenGenerationRef.current
-      && !controller.signal.aborted
-      && useWebStore.getState().selectedDeviceId === deviceId
-      && pathnameRef.current === request.pathname;
+    const isCurrentRequest = () =>
+      manualProjectOpenRef.current === request &&
+      generation === manualProjectOpenGenerationRef.current &&
+      !controller.signal.aborted &&
+      useWebStore.getState().selectedDeviceId === deviceId &&
+      pathnameRef.current === request.pathname;
     let stage = "load sessions";
 
     try {
       setError("");
-      await loadSessions(directory, { activateSession: false, deviceId, signal: controller.signal, throwOnError: true });
+      await loadSessions(directory, {
+        activateSession: false,
+        deviceId,
+        signal: controller.signal,
+        throwOnError: true,
+      });
       if (!isCurrentRequest()) return;
       stage = "refresh project metadata";
-      const resources = await refreshProjectsAndResources({ signal: controller.signal, throwOnError: true });
+      const resources = await refreshProjectsAndResources({
+        signal: controller.signal,
+        throwOnError: true,
+      });
       if (!isCurrentRequest()) return;
-      const project = projectResourceForDirectory(resources, deviceId, directory);
+      const project = projectResourceForDirectory(
+        resources,
+        deviceId,
+        directory,
+      );
       if (!project) {
-        setError(`Unable to open project: no project resource was created for ${directory}`);
+        setError(
+          `Unable to open project: no project resource was created for ${directory}`,
+        );
         return;
       }
       openProjectSessions(project.id);
@@ -545,8 +746,11 @@ export function App() {
       }
 
       if (target.sessionID && !projectId && !directory) {
-        const knownSession = sessionResourcesRef.current.find((session) => session.id === target.sessionID);
-        const indexedSession = useWebStore.getState().sessionProjectIndex[target.sessionID];
+        const knownSession = sessionResourcesRef.current.find(
+          (session) => session.id === target.sessionID,
+        );
+        const indexedSession =
+          useWebStore.getState().sessionProjectIndex[target.sessionID];
         if (knownSession) {
           deviceId = knownSession.deviceId;
           projectId = knownSession.projectId || knownSession.opencodeProjectId;
@@ -565,15 +769,23 @@ export function App() {
       }
 
       if (!projectId && directory) {
-        const found = projectResources.find(p => p.deviceId === deviceId && p.directory === directory);
+        const found = projectResources.find(
+          (p) => p.deviceId === deviceId && p.directory === directory,
+        );
         if (found) {
           projectId = found.id;
         }
       }
 
       if (!projectId && target.sessionID) {
-        const sessionResource = sessionResourcesRef.current.find((session) => session.deviceId === deviceId && session.id === target.sessionID);
-        projectId = sessionResource?.projectId || sessionResource?.opencodeProjectId || directory;
+        const sessionResource = sessionResourcesRef.current.find(
+          (session) =>
+            session.deviceId === deviceId && session.id === target.sessionID,
+        );
+        projectId =
+          sessionResource?.projectId ||
+          sessionResource?.opencodeProjectId ||
+          directory;
         directory ||= sessionResource?.directory;
         projectId ||= directory || "shared";
       }
@@ -597,8 +809,20 @@ export function App() {
           setProjectPath(directory);
           setActiveProjectPath(directory);
         }
-        await loadMessages(target.sessionID, { deviceId, requestDirectory: directory, scrollToEnd: !target.messageID, force: true });
-        navigate(routeToPath({ name: "chat", deviceId, projectId, sessionId: target.sessionID }));
+        await loadMessages(target.sessionID, {
+          deviceId,
+          requestDirectory: directory,
+          scrollToEnd: !target.messageID,
+          force: true,
+        });
+        navigate(
+          routeToPath({
+            name: "chat",
+            deviceId,
+            projectId,
+            sessionId: target.sessionID,
+          }),
+        );
       } else if (directory) {
         navigate(routeToPath({ name: "sessions", deviceId, projectId }));
       } else {
@@ -614,20 +838,23 @@ export function App() {
       navigate(routeToPath({ name: "devices" }));
     }
   }
-  openNotificationTargetRef.current = (target) => { void openNotificationTarget(target); };
+  openNotificationTargetRef.current = (target) => {
+    void openNotificationTarget(target);
+  };
   const handleOpenNotification = (item: NotificationHistoryItem) => {
     markNotificationsRead();
     if (item.target) void openNotificationTarget(item.target);
   };
-  const { handleViewedSelectedSession, scheduleIdleMessageRefresh } = useIdleSessionHandling({
-    activeDirectoryRef,
-    clearSessionIdleNotice,
-    loadMessages,
-    markPinnedToCurrentPosition,
-    selectedDeviceIdRef,
-    selectedSessionIdRef,
-    sessionsRef,
-  });
+  const { handleViewedSelectedSession, scheduleIdleMessageRefresh } =
+    useIdleSessionHandling({
+      activeDirectoryRef,
+      clearSessionIdleNotice,
+      loadMessages,
+      markPinnedToCurrentPosition,
+      selectedDeviceIdRef,
+      selectedSessionIdRef,
+      sessionsRef,
+    });
   const { canPrintMessage, printMessage } = useMessagePrinting({
     activeDirectory,
     printCustomFontFamily,
@@ -660,8 +887,19 @@ export function App() {
     hasPendingInteractionForSession,
     notifyTaskCompleted,
   });
-  const selectedSessionTodos = useSelectedSessionTodos(selectedDeviceId, selectedSessionId);
-  const models = useModelManagement({ activeDirectory, auth, enabled: Boolean(derived.selectedDevice), modelLimits, refreshModelLimits, selectedDeviceId, selectedSession: derived.selectedSession });
+  const selectedSessionTodos = useSelectedSessionTodos(
+    selectedDeviceId,
+    selectedSessionId,
+  );
+  const models = useModelManagement({
+    activeDirectory,
+    auth,
+    enabled: Boolean(derived.selectedDevice),
+    modelLimits,
+    refreshModelLimits,
+    selectedDeviceId,
+    selectedSession: derived.selectedSession,
+  });
   const modelOptions = mergeModels(models, modelLimits);
 
   useIdleProjectPromotion({
@@ -673,7 +911,14 @@ export function App() {
     selectedDeviceId,
   });
 
-  const { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe } = useSessionCommands({
+  const {
+    abortSelectedSession,
+    changeSessionModel,
+    createSession,
+    regenerateSessionTitle,
+    regeneratingSessionIds,
+    restartCurrentServe,
+  } = useSessionCommands({
     activeDirectory,
     addNotificationHistory,
     busyAction,
@@ -702,37 +947,42 @@ export function App() {
     setSessions,
     statusRequestDirectory,
     onSessionCreated: (session) => {
-      const project = projectResources.find(p => p.deviceId === selectedDeviceId && p.directory === session.directory);
+      const project = projectResources.find(
+        (p) =>
+          p.deviceId === selectedDeviceId && p.directory === session.directory,
+      );
       if (project && session.id) {
         navigate(chatPath(selectedDeviceId, project.id, session.id));
       }
     },
   });
-  const { handlePromptChange, handlePromptKeyDown, sendPrompt } = usePromptSubmission({
-    activeDirectory,
-    addPendingTaskSession,
-    markPendingSessionActivity: (sessionID: string) => markPendingSessionActivityRef.current(sessionID),
-    busyAction,
-    clearPromptDraft,
-    currentPromptAgent,
-    projectPathInput,
-    prompt,
-    promptAttachments,
-    resolveSessionTitle,
-    scrollMessagesToEnd,
-    selectedDeviceId,
-    selectedPromptModel: derived.selectedPromptModel,
-    selectedSession: derived.selectedSession,
-    selectedSessionId,
-    selectedSessionViewOnly: derived.selectedSessionViewOnly,
-    sendShortcut,
-    setBusyAction,
-    setError,
-    setPromptAttachments,
-    setPromptDraft,
-    setPromptWithoutSession,
-    setSessionStatus,
-  });
+  const { handlePromptChange, handlePromptKeyDown, sendPrompt } =
+    usePromptSubmission({
+      activeDirectory,
+      addPendingTaskSession,
+      markPendingSessionActivity: (sessionID: string) =>
+        markPendingSessionActivityRef.current(sessionID),
+      busyAction,
+      clearPromptDraft,
+      currentPromptAgent,
+      projectPathInput,
+      prompt,
+      promptAttachments,
+      resolveSessionTitle,
+      scrollMessagesToEnd,
+      selectedDeviceId,
+      selectedPromptModel: derived.selectedPromptModel,
+      selectedSession: derived.selectedSession,
+      selectedSessionId,
+      selectedSessionViewOnly: derived.selectedSessionViewOnly,
+      sendShortcut,
+      setBusyAction,
+      setError,
+      setPromptAttachments,
+      setPromptDraft,
+      setPromptWithoutSession,
+      setSessionStatus,
+    });
   usePromptKeyboardShortcuts({
     auth,
     changePromptAgent,
@@ -769,7 +1019,8 @@ export function App() {
     logPermissionRequested,
     notifyPermissionRequested,
     notifyQuestionRequested,
-    onInboxInteractionDiscovered: (kind, item) => onInboxInteractionDiscoveredRef.current(kind, item),
+    onInboxInteractionDiscovered: (kind, item) =>
+      onInboxInteractionDiscoveredRef.current(kind, item),
     removePendingPermission,
     removePendingQuestion,
     rememberSessionProjects,
@@ -811,13 +1062,16 @@ export function App() {
     scheduleIdleMessageRefresh,
     scrollMessagesToEndIfNearBottom,
     notifyTaskCompleted,
-    markPendingSessionActivity: (sessionID: string) => markPendingSessionActivityRef.current(sessionID),
+    markPendingSessionActivity: (sessionID: string) =>
+      markPendingSessionActivityRef.current(sessionID),
     refreshSelectedSessionStatus,
     refreshPendingPermissions,
     refreshPendingQuestions,
     refreshDevices,
     refreshProjects,
-    refreshActiveProjectSessions: (deviceId, directory) => revalidateSessions(directory, { deviceId }),
+    refreshActiveProjectSessions: (deviceId, directory) =>
+      revalidateSessions(directory, { deviceId }),
+    refreshSessionPreferences,
     refreshProjectResources,
     refreshSessionResources,
     refreshMyShares,
@@ -858,14 +1112,46 @@ export function App() {
     if (location.pathname === inboxPath) return;
     if (!inboxPresentation.active) return;
     const currentRoute = parseRoute(location.pathname);
-    const currentKey = currentRoute?.name === "inboxInteraction" ? inboxInteractionKey(currentRoute.kind, currentRoute.deviceId, currentRoute.interactionId) : null;
+    const currentKey =
+      currentRoute?.name === "inboxInteraction"
+        ? inboxInteractionKey(
+            currentRoute.kind,
+            currentRoute.deviceId,
+            currentRoute.interactionId,
+          )
+        : null;
     if (currentKey === inboxPresentation.activeKey) return;
-    const stateReturnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
-    const stateRoute = isTrustedReturnTo(stateReturnTo) ? parseRoute(new URL(stateReturnTo as string, window.location.origin).pathname) : null;
-    const returnTo = stateRoute?.name !== "inboxInteraction" && isTrustedReturnTo(stateReturnTo) ? stateReturnTo : location.pathname + location.search;
+    const stateReturnTo = (location.state as { returnTo?: unknown } | null)
+      ?.returnTo;
+    const stateRoute = isTrustedReturnTo(stateReturnTo)
+      ? parseRoute(
+          new URL(stateReturnTo as string, window.location.origin).pathname,
+        )
+      : null;
+    const returnTo =
+      stateRoute?.name !== "inboxInteraction" &&
+      isTrustedReturnTo(stateReturnTo)
+        ? stateReturnTo
+        : location.pathname + location.search;
     const active = inboxPresentation.active;
-    navigate(inboxInteractionPath(active.item.deviceId, active.kind, active.item.id, active.item.projectPath), { state: { returnTo }, replace: Boolean(currentKey) });
-  }, [isMobileConsole, inboxPresentation.active, inboxPresentation.activeKey, location.pathname, location.search, location.state, navigate]);
+    navigate(
+      inboxInteractionPath(
+        active.item.deviceId,
+        active.kind,
+        active.item.id,
+        active.item.projectPath,
+      ),
+      { state: { returnTo }, replace: Boolean(currentKey) },
+    );
+  }, [
+    isMobileConsole,
+    inboxPresentation.active,
+    inboxPresentation.activeKey,
+    location.pathname,
+    location.search,
+    location.state,
+    navigate,
+  ]);
 
   const authPageProps = buildAuthPageProps({
     ...authForms,
@@ -878,7 +1164,9 @@ export function App() {
     return (
       <Box className="boot-screen">
         <Loader color="blue" />
-        <Text c="dimmed" fw={600}>Checking control link...</Text>
+        <Text c="dimmed" fw={600}>
+          Checking control link...
+        </Text>
       </Box>
     );
   }
@@ -888,17 +1176,25 @@ export function App() {
   }
 
   const selectedProject = selectedDeviceId
-    ? projectResourceForDirectory(projectResources, selectedDeviceId, activeDirectory)
+    ? projectResourceForDirectory(
+        projectResources,
+        selectedDeviceId,
+        activeDirectory,
+      )
     : undefined;
-  const routeProjectId = projectIdForDeviceRoute(currentRoute, selectedDeviceId);
-  const canonicalProjectId = currentRoute && "sessionId" in currentRoute && currentRoute.sessionId === selectedSessionId
-    ? routeProjectId
-    : "";
+  const canonicalProjectId =
+    currentRoute &&
+    "sessionId" in currentRoute &&
+    currentRoute.sessionId === selectedSessionId
+      ? routeProjectId
+      : "";
 
-  const onProjectBack = currentRoute?.name === "projects" ? openDeviceList : undefined;
-  const onSessionBack = currentRoute?.name === "sessions" || currentRoute?.name === "chat"
-    ? () => openProjectList(currentRoute.deviceId)
-    : undefined;
+  const onProjectBack =
+    currentRoute?.name === "projects" ? openDeviceList : undefined;
+  const onSessionBack =
+    currentRoute?.name === "sessions" || currentRoute?.name === "chat"
+      ? () => openProjectList(currentRoute.deviceId)
+      : undefined;
 
   const consoleLayoutProps = buildConsoleLayoutProps({
     abortSelectedSession,
@@ -921,7 +1217,9 @@ export function App() {
     devices,
     devicesRefreshing,
     eventState,
-    handleOpenProject: (path: string) => { void openProjectPath(path); },
+    handleOpenProject: (path: string) => {
+      void openProjectPath(path);
+    },
     onProjectBack,
     onSessionBack,
     handleProjectListMetricsChange,
@@ -931,15 +1229,35 @@ export function App() {
     handleVisibleSessionKeysChange,
     hasOlderMessages,
     hasOlderSessions,
+    archivedCount,
+    archivedSessions,
+    archivedExpanded,
+    archivedLoading,
+    hasOlderArchivedSessions,
     isMobileConsole: Boolean(isMobileConsole),
     loadMoreSessions,
+    loadMoreArchivedSessions,
     loadOlderMessages,
     loadSessions,
     loadSessionMessages: (session: Session) => {
-      const project = projectResourceForDirectory(projectResourcesRef.current, selectedDeviceId, session.directory || activeDirectory);
-      const routedProjectId = !session.directory || session.directory === activeDirectory ? routeProjectId : "";
+      const project = projectResourceForDirectory(
+        projectResourcesRef.current,
+        selectedDeviceId,
+        session.directory || activeDirectory,
+      );
+      const routedProjectId =
+        !session.directory || session.directory === activeDirectory
+          ? routeProjectId
+          : "";
       loadSessionMessages(session, project?.id || routedProjectId);
     },
+    onPreferenceChange: routeProjectResourceId
+      ? setSessionPreference
+      : undefined,
+    preferencePendingSessionIds: routeProjectResourceId
+      ? preferencePendingSessionIds
+      : undefined,
+    toggleArchived: routeProjectResourceId ? toggleArchived : undefined,
     messages,
     messagesLoading,
     messagesRefreshing,
@@ -977,9 +1295,9 @@ export function App() {
     selectedSessionViewOnly: derived.selectedSessionViewOnly,
     sendPrompt,
     sendShortcut,
-     sessionAccessRoles: derived.sessionAccessRoles,
-     sessionRuntimeStatuses,
-     sessionStatus,
+    sessionAccessRoles: derived.sessionAccessRoles,
+    sessionRuntimeStatuses,
+    sessionStatus,
     sessionStatusDetail,
     sessionsRefreshing,
     setDeviceModalOpen,
@@ -1012,11 +1330,15 @@ export function App() {
     settingsModalProps: {
       desktopNotificationsEnabled,
       notificationPermission,
-      onClearMessageCache: () => { void clearMessageCache(); },
+      onClearMessageCache: () => {
+        void clearMessageCache();
+      },
       onClose: () => setSettingsModalOpen(false),
       onDesktopNotificationsChange: setDesktopNotificationsEnabled,
       onRequestNotifications: requestNotifications,
-      onRefreshStorageStats: () => { void refreshStorageStats(); },
+      onRefreshStorageStats: () => {
+        void refreshStorageStats();
+      },
       onSendShortcutChange: setSendShortcut,
       onSoundAlertVolumeChange: setSoundAlertVolume,
       onSoundAlertsChange: setSoundAlertsEnabled,
@@ -1068,17 +1390,29 @@ export function App() {
     },
   });
 
-  const backRoute = currentRoute ? mobileBackRoute(currentRoute, devices.length) : null;
+  const backRoute = currentRoute
+    ? mobileBackRoute(currentRoute, devices.length)
+    : null;
 
   let onMobileBackHandler: (() => void) | undefined;
   if (currentRoute && currentRoute.name === "inboxInteraction") {
     const deviceId = currentRoute.deviceId;
     const kind = currentRoute.kind;
     const interactionId = currentRoute.interactionId;
-    const returnToState = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    const returnToState = (location.state as { returnTo?: unknown } | null)
+      ?.returnTo;
     onMobileBackHandler = () => {
-      if ((kind === "question" && answeringQuestionId === interactionId) || (kind === "permission" && approvingPermissionAction?.id === interactionId)) return;
-      useWebStore.getState().markInboxInteractionDeferred(inboxInteractionKey(kind, deviceId, interactionId));
+      if (
+        (kind === "question" && answeringQuestionId === interactionId) ||
+        (kind === "permission" &&
+          approvingPermissionAction?.id === interactionId)
+      )
+        return;
+      useWebStore
+        .getState()
+        .markInboxInteractionDeferred(
+          inboxInteractionKey(kind, deviceId, interactionId),
+        );
       if (isTrustedReturnTo(returnToState)) {
         navigate(returnToState as string);
       } else {
@@ -1086,7 +1420,8 @@ export function App() {
       }
     };
   } else if (isUtilityRoute(currentRoute)) {
-    const returnTo = (location.state as { returnTo?: unknown } | null)?.returnTo;
+    const returnTo = (location.state as { returnTo?: unknown } | null)
+      ?.returnTo;
     if (isTrustedReturnTo(returnTo)) {
       onMobileBackHandler = () => navigate(-1);
     } else {
@@ -1100,8 +1435,11 @@ export function App() {
     ? routeTitle(
         currentRoute,
         derived.selectedDevice?.name,
-        selectedProject ? (selectedProject.title || projectDirectoryName(selectedProject.directory)) : undefined,
-        derived.selectedSession?.title
+        selectedProject
+          ? selectedProject.title ||
+              projectDirectoryName(selectedProject.directory)
+          : undefined,
+        derived.selectedSession?.title,
       )
     : "Code Mirror";
 
@@ -1134,7 +1472,9 @@ export function App() {
     mobileTitle,
     pendingInteractionCount,
     permissions: devicePendingPermissions,
-    inboxHistory: inboxHistory.filter((entry) => entry.item.deviceId === selectedDeviceId),
+    inboxHistory: inboxHistory.filter(
+      (entry) => entry.item.deviceId === selectedDeviceId,
+    ),
     projectResources,
     questions: devicePendingQuestions,
     opencodeProjects: derived.visibleProjects,
@@ -1149,7 +1489,9 @@ export function App() {
     count: pendingInteractionCount,
     questions: devicePendingQuestions,
     permissions: devicePendingPermissions,
-    inboxHistory: inboxHistory.filter((entry) => entry.item.deviceId === selectedDeviceId),
+    inboxHistory: inboxHistory.filter(
+      (entry) => entry.item.deviceId === selectedDeviceId,
+    ),
     projectResources,
     answeringQuestionId,
     approvingPermissionAction,
@@ -1210,31 +1552,46 @@ export function App() {
           <DeviceRegisterModal {...deviceRegisterModalProps} />
           <ResourceShareModal {...resourceShareModalProps} />
           <ConsoleHeader {...consoleHeaderProps} />
-          {!isMobileConsole && inboxPresentation.hydrated && !passwordModalOpen && !settingsModalOpen && !deviceModalOpen && !shareModalOpen && (() => {
-            const suppressed = location.pathname === "/inbox" || location.pathname.startsWith("/inbox/");
-            const active = suppressed ? null : inboxPresentation.active;
-            return (
-              <InboxInteractionModal
-                interaction={active}
-                answeringQuestionId={answeringQuestionId}
-                approvingPermissionAction={approvingPermissionAction}
-                projectResources={projectResources}
-                opencodeProjects={derived.visibleProjects}
-                sessionProjectIndex={sessionProjectIndex}
-                pendingQueueCount={inboxPresentation.next.length}
-                onRespondQuestion={respondToQuestion}
-                onRejectQuestion={rejectQuestion}
-                onRespondPermission={respondToPermission}
-                onLater={() => {
-                  if (inboxPresentation.active) inboxPresentation.laterInteraction(inboxPresentation.active);
-                }}
-                dismissDisabled={Boolean(
-                  (inboxPresentation.active?.kind === "question" && answeringQuestionId === inboxPresentation.active.item.id) ||
-                  (inboxPresentation.active?.kind === "permission" && approvingPermissionAction?.id === inboxPresentation.active.item.id)
-                )}
-              />
-            );
-          })()}
+          {!isMobileConsole &&
+            inboxPresentation.hydrated &&
+            !passwordModalOpen &&
+            !settingsModalOpen &&
+            !deviceModalOpen &&
+            !shareModalOpen &&
+            (() => {
+              const suppressed =
+                location.pathname === "/inbox" ||
+                location.pathname.startsWith("/inbox/");
+              const active = suppressed ? null : inboxPresentation.active;
+              return (
+                <InboxInteractionModal
+                  interaction={active}
+                  answeringQuestionId={answeringQuestionId}
+                  approvingPermissionAction={approvingPermissionAction}
+                  projectResources={projectResources}
+                  opencodeProjects={derived.visibleProjects}
+                  sessionProjectIndex={sessionProjectIndex}
+                  pendingQueueCount={inboxPresentation.next.length}
+                  onRespondQuestion={respondToQuestion}
+                  onRejectQuestion={rejectQuestion}
+                  onRespondPermission={respondToPermission}
+                  onLater={() => {
+                    if (inboxPresentation.active)
+                      inboxPresentation.laterInteraction(
+                        inboxPresentation.active,
+                      );
+                  }}
+                  dismissDisabled={Boolean(
+                    (inboxPresentation.active?.kind === "question" &&
+                      answeringQuestionId ===
+                        inboxPresentation.active.item.id) ||
+                    (inboxPresentation.active?.kind === "permission" &&
+                      approvingPermissionAction?.id ===
+                        inboxPresentation.active.item.id),
+                  )}
+                />
+              );
+            })()}
           <ConsoleLayout {...consoleLayoutProps}>
             <Outlet />
           </ConsoleLayout>
@@ -1246,7 +1603,9 @@ export function App() {
 
 function scrollMessageIntoView(messageID: string) {
   window.setTimeout(() => {
-    const element = Array.from(document.querySelectorAll<HTMLElement>("[data-message-id]")).find((candidate) => candidate.dataset.messageId === messageID);
+    const element = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-message-id]"),
+    ).find((candidate) => candidate.dataset.messageId === messageID);
     element?.scrollIntoView({ block: "center" });
   }, 0);
 }
@@ -1254,7 +1613,10 @@ function scrollMessageIntoView(messageID: string) {
 function buildProjectStatusByPath(
   projects: { worktree: string }[],
   deviceId: string,
-  runtimeStatuses: Record<string, Record<string, import("./useOpencodeEvents").SessionStatusType>>,
+  runtimeStatuses: Record<
+    string,
+    Record<string, import("./useOpencodeEvents").SessionStatusType>
+  >,
   pendingPermissions: import("./store").PendingPermission[],
   pendingQuestions: import("./store").PendingQuestion[],
   sessionProjectIndex: Record<string, import("./store").SessionProjectInfo>,
@@ -1275,17 +1637,33 @@ function buildProjectStatusByPath(
 }
 
 function projectIdForDeviceRoute(route: AppRoute | null, deviceId: string) {
-  return route && "projectId" in route && route.deviceId === deviceId ? route.projectId : "";
+  return route && "projectId" in route && route.deviceId === deviceId
+    ? route.projectId
+    : "";
 }
 
-function projectResourceForDirectory(resources: ProjectResource[], deviceId: string, directory: string) {
-  return resources.find((project) => project.deviceId === deviceId && project.directory === directory);
+function projectResourceForDirectory(
+  resources: ProjectResource[],
+  deviceId: string,
+  directory: string,
+) {
+  return resources.find(
+    (project) =>
+      project.deviceId === deviceId && project.directory === directory,
+  );
 }
 
-export function isCurrentNotificationTarget(target: NotificationTarget, currentDeviceId: string, currentProjectPath: string, currentSessionId: string) {
+export function isCurrentNotificationTarget(
+  target: NotificationTarget,
+  currentDeviceId: string,
+  currentProjectPath: string,
+  currentSessionId: string,
+) {
   const sameDevice = !target.deviceId || target.deviceId === currentDeviceId;
-  const sameProject = !target.projectPath || target.projectPath === currentProjectPath;
-  const sameSession = !target.sessionID || target.sessionID === currentSessionId;
+  const sameProject =
+    !target.projectPath || target.projectPath === currentProjectPath;
+  const sameSession =
+    !target.sessionID || target.sessionID === currentSessionId;
   return sameDevice && sameProject && sameSession;
 }
 

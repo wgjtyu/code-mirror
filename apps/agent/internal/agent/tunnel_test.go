@@ -58,6 +58,8 @@ func TestHeavyRequestMatrix(t *testing.T) {
 		{"attachment GET", http.MethodGet, "/cm/attachments", false},
 		{"file content", http.MethodGet, "/file/content", true},
 		{"file content POST", http.MethodPost, "/file/content", false},
+		{"session catalog", http.MethodGet, "/cm/session-catalog", true},
+		{"session catalog POST", http.MethodPost, "/cm/session-catalog", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -87,6 +88,9 @@ type rehydrateCall struct {
 }
 
 func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if request.Method == http.MethodGet && request.Path == "/cm/session-catalog" {
+		return p.handleSessionCatalog(ctx, request)
+	}
 	if isMessageBlobNamespace(request.Path) {
 		if request.Method != http.MethodGet {
 			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "blob not found"}, nil
@@ -118,6 +122,177 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}
 	return p.handle(ctx, request, true)
+}
+
+func (p *OpencodeProxy) handleSessionCatalog(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if strings.TrimSpace(request.ProjectPath) == "" {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "project path is required"}, nil
+	}
+	baseURL, err := p.baseURL(ctx, request.ProjectPath)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	query, err := p.directoryQuery("/session", "", request.ProjectPath)
+	if err != nil {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: err.Error()}, nil
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid project directory"}, nil
+	}
+	values.Set("roots", "true")
+	values.Set("limit", strconv.Itoa(sessionUpstreamScanLimit))
+	targetURL, err := joinURL(baseURL, "/session", values.Encode())
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	client := p.HTTPClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	response, err := client.Do(httpRequest)
+	if err != nil {
+		if p.Manager != nil {
+			p.Manager.MarkRuntimeError(request.ProjectPath, err)
+		}
+		return protocol.Envelope{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		envelope, _, err := readLimitedResponse(response)
+		return envelope, err
+	}
+	rawSessions, boundary, err := readBoundedCatalogSessionArray(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
+	if err != nil {
+		if errors.Is(err, errPagedScanLimit) {
+			return oversizedPagedEnvelope(nil), nil
+		}
+		return protocol.Envelope{}, err
+	}
+	cards := make([]protocol.SessionCatalogCard, 0, len(rawSessions))
+	for _, raw := range filterMainSessions(rawSessions) {
+		card, err := sessionCatalogCard(raw)
+		if err != nil {
+			return protocol.Envelope{}, err
+		}
+		cards = append(cards, card)
+	}
+	sort.SliceStable(cards, func(i, j int) bool {
+		if cards[i].LastActivityTime != cards[j].LastActivityTime {
+			return cards[i].LastActivityTime > cards[j].LastActivityTime
+		}
+		return cards[i].ID > cards[j].ID
+	})
+	catalog := protocol.SessionCatalog{Sessions: cards, Truncated: boundary}
+	catalog.Revision = sessionCatalogRevision(cards)
+	body, err := json.Marshal(catalog)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if len(body) > protocol.MaxResponseBody {
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "session catalog exceeds the tunnel safety limit"}, nil
+	}
+	if p.Manager != nil {
+		remember, err := json.Marshal(cards)
+		if err == nil {
+			p.Manager.RememberSessions(request.ProjectPath, remember)
+		}
+	}
+	headers := map[string]string(nil)
+	if boundary {
+		headers = map[string]string{"X-Catalog-Truncated": "true"}
+	}
+	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, nil
+}
+
+func readBoundedCatalogSessionArray(reader io.Reader) ([]json.RawMessage, bool, error) {
+	decoder := json.NewDecoder(reader)
+	opening, err := decoder.Token()
+	if err != nil {
+		return nil, false, err
+	}
+	if opening != json.Delim('[') {
+		return nil, false, fmt.Errorf("invalid session response")
+	}
+	sessions := make([]json.RawMessage, 0, sessionUpstreamScanLimit)
+	for len(sessions) < sessionUpstreamScanLimit && decoder.More() {
+		var session json.RawMessage
+		if err := decoder.Decode(&session); err != nil {
+			return nil, false, err
+		}
+		sessions = append(sessions, session)
+	}
+	boundary := len(sessions) == sessionUpstreamScanLimit
+	if decoder.More() {
+		return sessions, true, nil
+	}
+	closing, err := decoder.Token()
+	if err != nil {
+		return nil, false, err
+	}
+	if closing != json.Delim(']') {
+		return nil, false, fmt.Errorf("invalid session response")
+	}
+	return sessions, boundary, nil
+}
+
+func sessionCatalogCard(raw json.RawMessage) (protocol.SessionCatalogCard, error) {
+	var source struct {
+		ID        string                         `json:"id"`
+		ParentID  string                         `json:"parentID"`
+		ParentId  string                         `json:"parentId"`
+		Parent_id string                         `json:"parent_id"`
+		Title     string                         `json:"title"`
+		Directory string                         `json:"directory"`
+		ProjectID string                         `json:"projectID"`
+		ProjectId string                         `json:"projectId"`
+		UpdatedAt string                         `json:"updatedAt"`
+		SeenAt    string                         `json:"seenAt"`
+		CreatedAt string                         `json:"createdAt"`
+		Cost      *float64                       `json:"cost"`
+		Tokens    *protocol.SessionCatalogTokens `json:"tokens"`
+		Model     *protocol.SessionCatalogModel  `json:"model"`
+		Status    json.RawMessage                `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &source); err != nil {
+		return protocol.SessionCatalogCard{}, err
+	}
+	parentID := source.ParentID
+	if parentID == "" {
+		parentID = source.ParentId
+	}
+	if parentID == "" {
+		parentID = source.Parent_id
+	}
+	projectID := source.ProjectID
+	if projectID == "" {
+		projectID = source.ProjectId
+	}
+	activity := sessionActivityTime(raw)
+	card := protocol.SessionCatalogCard{ID: source.ID, ParentID: parentID, Title: source.Title, Directory: source.Directory, ProjectID: projectID, UpdatedAt: source.UpdatedAt, SeenAt: source.SeenAt, CreatedAt: source.CreatedAt, Cost: source.Cost, Tokens: source.Tokens, Model: source.Model, LastActivityTime: activity}
+	if len(source.Status) > 0 && string(source.Status) != "null" {
+		status := &protocol.SessionCatalogStatus{}
+		if err := json.Unmarshal(source.Status, status); err != nil {
+			if err := json.Unmarshal(source.Status, &status.Type); err != nil {
+				return protocol.SessionCatalogCard{}, err
+			}
+		}
+		card.Status = status
+	}
+	if activity > 0 {
+		card.LastActivityAt = time.UnixMilli(activity).UTC().Format(time.RFC3339Nano)
+	}
+	return card, nil
+}
+
+func sessionCatalogRevision(cards []protocol.SessionCatalogCard) string {
+	encoded, _ := json.Marshal(cards)
+	sum := sha256.Sum256(encoded)
+	return fmt.Sprintf("%x", sum[:])
 }
 func (p *OpencodeProxy) ensureMessageBlobStore() error {
 	p.messageBlobOnce.Do(func() {

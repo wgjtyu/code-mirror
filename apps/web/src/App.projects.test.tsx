@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { mockFetch, renderApp, requestPath, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
 const desktopProjectRoute = "/devices/dev_1/projects";
@@ -138,7 +138,7 @@ describe("App project interactions", () => {
     await userEvent.click(await screen.findByText("code-mirror"));
     expect(await screen.findByRole("heading", { name: "Mac" })).toBeInTheDocument();
     expect(await screen.findByText("Project session")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Project session/ }));
+    await userEvent.click(screen.getAllByRole("button", { name: /Project session/ })[0]);
     expect(await screen.findByText("Loaded first session")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
@@ -156,9 +156,9 @@ describe("App project interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_dev_1_Usersalicework", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/Users/alice/work/code-mirror", createdAt: "", updatedAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_1", title: "Project session" }] } },
+      { path: "/api/resources/projects/projmeta_dev_1_Usersalicework/sessions", body: { body: [{ id: "ses_1", title: "Project session", directory: "/Users/alice/work/code-mirror" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
@@ -170,12 +170,8 @@ describe("App project interactions", () => {
     await waitFor(() => expect(useWebStore.getState().projectPath).toBe("/Users/alice/work/code-mirror"));
     expect(screen.queryByLabelText("Project path")).not.toBeInTheDocument();
     expect(await screen.findAllByText("Project session")).not.toHaveLength(0);
-    const sessionListCall = fetchMock.mock.calls.find(([, init]) => String(init?.body || "").includes('"path":"/session"'));
-    expect(JSON.parse(String(sessionListCall?.[1]?.body))).toMatchObject({
-      path: "/session",
-      query: "directory=%2FUsers%2Falice%2Fwork%2Fcode-mirror&cmLimit=30",
-      projectPath: "/Users/alice/work/code-mirror",
-    });
+    const sessionListCall = fetchMock.mock.calls.find(([input]) => requestPath(input) === "/api/resources/projects/projmeta_dev_1_Usersalicework/sessions");
+    expect(sessionListCall).toBeDefined();
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toBe(false);
   });
 
@@ -313,6 +309,10 @@ describe("App project interactions", () => {
       ...appRouteMocks("ses_a"),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [{ id: appProjectId, deviceId: "dev_1", ownerUserId: "usr_test", directory: "/workspace/app", createdAt: "", updatedAt: "" }] } },
+      { path: `/api/resources/projects/${appProjectId}/sessions`, body: { body: [
+        { id: "ses_a", title: "Alpha session", directory: "/workspace/app" },
+        { id: "ses_b", title: "Beta session", directory: "/workspace/app" },
+      ] } },
       { path: "/api/resources/sessions/ses_b", body: { id: "ses_b", deviceId: "dev_1", projectId: appProjectId, ownerUserId: "usr_test", directory: "/workspace/app", seenAt: "" } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
@@ -337,14 +337,14 @@ describe("App project interactions", () => {
     await userEvent.type(input, "Alpha draft");
     expect(input).toHaveValue("Alpha draft");
 
-    await userEvent.click(screen.getByRole("button", { name: /Beta session/ }));
+    await userEvent.click(screen.getAllByRole("button", { name: /Beta session/ })[0]);
     await waitFor(() => expect(getPathname()).toBe(appChatRoute("ses_b")));
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_b/message"'))).toBe(true));
     await waitFor(() => expect(input).toHaveValue(""));
     await userEvent.type(input, "Beta draft");
     expect(input).toHaveValue("Beta draft");
 
-    await userEvent.click(screen.getByRole("button", { name: /Alpha session/ }));
+    await userEvent.click(screen.getAllByRole("button", { name: /Alpha session/ })[0]);
     await waitFor(() => expect(input).toHaveValue("Alpha draft"));
   });
 
@@ -355,6 +355,10 @@ describe("App project interactions", () => {
       ...appRouteMocks("ses_a"),
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [{ id: appProjectId, deviceId: "dev_1", ownerUserId: "usr_test", directory: "/workspace/app", createdAt: "", updatedAt: "" }] } },
+      { path: `/api/resources/projects/${appProjectId}/sessions`, body: { body: [
+        { id: "ses_a", title: "Alpha session", directory: "/workspace/app" },
+        { id: "ses_b", title: "Beta session", directory: "/workspace/app" },
+      ] } },
       { path: "/api/resources/sessions/ses_b", body: { id: "ses_b", deviceId: "dev_1", projectId: appProjectId, ownerUserId: "usr_test", directory: "/workspace/app", seenAt: "" } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/status", body: { ok: true, status: 200, body: {} } },
@@ -379,10 +383,10 @@ describe("App project interactions", () => {
     await userEvent.click(screen.getByRole("radio", { name: "Plan" }));
     expect(screen.getByRole("radio", { name: "Plan" })).toBeChecked();
 
-    await userEvent.click(screen.getByRole("button", { name: /Beta session/ }));
+    await userEvent.click(screen.getAllByRole("button", { name: /Beta session/ })[0]);
     await waitFor(() => expect(screen.getByRole("radio", { name: "Build" })).toBeChecked());
 
-    await userEvent.click(screen.getByRole("button", { name: /Alpha session/ }));
+    await userEvent.click(screen.getAllByRole("button", { name: /Alpha session/ })[0]);
     await waitFor(() => expect(screen.getByRole("radio", { name: "Plan" })).toBeChecked());
   });
 
@@ -621,7 +625,7 @@ describe("App project interactions", () => {
     const { container } = renderApp(desktopProjectRoute);
 
     await userEvent.click(await screen.findByText("code-mirror"));
-    await userEvent.click(await screen.findByRole("button", { name: /Project session/ }));
+    await userEvent.click((await screen.findAllByRole("button", { name: /Project session/ }))[0]);
     expect(await screen.findByText("Message 0")).toBeInTheDocument();
     const viewport = container.querySelector<HTMLDivElement>(".message-scroll-area .mantine-ScrollArea-viewport");
     expect(viewport).not.toBeNull();
@@ -639,7 +643,7 @@ describe("App project interactions", () => {
     expect(olderCall.query).toContain("cmCursor=cur_next");
   });
 
-  it("shows cached project sessions without restoring Chat before refreshing them", async () => {
+  it("shows Cloud catalog sessions without restoring Chat", async () => {
     let resolveSessions: (() => void) | undefined;
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
@@ -647,25 +651,16 @@ describe("App project interactions", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_1", worktree: "/Users/alice/work/code-mirror", vcs: "git", time: { created: 1 } }] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { resolveSessions = resolve; }), body: { ok: true, status: 200, body: [{ id: "ses_fresh", title: "Fresh session", directory: "/Users/alice/work/code-mirror" }] } },
+      { path: "/api/resources/projects/projmeta_dev_1_Usersaliceworkco/sessions", delay: new Promise<void>((resolve) => { resolveSessions = resolve; }), body: { body: [{ id: "ses_fresh", title: "Fresh session", directory: "/Users/alice/work/code-mirror" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
     ], { matchByPath: true });
-    useWebStore.setState({
-      sessionsByProjectKey: { "dev_1:/Users/alice/work/code-mirror": [{ id: "ses_cached", title: "Cached session", directory: "/Users/alice/work/code-mirror" }] },
-      selectedSessionIdByProjectKey: { "dev_1:/Users/alice/work/code-mirror": "ses_cached" },
-      messagesBySessionKey: { "dev_1:ses_cached": [{ info: { id: "msg_cached", role: "assistant" }, parts: [{ type: "text", text: "Cached message" }] }] },
-    });
-
     renderApp(desktopProjectRoute);
 
     await userEvent.click(await screen.findByText("code-mirror"));
-    expect(await screen.findAllByText("Cached session")).not.toHaveLength(0);
-    expect(screen.queryByText("Cached message")).not.toBeInTheDocument();
     expect(useWebStore.getState().selectedSessionId).toBe("");
     expect(useWebStore.getState().messages).toEqual([]);
-    expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"message":"frontend project sessions cache checked"'))).toBe(true);
-    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session"'))).toBe(true));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => requestPath(input).endsWith("/sessions"))).toBe(true));
     resolveSessions?.();
     await waitFor(() => expect(screen.getAllByText("Fresh session").length).toBeGreaterThan(0));
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_fresh/message"'))).toBe(false);

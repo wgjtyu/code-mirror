@@ -15,7 +15,10 @@ class MockIntersectionObserver {
   }
 
   trigger(isIntersecting: boolean) {
-    this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    this.callback(
+      [{ isIntersecting } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    );
   }
 }
 
@@ -26,7 +29,13 @@ const baseProps = {
   loading: false,
   onLoadMessages: vi.fn(),
   onShareSession: vi.fn(),
-  selectedDevice: { id: "dev_1", name: "Mac", online: true, revoked: false, createdAt: "" },
+  selectedDevice: {
+    id: "dev_1",
+    name: "Mac",
+    online: true,
+    revoked: false,
+    createdAt: "",
+  },
   selectedSessionId: "",
   sessionAccessRoles: {},
   sessions: [
@@ -57,6 +66,25 @@ describe("MobileSessionList", () => {
     expect(screen.getByText("Second session")).toBeInTheDocument();
   });
 
+  it("provides mobile preference actions and archived disclosure", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          archivedCount={1}
+          onToggleArchived={vi.fn()}
+          onPreferenceChange={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+    expect(
+      screen.getAllByRole("button", { name: /Star session/ }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: "Archived sessions (1)" }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
+
   it("marks the selected session card", () => {
     render(
       <MantineProvider>
@@ -64,9 +92,13 @@ describe("MobileSessionList", () => {
       </MantineProvider>,
     );
 
-    const activeCard = screen.getByText("First session").closest("[data-session-key]");
+    const activeCard = screen
+      .getByText("First session")
+      .closest("[data-session-key]");
     expect(activeCard).toHaveClass("active");
-    const inactiveCard = screen.getByText("Second session").closest("[data-session-key]");
+    const inactiveCard = screen
+      .getByText("Second session")
+      .closest("[data-session-key]");
     expect(inactiveCard).not.toHaveClass("active");
   });
 
@@ -97,7 +129,9 @@ describe("MobileSessionList", () => {
       </MantineProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Share session First session" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Share session First session" }),
+    );
     expect(onShareSession).toHaveBeenCalledTimes(1);
     expect(onLoadMessages).not.toHaveBeenCalled();
   });
@@ -106,7 +140,11 @@ describe("MobileSessionList", () => {
     const onCreateSession = vi.fn();
     render(
       <MantineProvider>
-        <MobileSessionList {...baseProps} onCreateSession={onCreateSession} canCreateSession />
+        <MobileSessionList
+          {...baseProps}
+          onCreateSession={onCreateSession}
+          canCreateSession
+        />
       </MantineProvider>,
     );
 
@@ -120,7 +158,11 @@ describe("MobileSessionList", () => {
   it("disables new session button when user lacks operator access", () => {
     render(
       <MantineProvider>
-        <MobileSessionList {...baseProps} onCreateSession={vi.fn()} canCreateSession={false} />
+        <MobileSessionList
+          {...baseProps}
+          onCreateSession={vi.fn()}
+          canCreateSession={false}
+        />
       </MantineProvider>,
     );
 
@@ -131,7 +173,11 @@ describe("MobileSessionList", () => {
     const onLoadMoreSessions = vi.fn();
     render(
       <MantineProvider>
-        <MobileSessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
       </MantineProvider>,
     );
 
@@ -145,7 +191,11 @@ describe("MobileSessionList", () => {
     const onLoadMoreSessions = vi.fn();
     render(
       <MantineProvider>
-        <MobileSessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
       </MantineProvider>,
     );
 
@@ -159,7 +209,12 @@ describe("MobileSessionList", () => {
     const onLoadMoreSessions = vi.fn();
     render(
       <MantineProvider>
-        <MobileSessionList {...baseProps} hasOlderSessions olderSessionsLoading onLoadMoreSessions={onLoadMoreSessions} />
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          olderSessionsLoading
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
       </MantineProvider>,
     );
 
@@ -191,7 +246,11 @@ describe("MobileSessionList", () => {
   it("renders runtime status and suppresses the idle dot", () => {
     render(
       <MantineProvider>
-        <MobileSessionList {...baseProps} idleSessionIds={new Set(["ses_1"])} sessionRuntimeStatuses={{ ses_1: "retry" }} />
+        <MobileSessionList
+          {...baseProps}
+          idleSessionIds={new Set(["ses_1"])}
+          sessionRuntimeStatuses={{ ses_1: "retry" }}
+        />
       </MantineProvider>,
     );
     expect(screen.getByText("Retry")).toBeInTheDocument();
@@ -203,7 +262,16 @@ describe("MobileSessionList", () => {
       <MantineProvider>
         <MobileSessionList
           {...baseProps}
-          devicePendingPermissions={[{ id: "p1", deviceId: "dev_1", sessionID: "ses_1", projectPath: "/repo", title: "Read", createdAt: Date.now() }]}
+          devicePendingPermissions={[
+            {
+              id: "p1",
+              deviceId: "dev_1",
+              sessionID: "ses_1",
+              projectPath: "/repo",
+              title: "Read",
+              createdAt: Date.now(),
+            },
+          ]}
         />
       </MantineProvider>,
     );
@@ -243,7 +311,10 @@ describe("MobileSessionList", () => {
 
     rerender(
       <MantineProvider>
-        <MobileSessionList {...baseProps} selectedDevice={{ ...baseProps.selectedDevice, online: false }} />
+        <MobileSessionList
+          {...baseProps}
+          selectedDevice={{ ...baseProps.selectedDevice, online: false }}
+        />
       </MantineProvider>,
     );
 
@@ -253,20 +324,56 @@ describe("MobileSessionList", () => {
   it("renders and handles regeneration without selecting the card", async () => {
     const regenerate = vi.fn();
     const load = vi.fn();
-    render(<MantineProvider><MobileSessionList {...baseProps} onLoadMessages={load} onRegenerateSessionTitle={regenerate} sessionAccessRoles={{ ses_1: "owner" }} /></MantineProvider>);
-    await userEvent.click(screen.getByRole("button", { name: "Regenerate session name for ses_1" }));
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          onLoadMessages={load}
+          onRegenerateSessionTitle={regenerate}
+          sessionAccessRoles={{ ses_1: "owner" }}
+        />
+      </MantineProvider>,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Regenerate session name for ses_1" }),
+    );
     expect(regenerate).toHaveBeenCalledTimes(1);
     expect(load).not.toHaveBeenCalled();
   });
 
   it("hides regeneration for viewers", () => {
-    render(<MantineProvider><MobileSessionList {...baseProps} onRegenerateSessionTitle={vi.fn()} sessionAccessRoles={{ ses_1: "viewer" }} /></MantineProvider>);
-    expect(screen.queryByRole("button", { name: "Regenerate session name for ses_1" })).not.toBeInTheDocument();
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          onRegenerateSessionTitle={vi.fn()}
+          sessionAccessRoles={{ ses_1: "viewer" }}
+        />
+      </MantineProvider>,
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Regenerate session name for ses_1",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("loads only the mobile session whose title is regenerating", () => {
-    render(<MantineProvider><MobileSessionList {...baseProps} onRegenerateSessionTitle={vi.fn()} sessionAccessRoles={{ ses_1: "owner", ses_2: "owner" }} regeneratingSessionIds={new Set(["ses_2"])} /></MantineProvider>);
-    expect(screen.getByRole("button", { name: "Regenerate session name for ses_2" })).toHaveAttribute("data-loading");
-    expect(screen.getByRole("button", { name: "Regenerate session name for ses_1" })).not.toHaveAttribute("data-loading");
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          onRegenerateSessionTitle={vi.fn()}
+          sessionAccessRoles={{ ses_1: "owner", ses_2: "owner" }}
+          regeneratingSessionIds={new Set(["ses_2"])}
+        />
+      </MantineProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: "Regenerate session name for ses_2" }),
+    ).toHaveAttribute("data-loading");
+    expect(
+      screen.getByRole("button", { name: "Regenerate session name for ses_1" }),
+    ).not.toHaveAttribute("data-loading");
   });
 });

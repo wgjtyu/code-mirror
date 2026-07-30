@@ -458,7 +458,18 @@ function workspaceNavigator(container: HTMLElement) {
 }
 
 function sessionRequests(fetchMock: ReturnType<typeof mockFetch>) {
-  return opencodeRequests(fetchMock, "/session");
+  return fetchMock.mock.calls.filter(([input, init]) => {
+    if (
+      new URL(String(input), window.location.origin).pathname ===
+      `/api/resources/projects/${projectId}/sessions`
+    )
+      return true;
+    try {
+      return JSON.parse(String(init?.body || "{}")).path === "/session";
+    } catch {
+      return false;
+    }
+  });
 }
 
 function projectListRequests(fetchMock: ReturnType<typeof mockFetch>) {

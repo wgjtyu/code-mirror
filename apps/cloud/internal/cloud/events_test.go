@@ -3,6 +3,7 @@ package cloud
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -138,6 +139,37 @@ func TestGrantEventHubPublishesOnlyToTargetUser(t *testing.T) {
 	select {
 	case event := <-otherCh:
 		t.Fatalf("expected other user not to receive grant event, got %#v", event)
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestSessionPreferenceEventHubPublishesOnlyMinimalPayloadToTargetUser(t *testing.T) {
+	hub := newSessionPreferenceEventHub()
+	targetCh, releaseTarget := hub.subscribe("usr_target")
+	defer releaseTarget()
+	otherCh, releaseOther := hub.subscribe("usr_other")
+	defer releaseOther()
+
+	hub.send(sessionPreferenceEvent{TargetUserID: "usr_target", DeviceID: "dev_1", ProjectID: "proj_1", Revision: 3})
+
+	select {
+	case event := <-targetCh:
+		if event.DeviceID != "dev_1" || event.ProjectID != "proj_1" || event.Revision != 3 {
+			t.Fatalf("unexpected preference event: %#v", event)
+		}
+		body, err := json.Marshal(event)
+		if err != nil {
+			t.Fatalf("marshal preference event: %v", err)
+		}
+		if string(body) != `{"deviceId":"dev_1","projectId":"proj_1","revision":3}` {
+			t.Fatalf("unexpected preference event payload: %s", body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected target user to receive preference event")
+	}
+	select {
+	case event := <-otherCh:
+		t.Fatalf("expected other user not to receive preference event, got %#v", event)
 	case <-time.After(20 * time.Millisecond):
 	}
 }

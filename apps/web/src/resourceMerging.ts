@@ -1,4 +1,5 @@
 import { OpencodeProject, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { sessionActivityTime } from "./sessionActivity";
 
 export function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
   const merged = new Map<string, OpencodeProject>();
@@ -77,26 +78,30 @@ export function mergeSessionResources(sessions: Session[], resources: SessionRes
     .map((session) => {
       const resource = resourcesBySessionId.get(session.id);
       if (!resource) return session;
-      return {
+      const mergedSession = {
         ...session,
         title: session.title || resource.title,
         directory: session.directory || resource.directory,
         projectID: session.projectID || resource.projectId,
         updatedAt: session.updatedAt || resource.updatedAt || resource.seenAt,
       };
+      const lastActivityTime = sessionActivityTime(mergedSession);
+      return { ...mergedSession, ...(lastActivityTime !== undefined ? { lastActivityTime } : {}) };
     });
   const sharedResourceOnlySessions: Session[] = [];
   for (const resource of resourcesBySessionId.values()) {
     if (merged.some((session) => session.id === resource.id) || !isSharedAccessRole(resource.accessRole)) continue;
-    sharedResourceOnlySessions.push({
+    const session = {
       id: resource.id,
       title: resource.title,
       directory: resource.directory,
       projectID: resource.projectId,
       updatedAt: resource.updatedAt || resource.seenAt,
-    });
+    };
+    const lastActivityTime = sessionActivityTime(session);
+    sharedResourceOnlySessions.push({ ...session, ...(lastActivityTime !== undefined ? { lastActivityTime } : {}) });
   }
-  sharedResourceOnlySessions.sort((left, right) => sessionActivityTime(right) - sessionActivityTime(left));
+  sharedResourceOnlySessions.sort((left, right) => (sessionActivityTime(right) || 0) - (sessionActivityTime(left) || 0));
   return [...merged, ...sharedResourceOnlySessions];
 }
 
@@ -106,11 +111,4 @@ export function isSharedAccessRole(role: ResourceAccessRole | undefined) {
 
 function opencodeProjectTime(project: OpencodeProject) {
   return project.time?.initialized || project.time?.created || 0;
-}
-
-function sessionActivityTime(session: Session) {
-  const parsed = Date.parse(session.updatedAt || session.seenAt || session.createdAt || "");
-  if (Number.isFinite(parsed)) return parsed;
-  if (typeof session.time === "number") return session.time;
-  return session.time?.updated || session.time?.created || 0;
 }

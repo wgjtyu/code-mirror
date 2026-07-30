@@ -66,6 +66,7 @@ function setupHook(options: { webSocket?: boolean } = {}) {
   const selectedDeviceIdRef = { current: "device-old" };
   const activeDirectoryRef = { current: "" };
   const refreshActiveProjectSessions = vi.fn(() => Promise.resolve());
+  const refreshSessionPreferences = vi.fn(() => Promise.resolve());
   const subAgentMessageListeners = new Map<string, Set<(event: OpencodeEvent) => void>>();
   const result = renderHook(() => useRealtimeEventStream({
     auth: "authenticated",
@@ -87,12 +88,13 @@ function setupHook(options: { webSocket?: boolean } = {}) {
     refreshDevices: vi.fn(() => Promise.resolve()),
     refreshProjects: vi.fn(() => Promise.resolve()),
     refreshActiveProjectSessions,
+    refreshSessionPreferences,
     refreshProjectResources: vi.fn(() => Promise.resolve()),
     refreshSessionResources: vi.fn(() => Promise.resolve()),
     refreshMyShares: vi.fn(() => Promise.resolve()),
   }));
 
-  return { activeDirectoryRef, applyOpencodeEvent, eventSources, refreshActiveProjectSessions, result, selectedDeviceIdRef, subAgentMessageListeners, webSockets };
+  return { activeDirectoryRef, applyOpencodeEvent, eventSources, refreshActiveProjectSessions, refreshSessionPreferences, result, selectedDeviceIdRef, subAgentMessageListeners, webSockets };
 }
 
 afterEach(() => {
@@ -135,6 +137,23 @@ describe("createSerializedFrameQueue", () => {
 });
 
 describe("useRealtimeEventStream frame queue", () => {
+  it("refreshes matching preference changes once and ignores stale or unrelated events", async () => {
+    const { eventSources, refreshSessionPreferences, result } = setupHook();
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({
+      event: "session_preferences_changed",
+      projectId: "proj_current",
+      body: { type: "session_preferences_changed", deviceId: "device-old", projectId: "proj_current", revision: 2 },
+    }) }));
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({
+      event: "session_preferences_changed",
+      projectId: "proj_current",
+      body: { type: "session_preferences_changed", deviceId: "device-new", projectId: "proj_current", revision: 3 },
+    }) }));
+
+    await waitFor(() => expect(refreshSessionPreferences).toHaveBeenCalledWith("device-old", "proj_current", 2));
+    expect(refreshSessionPreferences).toHaveBeenCalledTimes(1);
+    result.unmount();
+  });
   it("skips the first open and coalesces repeated exact-directory refreshes while a reopen refresh is pending", async () => {
     const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
     const source = eventSources[0];

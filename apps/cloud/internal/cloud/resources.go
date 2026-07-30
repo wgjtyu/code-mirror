@@ -69,6 +69,7 @@ type sessionResource struct {
 	Title             string    `json:"title,omitempty"`
 	AccessRole        string    `json:"accessRole,omitempty"`
 	UpdatedAt         string    `json:"updatedAt,omitempty"`
+	LastActivityTime  int64     `json:"lastActivityTime,omitempty"`
 	SeenAt            time.Time `json:"seenAt"`
 }
 
@@ -280,6 +281,52 @@ WHERE g.resource_type = ? AND g.user_id = ? AND s.project_id = ?`, resourceTypeS
 	return ""
 }
 
+func (s *resourceStore) sessionCatalogVisibilityRevision(userID string, deviceID string, projectID string) string {
+	if s == nil || s.db == nil || userID == "" || deviceID == "" || projectID == "" {
+		return ""
+	}
+	rows, err := s.db.Query(`
+SELECT resource_type, resource_id, role
+FROM resource_grants
+WHERE user_id = ? AND resource_type = ? AND resource_id = ?
+UNION ALL
+SELECT resource_type, resource_id, role
+FROM resource_grants
+WHERE user_id = ? AND resource_type = ? AND resource_id = ?
+UNION ALL
+SELECT g.resource_type, g.resource_id, g.role
+FROM resource_grants g
+JOIN opencode_sessions s ON s.id = g.resource_id
+WHERE g.user_id = ? AND g.resource_type = ? AND s.project_id = ?
+ORDER BY resource_type, resource_id, role`, userID, resourceTypeDevice, deviceID, userID, resourceTypeProject, projectID, userID, resourceTypeSession, projectID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var grants []struct {
+		ResourceType string `json:"type"`
+		ResourceID   string `json:"id"`
+		Role         string `json:"role"`
+	}
+	for rows.Next() {
+		var grant struct {
+			ResourceType string `json:"type"`
+			ResourceID   string `json:"id"`
+			Role         string `json:"role"`
+		}
+		if err := rows.Scan(&grant.ResourceType, &grant.ResourceID, &grant.Role); err != nil {
+			return ""
+		}
+		grants = append(grants, grant)
+	}
+	if rows.Err() != nil {
+		return ""
+	}
+	body, _ := json.Marshal(grants)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
 func (s *resourceStore) visibleSessionsForProject(projectID string, userID string) map[string]string {
 	roles := map[string]string{}
 	if s == nil || s.db == nil || projectID == "" || userID == "" {
@@ -386,7 +433,7 @@ func (s *resourceStore) listSessions() ([]sessionResource, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.seen_at
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
 ORDER BY s.seen_at DESC, s.title, s.id`)
@@ -398,7 +445,7 @@ ORDER BY s.seen_at DESC, s.title, s.id`)
 	for rows.Next() {
 		var session sessionResource
 		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText); err != nil {
 			return nil, err
 		}
 		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
@@ -412,7 +459,7 @@ func (s *resourceStore) listOwnedSharedSessions(ownerUserID string) ([]sessionRe
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.seen_at
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
 WHERE s.owner_user_id = ?
@@ -426,7 +473,7 @@ ORDER BY s.seen_at DESC, s.title, s.id`, ownerUserID, resourceTypeSession)
 	for rows.Next() {
 		var session sessionResource
 		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText); err != nil {
 			return nil, err
 		}
 		session.AccessRole = "owner"
@@ -481,10 +528,10 @@ func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
 	var session sessionResource
 	var seenAtText string
 	err := s.db.QueryRow(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.seen_at
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
-WHERE s.id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText)
+WHERE s.id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText)
 	session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
 	return session, err
 }
@@ -548,25 +595,27 @@ func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fall
 			projectID = s.projectMetadataID(deviceID, directory)
 		}
 		_, _ = s.db.Exec(`
-INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, last_activity_time, seen_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   device_id = excluded.device_id,
   project_id = excluded.project_id,
   owner_user_id = excluded.owner_user_id,
   directory = excluded.directory,
-  title = excluded.title,
-  updated_at = excluded.updated_at,
-  seen_at = excluded.seen_at`,
-			session.ID, deviceID, nullString(projectID), ownerUserID, nullString(directory), nullString(session.Title), nullString(session.UpdatedAt), now)
+   title = excluded.title,
+   updated_at = excluded.updated_at,
+	last_activity_time = CASE WHEN excluded.last_activity_time = 0 THEN opencode_sessions.last_activity_time ELSE excluded.last_activity_time END,
+   seen_at = excluded.seen_at`,
+			session.ID, deviceID, nullString(projectID), ownerUserID, nullString(directory), nullString(session.Title), nullString(session.UpdatedAt), session.LastActivityTime, now)
 	}
 }
 
 type sessionMetadata struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Directory string `json:"directory"`
-	UpdatedAt string `json:"updatedAt"`
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	Directory        string `json:"directory"`
+	UpdatedAt        string `json:"updatedAt"`
+	LastActivityTime int64  `json:"lastActivityTime"`
 }
 
 func (s *resourceStore) projectMetadataID(deviceID string, directory string) string {

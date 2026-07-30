@@ -91,4 +91,20 @@ describe("opencodeEventParser", () => {
       tokens: { input: 2, output: 3 },
     });
   });
+
+  it("preserves session timestamp sources and exposes canonical activity time", () => {
+    expect(normalizeSession({
+      id: "s4",
+      updatedAt: "2026-02-06T00:00:00Z",
+      seenAt: "2026-02-05T00:00:00Z",
+      createdAt: "2026-02-04T00:00:00Z",
+      time: { updated: 1_770_000_000, created: 1_760_000_000 },
+    })).toMatchObject({
+      updatedAt: "2026-02-06T00:00:00Z",
+      seenAt: "2026-02-05T00:00:00Z",
+      createdAt: "2026-02-04T00:00:00Z",
+      time: { updated: 1_770_000_000_000, created: 1_760_000_000_000 },
+      lastActivityTime: Date.parse("2026-02-06T00:00:00Z"),
+    });
+  });
 });

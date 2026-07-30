@@ -370,7 +370,7 @@ func heavyRequest(m protocol.Envelope) bool {
 	_, _, exactMessage := protocol.ExactMessagePathIDs(m.Method, m.Path)
 	blobRead := isMessageBlobNamespace(m.Path)
 	attachments := strings.HasPrefix(m.Path, "/cm/attachments") && (m.Path == "/cm/attachments" || strings.HasPrefix(m.Path, "/cm/attachments/"))
-	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || exactMessage || blobRead || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && m.Path == "/file/content"
+	return (m.Method == http.MethodGet || m.Method == http.MethodPost) && sessionMessage || exactMessage || blobRead || m.Method == http.MethodPost && attachments || m.Method == http.MethodGet && (m.Path == "/file/content" || m.Path == "/cm/session-catalog")
 }
 
 func (c *TunnelClient) logQueueSaturation(message protocol.Envelope, queueName string, queue chan tunnelJob, subscriptionID string) {

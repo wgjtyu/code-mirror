@@ -7,7 +7,7 @@ import { useWebStore } from "./store";
 async function renderParentSession() {
   renderApp("/devices/dev_1/projects");
   await userEvent.click(await screen.findByText("app"));
-  await userEvent.click(await screen.findByRole("button", { name: /Parent session/ }));
+  await userEvent.click((await screen.findAllByRole("button", { name: /Parent session/ }))[0]);
 }
 
 afterEach(() => {

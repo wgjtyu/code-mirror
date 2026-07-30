@@ -1,0 +1,19 @@
+export function formatCalendarTime(value?: number, referenceTime = Date.now()) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const referenceDate = new Date(referenceTime);
+  const pad = (part: number) => String(part).padStart(2, "0");
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const monthDay = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const dateLabel = date.getFullYear() === referenceDate.getFullYear() ? monthDay : `${date.getFullYear()}-${monthDay}`;
+  const absoluteTime = `${dateLabel} ${time}`;
+  const calendarDayDifference = (
+    Date.UTC(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+    - Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+  ) / 86_400_000;
+  if (calendarDayDifference === 0) return time;
+  if (calendarDayDifference === 1) return `昨天 ${time}`;
+  if (calendarDayDifference === 2) return `前天 ${time}`;
+  return absoluteTime;
+}

@@ -2,6 +2,7 @@ import { MessageBundle, Session, Todo, TokenUsage, logFrontend } from "./api";
 import { decodeCompressedValues } from "./compressedValue";
 import { PendingPermission, PendingQuestion, PendingQuestionInfo, QuestionOption } from "./store";
 import { OpencodeEvent, SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
+import { normalizeSessionTime, sessionActivityTime } from "./sessionActivity";
 
 export function opencodeEventSessionID(data: string): string {
   const wrapper = parseJSON(data);
@@ -104,6 +105,14 @@ export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | 
   if (type === "todo.updated") {
     return { ...event, sessionID, todos: normalizeTodos(properties.todos) };
   }
+  if (type === "session_preferences_changed") {
+    return {
+      ...event,
+      deviceId: stringPartValue(payload.deviceId),
+      projectID: stringPartValue(payload.projectId) || event.projectID,
+      preferenceRevision: optionalNumberValue(payload.revision),
+    };
+  }
   return event;
 }
 
@@ -132,13 +141,16 @@ export function normalizePermissionList(value: unknown, deviceId: string, projec
 
 export function normalizeSession(value: Record<string, unknown>): Session {
   const model = isObject(value.model) ? value.model : undefined;
-  return {
+  const session = {
     id: stringValue(value.id, ""),
     parentID: stringPartValue(value.parentID) || stringPartValue(value.parentId) || stringPartValue(value.parent_id),
     title: typeof value.title === "string" ? value.title : undefined,
     directory: stringPartValue(value.directory),
     projectID: stringPartValue(value.projectID) || stringPartValue(value.projectId),
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : undefined,
+    seenAt: typeof value.seenAt === "string" ? value.seenAt : undefined,
+    createdAt: typeof value.createdAt === "string" ? value.createdAt : undefined,
+    time: normalizeSessionTime(value.time),
     cost: optionalNumberValue(value.cost),
     tokens: normalizeTokens(value.tokens),
     model: model ? {
@@ -147,6 +159,8 @@ export function normalizeSession(value: Record<string, unknown>): Session {
       variant: stringPartValue(model.variant),
     } : undefined,
   };
+  const lastActivityTime = sessionActivityTime(session);
+  return { ...session, ...(lastActivityTime !== undefined ? { lastActivityTime } : {}) };
 }
 
 function eventSessionID(properties: Record<string, unknown>) {

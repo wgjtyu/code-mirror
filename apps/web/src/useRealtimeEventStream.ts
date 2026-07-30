@@ -26,6 +26,7 @@ type UseRealtimeEventStreamOptions = {
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
   refreshProjects: () => Promise<void>;
   refreshActiveProjectSessions: (deviceId: string, directory: string) => Promise<void>;
+  refreshSessionPreferences: (deviceId: string, projectId: string, revision: number) => Promise<void>;
   refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
@@ -66,6 +67,7 @@ export function useRealtimeEventStream({
   refreshDevices,
   refreshProjects,
   refreshActiveProjectSessions,
+  refreshSessionPreferences,
   refreshProjectResources,
   refreshSessionResources,
   refreshMyShares,
@@ -76,6 +78,7 @@ export function useRealtimeEventStream({
   const refreshDevicesRef = useRef(refreshDevices);
   const refreshProjectsRef = useRef(refreshProjects);
   const refreshActiveProjectSessionsRef = useRef(refreshActiveProjectSessions);
+  const refreshSessionPreferencesRef = useRef(refreshSessionPreferences);
   const refreshProjectResourcesRef = useRef(refreshProjectResources);
   const refreshSessionResourcesRef = useRef(refreshSessionResources);
   const refreshMySharesRef = useRef(refreshMyShares);
@@ -86,6 +89,7 @@ export function useRealtimeEventStream({
   refreshDevicesRef.current = refreshDevices;
   refreshProjectsRef.current = refreshProjects;
   refreshActiveProjectSessionsRef.current = refreshActiveProjectSessions;
+  refreshSessionPreferencesRef.current = refreshSessionPreferences;
   refreshProjectResourcesRef.current = refreshProjectResources;
   refreshSessionResourcesRef.current = refreshSessionResources;
   refreshMySharesRef.current = refreshMyShares;
@@ -145,6 +149,7 @@ export function useRealtimeEventStream({
       });
       if (cancelled) return;
       if (!opencodeEvent) return;
+      const eventDeviceId = opencodeEvent.deviceId;
       if (earlySessionID) markPendingSessionActivity(earlySessionID);
       opencodeEvent.deviceId = selectedDeviceId;
       if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
@@ -154,6 +159,14 @@ export function useRealtimeEventStream({
         return;
       }
       setEventState("live");
+      if (opencodeEvent.type === "session_preferences_changed") {
+        const deviceId = eventDeviceId || selectedDeviceId;
+        const projectId = opencodeEvent.projectID || "";
+        const revision = opencodeEvent.preferenceRevision;
+        if (deviceId !== selectedDeviceId || !projectId || revision === undefined) return;
+        void refreshSessionPreferencesRef.current(deviceId, projectId, revision);
+        return;
+      }
       if (opencodeEvent.type === "resource_grants_changed") {
         void logFrontend("info", "resource grants changed from realtime", { deviceId: selectedDeviceId });
         void refreshDevicesRef.current({ silent: true });

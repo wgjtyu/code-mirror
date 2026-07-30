@@ -17,18 +17,19 @@ var BuildTime = "unknown"
 type currentUserContextKey struct{}
 
 type Server struct {
-	config       Config
-	auth         *authStore
-	mailer       mailer
-	turnstile    turnstileVerifier
-	devices      *deviceStore
-	resources    *resourceStore
-	tunnels      *tunnelRegistry
-	events       *eventHub
-	grantEvents  *grantEventHub
-	eventBridges *deviceEventBridges
-	mux          *http.ServeMux
-	startupErr   error
+	config           Config
+	auth             *authStore
+	mailer           mailer
+	turnstile        turnstileVerifier
+	devices          *deviceStore
+	resources        *resourceStore
+	tunnels          *tunnelRegistry
+	events           *eventHub
+	grantEvents      *grantEventHub
+	preferenceEvents *sessionPreferenceEventHub
+	eventBridges     *deviceEventBridges
+	mux              *http.ServeMux
+	startupErr       error
 }
 
 func NewServer(config Config) *Server {
@@ -52,18 +53,19 @@ func NewServer(config Config) *Server {
 		auth, _ = newAuthStore(config, nil)
 	}
 	server := &Server{
-		config:       config,
-		auth:         auth,
-		mailer:       newMailsDevMailer(config),
-		turnstile:    newTurnstileVerifier(config),
-		devices:      devices,
-		resources:    newResourceStore(db, config.ResourceHMACSecret),
-		tunnels:      newTunnelRegistry(),
-		events:       newEventHub(),
-		grantEvents:  newGrantEventHub(),
-		eventBridges: newDeviceEventBridges(),
-		mux:          http.NewServeMux(),
-		startupErr:   startupErr,
+		config:           config,
+		auth:             auth,
+		mailer:           newMailsDevMailer(config),
+		turnstile:        newTurnstileVerifier(config),
+		devices:          devices,
+		resources:        newResourceStore(db, config.ResourceHMACSecret),
+		tunnels:          newTunnelRegistry(),
+		events:           newEventHub(),
+		grantEvents:      newGrantEventHub(),
+		preferenceEvents: newSessionPreferenceEventHub(),
+		eventBridges:     newDeviceEventBridges(),
+		mux:              http.NewServeMux(),
+		startupErr:       startupErr,
 	}
 	server.routes()
 	return server
@@ -115,7 +117,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/log/frontend", s.requireAuth(s.handleFrontendLog))
 	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
 	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
+	s.mux.HandleFunc("GET /api/resources/projects/{id}/session-preferences", s.requireAuth(s.handleListSessionPreferences))
+	s.mux.HandleFunc("GET /api/resources/projects/{id}/sessions", s.requireAuth(s.handleListProjectSessions))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}", s.requireAuth(s.handleResolveProject))
+	s.mux.HandleFunc("PUT /api/resources/sessions/{id}/preference", s.requireAuth(s.handleUpdateSessionPreference))
 	s.mux.HandleFunc("GET /api/resources/sessions/{id}", s.requireAuth(s.handleResolveSession))
 	s.mux.HandleFunc("GET /api/shares/mine", s.requireAuth(s.handleListMyShares))
 	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))

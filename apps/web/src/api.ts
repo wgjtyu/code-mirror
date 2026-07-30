@@ -22,10 +22,40 @@ export type Session = {
   seenAt?: string;
   createdAt?: string;
   time?: number | { updated?: number; created?: number };
+  lastActivityTime?: number;
+  preferenceState?: "normal" | "starred" | "archived";
+  cached?: boolean;
   cost?: number;
   tokens?: TokenUsage;
   model?: { id?: string; providerID?: string; variant?: string };
 };
+
+export type SessionCatalogCard = Session & {
+  projectId?: string;
+  lastActivityAt?: string;
+  status?: {
+    type?: "idle" | "busy" | "retry" | "attention";
+    attempt?: number;
+    message?: string;
+    next?: number;
+  };
+};
+
+export type ProjectSessionCatalog = {
+  items: Array<
+    SessionCatalogCard & {
+      preferenceState?: Session["preferenceState"];
+      cached?: boolean;
+    }
+  >;
+  nextCursor?: string;
+  catalogRevision: string;
+  preferenceRevision: number;
+  archivedCount?: number;
+  truncated: boolean;
+};
+
+export type SessionPreference = "normal" | "starred" | "archived";
 
 export type Todo = {
   id: string;
@@ -171,15 +201,39 @@ export type SessionResource = {
 };
 
 export type MessageBundle = {
-  info: { id: string; parentID?: string; role?: string; time?: number; createdTime?: number; completedTime?: number };
+  info: {
+    id: string;
+    parentID?: string;
+    role?: string;
+    time?: number;
+    createdTime?: number;
+    completedTime?: number;
+  };
   parts: Array<Record<string, unknown>>;
 };
 
 export const messageBlobType = "code-mirror-message-blob-v1" as const;
 export const MESSAGE_BLOB_CHUNK_BYTES = 256 * 1024;
-export type MessageBlobDescriptor = { type: typeof messageBlobType; blobID: string; size: number; field: "diff" | "patch" | "patchText"; preview?: string };
-export type MessageBlobChunk = { blobID: string; field: MessageBlobDescriptor["field"]; offset: number; nextOffset: number; totalBytes: number; eof: boolean; encoding: "base64"; dataBase64: string };
-export type FetchedMessageBlobChunk = Omit<MessageBlobChunk, "dataBase64"> & { bytes: Uint8Array };
+export type MessageBlobDescriptor = {
+  type: typeof messageBlobType;
+  blobID: string;
+  size: number;
+  field: "diff" | "patch" | "patchText";
+  preview?: string;
+};
+export type MessageBlobChunk = {
+  blobID: string;
+  field: MessageBlobDescriptor["field"];
+  offset: number;
+  nextOffset: number;
+  totalBytes: number;
+  eof: boolean;
+  encoding: "base64";
+  dataBase64: string;
+};
+export type FetchedMessageBlobChunk = Omit<MessageBlobChunk, "dataBase64"> & {
+  bytes: Uint8Array;
+};
 
 export function decodeMessageBlobBase64(value: string) {
   try {
@@ -190,43 +244,118 @@ export function decodeMessageBlobBase64(value: string) {
   }
 }
 
-export function isMessageBlobDescriptor(value: unknown): value is MessageBlobDescriptor {
+export function isMessageBlobDescriptor(
+  value: unknown,
+): value is MessageBlobDescriptor {
   if (!value || typeof value !== "object") return false;
   const v = value as Record<string, unknown>;
-  return v.type === messageBlobType && typeof v.blobID === "string" && /^[0-9a-f]{64}$/.test(v.blobID)
-    && typeof v.size === "number" && Number.isFinite(v.size) && Number.isSafeInteger(v.size) && v.size >= 0
-    && (v.field === "diff" || v.field === "patch" || v.field === "patchText")
-    && (v.preview === undefined || typeof v.preview === "string");
+  return (
+    v.type === messageBlobType &&
+    typeof v.blobID === "string" &&
+    /^[0-9a-f]{64}$/.test(v.blobID) &&
+    typeof v.size === "number" &&
+    Number.isFinite(v.size) &&
+    Number.isSafeInteger(v.size) &&
+    v.size >= 0 &&
+    (v.field === "diff" || v.field === "patch" || v.field === "patchText") &&
+    (v.preview === undefined || typeof v.preview === "string")
+  );
 }
 
 export function decodeMessageBlobUtf8(data: Uint8Array, eof: boolean) {
   let length = data.length;
   if (!eof) {
     for (let trim = 0; trim <= 3 && length - trim >= 0; trim++) {
-      try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(data.slice(0, length - trim)), nextOffset: length - trim }; } catch { /* try a shorter boundary */ }
+      try {
+        return {
+          text: new TextDecoder("utf-8", { fatal: true }).decode(
+            data.slice(0, length - trim),
+          ),
+          nextOffset: length - trim,
+        };
+      } catch {
+        /* try a shorter boundary */
+      }
     }
     throw new Error("message blob chunk has an invalid UTF-8 boundary");
   }
-  try { return { text: new TextDecoder("utf-8", { fatal: true }).decode(data), nextOffset: length }; }
-  catch { throw new Error("message blob chunk is not valid UTF-8"); }
+  try {
+    return {
+      text: new TextDecoder("utf-8", { fatal: true }).decode(data),
+      nextOffset: length,
+    };
+  } catch {
+    throw new Error("message blob chunk is not valid UTF-8");
+  }
 }
 
-export async function fetchMessageBlobChunk(deviceId: string, payload: { projectPath: string; sessionId: string; messageId: string; partId: string; descriptor: MessageBlobDescriptor; offset: number }, options: RequestSignalOptions = {}): Promise<FetchedMessageBlobChunk> {
-  if (!Number.isSafeInteger(payload.offset) || payload.offset < 0 || payload.offset > payload.descriptor.size) throw new Error("invalid message blob offset");
-  const query = new URLSearchParams({ offset: String(payload.offset), limit: String(MESSAGE_BLOB_CHUNK_BYTES) });
-  const response = await opencode<unknown>(deviceId, { method: "GET", projectPath: payload.projectPath, query: query.toString(), path: `/session/${encodeURIComponent(payload.sessionId)}/message/${encodeURIComponent(payload.messageId)}/part/${encodeURIComponent(payload.partId)}/blob/${encodeURIComponent(payload.descriptor.blobID)}` }, options);
-  if (!response || typeof response !== "object") throw new Error("malformed message blob response");
+export async function fetchMessageBlobChunk(
+  deviceId: string,
+  payload: {
+    projectPath: string;
+    sessionId: string;
+    messageId: string;
+    partId: string;
+    descriptor: MessageBlobDescriptor;
+    offset: number;
+  },
+  options: RequestSignalOptions = {},
+): Promise<FetchedMessageBlobChunk> {
+  if (
+    !Number.isSafeInteger(payload.offset) ||
+    payload.offset < 0 ||
+    payload.offset > payload.descriptor.size
+  )
+    throw new Error("invalid message blob offset");
+  const query = new URLSearchParams({
+    offset: String(payload.offset),
+    limit: String(MESSAGE_BLOB_CHUNK_BYTES),
+  });
+  const response = await opencode<unknown>(
+    deviceId,
+    {
+      method: "GET",
+      projectPath: payload.projectPath,
+      query: query.toString(),
+      path: `/session/${encodeURIComponent(payload.sessionId)}/message/${encodeURIComponent(payload.messageId)}/part/${encodeURIComponent(payload.partId)}/blob/${encodeURIComponent(payload.descriptor.blobID)}`,
+    },
+    options,
+  );
+  if (!response || typeof response !== "object")
+    throw new Error("malformed message blob response");
   const v = response as Record<string, unknown>;
-  const integer = (x: unknown) => typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
-  if (v.blobID !== payload.descriptor.blobID || !["diff", "patch", "patchText"].includes(String(v.field))) throw new Error("message blob response identity mismatch");
-  if (v.encoding !== "base64" || !integer(v.offset) || !integer(v.nextOffset) || !integer(v.totalBytes) || typeof v.eof !== "boolean" || typeof v.dataBase64 !== "string") throw new Error("malformed message blob response fields");
+  const integer = (x: unknown) =>
+    typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
+  if (
+    v.blobID !== payload.descriptor.blobID ||
+    !["diff", "patch", "patchText"].includes(String(v.field))
+  )
+    throw new Error("message blob response identity mismatch");
+  if (
+    v.encoding !== "base64" ||
+    !integer(v.offset) ||
+    !integer(v.nextOffset) ||
+    !integer(v.totalBytes) ||
+    typeof v.eof !== "boolean" ||
+    typeof v.dataBase64 !== "string"
+  )
+    throw new Error("malformed message blob response fields");
   const offset = v.offset as number;
   const nextOffset = v.nextOffset as number;
   const totalBytes = v.totalBytes as number;
-  if (offset !== payload.offset || totalBytes !== payload.descriptor.size || nextOffset < offset || nextOffset > totalBytes || (v.eof !== (nextOffset === totalBytes))) throw new Error("invalid message blob response range");
+  if (
+    offset !== payload.offset ||
+    totalBytes !== payload.descriptor.size ||
+    nextOffset < offset ||
+    nextOffset > totalBytes ||
+    v.eof !== (nextOffset === totalBytes)
+  )
+    throw new Error("invalid message blob response range");
   const bytes = decodeMessageBlobBase64(v.dataBase64);
-  if (bytes.length !== nextOffset - offset) throw new Error("message blob response byte length mismatch");
-  if (!v.eof && nextOffset === offset) throw new Error("message blob response made no progress");
+  if (bytes.length !== nextOffset - offset)
+    throw new Error("message blob response byte length mismatch");
+  if (!v.eof && nextOffset === offset)
+    throw new Error("message blob response made no progress");
   const { dataBase64: _dataBase64, ...wire } = v as MessageBlobChunk;
   return { ...wire, bytes };
 }
@@ -244,8 +373,28 @@ export class OpencodeError extends Error {
   }
 }
 
-type OpencodeEnvelope<T> = { ok: boolean; status: number; body: T; headers?: Record<string, string>; error?: string };
-export type OpencodeResult<T> = { body: T; headers: Record<string, string>; status: number };
+export class RequestError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+    this.name = "RequestError";
+  }
+}
+
+type OpencodeEnvelope<T> = {
+  ok: boolean;
+  status: number;
+  body: T;
+  headers?: Record<string, string>;
+  error?: string;
+};
+export type OpencodeResult<T> = {
+  body: T;
+  headers: Record<string, string>;
+  status: number;
+};
 
 type RequestOptions = RequestInit & {
   suppressUnauthorizedEvent?: boolean;
@@ -270,7 +419,8 @@ export function isAbortError(error: unknown): boolean {
 
 function withAbortError<T>(promise: Promise<T>): Promise<T> {
   return promise.catch((err: unknown) => {
-    if (isAbortError(err)) throw new AbortError(err instanceof Error ? err.message : "aborted");
+    if (isAbortError(err))
+      throw new AbortError(err instanceof Error ? err.message : "aborted");
     throw err;
   });
 }
@@ -286,25 +436,47 @@ export async function registrationConfig() {
   return request<RegistrationSettings>("/api/auth/registration-config");
 }
 
-export async function startRegistration(username: string, email: string, password: string, turnstileToken: string, inviteCode?: string) {
+export async function startRegistration(
+  username: string,
+  email: string,
+  password: string,
+  turnstileToken: string,
+  inviteCode?: string,
+) {
   return request<{ ok: boolean }>("/api/auth/register/start", {
     method: "POST",
-    body: JSON.stringify({ username, email, password, turnstileToken, inviteCode }),
+    body: JSON.stringify({
+      username,
+      email,
+      password,
+      turnstileToken,
+      inviteCode,
+    }),
   });
 }
 
 export async function verifyRegistration(email: string, code: string) {
-  return request<{ ok: boolean; user: CurrentUser }>("/api/auth/register/verify", {
-    method: "POST",
-    body: JSON.stringify({ email, code }),
+  return request<{ ok: boolean; user: CurrentUser }>(
+    "/api/auth/register/verify",
+    {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    },
+  );
+}
+
+export async function me(
+  options: { suppressUnauthorizedEvent?: boolean } = {},
+) {
+  return request<CurrentUser>("/api/me", {
+    suppressUnauthorizedEvent: options.suppressUnauthorizedEvent,
   });
 }
 
-export async function me(options: { suppressUnauthorizedEvent?: boolean } = {}) {
-  return request<CurrentUser>("/api/me", { suppressUnauthorizedEvent: options.suppressUnauthorizedEvent });
-}
-
-export async function changePassword(currentPassword: string, newPassword: string) {
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+) {
   return request<{ ok: boolean }>("/api/auth/change-password", {
     method: "POST",
     body: JSON.stringify({ currentPassword, newPassword }),
@@ -321,14 +493,22 @@ export async function listAdminUsers() {
   return request<{ users: AdminUser[] }>("/api/admin/users");
 }
 
-export async function createAdminUser(username: string, password: string, role: AdminUser["role"], email?: string) {
+export async function createAdminUser(
+  username: string,
+  password: string,
+  role: AdminUser["role"],
+  email?: string,
+) {
   return request<AdminUser>("/api/admin/users", {
     method: "POST",
     body: JSON.stringify({ username, email, password, role }),
   });
 }
 
-export async function updateAdminUser(userId: string, payload: { username?: string; email?: string; role?: AdminUser["role"] }) {
+export async function updateAdminUser(
+  userId: string,
+  payload: { username?: string; email?: string; role?: AdminUser["role"] },
+) {
   return request<AdminUser>(`/api/admin/users/${userId}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -358,7 +538,9 @@ export async function getAdminRegistrationSettings() {
   return request<RegistrationSettings>("/api/admin/registration/settings");
 }
 
-export async function updateAdminRegistrationSettings(payload: Partial<RegistrationSettings>) {
+export async function updateAdminRegistrationSettings(
+  payload: Partial<RegistrationSettings>,
+) {
   return request<RegistrationSettings>("/api/admin/registration/settings", {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -369,31 +551,53 @@ export async function listAdminInvites() {
   return request<{ invites: RegistrationInvite[] }>("/api/admin/invites");
 }
 
-export async function createAdminInvite(payload: { note?: string; maxUses?: number; expiresAt?: string }) {
-  return request<{ invite: RegistrationInvite; code: string }>("/api/admin/invites", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export async function createAdminInvite(payload: {
+  note?: string;
+  maxUses?: number;
+  expiresAt?: string;
+}) {
+  return request<{ invite: RegistrationInvite; code: string }>(
+    "/api/admin/invites",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function disableAdminInvite(inviteId: string) {
-  return request<RegistrationInvite>(`/api/admin/invites/${inviteId}/disable`, { method: "POST" });
+  return request<RegistrationInvite>(`/api/admin/invites/${inviteId}/disable`, {
+    method: "POST",
+  });
 }
 
 export async function enableAdminInvite(inviteId: string) {
-  return request<RegistrationInvite>(`/api/admin/invites/${inviteId}/enable`, { method: "POST" });
+  return request<RegistrationInvite>(`/api/admin/invites/${inviteId}/enable`, {
+    method: "POST",
+  });
 }
 
 export async function deleteAdminInvite(inviteId: string) {
-  return request<{ ok: boolean }>(`/api/admin/invites/${inviteId}`, { method: "DELETE" });
+  return request<{ ok: boolean }>(`/api/admin/invites/${inviteId}`, {
+    method: "DELETE",
+  });
 }
 
-export async function listShares(resourceType: ResourceGrant["resourceType"], resourceId: string) {
+export async function listShares(
+  resourceType: ResourceGrant["resourceType"],
+  resourceId: string,
+) {
   const query = new URLSearchParams({ resourceType, resourceId }).toString();
   return request<{ shares: ResourceGrant[] }>(`/api/shares?${query}`);
 }
 
-export async function createShare(payload: { resourceType: ResourceGrant["resourceType"]; resourceId: string; userId?: string; user?: string; role: ResourceGrant["role"] }) {
+export async function createShare(payload: {
+  resourceType: ResourceGrant["resourceType"];
+  resourceId: string;
+  userId?: string;
+  user?: string;
+  role: ResourceGrant["role"];
+}) {
   return request<ResourceGrant>("/api/shares", {
     method: "POST",
     body: JSON.stringify(payload),
@@ -401,10 +605,15 @@ export async function createShare(payload: { resourceType: ResourceGrant["resour
 }
 
 export async function deleteShare(shareId: string) {
-  return request<{ ok: boolean }>(`/api/shares/${shareId}`, { method: "DELETE" });
+  return request<{ ok: boolean }>(`/api/shares/${shareId}`, {
+    method: "DELETE",
+  });
 }
 
-export async function updateShareRole(shareId: string, role: ResourceGrant["role"]) {
+export async function updateShareRole(
+  shareId: string,
+  role: ResourceGrant["role"],
+) {
   return request<ResourceGrant>(`/api/shares/${shareId}`, {
     method: "PATCH",
     body: JSON.stringify({ role }),
@@ -412,27 +621,74 @@ export async function updateShareRole(shareId: string, role: ResourceGrant["role
 }
 
 export async function listResourceProjects(options: RequestSignalOptions = {}) {
-  return request<{ projects: ProjectResource[] }>("/api/resources/projects", { signal: options.signal });
+  return request<{ projects: ProjectResource[] }>("/api/resources/projects", {
+    signal: options.signal,
+  });
 }
 
 export async function listResourceSessions() {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions");
 }
 
-export async function resolveProject(projectId: string, options: RequestSignalOptions = {}) {
-  return request<ProjectResource>(`/api/resources/projects/${encodeURIComponent(projectId)}`, { signal: options.signal });
+export async function resolveProject(
+  projectId: string,
+  options: RequestSignalOptions = {},
+) {
+  return request<ProjectResource>(
+    `/api/resources/projects/${encodeURIComponent(projectId)}`,
+    { signal: options.signal },
+  );
 }
 
-export async function resolveSession(sessionId: string, options: RequestSignalOptions = {}) {
-  return request<SessionResource>(`/api/resources/sessions/${encodeURIComponent(sessionId)}`, { signal: options.signal });
+export async function resolveSession(
+  sessionId: string,
+  options: RequestSignalOptions = {},
+) {
+  return request<SessionResource>(
+    `/api/resources/sessions/${encodeURIComponent(sessionId)}`,
+    { signal: options.signal },
+  );
 }
 
 export async function listMyShares() {
-  return request<{ projects: ProjectResource[]; sessions: SessionResource[] }>("/api/shares/mine");
+  return request<{ projects: ProjectResource[]; sessions: SessionResource[] }>(
+    "/api/shares/mine",
+  );
 }
 
 export async function listDevices() {
   return request<{ devices: Device[] }>("/api/devices");
+}
+
+export async function listProjectSessionCatalog(
+  projectId: string,
+  deviceId: string,
+  section: "active" | "archived",
+  cursor?: string,
+  options: RequestSignalOptions = {},
+) {
+  const query = new URLSearchParams({ deviceId, section, limit: "30" });
+  if (cursor) query.set("cursor", cursor);
+  return request<ProjectSessionCatalog>(
+    `/api/resources/projects/${encodeURIComponent(projectId)}/sessions?${query.toString()}`,
+    { signal: options.signal },
+  );
+}
+
+export async function updateSessionPreference(
+  sessionId: string,
+  deviceId: string,
+  state: SessionPreference,
+  options: RequestSignalOptions = {},
+) {
+  return request<{
+    preference: { state: SessionPreference } | null;
+    revision: string;
+  }>(`/api/resources/sessions/${encodeURIComponent(sessionId)}/preference`, {
+    method: "PUT",
+    body: JSON.stringify({ deviceId, state }),
+    signal: options.signal,
+  });
 }
 
 export async function registerDevice(name: string) {
@@ -442,49 +698,65 @@ export async function registerDevice(name: string) {
   });
 }
 
-export async function opencode<T>(deviceId: string, payload: {
-  method: string;
-  path: string;
-  query?: string;
-  projectPath?: string;
-  body?: unknown;
-}, options: RequestSignalOptions = {}): Promise<T> {
+export async function opencode<T>(
+  deviceId: string,
+  payload: {
+    method: string;
+    path: string;
+    query?: string;
+    projectPath?: string;
+    body?: unknown;
+  },
+  options: RequestSignalOptions = {},
+): Promise<T> {
   return (await opencodeWithMeta<T>(deviceId, payload, options)).body;
 }
 
-export async function opencodeWithMeta<T>(deviceId: string, payload: {
-  method: string;
-  path: string;
-  query?: string;
-  projectPath?: string;
-  body?: unknown;
-}, options: RequestSignalOptions = {}): Promise<OpencodeResult<T>> {
-  const response = await withAbortError(fetch(`/api/devices/${deviceId}/opencode`, {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      Accept: opencodeGzipJSONContentType,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      method: payload.method,
-      path: payload.path,
-      query: payload.query,
-      projectPath: payload.projectPath,
-      body: payload.body === undefined ? undefined : payload.body,
+export async function opencodeWithMeta<T>(
+  deviceId: string,
+  payload: {
+    method: string;
+    path: string;
+    query?: string;
+    projectPath?: string;
+    body?: unknown;
+  },
+  options: RequestSignalOptions = {},
+): Promise<OpencodeResult<T>> {
+  const response = await withAbortError(
+    fetch(`/api/devices/${deviceId}/opencode`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        Accept: opencodeGzipJSONContentType,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        method: payload.method,
+        path: payload.path,
+        query: payload.query,
+        projectPath: payload.projectPath,
+        body: payload.body === undefined ? undefined : payload.body,
+      }),
+      signal: options.signal,
     }),
-    signal: options.signal,
-  }));
+  );
 
   const envelope = await readOpencodeEnvelope<T>(response);
 
   if (!response.ok) {
-    if (response.status === 401) window.dispatchEvent(new CustomEvent(unauthorizedEventName));
-    throw new Error(opencodeEnvelopeError(envelope) || `request failed: ${response.status}`);
+    if (response.status === 401)
+      window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+    throw new Error(
+      opencodeEnvelopeError(envelope) || `request failed: ${response.status}`,
+    );
   }
 
   if (!envelope.ok) {
-    throw new OpencodeError(envelope.error || `opencode returned ${envelope.status}`, envelope.status);
+    throw new OpencodeError(
+      envelope.error || `opencode returned ${envelope.status}`,
+      envelope.status,
+    );
   }
   return {
     body: await decodeCompressedValues(envelope.body),
@@ -495,20 +767,29 @@ export async function opencodeWithMeta<T>(deviceId: string, payload: {
 
 function normalizeEnvelopeHeaders(headers: Record<string, string> | undefined) {
   if (!headers) return {};
-  return Object.fromEntries(Object.entries(headers).filter(([, value]) => typeof value === "string"));
+  return Object.fromEntries(
+    Object.entries(headers).filter(([, value]) => typeof value === "string"),
+  );
 }
 
-async function readOpencodeEnvelope<T>(response: Response): Promise<OpencodeEnvelope<T>> {
+async function readOpencodeEnvelope<T>(
+  response: Response,
+): Promise<OpencodeEnvelope<T>> {
   const contentType = response.headers.get("Content-Type") || "";
   if (contentType.includes(opencodeGzipJSONContentType)) {
     const text = await decodeGzipBuffer(await response.arrayBuffer());
     return JSON.parse(text) as OpencodeEnvelope<T>;
   }
-  return response.json().catch(() => ({ ok: false, status: response.status, body: undefined as T })) as Promise<OpencodeEnvelope<T>>;
+  return response.json().catch(() => ({
+    ok: false,
+    status: response.status,
+    body: undefined as T,
+  })) as Promise<OpencodeEnvelope<T>>;
 }
 
 async function decodeGzipBuffer(data: ArrayBuffer) {
-  if (typeof DecompressionStream === "undefined") return new TextDecoder().decode(data);
+  if (typeof DecompressionStream === "undefined")
+    return new TextDecoder().decode(data);
   const stream = new ReadableStream<BufferSource>({
     start(controller) {
       controller.enqueue(data);
@@ -529,7 +810,10 @@ function opencodeEnvelopeError(envelope: OpencodeEnvelope<unknown>) {
   return "";
 }
 
-export async function uploadAttachments(deviceId: string, payload: { sessionId: string; projectPath?: string; files: File[] }) {
+export async function uploadAttachments(
+  deviceId: string,
+  payload: { sessionId: string; projectPath?: string; files: File[] },
+) {
   const form = new FormData();
   form.set("sessionId", payload.sessionId);
   if (payload.projectPath) form.set("projectPath", payload.projectPath);
@@ -542,24 +826,42 @@ export async function uploadAttachments(deviceId: string, payload: { sessionId: 
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401) window.dispatchEvent(new CustomEvent(unauthorizedEventName));
-    throw new Error(data?.error?.message || `request failed: ${response.status}`);
+    if (response.status === 401)
+      window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+    throw new Error(
+      data?.error?.message || `request failed: ${response.status}`,
+    );
   }
-  if (!data?.ok) throw new Error(data?.error || `attachment upload returned ${data?.status || "error"}`);
+  if (!data?.ok)
+    throw new Error(
+      data?.error || `attachment upload returned ${data?.status || "error"}`,
+    );
   return data.body as { attachments: FilePartInput[] };
 }
 
-export function attachmentPreviewURL(deviceId: string, sessionId: string, url: string) {
+export function attachmentPreviewURL(
+  deviceId: string,
+  sessionId: string,
+  url: string,
+) {
   const query = new URLSearchParams({ sessionId, url });
   return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
 }
 
-export function attachmentTokenPreviewURL(deviceId: string, sessionId: string, token: string) {
+export function attachmentTokenPreviewURL(
+  deviceId: string,
+  sessionId: string,
+  token: string,
+) {
   const query = new URLSearchParams({ sessionId, token });
   return `/api/devices/${deviceId}/attachments/preview?${query.toString()}`;
 }
 
-export function attachmentDownloadURL(deviceId: string, sessionId: string, token: string) {
+export function attachmentDownloadURL(
+  deviceId: string,
+  sessionId: string,
+  token: string,
+) {
   const query = new URLSearchParams({ sessionId, token });
   return `/api/devices/${deviceId}/attachments/download?${query.toString()}`;
 }
@@ -574,13 +876,17 @@ export type CodeMirrorAttachmentEnvelope = {
   size: number;
 };
 
-export function isCodeMirrorAttachmentEnvelope(value: unknown): value is CodeMirrorAttachmentEnvelope {
+export function isCodeMirrorAttachmentEnvelope(
+  value: unknown,
+): value is CodeMirrorAttachmentEnvelope {
   if (!value || typeof value !== "object") return false;
   const obj = value as Record<string, unknown>;
-  return obj.type === codeMirrorAttachmentType &&
+  return (
+    obj.type === codeMirrorAttachmentType &&
     typeof obj.token === "string" &&
     typeof obj.filename === "string" &&
-    typeof obj.mime === "string";
+    typeof obj.mime === "string"
+  );
 }
 
 const imageMIMER = /^image\/(png|jpeg|webp|gif)$/i;
@@ -606,7 +912,12 @@ export function opencodeEventsWSURL(deviceId: string, projectPath = "") {
 }
 
 type FrontendLogLevel = "debug" | "info" | "warn" | "error";
-type FrontendLogEntry = { level: FrontendLogLevel; message: string; extra?: Record<string, unknown>; createdAt: number };
+type FrontendLogEntry = {
+  level: FrontendLogLevel;
+  message: string;
+  extra?: Record<string, unknown>;
+  createdAt: number;
+};
 
 const frontendLogQueue: FrontendLogEntry[] = [];
 let frontendLogFlushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -616,7 +927,11 @@ const frontendLogMaxBatch = 200;
 const frontendLogNormalDelay = 10_000;
 const frontendLogPriorityDelay = 2_000;
 
-export async function logFrontend(level: FrontendLogLevel, message: string, extra?: Record<string, unknown>) {
+export async function logFrontend(
+  level: FrontendLogLevel,
+  message: string,
+  extra?: Record<string, unknown>,
+) {
   if (import.meta.env.MODE === "test") {
     return request<{ ok: boolean }>("/api/log/frontend", {
       method: "POST",
@@ -624,7 +939,11 @@ export async function logFrontend(level: FrontendLogLevel, message: string, extr
     }).catch(() => undefined);
   }
   frontendLogQueue.push({ level, message, extra, createdAt: Date.now() });
-  scheduleFrontendLogFlush(level === "error" || level === "warn" ? frontendLogPriorityDelay : frontendLogNormalDelay);
+  scheduleFrontendLogFlush(
+    level === "error" || level === "warn"
+      ? frontendLogPriorityDelay
+      : frontendLogNormalDelay,
+  );
   if (frontendLogQueue.length >= frontendLogMaxBatch) void flushFrontendLogs();
 }
 
@@ -654,7 +973,11 @@ async function flushFrontendLogs() {
       body: JSON.stringify({
         level: highestLogLevel(entries),
         message: "frontend logs batch",
-        extra: { entries, count: entries.length, remaining: frontendLogQueue.length },
+        extra: {
+          entries,
+          count: entries.length,
+          remaining: frontendLogQueue.length,
+        },
       }),
     });
   } catch {
@@ -662,7 +985,10 @@ async function flushFrontendLogs() {
   } finally {
     frontendLogFlushInFlight = false;
   }
-  if (frontendLogFlushPending || frontendLogQueue.length >= frontendLogMaxBatch) {
+  if (
+    frontendLogFlushPending ||
+    frontendLogQueue.length >= frontendLogMaxBatch
+  ) {
     frontendLogFlushPending = false;
     void flushFrontendLogs();
   } else if (frontendLogQueue.length > 0) {
@@ -677,16 +1003,21 @@ function highestLogLevel(entries: FrontendLogEntry[]): FrontendLogLevel {
   return "debug";
 }
 
-async function request<T = unknown>(path: string, init: RequestOptions = {}): Promise<T> {
+async function request<T = unknown>(
+  path: string,
+  init: RequestOptions = {},
+): Promise<T> {
   const { suppressUnauthorizedEvent, ...fetchInit } = init;
-  const response = await withAbortError(fetch(path, {
-    ...fetchInit,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...fetchInit.headers,
-    },
-  }));
+  const response = await withAbortError(
+    fetch(path, {
+      ...fetchInit,
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...fetchInit.headers,
+      },
+    }),
+  );
 
   const data = await response.json().catch((error: unknown) => {
     if (isAbortError(error)) throw error;
@@ -696,8 +1027,9 @@ async function request<T = unknown>(path: string, init: RequestOptions = {}): Pr
     if (response.status === 401 && !suppressUnauthorizedEvent) {
       window.dispatchEvent(new CustomEvent(unauthorizedEventName));
     }
-    const message = data?.error?.message || `request failed: ${response.status}`;
-    throw new Error(message);
+    const message =
+      data?.error?.message || `request failed: ${response.status}`;
+    throw new RequestError(message, response.status);
   }
   return data as T;
 }

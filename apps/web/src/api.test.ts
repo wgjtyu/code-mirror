@@ -1,5 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AbortError, MESSAGE_BLOB_CHUNK_BYTES, OpencodeError, decodeMessageBlobUtf8, fetchMessageBlobChunk, isAbortError, isMessageBlobDescriptor, listResourceProjects, opencode, opencodeWithMeta, resolveProject, resolveSession } from "./api";
+import {
+  AbortError,
+  MESSAGE_BLOB_CHUNK_BYTES,
+  OpencodeError,
+  RequestError,
+  decodeMessageBlobUtf8,
+  fetchMessageBlobChunk,
+  isAbortError,
+  isMessageBlobDescriptor,
+  listProjectSessionCatalog,
+  listResourceProjects,
+  opencode,
+  opencodeWithMeta,
+  resolveProject,
+  resolveSession,
+  updateSessionPreference,
+} from "./api";
 
 const gzipJSONContentType = "application/x-code-mirror-gzip-json";
 
@@ -9,52 +25,185 @@ afterEach(() => {
 });
 
 describe("opencode api", () => {
-  const descriptor = { type: "code-mirror-message-blob-v1" as const, blobID: "a".repeat(64), size: 3, field: "diff" as const };
+  const descriptor = {
+    type: "code-mirror-message-blob-v1" as const,
+    blobID: "a".repeat(64),
+    size: 3,
+    field: "diff" as const,
+  };
 
   it("strictly validates message blob descriptors", () => {
     expect(isMessageBlobDescriptor(descriptor)).toBe(true);
-    for (const value of [{ ...descriptor, blobID: "A".repeat(64) }, { ...descriptor, blobID: "a" }, { ...descriptor, size: -1 }, { ...descriptor, size: Infinity }, { ...descriptor, field: "other" }, { ...descriptor, preview: 1 }]) expect(isMessageBlobDescriptor(value)).toBe(false);
+    for (const value of [
+      { ...descriptor, blobID: "A".repeat(64) },
+      { ...descriptor, blobID: "a" },
+      { ...descriptor, size: -1 },
+      { ...descriptor, size: Infinity },
+      { ...descriptor, field: "other" },
+      { ...descriptor, preview: 1 },
+    ])
+      expect(isMessageBlobDescriptor(value)).toBe(false);
   });
 
   it("fetches and validates a message blob chunk", async () => {
     const signal = new AbortController().signal;
-    const fetchMock = vi.fn(async () => gzipJSONResponse({ ok: true, status: 200, body: { ...descriptor, field: "patch", offset: 0, nextOffset: 3, totalBytes: 3, eof: true, encoding: "base64", dataBase64: btoa("abc") } }));
+    const fetchMock = vi.fn(async () =>
+      gzipJSONResponse({
+        ok: true,
+        status: 200,
+        body: {
+          ...descriptor,
+          field: "patch",
+          offset: 0,
+          nextOffset: 3,
+          totalBytes: 3,
+          eof: true,
+          encoding: "base64",
+          dataBase64: btoa("abc"),
+        },
+      }),
+    );
     vi.stubGlobal("fetch", fetchMock);
-    await expect(fetchMessageBlobChunk("dev_1", { projectPath: "/work", sessionId: "ses_a", messageId: "msg_b", partId: "part_1", descriptor, offset: 0 }, { signal })).resolves.toMatchObject({ blobID: descriptor.blobID, bytes: new Uint8Array([97, 98, 99]) });
-    expect(fetchMock).toHaveBeenCalledWith("/api/devices/dev_1/opencode", expect.objectContaining({ signal }));
-    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    await expect(
+      fetchMessageBlobChunk(
+        "dev_1",
+        {
+          projectPath: "/work",
+          sessionId: "ses_a",
+          messageId: "msg_b",
+          partId: "part_1",
+          descriptor,
+          offset: 0,
+        },
+        { signal },
+      ),
+    ).resolves.toMatchObject({
+      blobID: descriptor.blobID,
+      bytes: new Uint8Array([97, 98, 99]),
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/devices/dev_1/opencode",
+      expect.objectContaining({ signal }),
+    );
+    const call = fetchMock.mock.calls[0] as unknown as [
+      RequestInfo,
+      RequestInit,
+    ];
     const body = JSON.parse(String(call[1].body));
-    expect(body).toMatchObject({ method: "GET", projectPath: "/work", path: "/session/ses_a/message/msg_b/part/part_1/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", query: `offset=0&limit=${MESSAGE_BLOB_CHUNK_BYTES}` });
+    expect(body).toMatchObject({
+      method: "GET",
+      projectPath: "/work",
+      path: "/session/ses_a/message/msg_b/part/part_1/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      query: `offset=0&limit=${MESSAGE_BLOB_CHUNK_BYTES}`,
+    });
   });
 
   it("rejects malformed blob ranges, identity, base64, and byte lengths", async () => {
-    for (const body of [{ blobID: "b".repeat(64) }, { blobID: descriptor.blobID, totalBytes: 2 }, { blobID: descriptor.blobID, totalBytes: 3, offset: 1 }, { blobID: descriptor.blobID, totalBytes: 3, offset: 0, nextOffset: 0, eof: false }, { blobID: descriptor.blobID, totalBytes: 3, offset: 0, nextOffset: 3, eof: true, dataBase64: "%%%" }, { blobID: descriptor.blobID, totalBytes: 3, offset: 0, nextOffset: 2, eof: false, dataBase64: btoa("a") }]) {
-      vi.stubGlobal("fetch", vi.fn(async () => gzipJSONResponse({ ok: true, status: 200, body: { ...descriptor, field: "patch", encoding: "base64", ...body } })));
-      await expect(fetchMessageBlobChunk("dev", { projectPath: "/w", sessionId: "s", messageId: "m", partId: "p", descriptor, offset: 0 })).rejects.toThrow();
+    for (const body of [
+      { blobID: "b".repeat(64) },
+      { blobID: descriptor.blobID, totalBytes: 2 },
+      { blobID: descriptor.blobID, totalBytes: 3, offset: 1 },
+      {
+        blobID: descriptor.blobID,
+        totalBytes: 3,
+        offset: 0,
+        nextOffset: 0,
+        eof: false,
+      },
+      {
+        blobID: descriptor.blobID,
+        totalBytes: 3,
+        offset: 0,
+        nextOffset: 3,
+        eof: true,
+        dataBase64: "%%%",
+      },
+      {
+        blobID: descriptor.blobID,
+        totalBytes: 3,
+        offset: 0,
+        nextOffset: 2,
+        eof: false,
+        dataBase64: btoa("a"),
+      },
+    ]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          gzipJSONResponse({
+            ok: true,
+            status: 200,
+            body: {
+              ...descriptor,
+              field: "patch",
+              encoding: "base64",
+              ...body,
+            },
+          }),
+        ),
+      );
+      await expect(
+        fetchMessageBlobChunk("dev", {
+          projectPath: "/w",
+          sessionId: "s",
+          messageId: "m",
+          partId: "p",
+          descriptor,
+          offset: 0,
+        }),
+      ).rejects.toThrow();
     }
   });
 
   it("decodes split UTF-8 at a safe boundary", () => {
     const emoji = new TextEncoder().encode("😀");
-    expect(decodeMessageBlobUtf8(new Uint8Array([97, ...emoji.slice(0, 2)]), false)).toEqual({ text: "a", nextOffset: 1 });
+    expect(
+      decodeMessageBlobUtf8(new Uint8Array([97, ...emoji.slice(0, 2)]), false),
+    ).toEqual({ text: "a", nextOffset: 1 });
     expect(decodeMessageBlobUtf8(emoji, true).text).toBe("😀");
     expect(() => decodeMessageBlobUtf8(emoji.slice(0, 2), true)).toThrow();
   });
 
   it("parses gzip binary envelopes", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => gzipJSONResponse({ ok: true, status: 200, body: { ready: true } }));
+    const fetchMock = vi.fn(
+      async (
+        _input: RequestInfo | URL,
+        _init?: RequestInit,
+      ): Promise<Response> =>
+        gzipJSONResponse({ ok: true, status: 200, body: { ready: true } }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
-    const result = await opencode<{ ready: boolean }>("dev_1", { method: "GET", path: "/global/health" });
+    const result = await opencode<{ ready: boolean }>("dev_1", {
+      method: "GET",
+      path: "/global/health",
+    });
 
     expect(result).toEqual({ ready: true });
-    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Accept: gzipJSONContentType });
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+      Accept: gzipJSONContentType,
+    });
   });
 
   it("returns envelope headers from gzip binary envelopes", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => gzipJSONResponse({ ok: true, status: 200, body: ["message"], headers: { "X-Next-Cursor": "cur_next" } })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        gzipJSONResponse({
+          ok: true,
+          status: 200,
+          body: ["message"],
+          headers: { "X-Next-Cursor": "cur_next" },
+        }),
+      ),
+    );
 
-    await expect(opencodeWithMeta<string[]>("dev_1", { method: "GET", path: "/session/ses_1/message" })).resolves.toEqual({
+    await expect(
+      opencodeWithMeta<string[]>("dev_1", {
+        method: "GET",
+        path: "/session/ses_1/message",
+      }),
+    ).resolves.toEqual({
       body: ["message"],
       headers: { "X-Next-Cursor": "cur_next" },
       status: 200,
@@ -62,18 +211,41 @@ describe("opencode api", () => {
   });
 
   it("falls back to JSON envelopes", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, status: 200, body: ["model"] }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ ok: true, status: 200, body: ["model"] }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+      ),
+    );
 
-    await expect(opencode<string[]>("dev_1", { method: "GET", path: "/cm/models" })).resolves.toEqual(["model"]);
+    await expect(
+      opencode<string[]>("dev_1", { method: "GET", path: "/cm/models" }),
+    ).resolves.toEqual(["model"]);
   });
 
   it("throws opencode errors from gzip binary envelopes", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => gzipJSONResponse({ ok: false, status: 502, error: "bad upstream", body: null })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        gzipJSONResponse({
+          ok: false,
+          status: 502,
+          error: "bad upstream",
+          body: null,
+        }),
+      ),
+    );
 
-    await expect(opencode("dev_1", { method: "GET", path: "/session/ses_1/message" })).rejects.toMatchObject({
+    await expect(
+      opencode("dev_1", { method: "GET", path: "/session/ses_1/message" }),
+    ).rejects.toMatchObject({
       name: "OpencodeError",
       message: "bad upstream",
       status: 502,
@@ -81,34 +253,105 @@ describe("opencode api", () => {
   });
 });
 
+describe("session preferences api", () => {
+  it("requests a composed project catalog with the cursor contract", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({
+            items: [],
+            catalogRevision: "c1",
+            preferenceRevision: 1,
+            archivedCount: 2,
+            truncated: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      listProjectSessionCatalog("proj 1", "dev_1", "archived", "cursor 1"),
+    ).resolves.toMatchObject({ archivedCount: 2 });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/resources/projects/proj%201/sessions?deviceId=dev_1&section=archived&limit=30&cursor=cursor+1",
+    );
+  });
+
+  it("sends preference mutations and retains HTTP error status", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(JSON.stringify({ error: { message: "stale" } }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      updateSessionPreference("ses_1", "dev_1", "archived"),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        name: "RequestError",
+        status: 409,
+      } satisfies Partial<RequestError>),
+    );
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({
+      method: "PUT",
+      body: JSON.stringify({ deviceId: "dev_1", state: "archived" }),
+    });
+  });
+});
+
 describe("opencode api abort handling", () => {
   it("forwards AbortSignal to fetch for opencode", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-      gzipJSONResponse({ ok: true, status: 200, body: ["message"] }));
+    const fetchMock = vi.fn(
+      async (
+        _input: RequestInfo | URL,
+        _init?: RequestInit,
+      ): Promise<Response> =>
+        gzipJSONResponse({ ok: true, status: 200, body: ["message"] }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const controller = new AbortController();
-    await opencode<string[]>("dev_1", { method: "GET", path: "/session/ses_1/message" }, { signal: controller.signal });
+    await opencode<string[]>(
+      "dev_1",
+      { method: "GET", path: "/session/ses_1/message" },
+      { signal: controller.signal },
+    );
 
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
   });
 
   it("forwards AbortSignal to fetch for opencodeWithMeta", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => gzipJSONResponse({ ok: true, status: 200, body: [] }));
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        gzipJSONResponse({ ok: true, status: 200, body: [] }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const controller = new AbortController();
-    await opencodeWithMeta<Message[]>("dev_1", { method: "GET", path: "/session/ses_1/message" }, { signal: controller.signal });
+    await opencodeWithMeta<Message[]>(
+      "dev_1",
+      { method: "GET", path: "/session/ses_1/message" },
+      { signal: controller.signal },
+    );
 
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
   });
 
   it("never serializes signal into the RPC payload", async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => gzipJSONResponse({ ok: true, status: 200, body: [] }));
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        gzipJSONResponse({ ok: true, status: 200, body: [] }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const controller = new AbortController();
-    await opencode("dev_1", { method: "GET", path: "/session/ses_1/message" }, { signal: controller.signal });
+    await opencode(
+      "dev_1",
+      { method: "GET", path: "/session/ses_1/message" },
+      { signal: controller.signal },
+    );
 
     const body = String(fetchMock.mock.calls[0][1]?.body ?? "");
     expect(body).not.toContain("AbortSignal");
@@ -117,17 +360,28 @@ describe("opencode api abort handling", () => {
   });
 
   it("throws AbortError when the signal aborts before fetch resolves", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const signal = init?.signal as AbortSignal | undefined;
-      if (!signal) throw new Error("missing signal");
-      await new Promise<void>((_, reject) => {
-        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
-      });
-      return gzipJSONResponse({ ok: true, status: 200, body: [] });
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal as AbortSignal | undefined;
+        if (!signal) throw new Error("missing signal");
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("aborted", "AbortError")),
+            { once: true },
+          );
+        });
+        return gzipJSONResponse({ ok: true, status: 200, body: [] });
+      }),
+    );
 
     const controller = new AbortController();
-    const pending = opencode("dev_1", { method: "GET", path: "/session/ses_1/message" }, { signal: controller.signal });
+    const pending = opencode(
+      "dev_1",
+      { method: "GET", path: "/session/ses_1/message" },
+      { signal: controller.signal },
+    );
     queueMicrotask(() => controller.abort());
 
     await expect(pending).rejects.toBeInstanceOf(AbortError);
@@ -135,18 +389,32 @@ describe("opencode api abort handling", () => {
   });
 
   it("rejects resolveProject and resolveSession with AbortError when aborted", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const signal = init?.signal as AbortSignal | undefined;
-      if (!signal) throw new Error("missing signal");
-      await new Promise<void>((_, reject) => {
-        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
-      });
-      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
-    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal as AbortSignal | undefined;
+        if (!signal) throw new Error("missing signal");
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new DOMException("aborted", "AbortError")),
+            { once: true },
+          );
+        });
+        return new Response("{}", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
 
     const controller = new AbortController();
-    const projectPending = resolveProject("proj_1", { signal: controller.signal });
-    const sessionPending = resolveSession("ses_1", { signal: controller.signal });
+    const projectPending = resolveProject("proj_1", {
+      signal: controller.signal,
+    });
+    const sessionPending = resolveSession("ses_1", {
+      signal: controller.signal,
+    });
     queueMicrotask(() => controller.abort());
 
     await expect(projectPending).rejects.toBeInstanceOf(AbortError);
@@ -155,11 +423,16 @@ describe("opencode api abort handling", () => {
 
   it("rejects listResourceProjects when response JSON decoding is aborted", async () => {
     const abortError = new AbortError();
-    vi.stubGlobal("fetch", vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => { throw abortError; },
-    })));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw abortError;
+        },
+      })),
+    );
 
     await expect(listResourceProjects()).rejects.toBe(abortError);
   });
@@ -167,7 +440,10 @@ describe("opencode api abort handling", () => {
 
 async function gzipJSONResponse(value: unknown) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const buffer = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
   const stream = new ReadableStream<BufferSource>({
     start(controller) {
       controller.enqueue(buffer);

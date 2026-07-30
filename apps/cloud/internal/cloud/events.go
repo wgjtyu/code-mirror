@@ -28,6 +28,25 @@ type grantEventHub struct {
 	publish    chan grantEvent
 }
 
+type sessionPreferenceEventHub struct {
+	register   chan sessionPreferenceEventSubscriber
+	unregister chan string
+	publish    chan sessionPreferenceEvent
+}
+
+type sessionPreferenceEvent struct {
+	TargetUserID string `json:"-"`
+	DeviceID     string `json:"deviceId"`
+	ProjectID    string `json:"projectId"`
+	Revision     int64  `json:"revision"`
+}
+
+type sessionPreferenceEventSubscriber struct {
+	id     string
+	userID string
+	ch     chan sessionPreferenceEvent
+}
+
 type grantEvent struct {
 	TargetUserID string `json:"targetUserId"`
 	DeviceID     string `json:"deviceId,omitempty"`
@@ -81,6 +100,16 @@ func newGrantEventHub() *grantEventHub {
 		register:   make(chan grantEventSubscriber),
 		unregister: make(chan string),
 		publish:    make(chan grantEvent, 128),
+	}
+	go hub.run()
+	return hub
+}
+
+func newSessionPreferenceEventHub() *sessionPreferenceEventHub {
+	hub := &sessionPreferenceEventHub{
+		register:   make(chan sessionPreferenceEventSubscriber),
+		unregister: make(chan string),
+		publish:    make(chan sessionPreferenceEvent, 128),
 	}
 	go hub.run()
 	return hub
@@ -318,6 +347,55 @@ func (h *grantEventHub) send(event grantEvent) {
 	}
 }
 
+func (h *sessionPreferenceEventHub) run() {
+	subscribers := map[string]sessionPreferenceEventSubscriber{}
+	for {
+		select {
+		case subscriber := <-h.register:
+			subscribers[subscriber.id] = subscriber
+		case id := <-h.unregister:
+			if subscriber, ok := subscribers[id]; ok {
+				delete(subscribers, id)
+				close(subscriber.ch)
+			}
+		case event := <-h.publish:
+			for _, subscriber := range subscribers {
+				if subscriber.userID != event.TargetUserID {
+					continue
+				}
+				select {
+				case subscriber.ch <- event:
+				default:
+					zap.L().Warn("session preference event hub dropped event", zap.String("targetUserID", event.TargetUserID), zap.String("projectID", event.ProjectID))
+				}
+			}
+		}
+	}
+}
+
+func (h *sessionPreferenceEventHub) subscribe(userID string) (chan sessionPreferenceEvent, func()) {
+	id, err := randomToken()
+	if err != nil {
+		id = fmt.Sprintf("prefsub_%d", time.Now().UnixNano())
+	} else {
+		id = "prefsub_" + id[:16]
+	}
+	ch := make(chan sessionPreferenceEvent, 16)
+	h.register <- sessionPreferenceEventSubscriber{id: id, userID: userID, ch: ch}
+	return ch, func() { h.unregister <- id }
+}
+
+func (h *sessionPreferenceEventHub) send(event sessionPreferenceEvent) {
+	if event.TargetUserID == "" || event.DeviceID == "" || event.ProjectID == "" || event.Revision < 1 {
+		return
+	}
+	select {
+	case h.publish <- event:
+	default:
+		zap.L().Warn("session preference event hub publish queue full", zap.String("targetUserID", event.TargetUserID), zap.String("projectID", event.ProjectID))
+	}
+}
+
 func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	user, ok := s.currentUser(r)
@@ -342,11 +420,13 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	eventsSent := 0
 	var release func()
 	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
+	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)
 	defer func() {
 		if release != nil {
 			release()
 		}
 		releaseGrantEvents()
+		releasePreferenceEvents()
 		zap.L().Info("opencode events stream closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
@@ -418,6 +498,17 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			eventsSent++
 			writeOpencodeSSE(w, "resource_grants_changed", "", "", grantEvent)
 			flusher.Flush()
+		case preferenceEvent, ok := <-preferenceEvents:
+			if !ok {
+				preferenceEvents = nil
+				continue
+			}
+			if preferenceEvent.DeviceID != deviceID {
+				continue
+			}
+			eventsSent++
+			writeOpencodeSSE(w, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent)
+			flusher.Flush()
 		case event, ok := <-events:
 			if !ok {
 				events = nil
@@ -487,11 +578,13 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 	eventsSent := 0
 	var release func()
 	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
+	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)
 	defer func() {
 		if release != nil {
 			release()
 		}
 		releaseGrantEvents()
+		releasePreferenceEvents()
 		zap.L().Info("opencode events websocket closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
@@ -567,6 +660,18 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 			eventsSent++
 			if err := writeOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", grantEvent); err != nil {
+				return
+			}
+		case preferenceEvent, ok := <-preferenceEvents:
+			if !ok {
+				preferenceEvents = nil
+				continue
+			}
+			if preferenceEvent.DeviceID != deviceID {
+				continue
+			}
+			eventsSent++
+			if err := writeOpencodeWS(r.Context(), conn, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent); err != nil {
 				return
 			}
 		case event, ok := <-events:

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mergeProjectResources, projectActivityTime, sortProjectsByActivity } from "./resourceMerging";
-import type { OpencodeProject, ProjectResource } from "./api";
+import { mergeProjectResources, mergeSessionResources, projectActivityTime, sortProjectsByActivity } from "./resourceMerging";
+import type { OpencodeProject, ProjectResource, SessionResource } from "./api";
 
 describe("project activity time", () => {
   it("prefers lastActivityAt timestamp", () => {
@@ -131,5 +131,25 @@ describe("mergeProjectResources", () => {
     ];
     const merged = mergeProjectResources(projects, resources, deviceId);
     expect(merged.map((p) => p.worktree)).toEqual(["/with-session", "/updated", "/created-only"]);
+  });
+});
+
+describe("mergeSessionResources", () => {
+  it("gives resource-only shared sessions canonical activity time from updatedAt", () => {
+    const resource: SessionResource = {
+      id: "shared",
+      deviceId: "dev_1",
+      opencodeProjectId: "project_1",
+      ownerUserId: "owner_1",
+      accessRole: "viewer",
+      seenAt: "2026-02-05T00:00:00Z",
+      updatedAt: "2026-02-06T00:00:00Z",
+    };
+
+    expect(mergeSessionResources([], [resource], "dev_1", "project_1")).toMatchObject([{
+      id: "shared",
+      updatedAt: "2026-02-06T00:00:00Z",
+      lastActivityTime: Date.parse("2026-02-06T00:00:00Z"),
+    }]);
   });
 });

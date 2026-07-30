@@ -19,7 +19,8 @@ export type OpencodeEvent = {
 	type: string;
 	deviceId?: string;
 	projectID?: string;
-	projectPath?: string;
+  projectPath?: string;
+  preferenceRevision?: number;
   sessionID?: string;
   permissionID?: string;
   questionID?: string;

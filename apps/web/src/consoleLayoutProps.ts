@@ -1,10 +1,27 @@
 import { RefObject } from "react";
 import { ContextUsage } from "./contextUsage";
 import { BusyAction } from "./appTypes";
-import { Device, MessageBundle, ModelInfo, OpencodeProject, ProjectResource, ResourceAccessRole, Session, Todo } from "./api";
+import {
+  Device,
+  MessageBundle,
+  ModelInfo,
+  OpencodeProject,
+  ProjectResource,
+  ResourceAccessRole,
+  Session,
+  Todo,
+} from "./api";
 import { ConsoleLayoutProps } from "./ConsoleLayout";
-import { RegisterSubAgentMessageListener, messageBlocks } from "./messageRendering";
-import { PendingPermission, PendingQuestion, PromptAgent, SendShortcut } from "./store";
+import {
+  RegisterSubAgentMessageListener,
+  messageBlocks,
+} from "./messageRendering";
+import {
+  PendingPermission,
+  PendingQuestion,
+  PromptAgent,
+  SendShortcut,
+} from "./store";
 import { ProjectListMetrics } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
@@ -37,16 +54,32 @@ type UseConsoleLayoutPropsOptions = {
   onSessionBack?: () => void;
   handleProjectListMetricsChange: (metrics: ProjectListMetrics) => void;
   handlePromptChange: (prompt: string) => void;
-  handlePromptKeyDown: (event: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  handleViewedSelectedSession: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
+  handlePromptKeyDown: (
+    event: React.KeyboardEvent<HTMLTextAreaElement>,
+  ) => void;
+  handleViewedSelectedSession: (
+    reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change",
+  ) => void;
   handleVisibleSessionKeysChange: (keys: string[]) => void;
   hasOlderMessages: boolean;
   hasOlderSessions: boolean;
+  archivedCount: number;
+  archivedSessions: Session[];
+  archivedExpanded: boolean;
+  archivedLoading: boolean;
+  hasOlderArchivedSessions: boolean;
   isMobileConsole: boolean;
   loadMoreSessions: () => Promise<void> | void;
+  loadMoreArchivedSessions: () => Promise<void> | void;
   loadOlderMessages: () => Promise<void> | void;
   loadSessions: () => Promise<void> | void;
   loadSessionMessages: (session: Session) => void;
+  onPreferenceChange?: (
+    session: Session,
+    state: "normal" | "starred" | "archived",
+  ) => Promise<void> | void;
+  preferencePendingSessionIds?: Set<string>;
+  toggleArchived?: () => Promise<void> | void;
   messages: MessageBundle[];
   messagesLoading: boolean;
   messagesRefreshing?: boolean;
@@ -128,11 +161,20 @@ export function buildConsoleLayoutProps({
   handleVisibleSessionKeysChange,
   hasOlderMessages,
   hasOlderSessions,
+  archivedCount,
+  archivedSessions,
+  archivedExpanded,
+  archivedLoading,
+  hasOlderArchivedSessions,
   isMobileConsole,
   loadMoreSessions,
+  loadMoreArchivedSessions,
   loadOlderMessages,
   loadSessions,
   loadSessionMessages,
+  onPreferenceChange,
+  preferencePendingSessionIds,
+  toggleArchived,
   messages,
   messagesLoading,
   messagesRefreshing,
@@ -211,16 +253,22 @@ export function buildConsoleLayoutProps({
     selectedDeviceId,
     restartBusy: busyAction === "restartServe",
   };
-  const sessionDirectory = selectedSession?.directory || activeDirectory || projectPathInput.trim();
-  const sessionProjectId = projectResourcesByDirectory[sessionDirectory]?.id || canonicalProjectId;
-  const desktopSessionTitle = projectResourcesByDirectory[sessionDirectory]?.title?.trim() || (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
+  const sessionDirectory =
+    selectedSession?.directory || activeDirectory || projectPathInput.trim();
+  const sessionProjectId =
+    projectResourcesByDirectory[sessionDirectory]?.id || canonicalProjectId;
+  const desktopSessionTitle =
+    projectResourcesByDirectory[sessionDirectory]?.title?.trim() ||
+    (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
 
   return {
     isMobileConsole,
     mobileDeviceListProps,
     mobileProjectPanelProps: {
       ...baseProjectPanelProps,
-      onOpen: () => { void loadSessions(); },
+      onOpen: () => {
+        void loadSessions();
+      },
     },
     desktopProjectPanelProps: {
       ...baseProjectPanelProps,
@@ -237,8 +285,21 @@ export function buildConsoleLayoutProps({
       loading: busyAction === "loadSessions",
       refreshing: sessionsRefreshing && busyAction !== "loadSessions",
       hasOlderSessions,
+      archivedCount,
+      archivedSessions,
+      archivedExpanded,
+      archivedLoading,
+      hasOlderArchivedSessions,
       olderSessionsLoading,
       onLoadMoreSessions: () => void loadMoreSessions(),
+      onLoadMoreArchivedSessions: toggleArchived
+        ? () => void loadMoreArchivedSessions()
+        : undefined,
+      onToggleArchived: toggleArchived
+        ? () => void toggleArchived()
+        : undefined,
+      onPreferenceChange,
+      preferencePendingSessionIds,
       onBack: onSessionBack,
       onLoadMessages: loadSessionMessages,
       onCreateSession: () => void createSession(),
@@ -261,10 +322,21 @@ export function buildConsoleLayoutProps({
       currentSessionPermissionCount: currentSessionPermissions.length,
       currentSessionQuestionCount: currentSessionQuestions.length,
       deviceId: selectedDeviceId,
-      disabled: !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0) || selectedSessionViewOnly,
+      disabled:
+        !selectedSessionId ||
+        (!prompt.trim() && promptAttachments.length === 0) ||
+        selectedSessionViewOnly,
       eventState,
       handlePromptKeyDown,
-      messageBlocks: (message: MessageBundle) => messageBlocks(message, selectedDeviceId, sessionProjectId, sessionDirectory, registerSubAgentMessageListener, selectedSessionId),
+      messageBlocks: (message: MessageBundle) =>
+        messageBlocks(
+          message,
+          selectedDeviceId,
+          sessionProjectId,
+          sessionDirectory,
+          registerSubAgentMessageListener,
+          selectedSessionId,
+        ),
       messageViewport,
       canPrintMessage,
       hasOlderMessages,
@@ -272,7 +344,10 @@ export function buildConsoleLayoutProps({
       messagesRefreshing,
       messages,
       models: modelOptions,
-      modelSelectDisabled: !selectedSessionId || selectedSessionViewOnly || busyAction === "sendPrompt",
+      modelSelectDisabled:
+        !selectedSessionId ||
+        selectedSessionViewOnly ||
+        busyAction === "sendPrompt",
       olderMessagesLoading,
       onAgentChange: changePromptAgent,
       onAttachmentsChange: setPromptAttachments,
@@ -289,7 +364,9 @@ export function buildConsoleLayoutProps({
       promptAttachments,
       promptAgent: currentPromptAgent,
       promptInputRef,
-      readOnlyNotice: selectedSessionViewOnly ? "You have view-only access to this session." : "",
+      readOnlyNotice: selectedSessionViewOnly
+        ? "You have view-only access to this session."
+        : "",
       selectedSession,
       selectedModelKey,
       sendShortcut,

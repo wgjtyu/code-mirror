@@ -4,7 +4,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, resetStore } from "./App.testUtils";
 import * as messageCacheDb from "./messageCacheDb";
 import { cancelPendingMessageCacheAutoPrune, deleteCachedSessionMessages, flushPendingMessageCacheWrites, setCachedSessionMessages } from "./messageCacheDb";
-import { useProjectSessions } from "./useProjectSessions";
+import { acceptsSessionPreferenceRevision, useProjectSessions } from "./useProjectSessions";
+
+describe("acceptsSessionPreferenceRevision", () => {
+  it("rejects duplicate and stale revisions independently per project and device", () => {
+    const revisions = new Map<string, number>();
+
+    expect(acceptsSessionPreferenceRevision(revisions, "dev_1", "proj_1", 2)).toBe(true);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev_1", "proj_1", 2)).toBe(false);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev_1", "proj_1", 1)).toBe(false);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev_1", "proj_1", 3)).toBe(true);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev_2", "proj_1", 1)).toBe(true);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev_1", "proj_2", 1)).toBe(true);
+  });
+});
 import { useWebStore } from "./store";
 
 afterEach(() => {
@@ -141,6 +154,235 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_a", "ses_selected"]);
     expect(useWebStore.getState().sessions.find((session) => session.id === "ses_selected")?.title).toBe("Selected session");
     expect(useWebStore.getState().sessionsByProjectKey[`dev_1:${directory}`].map((session) => session.id)).toEqual(["ses_a", "ses_c"]);
+  });
+
+  it("refreshes both catalogs for a matching preference revision without collapsing expanded archives", async () => {
+    const fetchMock = mockFetch([], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/workspace/code-mirror",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    await act(async () => {
+      await result.current.toggleArchived();
+    });
+    await act(async () => {
+      await result.current.refreshSessionPreferences("dev_1", "proj_current", 1);
+    });
+
+    expect(result.current.archivedExpanded).toBe(true);
+    const catalogRequests = fetchMock.mock.calls.map(([input]) => String(input)).filter((url) => url.includes("/api/resources/projects/proj_current/sessions"));
+    expect(catalogRequests.filter((url) => url.includes("section=archived"))).toHaveLength(2);
+    expect(catalogRequests.filter((url) => url.includes("section=active"))).toHaveLength(1);
+  });
+
+  it("replays a revision after its refresh fails, then rejects the committed duplicate", async () => {
+    let attempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/api/resources/projects/proj_current/sessions")) {
+        attempts++;
+        if (attempts === 1) return new Response("unavailable", { status: 500 });
+        return catalogResponse([{ id: "ses_fresh", directory: "/workspace/code-mirror" }]);
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+
+    expect(attempts).toBe(2);
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_fresh"]);
+  });
+
+  it("ignores an out-of-order catalog refresh response", async () => {
+    let resolveFirst!: () => void;
+    const first = new Promise<void>((resolve) => { resolveFirst = resolve; });
+    let requests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).includes("/api/resources/projects/proj_current/sessions"))
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      requests++;
+      if (requests === 1) await first;
+      return catalogResponse([{ id: requests === 1 ? "ses_old" : "ses_new", directory: "/workspace/code-mirror" }]);
+    }));
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    let oldRefresh!: Promise<void>;
+    await act(async () => { oldRefresh = result.current.revalidateSessions("/workspace/code-mirror"); });
+    await act(async () => { await result.current.revalidateSessions("/workspace/code-mirror"); });
+    await act(async () => { resolveFirst(); await oldRefresh; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_new"]);
+  });
+
+  it("preserves Cloud catalog preference, cache, and activity fields", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/api/resources/projects/proj_current/sessions"))
+        return catalogResponse([
+          { id: "ses_starred", directory: "/workspace/code-mirror", preferenceState: "starred", cached: true, lastActivityTime: 200 },
+          { id: "ses_normal", directory: "/workspace/code-mirror", lastActivityTime: 100 },
+        ]);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+
+    expect(useWebStore.getState().sessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "ses_starred", preferenceState: "starred", cached: true, lastActivityTime: 200 }),
+    ]));
+  });
+
+  it("does not rebind the originating project after a successful preference update", async () => {
+    let resolveUpdate!: () => void;
+    const update = new Promise<void>((resolve) => { resolveUpdate = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/sessions/ses_one/preference")) {
+        await update;
+        return new Response(JSON.stringify({ revision: "1" }), { status: 200 });
+      }
+      return catalogResponse([]);
+    }));
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror", sessions: [session] });
+    const { result, rerender } = renderHook(({ projectId }) => catalogHook(projectId), { initialProps: { projectId: "proj_current" } });
+
+    let mutation!: Promise<void>;
+    await act(async () => { mutation = result.current.setSessionPreference(session, "starred"); });
+    useWebStore.setState({ activeProjectPath: "/workspace/other", sessions: [{ id: "ses_other" }] });
+    rerender({ projectId: "proj_other" });
+    await act(async () => { resolveUpdate(); await mutation; });
+
+    expect(useWebStore.getState()).toMatchObject({ activeProjectPath: "/workspace/other", sessions: [{ id: "ses_other" }] });
+  });
+
+  it("clears the archived count when an active catalog reports zero", async () => {
+    let section = "";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.includes("/api/resources/projects/proj_current/sessions")) {
+        section = url.searchParams.get("section") || "";
+        return new Response(JSON.stringify(section === "archived"
+          ? { items: [], archivedCount: 4 }
+          : { items: [], archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.toggleArchived(); });
+    await act(async () => { await result.current.revalidateSessions("/workspace/code-mirror"); });
+
+    expect(section).toBe("active");
+    expect(result.current.archivedCount).toBe(0);
+    expect(result.current.archivedExpanded).toBe(true);
+  });
+
+  it("does not roll back a later successful preference mutation", async () => {
+    let rejectFirst!: () => void;
+    const first = new Promise<void>((resolve) => { rejectFirst = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference")) {
+        await first;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/sessions/ses_two/preference"))
+        return new Response(JSON.stringify({ preference: { state: "starred" }, revision: "2" }), { status: 200 });
+      if (url.includes("/api/resources/projects/proj_current/sessions"))
+        return catalogResponse([{ id: "ses_two", preferenceState: "starred", directory: "/workspace/code-mirror" }]);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    const sessions = [
+      { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const },
+      { id: "ses_two", directory: "/workspace/code-mirror", preferenceState: "normal" as const },
+    ];
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror", sessions });
+    const { result } = renderHook(() => catalogHook());
+
+    let firstMutation!: Promise<void>;
+    await act(async () => { firstMutation = result.current.setSessionPreference(sessions[0], "archived"); });
+    await act(async () => { await result.current.setSessionPreference(sessions[1], "starred"); });
+    await act(async () => { rejectFirst(); await firstMutation; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_two"]);
+  });
+
+  it("does not restore a failed preference mutation after project navigation", async () => {
+    let rejectMutation!: () => void;
+    const pending = new Promise<void>((resolve) => { rejectMutation = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/sessions/ses_one/preference")) {
+        await pending;
+        return new Response("failed", { status: 500 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror", sessions: [session] });
+    const { result, rerender } = renderHook(({ projectId }) => catalogHook(projectId), { initialProps: { projectId: "proj_current" } });
+
+    let mutation!: Promise<void>;
+    await act(async () => { mutation = result.current.setSessionPreference(session, "archived"); });
+    useWebStore.setState({ sessions: [{ id: "ses_other", directory: "/workspace/code-mirror" }] });
+    rerender({ projectId: "proj_other" });
+    await act(async () => { rejectMutation(); await mutation; });
+
+    expect(useWebStore.getState().sessions.map((item) => item.id)).toEqual(["ses_other"]);
+  });
+
+  it("keeps an optimistic preference after the committed mutation cannot revalidate", async () => {
+    const setError = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference"))
+        return new Response(JSON.stringify({ revision: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.includes("/api/resources/projects/proj_current/sessions"))
+        return new Response("unavailable", { status: 500 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror", sessions: [session] });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError,
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    await act(async () => { await result.current.setSessionPreference(session, "archived"); });
+
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(nonEmptyErrors(setError)).toEqual([]);
   });
 
   it("keeps project refresh best-effort by default and rejects in strict mode", async () => {
@@ -807,6 +1049,30 @@ function projectSessionsHook(selectedSessionId = "", setError = vi.fn(), setMess
     setSessionStatus: vi.fn(),
     refreshPendingPermissions: vi.fn(),
   });
+}
+
+function catalogHook(projectResourceId = "proj_current") {
+  return useProjectSessions({
+    activeProjectPath: "/workspace/code-mirror",
+    projectPath: "/workspace/code-mirror",
+    preserveMessagesScrollPosition: vi.fn(),
+    scrollMessagesToEnd: vi.fn(),
+    selectedDeviceId: "dev_1",
+    selectedSessionId: "",
+    projectResourceId,
+    setBusyAction: vi.fn(),
+    setError: vi.fn(),
+    setMessagesLoading: vi.fn(),
+    setSessionStatus: vi.fn(),
+    refreshPendingPermissions: vi.fn(),
+  });
+}
+
+function catalogResponse(items: unknown[]) {
+  return new Response(
+    JSON.stringify({ items, catalogRevision: "catalog", preferenceRevision: 1, archivedCount: 0, truncated: false }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
 }
 
 function nonEmptyErrors(setError: ReturnType<typeof vi.fn>) {

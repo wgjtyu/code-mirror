@@ -17,14 +17,14 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "schema_migrations"} {
+	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "schema_migrations"} {
 		if !testTableExists(t, db, table) {
 			t.Fatalf("expected table %s to exist", table)
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 12 {
-		t.Fatalf("expected 12 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 13 {
+		t.Fatalf("expected 13 applied migrations, got %d", count)
 	}
 }
 
@@ -39,8 +39,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 12 {
-		t.Fatalf("expected 12 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 13 {
+		t.Fatalf("expected 13 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -52,8 +52,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 12 {
-		t.Fatalf("expected 12 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 13 {
+		t.Fatalf("expected 13 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -78,7 +78,7 @@ INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directo
 		t.Fatalf("seed dirty metadata: %v", err)
 	}
 
-	if err := runCloudMigrationList(context.Background(), db, migrations[11:]); err != nil {
+	if err := runCloudMigrationList(context.Background(), db, migrations[11:12]); err != nil {
 		t.Fatalf("run owner fix migration: %v", err)
 	}
 

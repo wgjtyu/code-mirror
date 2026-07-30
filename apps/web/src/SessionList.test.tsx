@@ -15,7 +15,10 @@ class MockIntersectionObserver {
   }
 
   trigger(isIntersecting: boolean) {
-    this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    this.callback(
+      [{ isIntersecting } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    );
   }
 }
 
@@ -26,10 +29,18 @@ const baseProps = {
   loading: false,
   onLoadMessages: vi.fn(),
   onShareSession: vi.fn(),
-  selectedDevice: { id: "dev_1", name: "Mac", online: true, revoked: false, createdAt: "" },
+  selectedDevice: {
+    id: "dev_1",
+    name: "Mac",
+    online: true,
+    revoked: false,
+    createdAt: "",
+  },
   selectedSessionId: "",
   sessionAccessRoles: {},
-  sessions: [{ id: "ses_1", title: "First session", updatedAt: "2026-06-22T00:00:00Z" }],
+  sessions: [
+    { id: "ses_1", title: "First session", updatedAt: "2026-06-22T00:00:00Z" },
+  ],
 };
 
 describe("SessionList", () => {
@@ -44,10 +55,18 @@ describe("SessionList", () => {
   });
 
   it("uses the selected device by default and accepts a custom title", () => {
-    const { rerender } = render(<MantineProvider><SessionList {...baseProps} /></MantineProvider>);
+    const { rerender } = render(
+      <MantineProvider>
+        <SessionList {...baseProps} />
+      </MantineProvider>,
+    );
     expect(screen.getByRole("heading", { name: "Mac" })).toBeInTheDocument();
 
-    rerender(<MantineProvider><SessionList {...baseProps} title="app" /></MantineProvider>);
+    rerender(
+      <MantineProvider>
+        <SessionList {...baseProps} title="app" />
+      </MantineProvider>,
+    );
     expect(screen.getByRole("heading", { name: "app" })).toBeInTheDocument();
   });
 
@@ -55,7 +74,11 @@ describe("SessionList", () => {
     const onLoadMoreSessions = vi.fn();
     render(
       <MantineProvider>
-        <SessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+        <SessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
       </MantineProvider>,
     );
 
@@ -70,7 +93,11 @@ describe("SessionList", () => {
     const onLoadMoreSessions = vi.fn();
     render(
       <MantineProvider>
-        <SessionList {...baseProps} hasOlderSessions onLoadMoreSessions={onLoadMoreSessions} />
+        <SessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
       </MantineProvider>,
     );
 
@@ -84,7 +111,12 @@ describe("SessionList", () => {
     const onLoadMoreSessions = vi.fn();
     render(
       <MantineProvider>
-        <SessionList {...baseProps} hasOlderSessions olderSessionsLoading onLoadMoreSessions={onLoadMoreSessions} />
+        <SessionList
+          {...baseProps}
+          hasOlderSessions
+          olderSessionsLoading
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
       </MantineProvider>,
     );
 
@@ -105,6 +137,51 @@ describe("SessionList", () => {
     expect(screen.getByText("First session")).toBeInTheDocument();
   });
 
+  it("renders timestamps, preference controls, and archived disclosure", async () => {
+    const onPreferenceChange = vi.fn();
+    const onToggleArchived = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          sessions={[
+            {
+              ...baseProps.sessions[0],
+              lastActivityTime: new Date(2026, 5, 22, 9, 30).getTime(),
+              preferenceState: "starred",
+            },
+          ]}
+          archivedCount={1}
+          archivedSessions={[
+            {
+              id: "ses_archived",
+              title: "Archived",
+              preferenceState: "archived",
+            },
+          ]}
+          onPreferenceChange={onPreferenceChange}
+          onToggleArchived={onToggleArchived}
+        />
+      </MantineProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Unstar session First session" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByLabelText(/Last activity/)).toHaveAttribute("datetime");
+    const disclosure = screen.getByRole("button", {
+      name: "Archived sessions (1)",
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(disclosure);
+    expect(onToggleArchived).toHaveBeenCalledOnce();
+    await userEvent.click(screen.getByRole("button", { name: "Unstar session First session" }));
+    expect(onPreferenceChange).toHaveBeenCalledWith(
+      expect.objectContaining({ preferenceState: "starred" }),
+      "normal",
+    );
+  });
+
   it("marks recently idle sessions", () => {
     render(
       <MantineProvider>
@@ -118,7 +195,11 @@ describe("SessionList", () => {
   it("consumes runtime status and suppresses the idle dot", () => {
     render(
       <MantineProvider>
-        <SessionList {...baseProps} idleSessionIds={new Set(["ses_1"])} sessionRuntimeStatuses={{ ses_1: "busy" }} />
+        <SessionList
+          {...baseProps}
+          idleSessionIds={new Set(["ses_1"])}
+          sessionRuntimeStatuses={{ ses_1: "busy" }}
+        />
       </MantineProvider>,
     );
     expect(screen.getByText("Busy")).toBeInTheDocument();
@@ -159,7 +240,9 @@ describe("SessionList", () => {
       </MantineProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Share session First session" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Share session First session" }),
+    );
     expect(onShareSession).toHaveBeenCalledTimes(1);
     expect(onLoadMessages).not.toHaveBeenCalled();
   });
@@ -182,34 +265,83 @@ describe("SessionList", () => {
   it("shows regeneration only to operators and does not bubble", async () => {
     const regenerate = vi.fn();
     const load = vi.fn();
-    render(<MantineProvider><SessionList {...baseProps} onLoadMessages={load} onRegenerateSessionTitle={regenerate} sessionAccessRoles={{ ses_1: "operator" }} /></MantineProvider>);
-    await userEvent.click(screen.getByRole("button", { name: "Regenerate session name for ses_1" }));
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onLoadMessages={load}
+          onRegenerateSessionTitle={regenerate}
+          sessionAccessRoles={{ ses_1: "operator" }}
+        />
+      </MantineProvider>,
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Regenerate session name for ses_1" }),
+    );
     expect(regenerate).toHaveBeenCalledTimes(1);
     expect(load).not.toHaveBeenCalled();
   });
 
   it("hides regeneration for viewers and loads only the requested session", async () => {
     const regenerate = vi.fn();
-    render(<MantineProvider><SessionList {...baseProps} onRegenerateSessionTitle={regenerate} sessionAccessRoles={{ ses_1: "viewer" }} /></MantineProvider>);
-    expect(screen.queryByRole("button", { name: "Regenerate session name for ses_1" })).not.toBeInTheDocument();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onRegenerateSessionTitle={regenerate}
+          sessionAccessRoles={{ ses_1: "viewer" }}
+        />
+      </MantineProvider>,
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Regenerate session name for ses_1",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("shows loading only for the regenerating session", () => {
-    render(<MantineProvider><SessionList {...baseProps} sessions={[...baseProps.sessions, { id: "ses_2", title: "Second" }]} onRegenerateSessionTitle={vi.fn()} sessionAccessRoles={{ ses_1: "owner", ses_2: "owner" }} regeneratingSessionIds={new Set(["ses_1"])} /></MantineProvider>);
-    expect(screen.getByRole("button", { name: "Regenerate session name for ses_1" })).toHaveAttribute("data-loading");
-    expect(screen.getByRole("button", { name: "Regenerate session name for ses_2" })).not.toHaveAttribute("data-loading");
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          sessions={[...baseProps.sessions, { id: "ses_2", title: "Second" }]}
+          onRegenerateSessionTitle={vi.fn()}
+          sessionAccessRoles={{ ses_1: "owner", ses_2: "owner" }}
+          regeneratingSessionIds={new Set(["ses_1"])}
+        />
+      </MantineProvider>,
+    );
+    expect(
+      screen.getByRole("button", { name: "Regenerate session name for ses_1" }),
+    ).toHaveAttribute("data-loading");
+    expect(
+      screen.getByRole("button", { name: "Regenerate session name for ses_2" }),
+    ).not.toHaveAttribute("data-loading");
   });
 
   it("renders an accessible optional back action", async () => {
     const onBack = vi.fn();
-    render(<MantineProvider><SessionList {...baseProps} onBack={onBack} /></MantineProvider>);
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} onBack={onBack} />
+      </MantineProvider>,
+    );
 
-    await userEvent.click(screen.getByRole("button", { name: "Back to projects" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Back to projects" }),
+    );
     expect(onBack).toHaveBeenCalledOnce();
   });
 
   it("does not render the back action without a callback", () => {
-    render(<MantineProvider><SessionList {...baseProps} /></MantineProvider>);
-    expect(screen.queryByRole("button", { name: "Back to projects" })).not.toBeInTheDocument();
+    render(
+      <MantineProvider>
+        <SessionList {...baseProps} />
+      </MantineProvider>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Back to projects" }),
+    ).not.toBeInTheDocument();
   });
 });
