@@ -33,6 +33,7 @@ export function SessionList({
   sessionAccessRoles,
   sessionRuntimeStatuses = {},
   sessions,
+  title,
 }: {
   activeDirectory: string;
   devicePendingPermissions: PendingPermission[];
@@ -57,6 +58,7 @@ export function SessionList({
   sessionAccessRoles: Record<string, ResourceAccessRole>;
   sessionRuntimeStatuses?: Record<string, SessionStatusType>;
   sessions: Session[];
+  title?: string;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -165,7 +167,7 @@ export function SessionList({
               </ActionIcon>
             </Tooltip>
           )}
-          <Title order={2} size="h4">{selectedDevice?.name || "No device"}</Title>
+          <Title order={2} size="h4">{title || selectedDevice?.name || "No device"}</Title>
         </Group>
         <Group gap="xs" wrap="nowrap">
           {onCreateSession && (

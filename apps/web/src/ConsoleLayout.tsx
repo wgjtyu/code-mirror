@@ -15,6 +15,7 @@ export type ConsoleLayoutProps = {
   mobileDeviceListProps: ComponentProps<typeof MobileDeviceList>;
   mobileProjectPanelProps: ComponentProps<typeof ProjectPanel>;
   sessionListProps: ComponentProps<typeof SessionList>;
+  desktopSessionTitle: string;
   children?: ReactNode;
 };
 
@@ -24,6 +25,7 @@ export function ConsoleLayout({
   isMobileConsole,
   mobileDeviceListProps,
   sessionListProps,
+  desktopSessionTitle,
   children,
 }: ConsoleLayoutProps) {
   const location = useLocation();
@@ -44,9 +46,9 @@ export function ConsoleLayout({
         ) : (
           <Box className="console-grid">
             <Box component="nav" aria-label="Workspace navigation" className="workspace-navigator">
-              {desktopPane === "devices" && <MobileDeviceList {...mobileDeviceListProps} showShareAction />}
+              {desktopPane === "devices" && <MobileDeviceList {...mobileDeviceListProps} showShareAction title="Device" />}
               {desktopPane === "projects" && <ProjectPanel {...desktopProjectPanelProps} />}
-              {desktopPane === "sessions" && <SessionList {...sessionListProps} />}
+              {desktopPane === "sessions" && <SessionList {...sessionListProps} title={desktopSessionTitle} />}
             </Box>
             <ChatPanel {...chatPanelProps} />
           </Box>

@@ -11,17 +11,18 @@ type MobileDeviceListProps = {
   sharedDeviceIds: Set<string>;
   shareDisabled: boolean;
   showShareAction?: boolean;
+  title?: string;
   onAddDevice: () => void;
   onRefresh: () => void;
   onSelectDevice: (deviceId: string) => void;
   onShareDevice: () => void;
 };
 
-export function MobileDeviceList({ devices, refreshing, selectedDeviceId, sharedDeviceIds, shareDisabled, showShareAction = false, onAddDevice, onRefresh, onSelectDevice, onShareDevice }: MobileDeviceListProps) {
+export function MobileDeviceList({ devices, refreshing, selectedDeviceId, sharedDeviceIds, shareDisabled, showShareAction = false, title = "Devices", onAddDevice, onRefresh, onSelectDevice, onShareDevice }: MobileDeviceListProps) {
   return (
     <Card className="console-panel mobile-device-panel" shadow="sm" padding="lg" radius="xl" withBorder>
       <Group justify="space-between" mb="md" wrap="nowrap">
-        <Title order={2} size="h4">Devices</Title>
+        <Title order={2} size="h4">{title}</Title>
         <Group gap="xs" wrap="nowrap">
           {showShareAction && <Button size="xs" variant="light" disabled={shareDisabled} onClick={onShareDevice}>Share current</Button>}
           <Button size="xs" variant="light" onClick={onRefresh}>Refresh</Button>

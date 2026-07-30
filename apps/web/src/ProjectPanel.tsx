@@ -23,6 +23,7 @@ export function ProjectPanel({
   refreshing,
   restartBusy,
   selectedDeviceId,
+  title = "Project",
 }: {
   busy: boolean;
   currentPath: string;
@@ -41,6 +42,7 @@ export function ProjectPanel({
   refreshing?: boolean;
   restartBusy?: boolean;
   selectedDeviceId: string;
+  title?: string;
 }) {
   return (
     <Card className="console-panel project-panel" shadow="sm" padding="lg" radius="xl" withBorder>
@@ -53,7 +55,7 @@ export function ProjectPanel({
               </ActionIcon>
             </Tooltip>
           )}
-          <Title order={2} size="h4">Project</Title>
+          <Title order={2} size="h4">{title}</Title>
         </Group>
         <Group gap="xs" wrap="nowrap">
           <Button size="xs" variant="light" onClick={onRestartServe} disabled={!selectedDeviceId || !currentPath.trim()} loading={restartBusy}>Restart serve</Button>

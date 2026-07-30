@@ -56,29 +56,30 @@ describe("desktop hierarchical workspace navigation", () => {
     mockFetch(workspaceMocks(), { matchByPath: true });
     const { container } = renderApp("/");
 
-    await screen.findByRole("heading", { name: "Devices" });
+    await screen.findByRole("heading", { name: "Device" });
     const navigator = workspaceNavigator(container);
     expect(navigator).toHaveAttribute("aria-label", "Workspace navigation");
-    expect(within(navigator).getByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(within(navigator).getByRole("heading", { name: "Device" })).toBeInTheDocument();
     expect(navigator.querySelector(".mobile-device-panel")).not.toBeNull();
     expect(navigator.querySelector(".project-panel")).toBeNull();
     expect(navigator.querySelector(".session-list-panel")).toBeNull();
 
     await userEvent.click(within(navigator).getByRole("button", { name: /Mac/ }));
-    expect(await within(navigator).findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(await within(navigator).findByRole("heading", { name: "Mac" })).toBeInTheDocument();
     expect(navigator.querySelector(".mobile-device-panel")).toBeNull();
 
     await userEvent.click(within(navigator).getByRole("button", { name: "Back to devices" }));
-    expect(await within(navigator).findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    expect(await within(navigator).findByRole("heading", { name: "Device" })).toBeInTheDocument();
 
     await userEvent.click(within(navigator).getByRole("button", { name: /Mac/ }));
     await userEvent.click(await within(navigator).findByRole("button", { name: /app/ }));
+    expect(await within(navigator).findByRole("heading", { name: "app" })).toBeInTheDocument();
     expect(await within(navigator).findByText("Build")).toBeInTheDocument();
     expect(navigator.querySelector(".project-panel")).toBeNull();
     expect(navigator.querySelector(".session-list-panel")).not.toBeNull();
 
     await userEvent.click(within(navigator).getByRole("button", { name: "Back to projects" }));
-    expect(await within(navigator).findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(await within(navigator).findByRole("heading", { name: "Mac" })).toBeInTheDocument();
     expect(navigator.querySelector(".session-list-panel")).toBeNull();
 
     await userEvent.click(await within(navigator).findByRole("button", { name: /app/ }));
@@ -87,6 +88,7 @@ describe("desktop hierarchical workspace navigation", () => {
     await userEvent.click(sessionButton);
     expect(await screen.findByText("Loaded message")).toBeInTheDocument();
     expect(navigator.querySelector(".session-list-panel")).not.toBeNull();
+    expect(within(navigator).getByRole("heading", { name: "app" })).toBeInTheDocument();
     expect(navigator.querySelector('[data-session-key="ses_1"]')).not.toBeNull();
   });
 
@@ -98,6 +100,7 @@ describe("desktop hierarchical workspace navigation", () => {
     const navigator = workspaceNavigator(container);
     expect(navigator.querySelector(".session-list-panel")).not.toBeNull();
     expect(within(navigator).getByText("Build")).toBeInTheDocument();
+    expect(within(navigator).getByRole("heading", { name: "app" })).toBeInTheDocument();
   });
 
   it("keeps a desktop Sessions route list-only until a Session is clicked", async () => {
@@ -183,8 +186,8 @@ describe("desktop hierarchical workspace navigation", () => {
     mockFetch(workspaceMocks(), { matchByPath: true });
     const { container } = renderApp("/");
 
-    await screen.findByRole("heading", { name: "Devices" });
-    expect(within(workspaceNavigator(container)).getByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Device" });
+    expect(within(workspaceNavigator(container)).getByRole("heading", { name: "Device" })).toBeInTheDocument();
     await waitFor(() => {
       expect(useWebStore.getState().selectedSessionId).toBe("");
       expect(useWebStore.getState().messages).toEqual([]);
@@ -198,8 +201,8 @@ describe("desktop hierarchical workspace navigation", () => {
     mockFetch(workspaceMocks(), { matchByPath: true });
     const { container } = renderApp("/");
 
-    await screen.findByRole("heading", { name: "Devices" });
-    expect(within(workspaceNavigator(container)).getByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Device" });
+    expect(within(workspaceNavigator(container)).getByRole("heading", { name: "Device" })).toBeInTheDocument();
     await waitFor(() => expect(workspaceNavigator(container).querySelector(".mobile-device-panel")).not.toBeNull());
     expect(workspaceNavigator(container).querySelector(".project-panel")).toBeNull();
   });

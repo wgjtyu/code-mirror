@@ -43,6 +43,14 @@ describe("SessionList", () => {
     vi.restoreAllMocks();
   });
 
+  it("uses the selected device by default and accepts a custom title", () => {
+    const { rerender } = render(<MantineProvider><SessionList {...baseProps} /></MantineProvider>);
+    expect(screen.getByRole("heading", { name: "Mac" })).toBeInTheDocument();
+
+    rerender(<MantineProvider><SessionList {...baseProps} title="app" /></MantineProvider>);
+    expect(screen.getByRole("heading", { name: "app" })).toBeInTheDocument();
+  });
+
   it("loads more sessions when the bottom sentinel is visible", () => {
     const onLoadMoreSessions = vi.fn();
     render(

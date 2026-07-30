@@ -20,6 +20,14 @@ const baseProps = {
 };
 
 describe("ProjectPanel", () => {
+  it("uses Project by default and accepts a custom title", () => {
+    const { rerender } = render(<MantineProvider><ProjectPanel {...baseProps} /></MantineProvider>);
+    expect(screen.getByRole("heading", { name: "Project" })).toBeInTheDocument();
+
+    rerender(<MantineProvider><ProjectPanel {...baseProps} title="Mac" /></MantineProvider>);
+    expect(screen.getByRole("heading", { name: "Mac" })).toBeInTheDocument();
+  });
+
   it("restarts the current opencode serve", async () => {
     const onRestartServe = vi.fn();
     render(

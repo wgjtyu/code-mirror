@@ -9,6 +9,7 @@ import { ProjectListMetrics } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 import { sendShortcutLabel } from "./modelUtils";
+import { projectDirectoryName } from "./routes";
 
 type UseConsoleLayoutPropsOptions = {
   abortSelectedSession: () => Promise<void> | void;
@@ -212,6 +213,7 @@ export function buildConsoleLayoutProps({
   };
   const sessionDirectory = selectedSession?.directory || activeDirectory || projectPathInput.trim();
   const sessionProjectId = projectResourcesByDirectory[sessionDirectory]?.id || canonicalProjectId;
+  const desktopSessionTitle = projectResourcesByDirectory[sessionDirectory]?.title?.trim() || (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
 
   return {
     isMobileConsole,
@@ -224,6 +226,7 @@ export function buildConsoleLayoutProps({
       ...baseProjectPanelProps,
       busy: false,
       onOpen: () => handleOpenProject(projectPathInput),
+      title: selectedDevice?.name || "Project",
     },
     sessionListProps: {
       activeDirectory,
@@ -250,6 +253,7 @@ export function buildConsoleLayoutProps({
       sessionRuntimeStatuses,
       sessions: visibleSessions,
     },
+    desktopSessionTitle,
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
       attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,
