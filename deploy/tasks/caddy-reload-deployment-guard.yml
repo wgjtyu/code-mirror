@@ -1,0 +1,21 @@
+- name: Recalculate approved Caddy reload snapshot without prompting
+  ansible.builtin.include_tasks: caddy-reload-preflight.yml
+  vars:
+    code_mirror_caddy_preflight_verify_only: true
+
+- name: Require Caddy reload snapshot to remain unchanged before deployment writes
+  ansible.builtin.assert:
+    that:
+      - code_mirror_caddy_current_snapshot == code_mirror_caddy_approved_snapshot
+    fail_msg: >-
+      Caddy reload inputs or managed files changed after confirmation on {{ inventory_hostname }}.
+      Aborting before deployment writes; rerun the deployment to preflight and confirm the current state.
+
+- name: Require reload state path to be absent or a regular file before deployment writes
+  ansible.builtin.assert:
+    that:
+      - not (code_mirror_remote_reload_state_stat.stat.exists | default(false)) or
+        (code_mirror_remote_reload_state_stat.stat.isreg | default(false))
+    fail_msg: >-
+      Caddy reload state {{ _code_mirror_caddy_reload_state }} is not a regular file.
+      Manually remove or repair it, then rerun the deployment.

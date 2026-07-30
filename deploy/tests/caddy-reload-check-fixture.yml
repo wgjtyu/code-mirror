@@ -1,0 +1,48 @@
+---
+- name: Exercise Caddy reload preflight in check mode
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_root: /tmp/code-mirror-caddy-reload-check-fixture
+    code_mirror_domain: fixture.example.test
+    code_mirror_bind_addr: 127.0.0.1:8080
+    code_mirror_cloud_socket: ''
+    code_mirror_local_tls_cert_path: "{{ fixture_root }}/controller/origin.crt"
+    code_mirror_local_tls_key_path: "{{ fixture_root }}/controller/origin.key"
+    code_mirror_tls_cert_path: "{{ fixture_root }}/remote/origin.crt"
+    code_mirror_tls_key_path: "{{ fixture_root }}/remote/origin.key"
+    _code_mirror_caddy_config: "{{ fixture_root }}/remote/code-mirror.caddy"
+    _code_mirror_caddy_reload_state: "{{ fixture_root }}/remote/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/../templates/Caddyfile.j2"
+  tasks:
+    - name: Prepare isolated fixture files even in check mode
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - "{{ fixture_root }}/controller"
+        - "{{ fixture_root }}/remote"
+      check_mode: false
+
+    - name: Write isolated TLS fixtures even in check mode
+      ansible.builtin.copy:
+        content: fixture
+        dest: "{{ item }}"
+      loop:
+        - "{{ code_mirror_local_tls_cert_path }}"
+        - "{{ code_mirror_local_tls_key_path }}"
+      check_mode: false
+
+    - name: Preflight reports a predicted reload without confirmation
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+    - name: Assert check-mode preflight completed
+      ansible.builtin.assert:
+        that: code_mirror_caddy_reload_required | bool
+
+    - name: Remove isolated check fixture
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent
+      check_mode: false

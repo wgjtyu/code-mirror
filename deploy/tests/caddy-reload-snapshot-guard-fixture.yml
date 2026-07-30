@@ -1,0 +1,84 @@
+---
+- name: Preflight and approve every fixture host
+  hosts: all
+  connection: local
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    fixture_root: "/tmp/code-mirror-caddy-reload-snapshot-guard-fixture/{{ inventory_hostname }}"
+    code_mirror_domain: fixture.example.test
+    code_mirror_bind_addr: 127.0.0.1:8080
+    code_mirror_cloud_socket: ''
+    code_mirror_local_tls_cert_path: "{{ fixture_root }}/controller/origin.crt"
+    code_mirror_local_tls_key_path: "{{ fixture_root }}/controller/origin.key"
+    code_mirror_tls_cert_path: "{{ fixture_root }}/remote/origin.crt"
+    code_mirror_tls_key_path: "{{ fixture_root }}/remote/origin.key"
+    _code_mirror_caddy_config: "{{ fixture_root }}/remote/code-mirror.caddy"
+    _code_mirror_caddy_reload_state: "{{ fixture_root }}/remote/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/../templates/Caddyfile.j2"
+    code_mirror_confirm_caddy_reload: true
+  tasks:
+    - name: Prepare isolated snapshot guard fixture
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - "{{ fixture_root }}/controller"
+        - "{{ fixture_root }}/remote"
+
+    - name: Write isolated snapshot guard TLS fixtures
+      ansible.builtin.copy:
+        content: fixture
+        dest: "{{ item }}"
+      loop:
+        - "{{ code_mirror_local_tls_cert_path }}"
+        - "{{ code_mirror_local_tls_key_path }}"
+
+    - name: Approve required reload
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+- name: Guard approved fixture snapshots before any deployment write
+  hosts: all
+  connection: local
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    fixture_root: "/tmp/code-mirror-caddy-reload-snapshot-guard-fixture/{{ inventory_hostname }}"
+    code_mirror_domain: fixture.example.test
+    code_mirror_bind_addr: 127.0.0.1:8080
+    code_mirror_cloud_socket: ''
+    code_mirror_local_tls_cert_path: "{{ fixture_root }}/controller/origin.crt"
+    code_mirror_local_tls_key_path: "{{ fixture_root }}/controller/origin.key"
+    code_mirror_tls_cert_path: "{{ fixture_root }}/remote/origin.crt"
+    code_mirror_tls_key_path: "{{ fixture_root }}/remote/origin.key"
+    _code_mirror_caddy_config: "{{ fixture_root }}/remote/code-mirror.caddy"
+    _code_mirror_caddy_reload_state: "{{ fixture_root }}/remote/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/../templates/Caddyfile.j2"
+  tasks:
+    - name: Change second host snapshot during guard fixture setup
+      ansible.builtin.copy:
+        content: changed during guard
+        dest: "{{ code_mirror_tls_cert_path }}"
+      when: inventory_hostname == 'fixture-second'
+
+    - name: Verify approved snapshot
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-deployment-guard.yml
+
+- name: Mark fixture deployment only after every snapshot guard
+  hosts: all
+  connection: local
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    fixture_root: "/tmp/code-mirror-caddy-reload-snapshot-guard-fixture/{{ inventory_hostname }}"
+    _code_mirror_caddy_config: "{{ fixture_root }}/remote/code-mirror.caddy"
+    _code_mirror_caddy_reload_state: "{{ fixture_root }}/remote/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/../templates/Caddyfile.j2"
+  tasks:
+    - name: Mark deployment write
+      ansible.builtin.file:
+        path: "{{ fixture_root }}/deployment-write"
+        state: touch

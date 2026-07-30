@@ -30,16 +30,22 @@ ansible-playbook -i deploy/hosts.ini deploy/cloud.yml
 
 The script performs these steps:
 
-- Builds the Web UI.
-- Embeds the Web UI into the Cloud binary.
-- Builds `dist/code-mirror-cloud` for Linux amd64.
-- Uploads the root-owned binary to the VPS.
-- Uploads the Caddy TLS certificate and private key.
-- Renders `/etc/code-mirror/cloud.env` with production settings.
-- Renders a systemd service.
-- Renders `/etc/caddy/sites-enabled/code-mirror.caddy`.
-- Starts Caddy if needed, but never restarts it.
-- Restarts Cloud when needed, verifies the local upstream, and then gracefully reloads Caddy with `--force` when the validated managed-file hashes differ from the last successful reload state.
+- First performs a read-only Caddy reload preflight and confirms every target host before any host is deployed.
+- Then recalculates and guards every approved snapshot before starting per-host deployment.
+- Builds the Web UI and Cloud binary only after the preflight permits deployment.
+- Uploads the root-owned binary, environment, systemd unit, TLS files, and Caddy site config.
+- Starts Cloud when needed, verifies the local upstream, and reloads Caddy only when the preflight detected managed-file drift.
+
+The preflight renders and hashes the exact deployment Caddy template in controller memory and compares its SHA-256, plus the local certificate and key hashes, against the remote managed files and root-owned `0600` state at `{{ code_mirror_env_dir }}/caddy-reload.state`. A no-change run emits no Caddy warning and does not reload Caddy. When reload is required, the playbook displays the host and non-secret reasons, then makes no Cloud- or Caddy-managed file changes until the operator enters the exact phrase `RELOAD CADDY`. The subsequent all-host guard recalculates and compares every approved snapshot before deployment begins; any changed local input, remote observation, or illegal state path aborts and requires a full rerun. The interval after all guards pass and before each host deploys is unavoidable. A directory, symlink, or other non-regular state path must be manually removed or repaired before deployment. For non-interactive deployment, explicitly acknowledge the impact with:
+
+```sh
+ansible-playbook -i deploy/hosts.ini deploy/cloud.yml \
+  -e code_mirror_confirm_caddy_reload=true
+```
+
+An incorrect phrase aborts the play before managed-file writes. Hosts run one at a time, and all hosts must be acknowledged before deployment starts on any host. The acknowledgement is needed only when preflight requires a reload. In check mode, the playbook reports predicted reloads without prompting or requiring confirmation, then stops before deployment writes or a real reload.
+
+Run the focused fixture suite with `deploy/tests/run-caddy-reload-fixtures.sh`.
 
 By default `code_mirror_runtime_dir` is `/run/code-mirror`, `code_mirror_cloud_socket` is derived from it as `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. A custom runtime directory must be a single safe path component directly below `/run`, with the socket directly inside it. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
 
@@ -109,7 +115,7 @@ Add this line to `/etc/caddy/Caddyfile` before the first deployment if it is not
 import /etc/caddy/sites-enabled/*.caddy
 ```
 
-Then validate and reload Caddy on the VPS:
+Then validate Caddy on the VPS. Before manually running `caddy reload --force`, account for the shared WSS disconnection risk and obtain explicit operator confirmation for the maintenance window:
 
 ```sh
 sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
@@ -123,9 +129,11 @@ code_mirror_caddy_import_glob=/etc/caddy/conf.d/*.caddy
 code_mirror_caddy_config_path=/etc/caddy/conf.d/code-mirror.caddy
 ```
 
-The playbook starts and enables Caddy before modifying managed Caddy files, but never restarts it. After deploying and validating the complete main configuration, it computes SHA-256 hashes of the remote certificate, private key, and site config. These hashes contain no secret file contents and are compared with root-owned mode `0600` state at `/etc/code-mirror/caddy-reload.state`.
+The playbook does not overwrite `/etc/caddy/Caddyfile` and never restarts Caddy. Before changing managed files it calculates expected SHA-256 hashes for the controller certificate, key, and the exact rendered site template, then compares them with remote files and root-owned mode `0600` state at `/etc/code-mirror/caddy-reload.state`. These hashes contain no secret file contents.
 
-Cloud handlers are then flushed, Cloud is started, and its local socket or TCP health endpoint must pass before a required forced graceful reload runs. The Unix-socket check executes as the configured Caddy user, so it verifies the proxy user's actual ability to traverse the runtime directory and connect; the TCP fallback is unchanged. The successful hash state is written atomically only after reload succeeds. A failed or interrupted reload leaves the state mismatched, so the next run retries; interruption after reload but before the state write can cause one safe repeated reload. Cloud itself may restart when its binary, environment, or unit changes, while Caddy is only started or gracefully reloaded.
+After the explicit acknowledgement, Cloud handlers are flushed, Cloud is started, and its local socket or TCP health endpoint must pass before reload. The Unix-socket check executes as the configured Caddy user, so it verifies the proxy user's actual ability to traverse the runtime directory and connect; the TCP fallback is unchanged. A changed site config uses ordinary `caddy reload`; when only the certificate, key, or reload state changed, the playbook uses `caddy reload --force`. Successful hash state is written only after reload succeeds. A failed or interrupted reload leaves state mismatched, so the next run retries; interruption after reload but before the state write can cause one repeated reload. Cloud itself may restart when its binary, environment, or unit changes.
+
+Reload is a shared-Caddy operation, not a Code Mirror-only change. Current Caddy streaming behavior can terminate all `reverse_proxy` WSS connections on a reload, including connections for unrelated sites on the same instance. Schedule the confirmed operation with that limitation in mind.
 
 Graceful reload depends on Caddy's admin API, which the standard Caddy package enables by default. A main configuration containing `admin off` prevents reload; validation can still succeed, but the hash state remains mismatched until the admin API is restored.
 

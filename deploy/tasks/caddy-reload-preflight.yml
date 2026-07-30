@@ -1,0 +1,193 @@
+- name: Compute expected Caddy reload state from local managed files
+  block:
+    - name: Hash local TLS certificate
+      become: false
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ code_mirror_local_tls_cert_path }}"
+        checksum_algorithm: sha256
+      register: code_mirror_local_tls_cert_stat
+      failed_when: not code_mirror_local_tls_cert_stat.stat.exists
+
+    - name: Hash local TLS private key
+      become: false
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ code_mirror_local_tls_key_path }}"
+        checksum_algorithm: sha256
+      register: code_mirror_local_tls_key_stat
+      failed_when: not code_mirror_local_tls_key_stat.stat.exists
+
+
+- name: Render and hash candidate Caddyfile on controller
+  become: false
+  delegate_to: localhost
+  ansible.builtin.set_fact:
+    code_mirror_caddy_candidate_checksum: >-
+      {{ lookup('ansible.builtin.template', _code_mirror_caddy_template) | hash('sha256') }}
+
+- name: Build expected Caddy reload state string
+  ansible.builtin.set_fact:
+    code_mirror_caddy_expected_reload_state: |
+      certificate={{ code_mirror_local_tls_cert_stat.stat.checksum }}
+      private_key={{ code_mirror_local_tls_key_stat.stat.checksum }}
+      site_config={{ code_mirror_caddy_candidate_checksum }}
+
+- name: Inspect remote Caddy managed files
+  block:
+    - name: Stat remote TLS certificate
+      ansible.builtin.stat:
+        path: "{{ code_mirror_tls_cert_path }}"
+        checksum_algorithm: sha256
+      register: code_mirror_remote_tls_cert_stat
+
+    - name: Stat remote TLS private key
+      ansible.builtin.stat:
+        path: "{{ code_mirror_tls_key_path }}"
+        checksum_algorithm: sha256
+      register: code_mirror_remote_tls_key_stat
+
+    - name: Stat remote Caddy site config
+      ansible.builtin.stat:
+        path: "{{ _code_mirror_caddy_config }}"
+        checksum_algorithm: sha256
+      register: code_mirror_remote_site_config_stat
+
+    - name: Stat remote Caddy reload state file
+      ansible.builtin.stat:
+        path: "{{ _code_mirror_caddy_reload_state }}"
+      register: code_mirror_remote_reload_state_stat
+
+- name: Read previous successful Caddy reload state
+  ansible.builtin.slurp:
+    src: "{{ _code_mirror_caddy_reload_state }}"
+  register: code_mirror_caddy_previous_reload_state
+  when:
+    - code_mirror_remote_reload_state_stat.stat.exists | default(false)
+    - code_mirror_remote_reload_state_stat.stat.isreg | default(false)
+
+- name: Determine Caddy reload drift facts
+  ansible.builtin.set_fact:
+    code_mirror_caddy_certificate_drift: "{{ code_mirror_local_tls_cert_stat.stat.checksum != (code_mirror_remote_tls_cert_stat.stat.checksum | default('missing')) }}"
+    code_mirror_caddy_private_key_drift: "{{ code_mirror_local_tls_key_stat.stat.checksum != (code_mirror_remote_tls_key_stat.stat.checksum | default('missing')) }}"
+    code_mirror_caddy_site_config_drift: "{{ code_mirror_caddy_candidate_checksum != (code_mirror_remote_site_config_stat.stat.checksum | default('missing')) }}"
+    code_mirror_caddy_state_present: "{{ code_mirror_remote_reload_state_stat.stat.exists | default(false) }}"
+    code_mirror_caddy_state_valid_metadata: >-
+      {{
+        (code_mirror_remote_reload_state_stat.stat.exists | default(false)) and
+        (code_mirror_remote_reload_state_stat.stat.isreg | default(false)) and
+        ((code_mirror_remote_reload_state_stat.stat.uid | default(-1) | int) == (_code_mirror_caddy_reload_state_uid | default(0) | int)) and
+        ((code_mirror_remote_reload_state_stat.stat.gid | default(-1) | int) == (_code_mirror_caddy_reload_state_gid | default(0) | int)) and
+        ((code_mirror_remote_reload_state_stat.stat.mode | default('')) == '0600')
+      }}
+
+- name: Determine Caddy reload state validity
+  ansible.builtin.set_fact:
+    code_mirror_caddy_state_valid: >-
+      {{
+        (code_mirror_caddy_state_valid_metadata | bool) and
+        ((code_mirror_caddy_previous_reload_state.content | default('') | b64decode) ==
+         code_mirror_caddy_expected_reload_state)
+      }}
+
+- name: Classify remote Caddy reload state path
+  ansible.builtin.set_fact:
+    code_mirror_caddy_reload_state_type: >-
+      {{
+        'absent' if not (code_mirror_remote_reload_state_stat.stat.exists | default(false)) else
+        'regular' if (code_mirror_remote_reload_state_stat.stat.isreg | default(false)) else
+        'directory' if (code_mirror_remote_reload_state_stat.stat.isdir | default(false)) else
+        'symlink' if (code_mirror_remote_reload_state_stat.stat.islnk | default(false)) else
+        'other'
+      }}
+
+- name: Build Caddy reload drift reasons
+  ansible.builtin.set_fact:
+    code_mirror_caddy_reload_reasons: >-
+      {{
+        (['reload state must be absent or a regular file; manually remove or repair it']
+         if ((code_mirror_remote_reload_state_stat.stat.exists | default(false)) and
+             not (code_mirror_remote_reload_state_stat.stat.isreg | default(false))) else [])
+        +
+        (['reload state missing or invalid']
+         if ((not (code_mirror_caddy_state_valid | bool)) and
+             ((not (code_mirror_remote_reload_state_stat.stat.exists | default(false))) or
+              (code_mirror_remote_reload_state_stat.stat.isreg | default(false)))) else [])
+        +
+        (['certificate file missing or content differs'] if code_mirror_caddy_certificate_drift | bool else [])
+        +
+        (['private key file missing or content differs'] if code_mirror_caddy_private_key_drift | bool else [])
+        +
+        (['site config missing or content differs'] if code_mirror_caddy_site_config_drift | bool else [])
+      }}
+
+- name: Set Caddy reload decision facts
+  ansible.builtin.set_fact:
+    code_mirror_caddy_reload_required: "{{ code_mirror_caddy_reload_reasons | length > 0 }}"
+    code_mirror_caddy_reload_force: "{{ (code_mirror_caddy_reload_reasons | length > 0) and (not (code_mirror_caddy_site_config_drift | bool)) }}"
+
+- name: Capture complete current Caddy reload snapshot
+  ansible.builtin.set_fact:
+    code_mirror_caddy_current_snapshot:
+      expected:
+        certificate_checksum: "{{ code_mirror_local_tls_cert_stat.stat.checksum }}"
+        private_key_checksum: "{{ code_mirror_local_tls_key_stat.stat.checksum }}"
+        site_config_checksum: "{{ code_mirror_caddy_candidate_checksum }}"
+        reload_state_content: "{{ code_mirror_caddy_expected_reload_state }}"
+      remote:
+        certificate_checksum: "{{ code_mirror_remote_tls_cert_stat.stat.checksum | default('missing') }}"
+        private_key_checksum: "{{ code_mirror_remote_tls_key_stat.stat.checksum | default('missing') }}"
+        site_config_checksum: "{{ code_mirror_remote_site_config_stat.stat.checksum | default('missing') }}"
+        reload_state:
+          exists: "{{ code_mirror_remote_reload_state_stat.stat.exists | default(false) }}"
+          type: "{{ code_mirror_caddy_reload_state_type }}"
+          uid: "{{ code_mirror_remote_reload_state_stat.stat.uid | default(-1) | int }}"
+          gid: "{{ code_mirror_remote_reload_state_stat.stat.gid | default(-1) | int }}"
+          mode: "{{ code_mirror_remote_reload_state_stat.stat.mode | default('') }}"
+          content: "{{ code_mirror_caddy_previous_reload_state.content | default('') | b64decode }}"
+      reload:
+        required: "{{ code_mirror_caddy_reload_required | bool }}"
+        force: "{{ code_mirror_caddy_reload_force | bool }}"
+        reasons: "{{ code_mirror_caddy_reload_reasons }}"
+
+- name: Preserve approved Caddy reload snapshot
+  ansible.builtin.set_fact:
+    code_mirror_caddy_approved_snapshot: "{{ code_mirror_caddy_current_snapshot }}"
+  when: not (code_mirror_caddy_preflight_verify_only | default(false) | bool)
+
+- name: Warn before shared Caddy reload on this host
+  ansible.builtin.debug:
+    msg:
+      - ">>> Caddy reload required on host {{ inventory_hostname }}"
+      - "Drift reasons: {{ code_mirror_caddy_reload_reasons }}"
+      - "Reloading the whole Caddy instance can disconnect every WSS connection for other projects on this host."
+      - "Type RELOAD CADDY exactly to confirm."
+  when:
+    - code_mirror_caddy_reload_required | bool
+    - not (code_mirror_caddy_preflight_verify_only | default(false) | bool)
+
+- name: Confirm shared Caddy reload with operator
+  ansible.builtin.pause:
+    prompt: |
+      Confirm Caddy reload on {{ inventory_hostname }} by typing: RELOAD CADDY
+      (Set -e code_mirror_confirm_caddy_reload=true to bypass this prompt in non-interactive runs.)
+  register: code_mirror_caddy_reload_confirmation
+  when:
+    - code_mirror_caddy_reload_required | bool
+    - not (code_mirror_caddy_preflight_verify_only | default(false) | bool)
+    - not (code_mirror_confirm_caddy_reload | default(false) | bool)
+    - not ansible_check_mode
+
+- name: Require shared Caddy reload confirmation
+  ansible.builtin.assert:
+    that:
+      - >-
+        (code_mirror_confirm_caddy_reload | default(false) | bool) or
+        ((code_mirror_caddy_reload_confirmation.user_input | default('')) == 'RELOAD CADDY')
+    fail_msg: >-
+      Caddy reload confirmation phrase did not match on {{ inventory_hostname }}.
+      Aborting before modifying Cloud or Caddy managed files.
+  when:
+    - code_mirror_caddy_reload_required | bool
+    - not ansible_check_mode
+    - not (code_mirror_caddy_preflight_verify_only | default(false) | bool)

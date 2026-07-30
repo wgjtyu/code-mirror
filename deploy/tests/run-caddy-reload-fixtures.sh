@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+fixture_root=/tmp/code-mirror-caddy-reload-fixture
+check_root=/tmp/code-mirror-caddy-reload-check-fixture
+confirmation_root=/tmp/code-mirror-caddy-reload-confirmation-fixture
+snapshot_guard_root=/tmp/code-mirror-caddy-reload-snapshot-guard-fixture
+
+cleanup() {
+  rm -rf "$fixture_root" "$check_root" "$confirmation_root" "$snapshot_guard_root"
+}
+
+trap cleanup EXIT HUP INT TERM
+cleanup
+
+ansible-playbook -i 'localhost,' --syntax-check deploy/cloud.yml
+ansible-playbook -i 'localhost,' deploy/tests/caddy-reload-preflight-fixture.yml
+ansible-playbook -i 'localhost,' --check deploy/tests/caddy-reload-check-fixture.yml
+
+if printf 'not confirmed\n' | ansible-playbook -i 'fixture-first,fixture-second,' deploy/tests/caddy-reload-confirmation-fixture.yml; then
+  printf '%s\n' 'confirmation fixture unexpectedly succeeded' >&2
+  exit 1
+fi
+
+test ! -e "$confirmation_root/fixture-first/deployment-write"
+test ! -e "$confirmation_root/fixture-second/deployment-write"
+
+if ansible-playbook -i 'fixture-first,fixture-second,' deploy/tests/caddy-reload-snapshot-guard-fixture.yml; then
+  printf '%s\n' 'snapshot guard fixture unexpectedly succeeded' >&2
+  exit 1
+fi
+
+test ! -e "$snapshot_guard_root/fixture-first/deployment-write"
+test ! -e "$snapshot_guard_root/fixture-second/deployment-write"

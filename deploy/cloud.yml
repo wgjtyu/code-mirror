@@ -1,14 +1,50 @@
-- name: Deploy Code Mirror Cloud
+- name: Preflight shared Caddy reloads for every Cloud host
   hosts: code_mirror
   become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    _code_mirror_caddy_config: "{{ code_mirror_caddy_config_path | default('/etc/caddy/sites-enabled/code-mirror.caddy') }}"
+    _code_mirror_caddy_reload_state: "{{ code_mirror_env_dir }}/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/templates/Caddyfile.j2"
+
+  tasks:
+    - name: Preflight shared Caddy reload
+      ansible.builtin.include_tasks: tasks/caddy-reload-preflight.yml
+
+- name: Verify approved Caddy reload snapshots for every Cloud host
+  hosts: code_mirror
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    _code_mirror_caddy_config: "{{ code_mirror_caddy_config_path | default('/etc/caddy/sites-enabled/code-mirror.caddy') }}"
+    _code_mirror_caddy_reload_state: "{{ code_mirror_env_dir }}/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/templates/Caddyfile.j2"
+
+  tasks:
+    - name: Verify approved Caddy reload snapshot before all deployment writes
+      ansible.builtin.include_tasks: tasks/caddy-reload-deployment-guard.yml
+      when: not ansible_check_mode
+
+- name: Deploy Code Mirror Cloud after all reload confirmations and snapshot guards
+  hosts: code_mirror
+  become: true
+  serial: 1
+  any_errors_fatal: true
   vars:
     code_mirror_service_name: code-mirror-cloud
     _code_mirror_caddy_main_config: "{{ code_mirror_caddy_main_config_path | default('/etc/caddy/Caddyfile') }}"
     _code_mirror_caddy_import: "{{ code_mirror_caddy_import_glob | default('/etc/caddy/sites-enabled/*.caddy') }}"
     _code_mirror_caddy_config: "{{ code_mirror_caddy_config_path | default('/etc/caddy/sites-enabled/code-mirror.caddy') }}"
     _code_mirror_caddy_reload_state: "{{ code_mirror_env_dir }}/caddy-reload.state"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/templates/Caddyfile.j2"
 
   pre_tasks:
+    - name: Stop before deployment writes in check mode
+      ansible.builtin.meta: end_play
+      when: ansible_check_mode
+
     - name: Validate required deployment variables
       ansible.builtin.assert:
         that:
@@ -78,22 +114,6 @@
       failed_when: >-
         ('ELF 64-bit' not in code_mirror_local_binary_file.stdout) or
         ('x86-64' not in code_mirror_local_binary_file.stdout)
-
-    - name: Check local TLS certificate
-      become: false
-      delegate_to: localhost
-      ansible.builtin.stat:
-        path: "{{ code_mirror_local_tls_cert_path }}"
-      register: code_mirror_local_tls_cert_stat
-      failed_when: not code_mirror_local_tls_cert_stat.stat.exists
-
-    - name: Check local TLS private key
-      become: false
-      delegate_to: localhost
-      ansible.builtin.stat:
-        path: "{{ code_mirror_local_tls_key_path }}"
-      register: code_mirror_local_tls_key_stat
-      failed_when: not code_mirror_local_tls_key_stat.stat.exists
 
   tasks:
     - name: Ensure Code Mirror group exists
@@ -225,7 +245,7 @@
 
     - name: Render Caddy config
       ansible.builtin.template:
-        src: templates/Caddyfile.j2
+        src: "{{ _code_mirror_caddy_template }}"
         dest: "{{ _code_mirror_caddy_config }}"
         owner: root
         group: root
@@ -241,51 +261,6 @@
           - --adapter
           - caddyfile
       changed_when: false
-
-    - name: Calculate Caddy certificate checksum
-      ansible.builtin.stat:
-        path: "{{ code_mirror_tls_cert_path }}"
-        checksum_algorithm: sha256
-      register: code_mirror_caddy_tls_certificate
-
-    - name: Calculate Caddy private key checksum
-      ansible.builtin.stat:
-        path: "{{ code_mirror_tls_key_path }}"
-        checksum_algorithm: sha256
-      register: code_mirror_caddy_tls_private_key
-
-    - name: Calculate Caddy site config checksum
-      ansible.builtin.stat:
-        path: "{{ _code_mirror_caddy_config }}"
-        checksum_algorithm: sha256
-      register: code_mirror_caddy_site_config
-
-    - name: Build current Caddy reload state
-      ansible.builtin.set_fact:
-        code_mirror_caddy_current_reload_state: |-
-          certificate={{ code_mirror_caddy_tls_certificate.stat.checksum }}
-          private_key={{ code_mirror_caddy_tls_private_key.stat.checksum }}
-          site_config={{ code_mirror_caddy_site_config.stat.checksum }}
-
-    - name: Check previous successful Caddy reload state
-      ansible.builtin.stat:
-        path: "{{ _code_mirror_caddy_reload_state }}"
-      register: code_mirror_caddy_reload_state
-
-    - name: Read previous successful Caddy reload state
-      ansible.builtin.slurp:
-        src: "{{ _code_mirror_caddy_reload_state }}"
-      register: code_mirror_caddy_previous_reload_state
-      when: code_mirror_caddy_reload_state.stat.exists
-
-    - name: Determine whether Caddy reload is required
-      ansible.builtin.set_fact:
-        code_mirror_caddy_reload_required: >-
-          {{
-            not code_mirror_caddy_reload_state.stat.exists or
-            (code_mirror_caddy_previous_reload_state.content | default('') | b64decode | trim) !=
-            (code_mirror_caddy_current_reload_state | trim)
-          }}
 
     - name: Apply Cloud service changes
       ansible.builtin.meta: flush_handlers
@@ -317,27 +292,8 @@
       until: code_mirror_local_health.status == 200
       when: code_mirror_cloud_socket | default('') | length == 0
 
-    - name: Apply required Caddy reload
-      ansible.builtin.command:
-        argv:
-          - caddy
-          - reload
-          - --config
-          - "{{ _code_mirror_caddy_main_config }}"
-          - --adapter
-          - caddyfile
-          - --force
-      when: code_mirror_caddy_reload_required
-      changed_when: true
-
-    - name: Record successful Caddy reload state
-      ansible.builtin.copy:
-        content: "{{ code_mirror_caddy_current_reload_state | trim }}\n"
-        dest: "{{ _code_mirror_caddy_reload_state }}"
-        owner: root
-        group: root
-        mode: "0600"
-      when: code_mirror_caddy_reload_required
+    - name: Reload shared Caddy and record successful state
+      ansible.builtin.include_tasks: tasks/caddy-reload.yml
 
     - name: Validate public Cloud health endpoint
       ansible.builtin.uri:

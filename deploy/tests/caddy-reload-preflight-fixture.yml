@@ -1,0 +1,317 @@
+---
+- name: Exercise shared Caddy reload preflight in an isolated fixture
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_root: /tmp/code-mirror-caddy-reload-fixture
+    code_mirror_domain: fixture.example.test
+    code_mirror_bind_addr: 127.0.0.1:8080
+    code_mirror_cloud_socket: ''
+    code_mirror_local_tls_cert_path: "{{ fixture_root }}/controller/origin.crt"
+    code_mirror_local_tls_key_path: "{{ fixture_root }}/controller/origin.key"
+    code_mirror_tls_cert_path: "{{ fixture_root }}/remote/origin.crt"
+    code_mirror_tls_key_path: "{{ fixture_root }}/remote/origin.key"
+    _code_mirror_caddy_config: "{{ fixture_root }}/remote/code-mirror.caddy"
+    _code_mirror_caddy_reload_state: "{{ fixture_root }}/remote/caddy-reload.state"
+    # Production defaults to root ownership; this unprivileged fixture supplies its own uid/gid.
+    _code_mirror_caddy_reload_state_uid: "{{ lookup('pipe', 'id -u') }}"
+    _code_mirror_caddy_reload_state_gid: "{{ lookup('pipe', 'id -g') }}"
+    _code_mirror_caddy_reload_state_owner: "{{ lookup('pipe', 'id -un') }}"
+    _code_mirror_caddy_reload_state_group: "{{ lookup('pipe', 'id -gn') }}"
+    _code_mirror_caddy_template: "{{ playbook_dir }}/../templates/Caddyfile.j2"
+    _code_mirror_caddy_main_config: "{{ fixture_root }}/remote/Caddyfile"
+    code_mirror_confirm_caddy_reload: true
+
+  tasks:
+    - name: Reset fixture
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent
+
+    - name: Create fixture directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ fixture_root }}/controller"
+        - "{{ fixture_root }}/remote"
+
+    - name: Create controller TLS fixtures
+      ansible.builtin.copy:
+        content: "{{ item.content }}"
+        dest: "{{ item.path }}"
+        mode: "0600"
+      loop:
+        - path: "{{ code_mirror_local_tls_cert_path }}"
+          content: fixture certificate
+        - path: "{{ code_mirror_local_tls_key_path }}"
+          content: fixture private key
+
+    - name: Create matching remote Caddy files
+      ansible.builtin.copy:
+        src: "{{ item.source }}"
+        dest: "{{ item.destination }}"
+        mode: "0600"
+      loop:
+        - source: "{{ code_mirror_local_tls_cert_path }}"
+          destination: "{{ code_mirror_tls_cert_path }}"
+        - source: "{{ code_mirror_local_tls_key_path }}"
+          destination: "{{ code_mirror_tls_key_path }}"
+
+    - name: Render matching remote and formal candidate site files
+      ansible.builtin.template:
+        src: "{{ _code_mirror_caddy_template }}"
+        dest: "{{ item }}"
+        mode: "0644"
+      loop:
+        - "{{ _code_mirror_caddy_config }}"
+        - "{{ fixture_root }}/formal-candidate.caddy"
+
+    - name: Hash matching fixture files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      register: fixture_matching_hashes
+      loop:
+        - "{{ code_mirror_local_tls_cert_path }}"
+        - "{{ code_mirror_local_tls_key_path }}"
+        - "{{ _code_mirror_caddy_config }}"
+        - "{{ fixture_root }}/formal-candidate.caddy"
+
+    - name: Write matching successful reload state
+      ansible.builtin.copy:
+        content: "certificate={{ fixture_matching_hashes.results[0].stat.checksum }}\nprivate_key={{ fixture_matching_hashes.results[1].stat.checksum }}\nsite_config={{ fixture_matching_hashes.results[2].stat.checksum }}\n"
+        dest: "{{ _code_mirror_caddy_reload_state }}"
+        mode: "0600"
+
+    - name: Verify no-change decision and candidate byte identity
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+    - name: Assert no-change does not require a reload
+      ansible.builtin.assert:
+        that:
+           - "not (code_mirror_caddy_reload_required | bool)"
+           - code_mirror_caddy_candidate_checksum == fixture_matching_hashes.results[3].stat.checksum
+
+    - name: Change only the remote site config
+      ansible.builtin.copy:
+        content: changed site config
+        dest: "{{ _code_mirror_caddy_config }}"
+        mode: "0644"
+
+    - name: Verify site change selects ordinary reload
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+    - name: Mark that work after confirmation was reached
+      ansible.builtin.file:
+        path: "{{ fixture_root }}/after-confirmation"
+        state: touch
+
+    - name: Assert site change needs non-forced reload
+      ansible.builtin.assert:
+        that:
+          - code_mirror_caddy_reload_required | bool
+          - not (code_mirror_caddy_reload_force | bool)
+
+    - name: Restore matching site and change only remote certificate
+      block:
+        - ansible.builtin.template:
+            src: "{{ _code_mirror_caddy_template }}"
+            dest: "{{ _code_mirror_caddy_config }}"
+            mode: "0644"
+        - ansible.builtin.copy:
+            content: replaced certificate
+            dest: "{{ code_mirror_tls_cert_path }}"
+            mode: "0600"
+
+    - name: Verify certificate-only change selects forced reload
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+    - name: Assert certificate-only change needs forced reload
+      ansible.builtin.assert:
+        that:
+          - code_mirror_caddy_reload_required | bool
+          - code_mirror_caddy_reload_force | bool
+
+    - name: Restore matching certificate and remove reload state
+      block:
+        - ansible.builtin.copy:
+            src: "{{ code_mirror_local_tls_cert_path }}"
+            dest: "{{ code_mirror_tls_cert_path }}"
+            mode: "0600"
+        - ansible.builtin.file:
+            path: "{{ _code_mirror_caddy_reload_state }}"
+            state: absent
+
+    - name: Verify invalid state metadata requires a forced reload
+      block:
+        - ansible.builtin.copy:
+            content: stale state\n
+            dest: "{{ _code_mirror_caddy_reload_state }}"
+            mode: "0600"
+        - ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+        - ansible.builtin.assert:
+            that:
+              - code_mirror_caddy_reload_required | bool
+              - code_mirror_caddy_reload_force | bool
+        - ansible.builtin.copy:
+            content: invalid metadata
+            dest: "{{ _code_mirror_caddy_reload_state }}"
+            mode: "0644"
+        - ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+        - ansible.builtin.assert:
+            that:
+              - code_mirror_caddy_reload_required | bool
+              - code_mirror_caddy_reload_force | bool
+
+    - name: Remove invalid state for missing-state test
+      ansible.builtin.file:
+        path: "{{ _code_mirror_caddy_reload_state }}"
+        state: absent
+
+    - name: Verify non-regular state is identified during preflight
+      block:
+        - ansible.builtin.file:
+            path: "{{ _code_mirror_caddy_reload_state }}"
+            state: directory
+        - ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+        - ansible.builtin.assert:
+            that:
+              - code_mirror_caddy_reload_required | bool
+              - code_mirror_caddy_reload_state_type == 'directory'
+              - "'reload state must be absent or a regular file; manually remove or repair it' in code_mirror_caddy_reload_reasons"
+
+    - name: Verify deployment guard rejects non-regular state before writes
+      block:
+        - ansible.builtin.include_tasks: ../tasks/caddy-reload-deployment-guard.yml
+        - ansible.builtin.fail:
+            msg: Deployment guard unexpectedly accepted a directory state path.
+      rescue:
+        - ansible.builtin.file:
+            path: "{{ fixture_root }}/non-regular-state-guard-failed"
+            state: touch
+        - ansible.builtin.file:
+            path: "{{ _code_mirror_caddy_reload_state }}"
+            state: absent
+
+    - name: Assert deployment guard failed for non-regular state
+      ansible.builtin.stat:
+        path: "{{ fixture_root }}/non-regular-state-guard-failed"
+      register: fixture_non_regular_state_guard
+
+    - ansible.builtin.assert:
+        that: fixture_non_regular_state_guard.stat.exists
+
+    - name: Verify missing state requires forced reload and explicit variable bypasses prompt
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+    - name: Assert missing state is forced and confirmation bypass succeeded
+      ansible.builtin.assert:
+        that:
+           - code_mirror_caddy_reload_required | bool
+           - code_mirror_caddy_reload_force | bool
+
+    - name: Create successful fake Caddy command
+      ansible.builtin.copy:
+        content: |-
+          #!/bin/sh
+          printf '%s\n' "$@" > "{{ fixture_root }}/fake-caddy-args"
+        dest: "{{ fixture_root }}/fake-caddy"
+        mode: "0755"
+
+    - name: Apply state-only reload with fake Caddy
+      ansible.builtin.include_tasks: ../tasks/caddy-reload.yml
+      vars:
+        code_mirror_caddy_command: "{{ fixture_root }}/fake-caddy"
+
+    - name: Assert state-only reload uses force and records state
+      block:
+        - ansible.builtin.slurp:
+            src: "{{ fixture_root }}/fake-caddy-args"
+          register: fixture_state_only_args
+        - ansible.builtin.slurp:
+            src: "{{ _code_mirror_caddy_reload_state }}"
+          register: fixture_recorded_state
+        - ansible.builtin.assert:
+            that:
+              - "'--force' in (fixture_state_only_args.content | b64decode)"
+              - (fixture_recorded_state.content | b64decode) == code_mirror_caddy_expected_reload_state
+
+    - name: Change site config for ordinary fake Caddy reload
+      ansible.builtin.copy:
+        content: changed site config again
+        dest: "{{ _code_mirror_caddy_config }}"
+        mode: "0644"
+
+    - name: Preflight mixed site and certificate drift
+      block:
+        - ansible.builtin.copy:
+            content: replaced certificate again
+            dest: "{{ code_mirror_tls_cert_path }}"
+            mode: "0600"
+        - ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+        - ansible.builtin.assert:
+            that:
+              - code_mirror_caddy_reload_required | bool
+              - not (code_mirror_caddy_reload_force | bool)
+
+    - name: Apply mixed drift reload with fake Caddy
+      ansible.builtin.include_tasks: ../tasks/caddy-reload.yml
+      vars:
+        code_mirror_caddy_command: "{{ fixture_root }}/fake-caddy"
+
+    - name: Assert mixed drift uses ordinary reload and records state
+      block:
+        - ansible.builtin.slurp:
+            src: "{{ fixture_root }}/fake-caddy-args"
+          register: fixture_mixed_args
+        - ansible.builtin.slurp:
+            src: "{{ _code_mirror_caddy_reload_state }}"
+          register: fixture_mixed_state
+        - ansible.builtin.assert:
+            that:
+              - "'--force' not in (fixture_mixed_args.content | b64decode)"
+              - (fixture_mixed_state.content | b64decode) == code_mirror_caddy_expected_reload_state
+
+    - name: Remove successful state before failed reload test
+      ansible.builtin.file:
+        path: "{{ _code_mirror_caddy_reload_state }}"
+        state: absent
+
+    - name: Preflight missing state before failed reload
+      ansible.builtin.include_tasks: ../tasks/caddy-reload-preflight.yml
+
+    - name: Verify failed reload cannot write state
+      block:
+        - name: Create deterministic failing Caddy command
+          ansible.builtin.copy:
+            content: |-
+              #!/bin/sh
+              exit 42
+            dest: "{{ fixture_root }}/fake-caddy"
+            mode: "0755"
+        - ansible.builtin.set_fact:
+            code_mirror_caddy_command: "{{ fixture_root }}/fake-caddy"
+        - ansible.builtin.include_tasks: ../tasks/caddy-reload.yml
+      rescue:
+        - ansible.builtin.file:
+            path: "{{ fixture_root }}/reload-rescue-ran"
+            state: touch
+        - ansible.builtin.stat:
+            path: "{{ _code_mirror_caddy_reload_state }}"
+          register: fixture_state_after_failed_reload
+        - ansible.builtin.assert:
+            that:
+              - not fixture_state_after_failed_reload.stat.exists
+        - ansible.builtin.stat:
+            path: "{{ fixture_root }}/reload-rescue-ran"
+          register: fixture_reload_rescue
+        - ansible.builtin.assert:
+            that: fixture_reload_rescue.stat.exists
+
+    - name: Remove fixture
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent

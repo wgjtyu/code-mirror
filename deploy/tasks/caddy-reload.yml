@@ -1,0 +1,37 @@
+- name: Apply Caddy reload with current site config (no --force)
+  ansible.builtin.command:
+    argv:
+      - "{{ code_mirror_caddy_command | default('caddy') }}"
+      - reload
+      - --config
+      - "{{ _code_mirror_caddy_main_config }}"
+      - --adapter
+      - caddyfile
+  when:
+    - code_mirror_caddy_reload_required | bool
+    - not (code_mirror_caddy_reload_force | bool)
+  changed_when: true
+
+- name: Apply forced Caddy reload (only managed files other than site config drifted)
+  ansible.builtin.command:
+    argv:
+      - "{{ code_mirror_caddy_command | default('caddy') }}"
+      - reload
+      - --config
+      - "{{ _code_mirror_caddy_main_config }}"
+      - --adapter
+      - caddyfile
+      - --force
+  when:
+    - code_mirror_caddy_reload_required | bool
+    - code_mirror_caddy_reload_force | bool
+  changed_when: true
+
+- name: Record successful Caddy reload state
+  ansible.builtin.copy:
+    content: "{{ code_mirror_caddy_expected_reload_state }}"
+    dest: "{{ _code_mirror_caddy_reload_state }}"
+    owner: "{{ _code_mirror_caddy_reload_state_owner | default('root') }}"
+    group: "{{ _code_mirror_caddy_reload_state_group | default('root') }}"
+    mode: "0600"
+  when: code_mirror_caddy_reload_required | bool
