@@ -178,7 +178,7 @@ describe("Desktop notifications behavior", () => {
     renderApp("/notifications");
 
     await screen.findByRole("heading", { name: "Notifications", level: 1 });
-    const card = screen.getByRole("button", { name: /Task complete/ });
+    const card = screen.getByRole("button", { name: /^Task complete/ });
     await userEvent.click(card);
 
     expect(await screen.findByText("alice")).toBeInTheDocument();

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text } from "@mantine/core";
-import { IconBell } from "@tabler/icons-react";
+import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
+import { IconBell, IconTrash } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
 
 const NOTIFICATION_PAGE_SIZE = 50;
@@ -9,6 +9,7 @@ export type NavbarNotificationsContentProps = {
   notifications: NotificationHistoryItem[];
   unreadCount: number;
   onClear: () => void;
+  onDeleteNotification: (notificationID: string) => void;
   onOpen: () => void;
   onOpenNotification?: (item: NotificationHistoryItem) => void;
   onItemActivated?: () => void;
@@ -19,6 +20,7 @@ export function NavbarNotificationsContent({
   notifications,
   unreadCount,
   onClear,
+  onDeleteNotification,
   onOpen,
   onOpenNotification,
   onItemActivated,
@@ -59,17 +61,31 @@ export function NavbarNotificationsContent({
             <Card
               key={item.id}
               className={`notification-history-card ${notificationToneClass(item.color)}`}
-              component={item.target && onOpenNotification ? "button" : "div"}
-              onClick={item.target && onOpenNotification ? () => { onOpenNotification(item); onItemActivated?.(); } : undefined}
-              style={item.target && onOpenNotification ? { cursor: "pointer", textAlign: "left", width: "100%" } : undefined}
               withBorder
             >
               <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
-                <Box>
-                  <Text fw={800} size="sm" mb={4}>{item.title}</Text>
-                  {item.message && <Text size="sm">{item.message}</Text>}
-                </Box>
-                <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
+                {item.target && onOpenNotification ? (
+                  <UnstyledButton
+                    className="notification-history-content"
+                    onClick={() => { onOpenNotification(item); onItemActivated?.(); }}
+                  >
+                    <NotificationHistoryDetails item={item} />
+                  </UnstyledButton>
+                ) : (
+                  <Box className="notification-history-content">
+                    <NotificationHistoryDetails item={item} />
+                  </Box>
+                )}
+                <ActionIcon
+                  aria-label={`Delete notification: ${item.title}`}
+                  color="red"
+                  variant="subtle"
+                  size="lg"
+                  style={{ alignSelf: "flex-start" }}
+                  onClick={() => onDeleteNotification(item.id)}
+                >
+                  <IconTrash size={17} />
+                </ActionIcon>
               </Group>
             </Card>
           ))}
@@ -93,6 +109,7 @@ export function NavbarNotificationsPopover({
   notifications,
   unreadCount,
   onClear,
+  onDeleteNotification,
   onOpen,
   onOpenNotification,
   compact = false,
@@ -136,6 +153,7 @@ export function NavbarNotificationsPopover({
             notifications={notifications}
             unreadCount={unreadCount}
             onClear={onClear}
+            onDeleteNotification={onDeleteNotification}
             onOpen={onOpen}
             onOpenNotification={onOpenNotification}
             onItemActivated={() => setOpened(false)}
@@ -143,6 +161,18 @@ export function NavbarNotificationsPopover({
         </ScrollArea.Autosize>
       </Popover.Dropdown>
     </Popover>
+  );
+}
+
+function NotificationHistoryDetails({ item }: { item: NotificationHistoryItem }) {
+  return (
+    <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
+      <Box className="notification-history-details">
+        <Text fw={800} size="sm" mb={4} truncate>{item.title}</Text>
+        {item.message && <Text size="sm" truncate>{item.message}</Text>}
+      </Box>
+      <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
+    </Group>
   );
 }
 

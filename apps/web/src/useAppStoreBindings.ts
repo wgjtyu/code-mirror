@@ -62,6 +62,7 @@ export function useAppStoreBindings() {
     notificationHistory: useWebStore((state) => state.notificationHistory),
     notificationUnreadCount: useWebStore((state) => state.notificationUnreadCount),
     addNotificationHistory: useWebStore((state) => state.addNotificationHistory),
+    removeNotificationHistory: useWebStore((state) => state.removeNotificationHistory),
     clearNotificationHistory: useWebStore((state) => state.clearNotificationHistory),
     markNotificationsRead: useWebStore((state) => state.markNotificationsRead),
     upsertPendingPermission: useWebStore((state) => state.upsertPendingPermission),

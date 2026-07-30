@@ -118,6 +118,7 @@ export function App() {
     recentIdleSessions,
     rememberSessionProjects,
     reorderDeviceProjects,
+    removeNotificationHistory,
     removePendingPermission,
     removePendingQuestion,
     recordInboxPermissionResponse,
@@ -1113,6 +1114,7 @@ export function App() {
     notificationUnreadCount,
     onChangePassword: () => setPasswordModalOpen(true),
     onClearNotifications: clearNotificationHistory,
+    onDeleteNotification: removeNotificationHistory,
     onLogout: submitLogout,
     onOpenNotification: handleOpenNotification,
     onOpenNotifications: markNotificationsRead,
@@ -1174,6 +1176,7 @@ export function App() {
     notifications: notificationHistory,
     unreadCount: notificationUnreadCount,
     onClear: clearNotificationHistory,
+    onDeleteNotification: removeNotificationHistory,
     onOpen: markNotificationsRead,
     onOpenNotification: handleOpenNotification,
   };

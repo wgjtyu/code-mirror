@@ -31,6 +31,7 @@ function renderHeader(overrides: Partial<{
     deviceNames: {},
     onChangePassword: noop,
     onClearNotifications: overrides.onClearNotifications ?? noop,
+    onDeleteNotification: noop,
     onLogout: noop,
     onOpenNotifications: overrides.onOpenNotifications ?? noop,
     onManageSharedProject: noop,

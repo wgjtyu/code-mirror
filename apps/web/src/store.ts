@@ -193,6 +193,7 @@ type WebState = {
   markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
   clearSessionIdleNotice: (sessionID: string) => void;
   addNotificationHistory: (item: { title: string; message: string; color?: string; target?: NotificationTarget }) => void;
+  removeNotificationHistory: (notificationID: string) => void;
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
@@ -486,6 +487,21 @@ export const useWebStore = create<WebState>()(
         ].slice(0, NOTIFICATION_HISTORY_LIMIT),
         notificationUnreadCount: Math.min(NOTIFICATION_HISTORY_LIMIT, state.notificationUnreadCount + 1),
       })),
+      removeNotificationHistory: (notificationID) => set((state) => {
+        const index = state.notificationHistory.findIndex((item) => item.id === notificationID);
+        if (index === -1) return {};
+        const notificationHistory = [
+          ...state.notificationHistory.slice(0, index),
+          ...state.notificationHistory.slice(index + 1),
+        ];
+        return {
+          notificationHistory,
+          notificationUnreadCount: Math.min(
+            notificationHistory.length,
+            Math.max(0, state.notificationUnreadCount - (index < state.notificationUnreadCount ? 1 : 0)),
+          ),
+        };
+      }),
       clearNotificationHistory: () => set({ notificationHistory: [], notificationUnreadCount: 0 }),
       markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
       upsertPendingPermission: (permission) => set((state) => ({

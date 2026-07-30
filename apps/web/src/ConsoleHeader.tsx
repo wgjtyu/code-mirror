@@ -17,6 +17,7 @@ export function ConsoleHeader({
   deviceNames,
   onChangePassword,
   onClearNotifications,
+  onDeleteNotification,
   onLogout,
   onOpenNotifications,
   onOpenNotification,
@@ -54,6 +55,7 @@ export function ConsoleHeader({
   deviceNames: Record<string, string>;
   onChangePassword: () => void;
   onClearNotifications: () => void;
+  onDeleteNotification: (notificationID: string) => void;
   onLogout: () => void;
   onOpenNotifications: () => void;
   onOpenNotification?: (item: NotificationHistoryItem) => void;
@@ -118,6 +120,7 @@ export function ConsoleHeader({
     notifications: notificationHistory,
     unreadCount: notificationUnreadCount,
     onClear: onClearNotifications,
+    onDeleteNotification,
     onOpen: onOpenNotifications,
     onOpenNotification,
   };

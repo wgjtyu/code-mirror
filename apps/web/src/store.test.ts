@@ -268,6 +268,64 @@ describe("web store", () => {
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });
 
+  it("removes a notification while preserving the remaining history", () => {
+    useWebStore.setState({
+      notificationHistory: [
+        { id: "n_3", title: "Newest", message: "", createdAt: 3 },
+        { id: "n_2", title: "Middle", message: "", createdAt: 2 },
+        { id: "n_1", title: "Oldest", message: "", createdAt: 1 },
+      ],
+      notificationUnreadCount: 2,
+    });
+
+    useWebStore.getState().removeNotificationHistory("n_2");
+
+    expect(useWebStore.getState().notificationHistory.map((item) => item.id)).toEqual(["n_3", "n_1"]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(1);
+  });
+
+  it("removes only the first matching notification ID", () => {
+    useWebStore.setState({
+      notificationHistory: [
+        { id: "duplicate", title: "Newest", message: "", createdAt: 3 },
+        { id: "duplicate", title: "Older", message: "", createdAt: 2 },
+        { id: "n_1", title: "Oldest", message: "", createdAt: 1 },
+      ],
+      notificationUnreadCount: 2,
+    });
+
+    useWebStore.getState().removeNotificationHistory("duplicate");
+
+    expect(useWebStore.getState().notificationHistory.map((item) => item.title)).toEqual(["Older", "Oldest"]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(1);
+  });
+
+  it("does not reduce the unread count when removing a read notification", () => {
+    useWebStore.setState({
+      notificationHistory: [
+        { id: "n_3", title: "Newest", message: "", createdAt: 3 },
+        { id: "n_2", title: "Middle", message: "", createdAt: 2 },
+        { id: "n_1", title: "Oldest", message: "", createdAt: 1 },
+      ],
+      notificationUnreadCount: 2,
+    });
+
+    useWebStore.getState().removeNotificationHistory("n_1");
+
+    expect(useWebStore.getState().notificationHistory.map((item) => item.id)).toEqual(["n_3", "n_2"]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(2);
+  });
+
+  it("leaves notification history and unread count unchanged for an unknown ID", () => {
+    const notificationHistory = [{ id: "n_1", title: "Notice", message: "", createdAt: 1 }];
+    useWebStore.setState({ notificationHistory, notificationUnreadCount: 1 });
+
+    useWebStore.getState().removeNotificationHistory("missing");
+
+    expect(useWebStore.getState().notificationHistory).toBe(notificationHistory);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(1);
+  });
+
   it("normalizes null array writes to empty arrays", () => {
     useWebStore.getState().setSessions(null as never);
     useWebStore.getState().setMessages(null as never);

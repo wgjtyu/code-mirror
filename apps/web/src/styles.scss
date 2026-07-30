@@ -2135,6 +2135,17 @@ body {
   box-shadow: none !important;
 }
 
+.notification-history-content {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.notification-history-details {
+  flex: 1;
+  min-width: 0;
+}
+
 .notification-history-card.tone-green {
   border-color: rgba(34, 197, 94, 0.34) !important;
   background: linear-gradient(135deg, rgba(240, 253, 244, 0.95), rgba(220, 252, 231, 0.68)) !important;

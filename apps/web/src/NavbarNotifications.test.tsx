@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
@@ -14,6 +15,7 @@ describe("NavbarNotificationsPopover", () => {
           notifications={[{ id: "n_1", title: "app / Build flow is idle", message: "", color: "green", createdAt: 1 }]}
           unreadCount={1}
           onClear={onClear}
+          onDeleteNotification={vi.fn()}
           onOpen={onOpen}
         />
       </MantineProvider>,
@@ -40,6 +42,7 @@ describe("NavbarNotificationsPopover", () => {
           ]}
           unreadCount={0}
           onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
         />
       </MantineProvider>,
@@ -56,6 +59,7 @@ describe("NavbarNotificationsPopover", () => {
           notifications={[{ id: "n_1", title: "Target", message: "Open me", createdAt: 1, target: { projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" } }]}
           unreadCount={0}
           onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
           onOpenNotification={onOpenNotification}
         />
@@ -67,6 +71,44 @@ describe("NavbarNotificationsPopover", () => {
 
     expect(onOpenNotification).toHaveBeenCalledWith(expect.objectContaining({ id: "n_1" }));
     await waitFor(() => expect(screen.queryByText("Target")).not.toBeInTheDocument());
+  });
+
+  it("deletes a target notification without opening it or closing the popover", async () => {
+    const onDeleteNotification = vi.fn();
+    const onOpenNotification = vi.fn();
+    const notifications = [
+      { id: "n_1", title: "Target", message: "Open me", createdAt: 1, target: { projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" } },
+      { id: "n_2", title: "Other", message: "Still here", createdAt: 2 },
+    ];
+    function Harness() {
+      const [items, setItems] = useState(notifications);
+      return (
+        <NavbarNotificationsPopover
+          notifications={items}
+          unreadCount={0}
+          onClear={vi.fn()}
+          onDeleteNotification={(id) => {
+            onDeleteNotification(id);
+            setItems((current) => current.filter((item) => item.id !== id));
+          }}
+          onOpen={vi.fn()}
+          onOpenNotification={onOpenNotification}
+        />
+      );
+    }
+    render(
+      <MantineProvider>
+        <Harness />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Notifications (2)" }));
+    await userEvent.click(await screen.findByLabelText("Delete notification: Target"));
+
+    expect(onDeleteNotification).toHaveBeenCalledWith("n_1");
+    expect(onOpenNotification).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText("Target")).not.toBeInTheDocument());
+    expect(screen.getByText("Other")).toBeInTheDocument();
   });
 });
 
@@ -88,6 +130,7 @@ describe("NavbarNotificationsContent pagination", () => {
           notifications={manyNotifications(120)}
           unreadCount={0}
           onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
           showHeader
         />
@@ -107,6 +150,7 @@ describe("NavbarNotificationsContent pagination", () => {
           notifications={manyNotifications(120)}
           unreadCount={0}
           onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
           showHeader
         />
@@ -126,6 +170,7 @@ describe("NavbarNotificationsContent pagination", () => {
           notifications={notifications}
           unreadCount={0}
           onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
           showHeader
         />
@@ -142,6 +187,7 @@ describe("NavbarNotificationsContent pagination", () => {
           notifications={manyNotifications(30)}
           unreadCount={0}
           onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
           onOpen={vi.fn()}
           showHeader
         />
