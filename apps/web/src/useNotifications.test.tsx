@@ -76,6 +76,8 @@ describe("useNotifications", () => {
 
   it("includes project and session context in permission notifications", () => {
     const openNotificationTarget = vi.fn();
+    const existingNotification = { id: "n_existing", title: "Existing task notice", message: "", color: "green", createdAt: 1 };
+    useWebStore.setState({ notificationHistory: [existingNotification], notificationUnreadCount: 1 });
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
@@ -92,10 +94,8 @@ describe("useNotifications", () => {
     const toastOptions = showNotification.mock.calls[0]?.[0] as { onClick?: () => void };
     toastOptions.onClick?.();
     expect(openNotificationTarget).toHaveBeenCalledWith({ deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" });
-    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
-      message: "app / Deploy session: Approve deploy needs approval.",
-      target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" },
-    });
+    expect(useWebStore.getState().notificationHistory).toEqual([existingNotification]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(1);
   });
 
   it("toast close button stops propagation and does not open target", () => {
@@ -155,8 +155,7 @@ describe("useNotifications", () => {
     });
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Choice needs your input." }));
-    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
-      target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_2" },
-    });
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });
 });

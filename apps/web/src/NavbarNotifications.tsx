@@ -53,7 +53,7 @@ export function NavbarNotificationsContent({
       {count === 0 ? (
         <div className="empty-state compact">
           <strong>No notifications yet</strong>
-          <span>Task, permission, and system notices will appear here.</span>
+          <span>Task and system notices will appear here.</span>
         </div>
       ) : (
         <Stack gap="xs" className="notifications-content-list">

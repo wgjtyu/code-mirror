@@ -142,7 +142,6 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
     const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
-    useWebStore.getState().addNotificationHistory({ title: "opencode needs approval", message, color: "orange", target });
     if (toastNotificationsEnabled) {
       showToast({ title: "opencode needs approval", message, color: "orange", target });
     }
@@ -169,7 +168,6 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const context = resolveNotificationContext(question.sessionID, question.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
     const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
-    useWebStore.getState().addNotificationHistory({ title: "opencode needs input", message, color: "orange", target });
     if (toastNotificationsEnabled) {
       showToast({ title: "opencode needs input", message, color: "orange", target });
     }
