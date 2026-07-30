@@ -491,9 +491,6 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 				grantEvents = nil
 				continue
 			}
-			if grantEvent.DeviceID != "" && grantEvent.DeviceID != deviceID {
-				continue
-			}
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 			eventsSent++
 			writeOpencodeSSE(w, "resource_grants_changed", "", "", grantEvent)
@@ -654,9 +651,6 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 				grantEvents = nil
 				continue
 			}
-			if grantEvent.DeviceID != "" && grantEvent.DeviceID != deviceID {
-				continue
-			}
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 			eventsSent++
 			if err := writeOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", grantEvent); err != nil {
@@ -736,6 +730,9 @@ func (s opencodeEventScope) Allowed() bool {
 
 func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) opencodeEventScope {
 	scope := opencodeEventScope{ProjectIDs: map[string]bool{}, OpencodeProjectIDs: map[string]bool{}, ProjectPaths: map[string]bool{}, SessionIDs: map[string]bool{}}
+	if !s.devices.active(deviceID) {
+		return scope
+	}
 	if s.canAccessDevice(user, deviceID, minRole) {
 		scope.FullDevice = true
 		return scope

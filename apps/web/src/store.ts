@@ -1,16 +1,36 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { Device, MessageBundle, ModelLimits, OpencodeProject, Session, Todo } from "./api";
-import { createIndexedDbStorage } from "./indexedDbStorage";
-import { PERSISTED_SESSION_MESSAGE_LIMIT, SESSION_MESSAGE_CACHE_LIMIT, setCachedSessionMessages } from "./messageCacheDb";
+import {
+  Device,
+  MessageBundle,
+  ModelLimits,
+  OpencodeProject,
+  Session,
+  Todo,
+} from "./api";
+import {
+  createIndexedDbStorage,
+  flushIndexedDbStateWrites,
+  purgeIndexedDbDeviceState,
+} from "./indexedDbStorage";
+import { purgeDeviceState } from "./deviceStatePurge";
+import {
+  PERSISTED_SESSION_MESSAGE_LIMIT,
+  SESSION_MESSAGE_CACHE_LIMIT,
+  deleteCachedDeviceSessionMessages,
+  restoreCachedDeviceSessionMessages,
+  setCachedSessionMessages,
+} from "./messageCacheDb";
 import { canonicalMessageOrder } from "./messageReducers";
 import { displaySessions } from "./sessionFilters";
 import { SessionStatusType } from "./useOpencodeEvents";
 
 export type PromptAgent = "plan" | "build";
-export type SendShortcut = "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
+export type SendShortcut =
+  "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
 export type SelectedModel = { providerID: string; modelID: string };
-export type PrintFontPreset = "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
+export type PrintFontPreset =
+  "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
 
 export type PendingPermission = {
   id: string;
@@ -104,6 +124,7 @@ export type SessionProjectInfo = {
   projectPath: string;
   projectID?: string;
   title?: string;
+  deviceId?: string;
 };
 
 type Updater<T> = T | ((current: T) => T);
@@ -119,7 +140,10 @@ type WebState = {
   hasOlderSessionsByProjectKey: Record<string, boolean>;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   projectsByDeviceId: Record<string, OpencodeProject[]>;
-  sessionRuntimeStatusByProjectKey: Record<string, Record<string, SessionStatusType>>;
+  sessionRuntimeStatusByProjectKey: Record<
+    string,
+    Record<string, SessionStatusType>
+  >;
   mainSessionIDsByProjectKey: Record<string, string[]>;
   selectedSessionId: string;
   messages: MessageBundle[];
@@ -157,23 +181,46 @@ type WebState = {
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
   setSessions: (value: Updater<Session[]>) => void;
-  setProjectSessionCache: (projectKey: string, sessions: Session[], selectedSessionId?: string, hasOlder?: boolean) => void;
-  rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
+  setProjectSessionCache: (
+    projectKey: string,
+    sessions: Session[],
+    selectedSessionId?: string,
+    hasOlder?: boolean,
+  ) => void;
+  rememberSessionProjects: (
+    sessions: Session[],
+    fallbackProjectPath?: string,
+    deviceId?: string,
+  ) => void;
   setDeviceProjects: (deviceId: string, projects: OpencodeProject[]) => void;
-  reorderDeviceProjects: (deviceId: string, orderedProjectKeys: string[]) => void;
-  setSessionRuntimeStatus: (deviceId: string, projectPath: string, sessionId: string, status: SessionStatusType) => void;
+  reorderDeviceProjects: (
+    deviceId: string,
+    orderedProjectKeys: string[],
+  ) => void;
+  setSessionRuntimeStatus: (
+    deviceId: string,
+    projectPath: string,
+    sessionId: string,
+    status: SessionStatusType,
+  ) => void;
   setSelectedSessionId: (value: string) => void;
   bindSelectedSession: (deviceId: string, sessionId: string) => void;
   bindProjectContext: (deviceId: string, projectPath: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
   ensureSessionMessageRuntimeCache: (sessionKey: string) => void;
-  setSessionMessageCache: (sessionKey: string, messages: MessageBundle[]) => void;
+  setSessionMessageCache: (
+    sessionKey: string,
+    messages: MessageBundle[],
+  ) => void;
   setMessageSyncAnchor: (sessionKey: string, anchor: string) => void;
   setSessionMessageNextCursor: (sessionKey: string, cursor: string) => void;
   setSessionTodos: (sessionKey: string, todos: Todo[]) => void;
   setOlderMessagesAvailable: (sessionId: string, value: boolean) => void;
   setModelLimits: (value: ModelLimits) => void;
-  setSelectedSessionModel: (sessionId: string, model: SelectedModel | undefined) => void;
+  setSelectedSessionModel: (
+    sessionId: string,
+    model: SelectedModel | undefined,
+  ) => void;
   setPromptDraft: (sessionId: string, value: string) => void;
   clearPromptDraft: (sessionId: string) => void;
   setSessionPromptAgent: (sessionId: string, value: PromptAgent) => void;
@@ -188,11 +235,22 @@ type WebState = {
   setPrintFontPreset: (preset: PrintFontPreset) => void;
   setPrintCustomFontFamily: (fontFamily: string) => void;
   setPrintFontSizePt: (fontSizePt: number) => void;
-  addPendingTaskSession: (sessionID: string, info?: { title?: string; projectPath?: string; deviceId?: string }) => void;
+  addPendingTaskSession: (
+    sessionID: string,
+    info?: { title?: string; projectPath?: string; deviceId?: string },
+  ) => void;
   removePendingTaskSession: (sessionID: string) => void;
-  markSessionIdleNotified: (sessionID: string, info?: { title?: string; projectPath?: string }) => void;
+  markSessionIdleNotified: (
+    sessionID: string,
+    info?: { title?: string; projectPath?: string },
+  ) => void;
   clearSessionIdleNotice: (sessionID: string) => void;
-  addNotificationHistory: (item: { title: string; message: string; color?: string; target?: NotificationTarget }) => void;
+  addNotificationHistory: (item: {
+    title: string;
+    message: string;
+    color?: string;
+    target?: NotificationTarget;
+  }) => void;
   removeNotificationHistory: (notificationID: string) => void;
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
@@ -200,11 +258,24 @@ type WebState = {
   removePendingPermission: (permissionID: string, deviceId: string) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
   removePendingQuestion: (questionID: string, deviceId: string) => void;
-  recordInboxPermissionResponse: (permission: PendingPermission, response: "once" | "always" | "reject") => void;
-  recordInboxQuestionResponse: (question: PendingQuestion, answers: string[][], rejected?: boolean) => void;
+  recordInboxPermissionResponse: (
+    permission: PendingPermission,
+    response: "once" | "always" | "reject",
+  ) => void;
+  recordInboxQuestionResponse: (
+    question: PendingQuestion,
+    answers: string[][],
+    rejected?: boolean,
+  ) => void;
   markInboxInteractionDeferred: (key: string) => void;
   reconcileDeferredInboxKeys: (activeKeys: string[]) => void;
   clearDeferredInboxKeys: () => void;
+  purgeDeviceData: (deviceId: string) => Promise<void>;
+  clearDeviceData: (deviceId: string) => Promise<void>;
+  restoreDeviceData: (
+    deviceId: string,
+    authoritativeListStartedAt: number,
+  ) => Promise<void>;
   resetWorkspaceState: () => void;
 };
 
@@ -220,7 +291,7 @@ const PROMPT_DRAFT_LIMIT = 100;
 
 export const useWebStore = create<WebState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       devices: [],
       selectedDeviceId: "",
       projectPath: "",
@@ -264,355 +335,709 @@ export const useWebStore = create<WebState>()(
       pendingQuestions: [],
       inboxHistory: [],
       deferredInboxKeys: [],
-      setDevices: (value) => set((state) => ({ devices: safeArray(applyUpdater(value, state.devices)) })),
+      setDevices: (value) =>
+        set((state) => ({
+          devices: safeArray(applyUpdater(value, state.devices)),
+        })),
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
-      setSessions: (value) => set((state) => ({ sessions: displaySessions(safeArray(applyUpdater(value, state.sessions))) })),
-      setProjectSessionCache: (projectKey, sessions, selectedSessionId = "", hasOlder = false) => set((state) => {
-        if (!projectKey) return {};
-        const nextSessions = displaySessions(safeArray(sessions)).slice(0, SESSION_CACHE_LIMIT);
-        const nextSelectedSessionId = nextSessions.some((session) => session.id === selectedSessionId) ? selectedSessionId : nextSessions[0]?.id || "";
-        return {
-          sessionsByProjectKey: pruneRecord({ ...state.sessionsByProjectKey, [projectKey]: nextSessions }, PROJECT_CACHE_LIMIT),
-          selectedSessionIdByProjectKey: pruneRecord({ ...state.selectedSessionIdByProjectKey, [projectKey]: nextSelectedSessionId }, PROJECT_CACHE_LIMIT),
-          hasOlderSessionsByProjectKey: pruneRecord({ ...state.hasOlderSessionsByProjectKey, [projectKey]: hasOlder }, PROJECT_CACHE_LIMIT),
-        };
-      }),
-      rememberSessionProjects: (sessions, fallbackProjectPath = "") => set((state) => {
-        const sessionProjectIndex = { ...state.sessionProjectIndex };
-        for (const session of displaySessions(safeArray(sessions))) {
-          const projectPath = session.directory || fallbackProjectPath;
-          if (!session.id || !projectPath) continue;
-          sessionProjectIndex[session.id] = {
-            projectPath,
-            projectID: session.projectID,
-            title: session.title,
+      setSessions: (value) =>
+        set((state) => ({
+          sessions: displaySessions(
+            safeArray(applyUpdater(value, state.sessions)),
+          ),
+        })),
+      setProjectSessionCache: (
+        projectKey,
+        sessions,
+        selectedSessionId = "",
+        hasOlder = false,
+      ) =>
+        set((state) => {
+          if (!projectKey) return {};
+          const nextSessions = displaySessions(safeArray(sessions)).slice(
+            0,
+            SESSION_CACHE_LIMIT,
+          );
+          const nextSelectedSessionId = nextSessions.some(
+            (session) => session.id === selectedSessionId,
+          )
+            ? selectedSessionId
+            : nextSessions[0]?.id || "";
+          return {
+            sessionsByProjectKey: pruneRecord(
+              { ...state.sessionsByProjectKey, [projectKey]: nextSessions },
+              PROJECT_CACHE_LIMIT,
+            ),
+            selectedSessionIdByProjectKey: pruneRecord(
+              {
+                ...state.selectedSessionIdByProjectKey,
+                [projectKey]: nextSelectedSessionId,
+              },
+              PROJECT_CACHE_LIMIT,
+            ),
+            hasOlderSessionsByProjectKey: pruneRecord(
+              { ...state.hasOlderSessionsByProjectKey, [projectKey]: hasOlder },
+              PROJECT_CACHE_LIMIT,
+            ),
           };
-        }
-        return { sessionProjectIndex };
-      }),
-      setDeviceProjects: (deviceId, projects) => set((state) => {
-        const sessionRuntimeStatusByProjectKey = { ...state.sessionRuntimeStatusByProjectKey };
-        const mainSessionIDsByProjectKey = { ...state.mainSessionIDsByProjectKey };
-        for (const key of Object.keys(sessionRuntimeStatusByProjectKey)) {
-          if (key.startsWith(`${deviceId}:`)) delete sessionRuntimeStatusByProjectKey[key];
-        }
-        for (const key of Object.keys(mainSessionIDsByProjectKey)) {
-          if (key.startsWith(`${deviceId}:`)) delete mainSessionIDsByProjectKey[key];
-        }
-        const storedProjects: OpencodeProject[] = [];
-        for (const project of safeArray(projects)) {
-          const { sessionStatuses, mainSessionIDs, ...projectRest } = project;
-          const projectKey = `${deviceId}:${project.worktree}`;
-          const normalized = normalizeIncomingSessionStatuses(sessionStatuses);
-          if (Object.keys(normalized).length > 0) {
-            sessionRuntimeStatusByProjectKey[projectKey] = normalized;
+        }),
+      rememberSessionProjects: (sessions, fallbackProjectPath = "", deviceId) =>
+        set((state) => {
+          const sessionProjectIndex = { ...state.sessionProjectIndex };
+          for (const session of displaySessions(safeArray(sessions))) {
+            const projectPath = session.directory || fallbackProjectPath;
+            if (!session.id || !projectPath) continue;
+            sessionProjectIndex[session.id] = {
+              projectPath,
+              projectID: session.projectID,
+              title: session.title,
+              deviceId: deviceId || state.selectedDeviceId || undefined,
+            };
           }
-          if (Array.isArray(mainSessionIDs) && mainSessionIDs.length > 0) {
-            mainSessionIDsByProjectKey[projectKey] = mainSessionIDs.filter((id) => typeof id === "string" && Boolean(id));
+          return { sessionProjectIndex };
+        }),
+      setDeviceProjects: (deviceId, projects) =>
+        set((state) => {
+          const sessionRuntimeStatusByProjectKey = {
+            ...state.sessionRuntimeStatusByProjectKey,
+          };
+          const mainSessionIDsByProjectKey = {
+            ...state.mainSessionIDsByProjectKey,
+          };
+          for (const key of Object.keys(sessionRuntimeStatusByProjectKey)) {
+            if (key.startsWith(`${deviceId}:`))
+              delete sessionRuntimeStatusByProjectKey[key];
           }
-          storedProjects.push(projectRest as OpencodeProject);
-        }
-        return {
-          projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: storedProjects },
-          sessionRuntimeStatusByProjectKey,
-          mainSessionIDsByProjectKey,
-        };
-      }),
-      reorderDeviceProjects: (deviceId, orderedProjectKeys) => set((state) => {
-        const currentProjects = state.projectsByDeviceId[deviceId];
-        if (!currentProjects) return state;
-        const remainingProjects = [...currentProjects];
-        const orderedProjects: OpencodeProject[] = [];
-        for (const key of safeArray(orderedProjectKeys)) {
-          const index = remainingProjects.findIndex((project) => (project.id || project.worktree) === key);
-          if (index < 0) continue;
-          const [project] = remainingProjects.splice(index, 1);
-          orderedProjects.push(project);
-        }
-        const nextProjects = [...orderedProjects, ...remainingProjects];
-        if (nextProjects.every((project, index) => project === currentProjects[index])) return state;
-        return { projectsByDeviceId: { ...state.projectsByDeviceId, [deviceId]: nextProjects } };
-      }),
-      setSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) => set((state) => {
-        if (!deviceId || !projectPath || !sessionId) return {};
-        const projectKey = `${deviceId}:${projectPath}`;
-        const current = state.sessionRuntimeStatusByProjectKey[projectKey] || {};
-        const next = { ...current };
-        if (status === "busy" || status === "retry" || status === "attention") {
-          next[sessionId] = status;
-        } else {
-          delete next[sessionId];
-        }
-        const sessionRuntimeStatusByProjectKey = { ...state.sessionRuntimeStatusByProjectKey };
-        if (Object.keys(next).length > 0) {
-          sessionRuntimeStatusByProjectKey[projectKey] = next;
-        } else {
-          delete sessionRuntimeStatusByProjectKey[projectKey];
-        }
-        return { sessionRuntimeStatusByProjectKey };
-      }),
+          for (const key of Object.keys(mainSessionIDsByProjectKey)) {
+            if (key.startsWith(`${deviceId}:`))
+              delete mainSessionIDsByProjectKey[key];
+          }
+          const storedProjects: OpencodeProject[] = [];
+          for (const project of safeArray(projects)) {
+            const { sessionStatuses, mainSessionIDs, ...projectRest } = project;
+            const projectKey = `${deviceId}:${project.worktree}`;
+            const normalized =
+              normalizeIncomingSessionStatuses(sessionStatuses);
+            if (Object.keys(normalized).length > 0) {
+              sessionRuntimeStatusByProjectKey[projectKey] = normalized;
+            }
+            if (Array.isArray(mainSessionIDs) && mainSessionIDs.length > 0) {
+              mainSessionIDsByProjectKey[projectKey] = mainSessionIDs.filter(
+                (id) => typeof id === "string" && Boolean(id),
+              );
+            }
+            storedProjects.push(projectRest as OpencodeProject);
+          }
+          return {
+            projectsByDeviceId: {
+              ...state.projectsByDeviceId,
+              [deviceId]: storedProjects,
+            },
+            sessionRuntimeStatusByProjectKey,
+            mainSessionIDsByProjectKey,
+          };
+        }),
+      reorderDeviceProjects: (deviceId, orderedProjectKeys) =>
+        set((state) => {
+          const currentProjects = state.projectsByDeviceId[deviceId];
+          if (!currentProjects) return state;
+          const remainingProjects = [...currentProjects];
+          const orderedProjects: OpencodeProject[] = [];
+          for (const key of safeArray(orderedProjectKeys)) {
+            const index = remainingProjects.findIndex(
+              (project) => (project.id || project.worktree) === key,
+            );
+            if (index < 0) continue;
+            const [project] = remainingProjects.splice(index, 1);
+            orderedProjects.push(project);
+          }
+          const nextProjects = [...orderedProjects, ...remainingProjects];
+          if (
+            nextProjects.every(
+              (project, index) => project === currentProjects[index],
+            )
+          )
+            return state;
+          return {
+            projectsByDeviceId: {
+              ...state.projectsByDeviceId,
+              [deviceId]: nextProjects,
+            },
+          };
+        }),
+      setSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) =>
+        set((state) => {
+          if (!deviceId || !projectPath || !sessionId) return {};
+          const projectKey = `${deviceId}:${projectPath}`;
+          const current =
+            state.sessionRuntimeStatusByProjectKey[projectKey] || {};
+          const next = { ...current };
+          if (
+            status === "busy" ||
+            status === "retry" ||
+            status === "attention"
+          ) {
+            next[sessionId] = status;
+          } else {
+            delete next[sessionId];
+          }
+          const sessionRuntimeStatusByProjectKey = {
+            ...state.sessionRuntimeStatusByProjectKey,
+          };
+          if (Object.keys(next).length > 0) {
+            sessionRuntimeStatusByProjectKey[projectKey] = next;
+          } else {
+            delete sessionRuntimeStatusByProjectKey[projectKey];
+          }
+          return { sessionRuntimeStatusByProjectKey };
+        }),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
-      bindSelectedSession: (deviceId, selectedSessionId) => set((state) => {
-        const deviceChanged = state.selectedDeviceId !== deviceId;
-        const sameIdentity = state.selectedDeviceId === deviceId && state.selectedSessionId === selectedSessionId;
-        const key = `${deviceId}:${selectedSessionId}`;
-        return {
-          selectedDeviceId: deviceId,
-          selectedSessionId,
-          ...(deviceChanged ? { sessions: [] } : {}),
-          ...(sameIdentity ? {} : { messages: Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, key) ? canonicalMessageOrder(safeArray(state.messagesBySessionKey[key])) : [] }),
-        };
-      }),
-      bindProjectContext: (selectedDeviceId, activeProjectPath) => set({ selectedDeviceId, activeProjectPath, sessions: [], selectedSessionId: "", messages: [] }),
-      setMessages: (value) => set((state) => ({ messages: canonicalMessageOrder(safeArray(applyUpdater(value, state.messages))).slice(-MESSAGE_CACHE_LIMIT) })),
-      ensureSessionMessageRuntimeCache: (sessionKey) => set((state) => {
-        if (!sessionKey || Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, sessionKey)) return {};
-        return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: [] }, SESSION_MESSAGE_CACHE_LIMIT) };
-      }),
-      setSessionMessageCache: (sessionKey, messages) => set((state) => {
-        if (!sessionKey) return {};
-        const nextMessages = canonicalMessageOrder(safeArray(messages)).slice(-PERSISTED_MESSAGE_LIMIT);
-        void setCachedSessionMessages(sessionKey, nextMessages);
-        return { messagesBySessionKey: pruneRecord({ ...state.messagesBySessionKey, [sessionKey]: nextMessages }, SESSION_MESSAGE_CACHE_LIMIT) };
-      }),
-      setMessageSyncAnchor: (sessionKey, anchor) => set((state) => {
-        if (!sessionKey) return {};
-        const messageSyncAnchorBySessionKey = { ...state.messageSyncAnchorBySessionKey };
-        if (anchor) messageSyncAnchorBySessionKey[sessionKey] = anchor;
-        else delete messageSyncAnchorBySessionKey[sessionKey];
-        return { messageSyncAnchorBySessionKey: pruneRecord(messageSyncAnchorBySessionKey, SESSION_MESSAGE_CACHE_LIMIT) };
-      }),
-      setSessionMessageNextCursor: (sessionKey, cursor) => set((state) => {
-        if (!sessionKey) return {};
-        const messageNextCursorBySessionKey = { ...state.messageNextCursorBySessionKey };
-        if (cursor) messageNextCursorBySessionKey[sessionKey] = cursor;
-        else delete messageNextCursorBySessionKey[sessionKey];
-        return { messageNextCursorBySessionKey: pruneRecord(messageNextCursorBySessionKey, SESSION_MESSAGE_CACHE_LIMIT) };
-      }),
-      setSessionTodos: (sessionKey, todos) => set((state) => {
-        if (!sessionKey) return {};
-        return { todosBySessionKey: pruneRecord({ ...state.todosBySessionKey, [sessionKey]: normalizeTodos(todos) }, SESSION_MESSAGE_CACHE_LIMIT) };
-      }),
-      setOlderMessagesAvailable: (sessionId, value) => set((state) => (
-        sessionId ? { olderMessagesAvailableBySessionId: { ...state.olderMessagesAvailableBySessionId, [sessionId]: value } } : {}
-      )),
+      bindSelectedSession: (deviceId, selectedSessionId) =>
+        set((state) => {
+          const deviceChanged = state.selectedDeviceId !== deviceId;
+          const sameIdentity =
+            state.selectedDeviceId === deviceId &&
+            state.selectedSessionId === selectedSessionId;
+          const key = `${deviceId}:${selectedSessionId}`;
+          return {
+            selectedDeviceId: deviceId,
+            selectedSessionId,
+            ...(deviceChanged ? { sessions: [] } : {}),
+            ...(sameIdentity
+              ? {}
+              : {
+                  messages: Object.prototype.hasOwnProperty.call(
+                    state.messagesBySessionKey,
+                    key,
+                  )
+                    ? canonicalMessageOrder(
+                        safeArray(state.messagesBySessionKey[key]),
+                      )
+                    : [],
+                }),
+          };
+        }),
+      bindProjectContext: (selectedDeviceId, activeProjectPath) =>
+        set({
+          selectedDeviceId,
+          activeProjectPath,
+          sessions: [],
+          selectedSessionId: "",
+          messages: [],
+        }),
+      setMessages: (value) =>
+        set((state) => ({
+          messages: canonicalMessageOrder(
+            safeArray(applyUpdater(value, state.messages)),
+          ).slice(-MESSAGE_CACHE_LIMIT),
+        })),
+      ensureSessionMessageRuntimeCache: (sessionKey) =>
+        set((state) => {
+          if (
+            !sessionKey ||
+            Object.prototype.hasOwnProperty.call(
+              state.messagesBySessionKey,
+              sessionKey,
+            )
+          )
+            return {};
+          return {
+            messagesBySessionKey: pruneRecord(
+              { ...state.messagesBySessionKey, [sessionKey]: [] },
+              SESSION_MESSAGE_CACHE_LIMIT,
+            ),
+          };
+        }),
+      setSessionMessageCache: (sessionKey, messages) =>
+        set((state) => {
+          if (!sessionKey) return {};
+          const nextMessages = canonicalMessageOrder(safeArray(messages)).slice(
+            -PERSISTED_MESSAGE_LIMIT,
+          );
+          void setCachedSessionMessages(sessionKey, nextMessages);
+          return {
+            messagesBySessionKey: pruneRecord(
+              { ...state.messagesBySessionKey, [sessionKey]: nextMessages },
+              SESSION_MESSAGE_CACHE_LIMIT,
+            ),
+          };
+        }),
+      setMessageSyncAnchor: (sessionKey, anchor) =>
+        set((state) => {
+          if (!sessionKey) return {};
+          const messageSyncAnchorBySessionKey = {
+            ...state.messageSyncAnchorBySessionKey,
+          };
+          if (anchor) messageSyncAnchorBySessionKey[sessionKey] = anchor;
+          else delete messageSyncAnchorBySessionKey[sessionKey];
+          return {
+            messageSyncAnchorBySessionKey: pruneRecord(
+              messageSyncAnchorBySessionKey,
+              SESSION_MESSAGE_CACHE_LIMIT,
+            ),
+          };
+        }),
+      setSessionMessageNextCursor: (sessionKey, cursor) =>
+        set((state) => {
+          if (!sessionKey) return {};
+          const messageNextCursorBySessionKey = {
+            ...state.messageNextCursorBySessionKey,
+          };
+          if (cursor) messageNextCursorBySessionKey[sessionKey] = cursor;
+          else delete messageNextCursorBySessionKey[sessionKey];
+          return {
+            messageNextCursorBySessionKey: pruneRecord(
+              messageNextCursorBySessionKey,
+              SESSION_MESSAGE_CACHE_LIMIT,
+            ),
+          };
+        }),
+      setSessionTodos: (sessionKey, todos) =>
+        set((state) => {
+          if (!sessionKey) return {};
+          return {
+            todosBySessionKey: pruneRecord(
+              {
+                ...state.todosBySessionKey,
+                [sessionKey]: normalizeTodos(todos),
+              },
+              SESSION_MESSAGE_CACHE_LIMIT,
+            ),
+          };
+        }),
+      setOlderMessagesAvailable: (sessionId, value) =>
+        set((state) =>
+          sessionId
+            ? {
+                olderMessagesAvailableBySessionId: {
+                  ...state.olderMessagesAvailableBySessionId,
+                  [sessionId]: value,
+                },
+              }
+            : {},
+        ),
       setModelLimits: (modelLimits) => set({ modelLimits }),
-      setSelectedSessionModel: (sessionId, model) => set((state) => {
-        if (!sessionId) return {};
-        const selectedModelBySessionId = { ...state.selectedModelBySessionId };
-        if (model) selectedModelBySessionId[sessionId] = model;
-        else delete selectedModelBySessionId[sessionId];
-        return { selectedModelBySessionId };
-      }),
-      setPromptDraft: (sessionId, value) => set((state) => {
-        if (!sessionId) return {};
-        const promptDraftBySessionId = { ...state.promptDraftBySessionId };
-        if (value) promptDraftBySessionId[sessionId] = value;
-        else delete promptDraftBySessionId[sessionId];
-        return { promptDraftBySessionId: pruneRecord(promptDraftBySessionId, PROMPT_DRAFT_LIMIT) };
-      }),
-      clearPromptDraft: (sessionId) => set((state) => {
-        if (!sessionId || !(sessionId in state.promptDraftBySessionId)) return {};
-        const promptDraftBySessionId = { ...state.promptDraftBySessionId };
-        delete promptDraftBySessionId[sessionId];
-        return { promptDraftBySessionId };
-      }),
-      setSessionPromptAgent: (sessionId, promptAgent) => set((state) => {
-        if (!sessionId) return {};
-        return { promptAgentBySessionId: pruneRecord({ ...state.promptAgentBySessionId, [sessionId]: promptAgent }, PROMPT_DRAFT_LIMIT) };
-      }),
+      setSelectedSessionModel: (sessionId, model) =>
+        set((state) => {
+          if (!sessionId) return {};
+          const selectedModelBySessionId = {
+            ...state.selectedModelBySessionId,
+          };
+          if (model) selectedModelBySessionId[sessionId] = model;
+          else delete selectedModelBySessionId[sessionId];
+          return { selectedModelBySessionId };
+        }),
+      setPromptDraft: (sessionId, value) =>
+        set((state) => {
+          if (!sessionId) return {};
+          const promptDraftBySessionId = { ...state.promptDraftBySessionId };
+          if (value) promptDraftBySessionId[sessionId] = value;
+          else delete promptDraftBySessionId[sessionId];
+          return {
+            promptDraftBySessionId: pruneRecord(
+              promptDraftBySessionId,
+              PROMPT_DRAFT_LIMIT,
+            ),
+          };
+        }),
+      clearPromptDraft: (sessionId) =>
+        set((state) => {
+          if (!sessionId || !(sessionId in state.promptDraftBySessionId))
+            return {};
+          const promptDraftBySessionId = { ...state.promptDraftBySessionId };
+          delete promptDraftBySessionId[sessionId];
+          return { promptDraftBySessionId };
+        }),
+      setSessionPromptAgent: (sessionId, promptAgent) =>
+        set((state) => {
+          if (!sessionId) return {};
+          return {
+            promptAgentBySessionId: pruneRecord(
+              { ...state.promptAgentBySessionId, [sessionId]: promptAgent },
+              PROMPT_DRAFT_LIMIT,
+            ),
+          };
+        }),
       setPromptAgent: (promptAgent) => set({ promptAgent }),
       setSendShortcut: (sendShortcut) => set({ sendShortcut }),
-      setToastNotificationsEnabled: (toastNotificationsEnabled) => set({ toastNotificationsEnabled }),
-      setDesktopNotificationsEnabled: (desktopNotificationsEnabled) => set({ desktopNotificationsEnabled }),
-      setSoundAlertsEnabled: (soundAlertsEnabled) => set({ soundAlertsEnabled }),
-      setSoundAlertVolume: (soundAlertVolume) => set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
-      setPrintMarginMm: (printMarginMm) => set({ printMarginMm: clampPrintMargin(printMarginMm) }),
+      setToastNotificationsEnabled: (toastNotificationsEnabled) =>
+        set({ toastNotificationsEnabled }),
+      setDesktopNotificationsEnabled: (desktopNotificationsEnabled) =>
+        set({ desktopNotificationsEnabled }),
+      setSoundAlertsEnabled: (soundAlertsEnabled) =>
+        set({ soundAlertsEnabled }),
+      setSoundAlertVolume: (soundAlertVolume) =>
+        set({ soundAlertVolume: clampVolume(soundAlertVolume) }),
+      setPrintMarginMm: (printMarginMm) =>
+        set({ printMarginMm: clampPrintMargin(printMarginMm) }),
       setPrintDebugEnabled: (printDebugEnabled) => set({ printDebugEnabled }),
-      setPrintFontPreset: (printFontPreset) => set({ printFontPreset: normalizePrintFontPreset(printFontPreset) }),
-      setPrintCustomFontFamily: (printCustomFontFamily) => set({ printCustomFontFamily: sanitizePrintFontFamily(printCustomFontFamily) }),
-      setPrintFontSizePt: (printFontSizePt) => set({ printFontSizePt: clampPrintFontSize(printFontSizePt) }),
-      addPendingTaskSession: (sessionID, info = {}) => set((state) => {
-        if (!sessionID) return {};
-        const pendingTaskSessionIds = state.pendingTaskSessionIds.includes(sessionID) ? state.pendingTaskSessionIds : [...state.pendingTaskSessionIds, sessionID];
-        return {
-          pendingTaskSessionIds,
-          pendingTaskSessions: {
-            ...state.pendingTaskSessions,
-            [sessionID]: {
-              ...(state.pendingTaskSessions[sessionID] || {}),
-              sessionID,
-              deviceId: info.deviceId || state.pendingTaskSessions[sessionID]?.deviceId,
-              title: info.title || state.pendingTaskSessions[sessionID]?.title,
-              projectPath: info.projectPath || state.pendingTaskSessions[sessionID]?.projectPath,
-              createdAt: state.pendingTaskSessions[sessionID]?.createdAt || Date.now(),
+      setPrintFontPreset: (printFontPreset) =>
+        set({ printFontPreset: normalizePrintFontPreset(printFontPreset) }),
+      setPrintCustomFontFamily: (printCustomFontFamily) =>
+        set({
+          printCustomFontFamily: sanitizePrintFontFamily(printCustomFontFamily),
+        }),
+      setPrintFontSizePt: (printFontSizePt) =>
+        set({ printFontSizePt: clampPrintFontSize(printFontSizePt) }),
+      addPendingTaskSession: (sessionID, info = {}) =>
+        set((state) => {
+          if (!sessionID) return {};
+          const pendingTaskSessionIds = state.pendingTaskSessionIds.includes(
+            sessionID,
+          )
+            ? state.pendingTaskSessionIds
+            : [...state.pendingTaskSessionIds, sessionID];
+          return {
+            pendingTaskSessionIds,
+            pendingTaskSessions: {
+              ...state.pendingTaskSessions,
+              [sessionID]: {
+                ...(state.pendingTaskSessions[sessionID] || {}),
+                sessionID,
+                deviceId:
+                  info.deviceId ||
+                  state.pendingTaskSessions[sessionID]?.deviceId,
+                title:
+                  info.title || state.pendingTaskSessions[sessionID]?.title,
+                projectPath:
+                  info.projectPath ||
+                  state.pendingTaskSessions[sessionID]?.projectPath,
+                createdAt:
+                  state.pendingTaskSessions[sessionID]?.createdAt || Date.now(),
+              },
             },
-          },
-        };
-      }),
-      removePendingTaskSession: (sessionID) => set((state) => ({
-        pendingTaskSessionIds: state.pendingTaskSessionIds.filter((id) => id !== sessionID),
-        pendingTaskSessions: Object.fromEntries(Object.entries(state.pendingTaskSessions).filter(([id]) => id !== sessionID)),
-      })),
-      markSessionIdleNotified: (sessionID, info = {}) => set((state) => {
-        if (!sessionID) return {};
-        return {
-          recentIdleSessions: pruneRecord({
-            ...state.recentIdleSessions,
-            [sessionID]: {
-              sessionID,
-              title: info.title || state.recentIdleSessions[sessionID]?.title,
-              projectPath: info.projectPath || state.recentIdleSessions[sessionID]?.projectPath,
+          };
+        }),
+      removePendingTaskSession: (sessionID) =>
+        set((state) => ({
+          pendingTaskSessionIds: state.pendingTaskSessionIds.filter(
+            (id) => id !== sessionID,
+          ),
+          pendingTaskSessions: Object.fromEntries(
+            Object.entries(state.pendingTaskSessions).filter(
+              ([id]) => id !== sessionID,
+            ),
+          ),
+        })),
+      markSessionIdleNotified: (sessionID, info = {}) =>
+        set((state) => {
+          if (!sessionID) return {};
+          return {
+            recentIdleSessions: pruneRecord(
+              {
+                ...state.recentIdleSessions,
+                [sessionID]: {
+                  sessionID,
+                  title:
+                    info.title || state.recentIdleSessions[sessionID]?.title,
+                  projectPath:
+                    info.projectPath ||
+                    state.recentIdleSessions[sessionID]?.projectPath,
+                  createdAt: Date.now(),
+                },
+              },
+              SESSION_CACHE_LIMIT,
+            ),
+          };
+        }),
+      clearSessionIdleNotice: (sessionID) =>
+        set((state) => ({
+          recentIdleSessions: Object.fromEntries(
+            Object.entries(state.recentIdleSessions).filter(
+              ([id]) => id !== sessionID,
+            ),
+          ),
+        })),
+      addNotificationHistory: (item) =>
+        set((state) => ({
+          notificationHistory: [
+            {
+              id: `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              title: item.title,
+              message: item.message,
+              color: item.color,
+              target: normalizeNotificationTarget(item.target),
               createdAt: Date.now(),
             },
-          }, SESSION_CACHE_LIMIT),
-        };
-      }),
-      clearSessionIdleNotice: (sessionID) => set((state) => ({
-        recentIdleSessions: Object.fromEntries(Object.entries(state.recentIdleSessions).filter(([id]) => id !== sessionID)),
-      })),
-      addNotificationHistory: (item) => set((state) => ({
-        notificationHistory: [
-          {
-            id: `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            title: item.title,
-            message: item.message,
-            color: item.color,
-            target: normalizeNotificationTarget(item.target),
-            createdAt: Date.now(),
-          },
-          ...state.notificationHistory,
-        ].slice(0, NOTIFICATION_HISTORY_LIMIT),
-        notificationUnreadCount: Math.min(NOTIFICATION_HISTORY_LIMIT, state.notificationUnreadCount + 1),
-      })),
-      removeNotificationHistory: (notificationID) => set((state) => {
-        const index = state.notificationHistory.findIndex((item) => item.id === notificationID);
-        if (index === -1) return {};
-        const notificationHistory = [
-          ...state.notificationHistory.slice(0, index),
-          ...state.notificationHistory.slice(index + 1),
-        ];
-        return {
-          notificationHistory,
+            ...state.notificationHistory,
+          ].slice(0, NOTIFICATION_HISTORY_LIMIT),
           notificationUnreadCount: Math.min(
-            notificationHistory.length,
-            Math.max(0, state.notificationUnreadCount - (index < state.notificationUnreadCount ? 1 : 0)),
+            NOTIFICATION_HISTORY_LIMIT,
+            state.notificationUnreadCount + 1,
           ),
-        };
-      }),
-      clearNotificationHistory: () => set({ notificationHistory: [], notificationUnreadCount: 0 }),
+        })),
+      removeNotificationHistory: (notificationID) =>
+        set((state) => {
+          const index = state.notificationHistory.findIndex(
+            (item) => item.id === notificationID,
+          );
+          if (index === -1) return {};
+          const notificationHistory = [
+            ...state.notificationHistory.slice(0, index),
+            ...state.notificationHistory.slice(index + 1),
+          ];
+          return {
+            notificationHistory,
+            notificationUnreadCount: Math.min(
+              notificationHistory.length,
+              Math.max(
+                0,
+                state.notificationUnreadCount -
+                  (index < state.notificationUnreadCount ? 1 : 0),
+              ),
+            ),
+          };
+        }),
+      clearNotificationHistory: () =>
+        set({ notificationHistory: [], notificationUnreadCount: 0 }),
       markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
-      upsertPendingPermission: (permission) => set((state) => ({
-        pendingPermissions: upsertByDeviceAndId(state.pendingPermissions, permission),
-      })),
-       removePendingPermission: (permissionID, deviceId) => set((state) => {
-        const removed = state.pendingPermissions.find((permission) => permission.id === permissionID && permission.deviceId === deviceId);
-        const pendingPermissions = state.pendingPermissions.filter((permission) => !(permission.id === permissionID && permission.deviceId === deviceId));
-        if (!removed) return { pendingPermissions };
-        const staleKey = pendingKey("permission", removed.deviceId, removed.id);
-        if (!state.deferredInboxKeys.includes(staleKey)) return { pendingPermissions };
-        return { pendingPermissions, deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey) };
-      }),
-      upsertPendingQuestion: (question) => set((state) => ({
-        pendingQuestions: upsertByDeviceAndId(state.pendingQuestions, question),
-      })),
-       removePendingQuestion: (questionID, deviceId) => set((state) => {
-        const removed = state.pendingQuestions.find((question) => question.id === questionID && question.deviceId === deviceId);
-        const pendingQuestions = state.pendingQuestions.filter((question) => !(question.id === questionID && question.deviceId === deviceId));
-        if (!removed) return { pendingQuestions };
-        const staleKey = pendingKey("question", removed.deviceId, removed.id);
-        if (!state.deferredInboxKeys.includes(staleKey)) return { pendingQuestions };
-        return { pendingQuestions, deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey) };
-      }),
-      recordInboxPermissionResponse: (permission, response) => set((state) => ({
-        inboxHistory: pruneInboxHistory([
-           { id: pendingKey("permission", permission.deviceId, permission.id), kind: "permission", item: permission, response, respondedAt: Date.now() },
-           ...state.inboxHistory.filter((item) => item.id !== pendingKey("permission", permission.deviceId, permission.id)),
-        ]),
-      })),
-      recordInboxQuestionResponse: (question, answers, rejected = false) => set((state) => ({
-        inboxHistory: pruneInboxHistory([
-           { id: pendingKey("question", question.deviceId, question.id), kind: "question", item: question, answers, rejected, respondedAt: Date.now() },
-           ...state.inboxHistory.filter((item) => item.id !== pendingKey("question", question.deviceId, question.id)),
-        ]),
-      })),
-      markInboxInteractionDeferred: (key) => set((state) => {
-        if (!key || state.deferredInboxKeys.includes(key)) return {};
-        const next = [...state.deferredInboxKeys, key];
-        return {
-          deferredInboxKeys: next.length > DEFERRED_INBOX_KEY_LIMIT ? next.slice(next.length - DEFERRED_INBOX_KEY_LIMIT) : next,
-        };
-      }),
-      reconcileDeferredInboxKeys: (activeKeys) => set((state) => {
-        if (state.deferredInboxKeys.length === 0) return {};
-        const active = new Set(activeKeys);
-        const next = state.deferredInboxKeys.filter((key) => active.has(key));
-        if (next.length === state.deferredInboxKeys.length) return {};
-        return { deferredInboxKeys: next };
-      }),
+      upsertPendingPermission: (permission) =>
+        set((state) => ({
+          pendingPermissions: upsertByDeviceAndId(
+            state.pendingPermissions,
+            permission,
+          ),
+        })),
+      removePendingPermission: (permissionID, deviceId) =>
+        set((state) => {
+          const removed = state.pendingPermissions.find(
+            (permission) =>
+              permission.id === permissionID &&
+              permission.deviceId === deviceId,
+          );
+          const pendingPermissions = state.pendingPermissions.filter(
+            (permission) =>
+              !(
+                permission.id === permissionID &&
+                permission.deviceId === deviceId
+              ),
+          );
+          if (!removed) return { pendingPermissions };
+          const staleKey = pendingKey(
+            "permission",
+            removed.deviceId,
+            removed.id,
+          );
+          if (!state.deferredInboxKeys.includes(staleKey))
+            return { pendingPermissions };
+          return {
+            pendingPermissions,
+            deferredInboxKeys: state.deferredInboxKeys.filter(
+              (key) => key !== staleKey,
+            ),
+          };
+        }),
+      upsertPendingQuestion: (question) =>
+        set((state) => ({
+          pendingQuestions: upsertByDeviceAndId(
+            state.pendingQuestions,
+            question,
+          ),
+        })),
+      removePendingQuestion: (questionID, deviceId) =>
+        set((state) => {
+          const removed = state.pendingQuestions.find(
+            (question) =>
+              question.id === questionID && question.deviceId === deviceId,
+          );
+          const pendingQuestions = state.pendingQuestions.filter(
+            (question) =>
+              !(question.id === questionID && question.deviceId === deviceId),
+          );
+          if (!removed) return { pendingQuestions };
+          const staleKey = pendingKey("question", removed.deviceId, removed.id);
+          if (!state.deferredInboxKeys.includes(staleKey))
+            return { pendingQuestions };
+          return {
+            pendingQuestions,
+            deferredInboxKeys: state.deferredInboxKeys.filter(
+              (key) => key !== staleKey,
+            ),
+          };
+        }),
+      recordInboxPermissionResponse: (permission, response) =>
+        set((state) => ({
+          inboxHistory: pruneInboxHistory([
+            {
+              id: pendingKey("permission", permission.deviceId, permission.id),
+              kind: "permission",
+              item: permission,
+              response,
+              respondedAt: Date.now(),
+            },
+            ...state.inboxHistory.filter(
+              (item) =>
+                item.id !==
+                pendingKey("permission", permission.deviceId, permission.id),
+            ),
+          ]),
+        })),
+      recordInboxQuestionResponse: (question, answers, rejected = false) =>
+        set((state) => ({
+          inboxHistory: pruneInboxHistory([
+            {
+              id: pendingKey("question", question.deviceId, question.id),
+              kind: "question",
+              item: question,
+              answers,
+              rejected,
+              respondedAt: Date.now(),
+            },
+            ...state.inboxHistory.filter(
+              (item) =>
+                item.id !==
+                pendingKey("question", question.deviceId, question.id),
+            ),
+          ]),
+        })),
+      markInboxInteractionDeferred: (key) =>
+        set((state) => {
+          if (!key || state.deferredInboxKeys.includes(key)) return {};
+          const next = [...state.deferredInboxKeys, key];
+          return {
+            deferredInboxKeys:
+              next.length > DEFERRED_INBOX_KEY_LIMIT
+                ? next.slice(next.length - DEFERRED_INBOX_KEY_LIMIT)
+                : next,
+          };
+        }),
+      reconcileDeferredInboxKeys: (activeKeys) =>
+        set((state) => {
+          if (state.deferredInboxKeys.length === 0) return {};
+          const active = new Set(activeKeys);
+          const next = state.deferredInboxKeys.filter((key) => active.has(key));
+          if (next.length === state.deferredInboxKeys.length) return {};
+          return { deferredInboxKeys: next };
+        }),
       clearDeferredInboxKeys: () => set({ deferredInboxKeys: [] }),
-      resetWorkspaceState: () => set({
-        devices: [],
-        selectedDeviceId: "",
-        projectPath: "",
-        activeProjectPath: "",
-        sessions: [],
-        sessionsByProjectKey: {},
-        selectedSessionIdByProjectKey: {},
-        hasOlderSessionsByProjectKey: {},
-        sessionProjectIndex: {},
-        projectsByDeviceId: {},
-        sessionRuntimeStatusByProjectKey: {},
-        mainSessionIDsByProjectKey: {},
-        selectedSessionId: "",
-        messages: [],
-        messagesBySessionKey: {},
-        messageSyncAnchorBySessionKey: {},
-        messageNextCursorBySessionKey: {},
-        todosBySessionKey: {},
-        olderMessagesAvailableBySessionId: {},
-        modelLimits: {},
-        selectedModelBySessionId: {},
-        promptDraftBySessionId: {},
-        promptAgentBySessionId: {},
-        pendingTaskSessionIds: [],
-        pendingTaskSessions: {},
-        recentIdleSessions: {},
-        notificationHistory: [],
-        notificationUnreadCount: 0,
-        pendingPermissions: [],
-        pendingQuestions: [],
-        inboxHistory: [],
-        deferredInboxKeys: [],
-      }),
+      purgeDeviceData: async (deviceId) => {
+        if (!deviceId) return;
+        const tombstoneCreatedAt = Date.now();
+        const state = get();
+        set(
+          purgeDeviceState(
+            state as unknown as Record<string, unknown>,
+            deviceId,
+          ) as unknown as Partial<WebState>,
+        );
+        const durableSessionIds =
+          (await deleteCachedDeviceSessionMessages(
+            deviceId,
+            true,
+            tombstoneCreatedAt,
+          )) || [];
+        if (durableSessionIds.length === 0) {
+          await flushIndexedDbStateWrites();
+          await purgeIndexedDbDeviceState(deviceId, tombstoneCreatedAt);
+          return;
+        }
+        set(
+          (state) =>
+            purgeDeviceState(
+              state as unknown as Record<string, unknown>,
+              deviceId,
+              durableSessionIds,
+            ) as unknown as Partial<WebState>,
+        );
+        await flushIndexedDbStateWrites();
+        await purgeIndexedDbDeviceState(deviceId, tombstoneCreatedAt);
+      },
+      clearDeviceData: async (deviceId) => {
+        if (!deviceId) return;
+        set(
+          purgeDeviceState(
+            get() as unknown as Record<string, unknown>,
+            deviceId,
+          ) as unknown as Partial<WebState>,
+        );
+        await deleteCachedDeviceSessionMessages(deviceId, false);
+      },
+      restoreDeviceData: async (deviceId, authoritativeListStartedAt) => {
+        await restoreCachedDeviceSessionMessages(
+          deviceId,
+          authoritativeListStartedAt,
+        );
+      },
+      resetWorkspaceState: () =>
+        set({
+          devices: [],
+          selectedDeviceId: "",
+          projectPath: "",
+          activeProjectPath: "",
+          sessions: [],
+          sessionsByProjectKey: {},
+          selectedSessionIdByProjectKey: {},
+          hasOlderSessionsByProjectKey: {},
+          sessionProjectIndex: {},
+          projectsByDeviceId: {},
+          sessionRuntimeStatusByProjectKey: {},
+          mainSessionIDsByProjectKey: {},
+          selectedSessionId: "",
+          messages: [],
+          messagesBySessionKey: {},
+          messageSyncAnchorBySessionKey: {},
+          messageNextCursorBySessionKey: {},
+          todosBySessionKey: {},
+          olderMessagesAvailableBySessionId: {},
+          modelLimits: {},
+          selectedModelBySessionId: {},
+          promptDraftBySessionId: {},
+          promptAgentBySessionId: {},
+          pendingTaskSessionIds: [],
+          pendingTaskSessions: {},
+          recentIdleSessions: {},
+          notificationHistory: [],
+          notificationUnreadCount: 0,
+          pendingPermissions: [],
+          pendingQuestions: [],
+          inboxHistory: [],
+          deferredInboxKeys: [],
+        }),
     }),
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-      version: 4,
-      migrate: (persistedState, version) => migratePersistedState(persistedState, version) as WebState,
+      version: 5,
+      migrate: (persistedState, version) =>
+        migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
         devices: safeArray(state.devices),
         selectedDeviceId: state.selectedDeviceId,
         projectPath: state.projectPath,
         activeProjectPath: state.activeProjectPath,
         sessions: displaySessions(safeArray(state.sessions)),
-        sessionsByProjectKey: normalizeSessionArrayRecord(state.sessionsByProjectKey),
-        selectedSessionIdByProjectKey: normalizeStringRecord(state.selectedSessionIdByProjectKey),
-        hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
+        sessionsByProjectKey: normalizeSessionArrayRecord(
+          state.sessionsByProjectKey,
+        ),
+        selectedSessionIdByProjectKey: normalizeStringRecord(
+          state.selectedSessionIdByProjectKey,
+        ),
+        hasOlderSessionsByProjectKey: normalizeBooleanRecord(
+          state.hasOlderSessionsByProjectKey,
+        ),
         sessionProjectIndex: state.sessionProjectIndex,
         projectsByDeviceId: state.projectsByDeviceId,
         selectedSessionId: state.selectedSessionId,
         messagesBySessionKey: {},
-        messageNextCursorBySessionKey: normalizeStringRecord(state.messageNextCursorBySessionKey),
+        messageNextCursorBySessionKey: normalizeStringRecord(
+          state.messageNextCursorBySessionKey,
+        ),
         todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
-        olderMessagesAvailableBySessionId: normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
+        olderMessagesAvailableBySessionId: normalizeBooleanRecord(
+          state.olderMessagesAvailableBySessionId,
+        ),
         modelLimits: state.modelLimits,
-        selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
-        promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),
-        promptAgentBySessionId: normalizePromptAgentRecord(state.promptAgentBySessionId),
+        selectedModelBySessionId: normalizeSelectedModelRecord(
+          state.selectedModelBySessionId,
+        ),
+        promptDraftBySessionId: normalizeStringRecord(
+          state.promptDraftBySessionId,
+        ),
+        promptAgentBySessionId: normalizePromptAgentRecord(
+          state.promptAgentBySessionId,
+        ),
         promptAgent: state.promptAgent,
         sendShortcut: state.sendShortcut,
         toastNotificationsEnabled: state.toastNotificationsEnabled,
@@ -622,24 +1047,42 @@ export const useWebStore = create<WebState>()(
         printMarginMm: clampPrintMargin(state.printMarginMm),
         printDebugEnabled: state.printDebugEnabled,
         printFontPreset: normalizePrintFontPreset(state.printFontPreset),
-        printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
+        printCustomFontFamily: sanitizePrintFontFamily(
+          state.printCustomFontFamily,
+        ),
         printFontSizePt: clampPrintFontSize(state.printFontSizePt),
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
-        pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
-        recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
-        notificationHistory: normalizeNotificationHistory(state.notificationHistory),
-        notificationUnreadCount: normalizeNotificationUnreadCount(state.notificationUnreadCount, state.notificationHistory),
+        pendingTaskSessions: normalizePendingTaskSessions(
+          state.pendingTaskSessions,
+          state.pendingTaskSessionIds,
+        ),
+        recentIdleSessions: normalizeRecentIdleSessions(
+          state.recentIdleSessions,
+        ),
+        notificationHistory: normalizeNotificationHistory(
+          state.notificationHistory,
+        ),
+        notificationUnreadCount: normalizeNotificationUnreadCount(
+          state.notificationUnreadCount,
+          state.notificationHistory,
+        ),
         pendingPermissions: normalizePendingItems(state.pendingPermissions),
         pendingQuestions: normalizePendingItems(state.pendingQuestions),
         inboxHistory: normalizeInboxHistory(state.inboxHistory),
-        deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys, state.pendingPermissions, state.pendingQuestions),
+        deferredInboxKeys: normalizeDeferredInboxKeys(
+          state.deferredInboxKeys,
+          state.pendingPermissions,
+          state.pendingQuestions,
+        ),
       }),
     },
   ),
 );
 
 function applyUpdater<T>(value: Updater<T>, current: T) {
-  return typeof value === "function" ? (value as (current: T) => T)(current) : value;
+  return typeof value === "function"
+    ? (value as (current: T) => T)(current)
+    : value;
 }
 
 function safeArray<T>(value: T[] | null | undefined): T[] {
@@ -649,42 +1092,72 @@ function safeArray<T>(value: T[] | null | undefined): T[] {
 function upsertById<T extends { id: string }>(items: T[], item: T) {
   const index = items.findIndex((current) => current.id === item.id);
   if (index < 0) return [item, ...items];
-  return items.map((current, currentIndex) => currentIndex === index ? { ...current, ...item } : current);
+  return items.map((current, currentIndex) =>
+    currentIndex === index ? { ...current, ...item } : current,
+  );
 }
 
-function upsertByDeviceAndId<T extends { id: string; deviceId: string }>(items: T[], item: T) {
-  const index = items.findIndex((current) => current.id === item.id && current.deviceId === item.deviceId);
+function upsertByDeviceAndId<T extends { id: string; deviceId: string }>(
+  items: T[],
+  item: T,
+) {
+  const index = items.findIndex(
+    (current) => current.id === item.id && current.deviceId === item.deviceId,
+  );
   if (index < 0) return [item, ...items];
-  return items.map((current, currentIndex) => currentIndex === index ? { ...current, ...item } : current);
+  return items.map((current, currentIndex) =>
+    currentIndex === index ? { ...current, ...item } : current,
+  );
 }
 
-function pendingKey(kind: "permission" | "question", deviceId: string, id: string) {
+function pendingKey(
+  kind: "permission" | "question",
+  deviceId: string,
+  id: string,
+) {
   return `${kind}:${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(id || "_")}`;
 }
 
-function migratePersistedState(persistedState: unknown, version: number): Partial<WebState> {
+function migratePersistedState(
+  persistedState: unknown,
+  version: number,
+): Partial<WebState> {
   if (!persistedState || typeof persistedState !== "object") return {};
   const state = persistedState as Partial<WebState>;
   const clearLegacyMessageState = version < 4;
-  return {
+  const migrated = {
     ...state,
     devices: safeArray(state.devices),
     sessionProjectIndex: state.sessionProjectIndex || {},
     projectsByDeviceId: state.projectsByDeviceId || {},
     sessions: displaySessions(safeArray(state.sessions)),
-    sessionsByProjectKey: normalizeSessionArrayRecord(state.sessionsByProjectKey),
-    selectedSessionIdByProjectKey: normalizeStringRecord(state.selectedSessionIdByProjectKey),
-    hasOlderSessionsByProjectKey: normalizeBooleanRecord(state.hasOlderSessionsByProjectKey),
+    sessionsByProjectKey: normalizeSessionArrayRecord(
+      state.sessionsByProjectKey,
+    ),
+    selectedSessionIdByProjectKey: normalizeStringRecord(
+      state.selectedSessionIdByProjectKey,
+    ),
+    hasOlderSessionsByProjectKey: normalizeBooleanRecord(
+      state.hasOlderSessionsByProjectKey,
+    ),
     messages: [],
     messagesBySessionKey: {},
     messageSyncAnchorBySessionKey: {},
-    messageNextCursorBySessionKey: clearLegacyMessageState ? {} : normalizeStringRecord(state.messageNextCursorBySessionKey),
+    messageNextCursorBySessionKey: clearLegacyMessageState
+      ? {}
+      : normalizeStringRecord(state.messageNextCursorBySessionKey),
     todosBySessionKey: normalizeTodoArrayRecord(state.todosBySessionKey),
-    olderMessagesAvailableBySessionId: clearLegacyMessageState ? {} : normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
+    olderMessagesAvailableBySessionId: clearLegacyMessageState
+      ? {}
+      : normalizeBooleanRecord(state.olderMessagesAvailableBySessionId),
     modelLimits: state.modelLimits || {},
-    selectedModelBySessionId: normalizeSelectedModelRecord(state.selectedModelBySessionId),
+    selectedModelBySessionId: normalizeSelectedModelRecord(
+      state.selectedModelBySessionId,
+    ),
     promptDraftBySessionId: normalizeStringRecord(state.promptDraftBySessionId),
-    promptAgentBySessionId: normalizePromptAgentRecord(state.promptAgentBySessionId),
+    promptAgentBySessionId: normalizePromptAgentRecord(
+      state.promptAgentBySessionId,
+    ),
     soundAlertVolume: clampVolume(state.soundAlertVolume ?? 0.6),
     printMarginMm: clampPrintMargin(state.printMarginMm ?? 18),
     printDebugEnabled: Boolean(state.printDebugEnabled),
@@ -692,39 +1165,176 @@ function migratePersistedState(persistedState: unknown, version: number): Partia
     printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
     printFontSizePt: clampPrintFontSize(state.printFontSizePt ?? 11),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
-    pendingTaskSessions: normalizePendingTaskSessions(state.pendingTaskSessions, state.pendingTaskSessionIds),
+    pendingTaskSessions: normalizePendingTaskSessions(
+      state.pendingTaskSessions,
+      state.pendingTaskSessionIds,
+    ),
     recentIdleSessions: normalizeRecentIdleSessions(state.recentIdleSessions),
-    notificationHistory: normalizeNotificationHistory(state.notificationHistory),
-    notificationUnreadCount: normalizeNotificationUnreadCount(state.notificationUnreadCount, state.notificationHistory),
+    notificationHistory: normalizeNotificationHistory(
+      state.notificationHistory,
+    ),
+    notificationUnreadCount: normalizeNotificationUnreadCount(
+      state.notificationUnreadCount,
+      state.notificationHistory,
+    ),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
     inboxHistory: normalizeInboxHistory(state.inboxHistory),
-    deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys, state.pendingPermissions, state.pendingQuestions),
+    deferredInboxKeys: normalizeDeferredInboxKeys(
+      state.deferredInboxKeys,
+      state.pendingPermissions,
+      state.pendingQuestions,
+    ),
+  };
+  return version < 5 ? migrateV4DeviceAssociations(migrated) : migrated;
+}
+
+function migrateV4DeviceAssociations(
+  state: Partial<WebState>,
+): Partial<WebState> {
+  const inferred = new Map<
+    string,
+    {
+      deviceId: string;
+      projectPath: string;
+      projectID?: string;
+      title?: string;
+    }
+  >();
+  const infer = (
+    sessionID: string,
+    info: {
+      deviceId?: string;
+      projectPath?: string;
+      projectID?: string;
+      title?: string;
+    },
+  ) => {
+    if (!sessionID || !info.deviceId) return;
+    const existing = inferred.get(sessionID);
+    inferred.set(sessionID, {
+      deviceId: info.deviceId,
+      projectPath: info.projectPath || existing?.projectPath || "",
+      projectID: info.projectID || existing?.projectID,
+      title: info.title || existing?.title,
+    });
+  };
+  for (const [key, sessions] of Object.entries(
+    state.sessionsByProjectKey || {},
+  )) {
+    const separator = key.indexOf(":");
+    if (separator < 1) continue;
+    const deviceId = key.slice(0, separator);
+    const projectPath = key.slice(separator + 1);
+    for (const session of sessions)
+      infer(session.id, { deviceId, projectPath, title: session.title });
+  }
+  for (const [sessionID, task] of Object.entries(
+    state.pendingTaskSessions || {},
+  )) {
+    infer(sessionID, task);
+  }
+  const selectedDeviceId =
+    typeof state.selectedDeviceId === "string" ? state.selectedDeviceId : "";
+  for (const session of state.sessions || []) {
+    infer(session.id, {
+      deviceId: session.id === state.selectedSessionId ? selectedDeviceId : "",
+      projectPath: state.activeProjectPath || state.projectPath,
+      title: session.title,
+    });
+  }
+  if (state.selectedSessionId)
+    infer(state.selectedSessionId, {
+      deviceId: selectedDeviceId,
+      projectPath: state.activeProjectPath || state.projectPath,
+    });
+  const sessionProjectIndex = Object.fromEntries([
+    ...Object.entries(state.sessionProjectIndex || {}).flatMap(
+      ([sessionID, info]) => {
+        const guessed = inferred.get(sessionID);
+        const deviceId =
+          info.deviceId ||
+          guessed?.deviceId ||
+          (sessionID === state.selectedSessionId ? selectedDeviceId : "");
+        return deviceId ? [[sessionID, { ...guessed, ...info, deviceId }]] : [];
+      },
+    ),
+    ...Array.from(inferred.entries())
+      .filter(
+        ([sessionID]) => !(sessionID in (state.sessionProjectIndex || {})),
+      )
+      .map(([sessionID, info]) => [sessionID, info]),
+  ]);
+  const known = new Set(Object.keys(sessionProjectIndex));
+  const retain = <T>(record: Record<string, T> | undefined) =>
+    Object.fromEntries(
+      Object.entries(record || {}).filter(([sessionID]) =>
+        known.has(sessionID),
+      ),
+    );
+  return {
+    ...state,
+    sessionProjectIndex,
+    olderMessagesAvailableBySessionId: retain(
+      state.olderMessagesAvailableBySessionId,
+    ),
+    selectedModelBySessionId: retain(state.selectedModelBySessionId),
+    promptDraftBySessionId: retain(state.promptDraftBySessionId),
+    promptAgentBySessionId: retain(state.promptAgentBySessionId),
+    recentIdleSessions: retain(state.recentIdleSessions),
+    pendingTaskSessionIds: (state.pendingTaskSessionIds || []).filter(
+      (sessionID) => known.has(sessionID),
+    ),
+    pendingTaskSessions: retain(state.pendingTaskSessions),
   };
 }
 
 function normalizeBooleanRecord(value: unknown): Record<string, boolean> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, boolean] => typeof entry[1] === "boolean",
+    ),
+  );
 }
 
 function normalizeStringRecord(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string",
+    ),
+  );
 }
 
-function normalizeSessionArrayRecord(value: unknown): Record<string, Session[]> {
+function normalizeSessionArrayRecord(
+  value: unknown,
+): Record<string, Session[]> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).flatMap(([key, sessions]) => (
-    Array.isArray(sessions) ? [[key, displaySessions(sessions as Session[]).slice(0, SESSION_CACHE_LIMIT)]] : []
-  )));
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, sessions]) =>
+      Array.isArray(sessions)
+        ? [
+            [
+              key,
+              displaySessions(sessions as Session[]).slice(
+                0,
+                SESSION_CACHE_LIMIT,
+              ),
+            ],
+          ]
+        : [],
+    ),
+  );
 }
 
 function normalizeTodoArrayRecord(value: unknown): Record<string, Todo[]> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).flatMap(([key, todos]) => (
-    Array.isArray(todos) ? [[key, normalizeTodos(todos)]] : []
-  )));
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, todos]) =>
+      Array.isArray(todos) ? [[key, normalizeTodos(todos)]] : [],
+    ),
+  );
 }
 
 function normalizeTodos(value: unknown): Todo[] {
@@ -732,12 +1342,14 @@ function normalizeTodos(value: unknown): Todo[] {
   return value.flatMap((item, index) => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return [];
     const todo = item as Partial<Todo>;
-    return [{
-      id: typeof todo.id === "string" && todo.id ? todo.id : `todo_${index}`,
-      content: typeof todo.content === "string" ? todo.content : "",
-      status: typeof todo.status === "string" ? todo.status : "pending",
-      priority: typeof todo.priority === "string" ? todo.priority : "medium",
-    }];
+    return [
+      {
+        id: typeof todo.id === "string" && todo.id ? todo.id : `todo_${index}`,
+        content: typeof todo.content === "string" ? todo.content : "",
+        status: typeof todo.status === "string" ? todo.status : "pending",
+        priority: typeof todo.priority === "string" ? todo.priority : "medium",
+      },
+    ];
   });
 }
 
@@ -747,120 +1359,234 @@ function pruneRecord<T>(record: Record<string, T>, limit: number) {
   return Object.fromEntries(entries.slice(entries.length - limit));
 }
 
-function normalizeSelectedModelRecord(value: unknown): Record<string, SelectedModel> {
+function normalizeSelectedModelRecord(
+  value: unknown,
+): Record<string, SelectedModel> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).flatMap(([sessionId, model]) => {
-    if (!model || typeof model !== "object" || Array.isArray(model)) return [];
-    const candidate = model as Partial<SelectedModel>;
-    return typeof candidate.providerID === "string" && typeof candidate.modelID === "string"
-      ? [[sessionId, { providerID: candidate.providerID, modelID: candidate.modelID }]]
-      : [];
-  }));
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([sessionId, model]) => {
+      if (!model || typeof model !== "object" || Array.isArray(model))
+        return [];
+      const candidate = model as Partial<SelectedModel>;
+      return typeof candidate.providerID === "string" &&
+        typeof candidate.modelID === "string"
+        ? [
+            [
+              sessionId,
+              { providerID: candidate.providerID, modelID: candidate.modelID },
+            ],
+          ]
+        : [];
+    }),
+  );
 }
 
-function normalizePromptAgentRecord(value: unknown): Record<string, PromptAgent> {
+function normalizePromptAgentRecord(
+  value: unknown,
+): Record<string, PromptAgent> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, PromptAgent] => entry[1] === "plan" || entry[1] === "build"));
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, PromptAgent] =>
+        entry[1] === "plan" || entry[1] === "build",
+    ),
+  );
 }
 
 function clampVolume(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.6;
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, value))
+    : 0.6;
 }
 
 function clampPrintMargin(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(40, Math.max(0, Math.round(value))) : 18;
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(40, Math.max(0, Math.round(value)))
+    : 18;
 }
 
 function clampPrintFontSize(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(18, Math.max(8, Math.round(value))) : 11;
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(18, Math.max(8, Math.round(value)))
+    : 11;
 }
 
 function normalizePrintFontPreset(value: unknown): PrintFontPreset {
-  return value === "serif" || value === "mono" || value === "chinese-sans" || value === "chinese-serif" || value === "custom" ? value : "system";
+  return value === "serif" ||
+    value === "mono" ||
+    value === "chinese-sans" ||
+    value === "chinese-serif" ||
+    value === "custom"
+    ? value
+    : "system";
 }
 
 function sanitizePrintFontFamily(value: unknown) {
-  return typeof value === "string" ? value.replace(/[;\n\r{}<>]/g, "").trim().slice(0, 160) : "";
+  return typeof value === "string"
+    ? value
+        .replace(/[;\n\r{}<>]/g, "")
+        .trim()
+        .slice(0, 160)
+    : "";
 }
 
-function normalizePendingTaskSessions(value: unknown, legacyIds: unknown): Record<string, PendingTaskSession> {
+function normalizePendingTaskSessions(
+  value: unknown,
+  legacyIds: unknown,
+): Record<string, PendingTaskSession> {
   const tasks: Record<string, PendingTaskSession> = {};
   if (value && typeof value === "object" && !Array.isArray(value)) {
     for (const [sessionID, task] of Object.entries(value)) {
-      if (!sessionID || !task || typeof task !== "object" || Array.isArray(task)) continue;
+      if (
+        !sessionID ||
+        !task ||
+        typeof task !== "object" ||
+        Array.isArray(task)
+      )
+        continue;
       const candidate = task as Partial<PendingTaskSession>;
       tasks[sessionID] = {
         sessionID,
-        title: typeof candidate.title === "string" ? candidate.title : undefined,
-        projectPath: typeof candidate.projectPath === "string" ? candidate.projectPath : undefined,
-        deviceId: typeof candidate.deviceId === "string" ? candidate.deviceId : undefined,
-        createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
+        title:
+          typeof candidate.title === "string" ? candidate.title : undefined,
+        projectPath:
+          typeof candidate.projectPath === "string"
+            ? candidate.projectPath
+            : undefined,
+        deviceId:
+          typeof candidate.deviceId === "string"
+            ? candidate.deviceId
+            : undefined,
+        createdAt:
+          typeof candidate.createdAt === "number" &&
+          Number.isFinite(candidate.createdAt)
+            ? candidate.createdAt
+            : Date.now(),
       };
     }
   }
   const legacySessionIds = Array.isArray(legacyIds) ? legacyIds : [];
-  for (const sessionID of legacySessionIds.filter((id): id is string => typeof id === "string" && Boolean(id))) {
-    if (!tasks[sessionID]) tasks[sessionID] = { sessionID, createdAt: Date.now() };
+  for (const sessionID of legacySessionIds.filter(
+    (id): id is string => typeof id === "string" && Boolean(id),
+  )) {
+    if (!tasks[sessionID])
+      tasks[sessionID] = { sessionID, createdAt: Date.now() };
   }
   return tasks;
 }
 
-function normalizeRecentIdleSessions(value: unknown): Record<string, RecentIdleSession> {
+function normalizeRecentIdleSessions(
+  value: unknown,
+): Record<string, RecentIdleSession> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value).flatMap(([sessionID, notice]) => {
-    if (!sessionID || !notice || typeof notice !== "object" || Array.isArray(notice)) return [];
-    const candidate = notice as Partial<RecentIdleSession>;
-    return [[sessionID, {
-      sessionID,
-      title: typeof candidate.title === "string" ? candidate.title : undefined,
-      projectPath: typeof candidate.projectPath === "string" ? candidate.projectPath : undefined,
-      createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
-    }]];
-  }));
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([sessionID, notice]) => {
+      if (
+        !sessionID ||
+        !notice ||
+        typeof notice !== "object" ||
+        Array.isArray(notice)
+      )
+        return [];
+      const candidate = notice as Partial<RecentIdleSession>;
+      return [
+        [
+          sessionID,
+          {
+            sessionID,
+            title:
+              typeof candidate.title === "string" ? candidate.title : undefined,
+            projectPath:
+              typeof candidate.projectPath === "string"
+                ? candidate.projectPath
+                : undefined,
+            createdAt:
+              typeof candidate.createdAt === "number" &&
+              Number.isFinite(candidate.createdAt)
+                ? candidate.createdAt
+                : Date.now(),
+          },
+        ],
+      ];
+    }),
+  );
 }
 
-function normalizeNotificationHistory(value: unknown): NotificationHistoryItem[] {
+function normalizeNotificationHistory(
+  value: unknown,
+): NotificationHistoryItem[] {
   if (!Array.isArray(value)) return [];
-  return value.flatMap((item, index) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
-    const candidate = item as Partial<NotificationHistoryItem>;
-    const title = typeof candidate.title === "string" ? candidate.title.trim() : "";
-    const message = typeof candidate.message === "string" ? candidate.message.trim() : "";
-    if (!title && !message) return [];
-    return [{
-      id: typeof candidate.id === "string" && candidate.id ? candidate.id : `notification_${index}`,
-      title: title || "Notification",
-      message,
-      color: typeof candidate.color === "string" ? candidate.color : undefined,
-      target: normalizeNotificationTarget(candidate.target),
-      createdAt: typeof candidate.createdAt === "number" && Number.isFinite(candidate.createdAt) ? candidate.createdAt : Date.now(),
-    }];
-  }).slice(0, NOTIFICATION_HISTORY_LIMIT);
+  return value
+    .flatMap((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const candidate = item as Partial<NotificationHistoryItem>;
+      const title =
+        typeof candidate.title === "string" ? candidate.title.trim() : "";
+      const message =
+        typeof candidate.message === "string" ? candidate.message.trim() : "";
+      if (!title && !message) return [];
+      return [
+        {
+          id:
+            typeof candidate.id === "string" && candidate.id
+              ? candidate.id
+              : `notification_${index}`,
+          title: title || "Notification",
+          message,
+          color:
+            typeof candidate.color === "string" ? candidate.color : undefined,
+          target: normalizeNotificationTarget(candidate.target),
+          createdAt:
+            typeof candidate.createdAt === "number" &&
+            Number.isFinite(candidate.createdAt)
+              ? candidate.createdAt
+              : Date.now(),
+        },
+      ];
+    })
+    .slice(0, NOTIFICATION_HISTORY_LIMIT);
 }
 
-function normalizeNotificationTarget(value: unknown): NotificationTarget | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+function normalizeNotificationTarget(
+  value: unknown,
+): NotificationTarget | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
   const target = value as Partial<NotificationTarget>;
   const normalized: NotificationTarget = {};
-  if (typeof target.deviceId === "string" && target.deviceId) normalized.deviceId = target.deviceId;
-  if (typeof target.projectPath === "string" && target.projectPath) normalized.projectPath = target.projectPath;
-  if (typeof target.sessionID === "string" && target.sessionID) normalized.sessionID = target.sessionID;
-  if (typeof target.messageID === "string" && target.messageID) normalized.messageID = target.messageID;
+  if (typeof target.deviceId === "string" && target.deviceId)
+    normalized.deviceId = target.deviceId;
+  if (typeof target.projectPath === "string" && target.projectPath)
+    normalized.projectPath = target.projectPath;
+  if (typeof target.sessionID === "string" && target.sessionID)
+    normalized.sessionID = target.sessionID;
+  if (typeof target.messageID === "string" && target.messageID)
+    normalized.messageID = target.messageID;
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
 function normalizeNotificationUnreadCount(value: unknown, history: unknown) {
-  const historyCount = Array.isArray(history) ? Math.min(history.length, NOTIFICATION_HISTORY_LIMIT) : 0;
+  const historyCount = Array.isArray(history)
+    ? Math.min(history.length, NOTIFICATION_HISTORY_LIMIT)
+    : 0;
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
   return Math.min(historyCount, Math.max(0, Math.round(value)));
 }
 
-function normalizePendingItems<T extends { id: string; sessionID: string; deviceId: string }>(items: T[] | undefined) {
+function normalizePendingItems<
+  T extends { id: string; sessionID: string; deviceId: string },
+>(items: T[] | undefined) {
   if (!Array.isArray(items)) return [];
-  return items.filter((item) => item && item.id && item.sessionID && item.deviceId);
+  return items.filter(
+    (item) => item && item.id && item.sessionID && item.deviceId,
+  );
 }
 
-function normalizeDeferredInboxKeys(value: unknown, permissions: unknown, questions: unknown) {
+function normalizeDeferredInboxKeys(
+  value: unknown,
+  permissions: unknown,
+  questions: unknown,
+) {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const result: string[] = [];
@@ -873,9 +1599,18 @@ function normalizeDeferredInboxKeys(value: unknown, permissions: unknown, questi
   const valid = new Set<string>();
   if (Array.isArray(permissions)) {
     for (const permission of permissions) {
-      if (permission && typeof permission === "object" && !Array.isArray(permission)) {
+      if (
+        permission &&
+        typeof permission === "object" &&
+        !Array.isArray(permission)
+      ) {
         const candidate = permission as { id?: unknown; deviceId?: unknown };
-        if (typeof candidate.id === "string" && candidate.id && typeof candidate.deviceId === "string" && candidate.deviceId) {
+        if (
+          typeof candidate.id === "string" &&
+          candidate.id &&
+          typeof candidate.deviceId === "string" &&
+          candidate.deviceId
+        ) {
           valid.add(pendingKey("permission", candidate.deviceId, candidate.id));
         }
       }
@@ -883,9 +1618,18 @@ function normalizeDeferredInboxKeys(value: unknown, permissions: unknown, questi
   }
   if (Array.isArray(questions)) {
     for (const question of questions) {
-      if (question && typeof question === "object" && !Array.isArray(question)) {
+      if (
+        question &&
+        typeof question === "object" &&
+        !Array.isArray(question)
+      ) {
         const candidate = question as { id?: unknown; deviceId?: unknown };
-        if (typeof candidate.id === "string" && candidate.id && typeof candidate.deviceId === "string" && candidate.deviceId) {
+        if (
+          typeof candidate.id === "string" &&
+          candidate.id &&
+          typeof candidate.deviceId === "string" &&
+          candidate.deviceId
+        ) {
           valid.add(pendingKey("question", candidate.deviceId, candidate.id));
         }
       }
@@ -895,50 +1639,92 @@ function normalizeDeferredInboxKeys(value: unknown, permissions: unknown, questi
 }
 
 function pruneInboxHistory(items: InboxHistoryItem[]) {
-  return items.length > INBOX_HISTORY_PRUNE_LIMIT ? items.slice(0, INBOX_HISTORY_KEEP_LIMIT) : items;
+  return items.length > INBOX_HISTORY_PRUNE_LIMIT
+    ? items.slice(0, INBOX_HISTORY_KEEP_LIMIT)
+    : items;
 }
 
 function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
   if (!Array.isArray(value)) return [];
-  return pruneInboxHistory(value.flatMap((item): InboxHistoryItem[] => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
-    const candidate = item as Partial<InboxHistoryItem>;
-    if (candidate.kind === "permission") {
-      const permission = normalizePendingItems([candidate.item as PendingPermission])[0];
-      if (!permission || (candidate.response !== "once" && candidate.response !== "always" && candidate.response !== "reject")) return [];
-      return [{
-        id: pendingKey("permission", permission.deviceId, permission.id),
-        kind: "permission",
-        item: permission,
-        response: candidate.response,
-        respondedAt: typeof candidate.respondedAt === "number" && Number.isFinite(candidate.respondedAt) ? candidate.respondedAt : Date.now(),
-      }];
-    }
-    if (candidate.kind === "question") {
-      const question = normalizePendingItems([candidate.item as PendingQuestion])[0];
-      if (!question) return [];
-      const answers = Array.isArray(candidate.answers)
-        ? candidate.answers.map((answer) => Array.isArray(answer) ? answer.filter((value): value is string => typeof value === "string") : []).filter((answer) => answer.length > 0)
-        : undefined;
-      return [{
-        id: pendingKey("question", question.deviceId, question.id),
-        kind: "question",
-        item: question,
-        answers,
-        rejected: candidate.rejected === true,
-        respondedAt: typeof candidate.respondedAt === "number" && Number.isFinite(candidate.respondedAt) ? candidate.respondedAt : Date.now(),
-      }];
-    }
-    return [];
-  }));
+  return pruneInboxHistory(
+    value.flatMap((item): InboxHistoryItem[] => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const candidate = item as Partial<InboxHistoryItem>;
+      if (candidate.kind === "permission") {
+        const permission = normalizePendingItems([
+          candidate.item as PendingPermission,
+        ])[0];
+        if (
+          !permission ||
+          (candidate.response !== "once" &&
+            candidate.response !== "always" &&
+            candidate.response !== "reject")
+        )
+          return [];
+        return [
+          {
+            id: pendingKey("permission", permission.deviceId, permission.id),
+            kind: "permission",
+            item: permission,
+            response: candidate.response,
+            respondedAt:
+              typeof candidate.respondedAt === "number" &&
+              Number.isFinite(candidate.respondedAt)
+                ? candidate.respondedAt
+                : Date.now(),
+          },
+        ];
+      }
+      if (candidate.kind === "question") {
+        const question = normalizePendingItems([
+          candidate.item as PendingQuestion,
+        ])[0];
+        if (!question) return [];
+        const answers = Array.isArray(candidate.answers)
+          ? candidate.answers
+              .map((answer) =>
+                Array.isArray(answer)
+                  ? answer.filter(
+                      (value): value is string => typeof value === "string",
+                    )
+                  : [],
+              )
+              .filter((answer) => answer.length > 0)
+          : undefined;
+        return [
+          {
+            id: pendingKey("question", question.deviceId, question.id),
+            kind: "question",
+            item: question,
+            answers,
+            rejected: candidate.rejected === true,
+            respondedAt:
+              typeof candidate.respondedAt === "number" &&
+              Number.isFinite(candidate.respondedAt)
+                ? candidate.respondedAt
+                : Date.now(),
+          },
+        ];
+      }
+      return [];
+    }),
+  );
 }
 
-function normalizeIncomingSessionStatuses(value: unknown): Record<string, SessionStatusType> {
+function normalizeIncomingSessionStatuses(
+  value: unknown,
+): Record<string, SessionStatusType> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const result: Record<string, SessionStatusType> = {};
-  for (const [sessionId, rawStatus] of Object.entries(value as Record<string, unknown>)) {
+  for (const [sessionId, rawStatus] of Object.entries(
+    value as Record<string, unknown>,
+  )) {
     if (!sessionId) continue;
-    if (rawStatus === "busy" || rawStatus === "retry" || rawStatus === "attention") {
+    if (
+      rawStatus === "busy" ||
+      rawStatus === "retry" ||
+      rawStatus === "attention"
+    ) {
       result[sessionId] = rawStatus;
     }
   }

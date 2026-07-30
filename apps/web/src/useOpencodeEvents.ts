@@ -18,6 +18,7 @@ export type SessionStatusDetail = {
 export type OpencodeEvent = {
 	type: string;
 	deviceId?: string;
+	action?: string;
 	projectID?: string;
   projectPath?: string;
   preferenceRevision?: number;

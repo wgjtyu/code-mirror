@@ -27,6 +27,8 @@ By default, Cloud stores persistent device records in `code-mirror.db` in the cu
 CODE_MIRROR_DB_PATH=/var/lib/code-mirror/code-mirror.db
 ```
 
+Device lifecycle endpoints are owner/admin-only. `POST /api/devices/{id}/credentials/rotate` returns a new Agent token while preserving the device ID and all Cloud projects, sessions, routes, and grants; it immediately disconnects the old Agent tunnel. `DELETE /api/devices/{id}` permanently removes the Cloud device record, cached project/session metadata, and all related grants. Neither operation deletes Agent-local configuration, OpenCode state, workspace files, or any other files on the productivity device.
+
 In development mode, `CODE_MIRROR_RESOURCE_SECRET` defaults to a deterministic fallback so that resource URLs remain stable across local restarts. In production you must set it to a long random string; the server refuses to start if it is missing or set to the development default.
 
 Health endpoints:

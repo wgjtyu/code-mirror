@@ -2,9 +2,15 @@ package cloud
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
+)
+
+var (
+	ErrDeviceNotFound = errors.New("device not found")
+	ErrDeviceStore    = errors.New("device store failure")
 )
 
 type deviceStore struct {
@@ -90,21 +96,66 @@ func (s *deviceStore) create(ownerUserID string, name string) (*Device, string, 
 	return device, token, nil
 }
 
-func (s *deviceStore) revoke(user User, id string) bool {
+func (s *deviceStore) revoke(user User, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	device, ok := s.devices[id]
-	if !ok || !canAccessDevice(user, device, false) {
-		return false
+	if !ok || !s.canManageLocked(user, device) {
+		return ErrDeviceNotFound
 	}
 	if err := s.persistRevoked(id); err != nil {
-		return false
+		return fmt.Errorf("%w: %v", ErrDeviceStore, err)
 	}
 	device.Revoked = true
 	device.Online = false
 	device.Token = ""
-	return true
+	return nil
+}
+
+func (s *deviceStore) rotate(user User, id string) (Device, string, error) {
+	token, err := randomToken()
+	if err != nil {
+		return Device{}, "", fmt.Errorf("%w: %v", ErrDeviceStore, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, ok := s.devices[id]
+	if !ok || !s.canManageLocked(user, device) {
+		return Device{}, "", ErrDeviceNotFound
+	}
+	if s.db != nil {
+		result, err := s.db.Exec("UPDATE devices SET token = ?, revoked = 0 WHERE id = ?", token, id)
+		if err != nil {
+			return Device{}, "", fmt.Errorf("%w: %v", ErrDeviceStore, err)
+		}
+		if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+			return Device{}, "", ErrDeviceStore
+		}
+	}
+	device.Token = token
+	device.Revoked = false
+	device.Online = false
+	return publicDevice(device), token, nil
+}
+
+func (s *deviceStore) delete(user User, id string) ([]ResourceGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, ok := s.devices[id]
+	if !ok || !s.canManageLocked(user, device) {
+		return nil, ErrDeviceNotFound
+	}
+	grants, err := deleteDeviceRows(s.db, id)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrDeviceStore, err)
+	}
+	// Owners need the same cleanup signal even when they have no explicit grant.
+	if device.OwnerUserID != "" {
+		grants = append(grants, ResourceGrant{ResourceType: resourceTypeDevice, ResourceID: id, UserID: device.OwnerUserID})
+	}
+	delete(s.devices, id)
+	return grants, nil
 }
 
 func (s *deviceStore) canAccess(user User, id string, shared bool) bool {
@@ -119,6 +170,29 @@ func (s *deviceStore) owns(user User, id string) bool {
 	defer s.mu.Unlock()
 	device, ok := s.devices[id]
 	return ok && (user.Role == "admin" || device.OwnerUserID == "" || (user.ID != "" && device.OwnerUserID == user.ID))
+}
+
+func (s *deviceStore) canManageLocked(user User, device *Device) bool {
+	return user.Role == "admin" || (device.OwnerUserID != "" && user.ID != "" && device.OwnerUserID == user.ID)
+}
+
+func (s *deviceStore) active(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device := s.devices[id]
+	return device != nil && !device.Revoked
+}
+
+func (s *deviceStore) exists(id string) bool {
+	s.mu.Lock()
+	_, exists := s.devices[id]
+	db := s.db
+	s.mu.Unlock()
+	if !exists || db == nil {
+		return exists
+	}
+	var count int
+	return db.QueryRow("SELECT COUNT(*) FROM devices WHERE id = ?", id).Scan(&count) == nil && count == 1
 }
 
 func (s *deviceStore) ownerUserID(id string) string {
@@ -236,8 +310,15 @@ func (s *deviceStore) persistRevoked(id string) error {
 	if s.db == nil {
 		return nil
 	}
-	_, err := s.db.Exec("UPDATE devices SET revoked = 1, token = '' WHERE id = ?", id)
-	return err
+	result, err := s.db.Exec("UPDATE devices SET revoked = 1, token = '' WHERE id = ?", id)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected != 1 {
+		return ErrDeviceStore
+	}
+	return nil
 }
 
 func boolInt(value bool) int {

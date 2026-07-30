@@ -27,21 +27,48 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	tunnel := newAgentTunnel(conn)
 
-	if s.tunnels.set(deviceID, tunnel) {
-		// Replacement invalidates callers attached to the old connection.
-		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
-		s.eventBridges.removeDevice(deviceID)
+	s.deviceLifecycleMu.Lock()
+	if !s.devices.authenticate(deviceID, token) {
+		s.deviceLifecycleMu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "device token is invalid")
+		return
 	}
+	previous := s.tunnels.take(deviceID)
+	if previous != nil {
+		previous.closePending(ErrTunnelClosed)
+		if previous.conn != nil {
+			previous.conn.CloseNow()
+		}
+		s.eventBridges.removeDevice(deviceID)
+		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
+	}
+	s.tunnels.install(deviceID, tunnel)
+	s.devices.setOnline(deviceID, true)
+	s.deviceLifecycleMu.Unlock()
 	defer func() {
 		tunnel.closePending(ErrTunnelClosed)
+		s.deviceLifecycleMu.Lock()
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
 			s.eventBridges.removeDevice(deviceID)
 			s.devices.setOnline(deviceID, false)
 		}
+		s.deviceLifecycleMu.Unlock()
 	}()
-	s.devices.setOnline(deviceID, true)
 
 	s.serveAgentTunnel(r.Context(), deviceID, tunnel)
+}
+
+// disconnectDeviceLocked must run under deviceLifecycleMu after persistence succeeds.
+func (s *Server) disconnectDeviceLocked(deviceID string) {
+	tunnel := s.tunnels.take(deviceID)
+	if tunnel != nil {
+		tunnel.closePending(ErrTunnelClosed)
+		if tunnel.conn != nil {
+			tunnel.conn.CloseNow()
+		}
+	}
+	s.eventBridges.removeDevice(deviceID)
+	s.devices.setOnline(deviceID, false)
 }
 
 func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *agentTunnel) {

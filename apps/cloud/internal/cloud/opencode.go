@@ -117,7 +117,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	if response.OK {
-		s.cacheOpencodeMetadata(s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, request, response)
+		s.cacheOpencodeMetadataForTunnel(s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, tunnel, request, response)
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
 	if request.Method == http.MethodGet && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") {
@@ -475,6 +475,9 @@ func opencodeRequiredRole(request protocol.Envelope) string {
 }
 
 func (s *Server) canAccessOpencodeResource(user User, deviceID string, request protocol.Envelope, requiredRole string) (bool, bool) {
+	if !s.devices.active(deviceID) {
+		return false, false
+	}
 	if request.Method == http.MethodGet && request.Path == "/project" {
 		if s.canAccessDevice(user, deviceID, requiredRole) || s.resources.visibleDeviceRoles(user.ID)[deviceID] != "" {
 			return true, false
@@ -714,7 +717,16 @@ func sessionIDFromPath(path string) string {
 }
 
 func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, request protocol.Envelope, response protocol.Envelope) {
+	s.cacheOpencodeMetadataForTunnel(ownerUserID, deviceID, nil, request, response)
+}
+
+func (s *Server) cacheOpencodeMetadataForTunnel(ownerUserID string, deviceID string, tunnel *agentTunnel, request protocol.Envelope, response protocol.Envelope) {
 	if s.resources == nil || len(response.Body) == 0 {
+		return
+	}
+	s.deviceLifecycleMu.Lock()
+	defer s.deviceLifecycleMu.Unlock()
+	if !s.devices.active(deviceID) || (tunnel != nil && s.tunnels.get(deviceID) != tunnel) {
 		return
 	}
 	if request.Method == http.MethodGet && request.Path == "/project" {

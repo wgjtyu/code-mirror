@@ -694,7 +694,24 @@ export async function updateSessionPreference(
 export async function registerDevice(name: string) {
   return request<{ device: Device; token: string }>("/api/devices", {
     method: "POST",
+    cache: "no-store",
     body: JSON.stringify({ name }),
+  });
+}
+
+export async function rotateDeviceCredentials(deviceId: string) {
+  return request<{ device: Device; token: string }>(
+    `/api/devices/${encodeURIComponent(deviceId)}/credentials/rotate`,
+    {
+      method: "POST",
+      cache: "no-store",
+    },
+  );
+}
+
+export async function deleteDevice(deviceId: string) {
+  return request<{ ok: true }>(`/api/devices/${encodeURIComponent(deviceId)}`, {
+    method: "DELETE",
   });
 }
 

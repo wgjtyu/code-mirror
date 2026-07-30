@@ -43,9 +43,9 @@ export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | 
   if (!isObject(payload)) return null;
 
   const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
-  const properties = isObject(payload.properties) ? payload.properties : {};
+  const properties = isObject(payload.properties) ? payload.properties : payload;
   const sessionID = eventSessionID(properties);
-	const event: OpencodeEvent = { type, sessionID, projectID: wrapperProjectID || stringPartValue(context.projectId) || stringPartValue(context.projectID), projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
+	const event: OpencodeEvent = { type, sessionID, deviceId: stringPartValue(payload.deviceId) || stringPartValue(context.deviceId), action: stringPartValue(payload.action), projectID: wrapperProjectID || stringPartValue(context.projectId) || stringPartValue(context.projectID), projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
 
   if (type === "session.idle") return { ...event, completed: true, status: "idle" };
   if (type === "session.status") {

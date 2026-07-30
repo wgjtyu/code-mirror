@@ -106,6 +106,8 @@ import { useInboxPresentation } from "./useInboxPresentation";
 import { InboxInteractionModal } from "./InboxInteractionModal";
 import { effectiveAccessRole } from "./accessRoles";
 import { inboxInteractionKey } from "./inboxPresentation";
+import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
+import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -172,6 +174,7 @@ export function App() {
     removePendingQuestion,
     recordInboxPermissionResponse,
     recordInboxQuestionResponse,
+    purgeDeviceData,
     resetWorkspaceState,
     selectedDeviceId,
     selectedModelBySessionId,
@@ -471,6 +474,15 @@ export function App() {
     setSessionStatusValue,
     setSessionStatusDetailValue,
     refreshProjects,
+  });
+  const deviceLifecycle = useDeviceLifecycleActions({
+    addNotificationHistory,
+    navigateHome: () => navigate("/", { replace: true }),
+    purgeDeviceData,
+    refreshDevices,
+    refreshMyShares,
+    refreshProjectResources,
+    refreshSessionResources,
   });
 
   useEffect(() => {
@@ -1075,6 +1087,7 @@ export function App() {
     refreshProjectResources,
     refreshSessionResources,
     refreshMyShares,
+    navigateHome: () => navigate("/", { replace: true }),
   });
   useSessionStatusEffects({
     auth,
@@ -1201,6 +1214,7 @@ export function App() {
     activeDirectory,
     busyAction,
     canCreateSession: derived.canCreateSession,
+    canManageLegacyDevices: currentUser?.role === "admin",
     canShareSelectedDevice: derived.canShareSelectedDevice,
     canonicalProjectId,
     canPrintMessage,
@@ -1266,6 +1280,8 @@ export function App() {
     olderMessagesLoading,
     olderSessionsLoading,
     openDeviceShare,
+    openDeviceReassociation: deviceLifecycle.openRotate,
+    openDeviceDeletion: deviceLifecycle.openDelete,
     openProjectShare,
     openSessionShare,
     printMessage,
@@ -1550,6 +1566,16 @@ export function App() {
           <ChangePasswordModal {...changePasswordModalProps} />
           <SettingsModal {...settingsModalProps} />
           <DeviceRegisterModal {...deviceRegisterModalProps} />
+          <DeviceLifecycleModal
+            action={deviceLifecycle.action}
+            busy={deviceLifecycle.busy}
+            error={deviceLifecycle.error}
+            newToken={deviceLifecycle.newToken}
+            onClose={deviceLifecycle.close}
+            onDelete={deviceLifecycle.remove}
+            onRotate={deviceLifecycle.rotate}
+            target={deviceLifecycle.target}
+          />
           <ResourceShareModal {...resourceShareModalProps} />
           <ConsoleHeader {...consoleHeaderProps} />
           {!isMobileConsole &&

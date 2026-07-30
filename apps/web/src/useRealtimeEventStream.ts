@@ -30,6 +30,7 @@ type UseRealtimeEventStreamOptions = {
   refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
+  navigateHome: () => void;
 };
 
 export function createSerializedFrameQueue<T>(
@@ -51,6 +52,7 @@ export function createSerializedFrameQueue<T>(
 export function useRealtimeEventStream({
   auth,
   selectedDeviceId,
+  selectedDeviceIdRef,
   selectedSessionIdRef,
   activeDirectoryRef,
   sseAuthCheckInFlightRef,
@@ -71,6 +73,7 @@ export function useRealtimeEventStream({
   refreshProjectResources,
   refreshSessionResources,
   refreshMyShares,
+  navigateHome,
 }: UseRealtimeEventStreamOptions) {
   const refreshSelectedSessionStatusRef = useRef(refreshSelectedSessionStatus);
   const refreshPendingPermissionsRef = useRef(refreshPendingPermissions);
@@ -151,7 +154,7 @@ export function useRealtimeEventStream({
       if (!opencodeEvent) return;
       const eventDeviceId = opencodeEvent.deviceId;
       if (earlySessionID) markPendingSessionActivity(earlySessionID);
-      opencodeEvent.deviceId = selectedDeviceId;
+      opencodeEvent.deviceId ||= selectedDeviceId;
       if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         setEventState("reconnecting");
@@ -168,11 +171,22 @@ export function useRealtimeEventStream({
         return;
       }
       if (opencodeEvent.type === "resource_grants_changed") {
-        void logFrontend("info", "resource grants changed from realtime", { deviceId: selectedDeviceId });
+        const affectedDeviceId = opencodeEvent.deviceId || selectedDeviceId;
+        void logFrontend("info", "resource grants changed from realtime", { deviceId: affectedDeviceId, action: opencodeEvent.action });
+        if (opencodeEvent.action === "device_delete") {
+          const deletedSelectedDevice = affectedDeviceId === selectedDeviceIdRef.current;
+          if (deletedSelectedDevice) navigateHome();
+          await useWebStore.getState().purgeDeviceData(affectedDeviceId);
+          await Promise.all([refreshDevicesRef.current({ silent: true }), refreshMySharesRef.current()]);
+          if (deletedSelectedDevice) await Promise.all([refreshProjectResourcesRef.current(), refreshSessionResourcesRef.current()]);
+          return;
+        }
         void refreshDevicesRef.current({ silent: true });
-        void refreshProjectResourcesRef.current();
-        void refreshSessionResourcesRef.current();
         void refreshMySharesRef.current();
+        if (affectedDeviceId === selectedDeviceIdRef.current) {
+          void refreshProjectResourcesRef.current();
+          void refreshSessionResourcesRef.current();
+        }
         return;
       }
       applyOpencodeEvent(opencodeEvent);

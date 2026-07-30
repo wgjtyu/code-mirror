@@ -5,6 +5,7 @@ import {
   OpencodeError,
   RequestError,
   decodeMessageBlobUtf8,
+  deleteDevice,
   fetchMessageBlobChunk,
   isAbortError,
   isMessageBlobDescriptor,
@@ -12,8 +13,10 @@ import {
   listResourceProjects,
   opencode,
   opencodeWithMeta,
+  registerDevice,
   resolveProject,
   resolveSession,
+  rotateDeviceCredentials,
   updateSessionPreference,
 } from "./api";
 
@@ -298,6 +301,54 @@ describe("session preferences api", () => {
       method: "PUT",
       body: JSON.stringify({ deviceId: "dev_1", state: "archived" }),
     });
+  });
+});
+
+describe("device lifecycle api", () => {
+  it("uses encoded device IDs and exact lifecycle methods", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await rotateDeviceCredentials("dev/a b");
+    await deleteDevice("dev/a b");
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/devices/dev%2Fa%20b/credentials/rotate",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/devices/dev%2Fa%20b",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    const rotateCall = fetchMock.mock.calls[0] as unknown as [
+      RequestInfo,
+      RequestInit,
+    ];
+    expect(rotateCall[1]).toMatchObject({ cache: "no-store" });
+  });
+
+  it("does not cache registration tokens", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await registerDevice("Mac");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/devices",
+      expect.objectContaining({ method: "POST", cache: "no-store" }),
+    );
   });
 });
 

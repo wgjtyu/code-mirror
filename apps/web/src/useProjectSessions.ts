@@ -316,7 +316,7 @@ export function useProjectSessions({
       )
         ? cachedSelectedSessionId
         : cachedSessions[0]?.id || "";
-      rememberSessionProjects(cachedSessions, requestDirectory);
+      rememberSessionProjects(cachedSessions, requestDirectory, requestDeviceId);
       setActiveProjectPath(requestDirectory);
       setSessions(cachedSessions);
       setHasOlderSessions(cachedHasOlderSessions);
@@ -428,13 +428,13 @@ export function useProjectSessions({
         count: nextSessions.length,
         hasOlderSessions: nextSessions.length >= SESSION_PAGE_LIMIT,
       });
-      rememberSessionProjects(nextSessions, requestDirectory);
+      rememberSessionProjects(nextSessions, requestDirectory, requestDeviceId);
       const hasOlder = catalog
         ? Boolean(catalog.nextCursor)
         : nextSessions.length >= SESSION_PAGE_LIMIT;
       activeNextCursorRef.current = catalog?.nextCursor || "";
-       if (catalog && typeof catalog.archivedCount === "number")
-         setArchivedCount(catalog.archivedCount);
+      if (catalog && typeof catalog.archivedCount === "number")
+        setArchivedCount(catalog.archivedCount);
       const currentState = useWebStore.getState();
       const preferredSessionId =
         activateSession &&
@@ -463,9 +463,9 @@ export function useProjectSessions({
         )
       )
         return;
-       setActiveProjectPath(requestDirectory);
-       setSessions(nextSessions);
-       if (catalog) ++sessionCatalogGenerationRef.current;
+      setActiveProjectPath(requestDirectory);
+      setSessions(nextSessions);
+      if (catalog) ++sessionCatalogGenerationRef.current;
       setHasOlderSessions(hasOlder);
       setSessionStatus("unknown");
       if (activateSession) {
@@ -615,7 +615,7 @@ export function useProjectSessions({
         count: nextSessions.length,
         hasOlderSessions: hasOlder,
       });
-      rememberSessionProjects(nextSessions, requestDirectory);
+      rememberSessionProjects(nextSessions, requestDirectory, requestDeviceId);
       setProjectSessionCache(
         key,
         nextSessions,
@@ -762,7 +762,7 @@ export function useProjectSessions({
         count: olderSessions.length,
         hasOlderSessions: olderSessions.length >= SESSION_PAGE_LIMIT,
       });
-      rememberSessionProjects(olderSessions, requestDirectory);
+      rememberSessionProjects(olderSessions, requestDirectory, requestDeviceId);
       setSessions((current) => {
         const merged = appendUniqueSessions(current, olderSessions);
         const currentIDs = new Set(current.map((session) => session.id));

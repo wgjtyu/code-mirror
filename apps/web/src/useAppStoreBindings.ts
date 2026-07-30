@@ -72,6 +72,7 @@ export function useAppStoreBindings() {
     inboxHistory: useWebStore((state) => state.inboxHistory),
     recordInboxPermissionResponse: useWebStore((state) => state.recordInboxPermissionResponse),
     recordInboxQuestionResponse: useWebStore((state) => state.recordInboxQuestionResponse),
+    purgeDeviceData: useWebStore((state) => state.purgeDeviceData),
     resetWorkspaceState: useWebStore((state) => state.resetWorkspaceState),
   };
 }

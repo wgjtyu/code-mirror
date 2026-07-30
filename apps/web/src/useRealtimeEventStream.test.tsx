@@ -92,6 +92,7 @@ function setupHook(options: { webSocket?: boolean } = {}) {
     refreshProjectResources: vi.fn(() => Promise.resolve()),
     refreshSessionResources: vi.fn(() => Promise.resolve()),
     refreshMyShares: vi.fn(() => Promise.resolve()),
+    navigateHome: vi.fn(),
   }));
 
   return { activeDirectoryRef, applyOpencodeEvent, eventSources, refreshActiveProjectSessions, refreshSessionPreferences, result, selectedDeviceIdRef, subAgentMessageListeners, webSockets };

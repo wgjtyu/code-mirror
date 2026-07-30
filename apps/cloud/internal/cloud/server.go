@@ -3,10 +3,12 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 )
@@ -17,19 +19,20 @@ var BuildTime = "unknown"
 type currentUserContextKey struct{}
 
 type Server struct {
-	config           Config
-	auth             *authStore
-	mailer           mailer
-	turnstile        turnstileVerifier
-	devices          *deviceStore
-	resources        *resourceStore
-	tunnels          *tunnelRegistry
-	events           *eventHub
-	grantEvents      *grantEventHub
-	preferenceEvents *sessionPreferenceEventHub
-	eventBridges     *deviceEventBridges
-	mux              *http.ServeMux
-	startupErr       error
+	config            Config
+	auth              *authStore
+	mailer            mailer
+	turnstile         turnstileVerifier
+	devices           *deviceStore
+	resources         *resourceStore
+	tunnels           *tunnelRegistry
+	events            *eventHub
+	grantEvents       *grantEventHub
+	preferenceEvents  *sessionPreferenceEventHub
+	eventBridges      *deviceEventBridges
+	deviceLifecycleMu sync.Mutex
+	mux               *http.ServeMux
+	startupErr        error
 }
 
 func NewServer(config Config) *Server {
@@ -130,6 +133,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/devices", s.requireAuth(s.handleListDevices))
 	s.mux.HandleFunc("POST /api/devices", s.requireAuth(s.handleCreateDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/revoke", s.requireAuth(s.handleRevokeDevice))
+	s.mux.HandleFunc("POST /api/devices/{id}/credentials/rotate", s.requireAuth(s.handleRotateDeviceCredentials))
+	s.mux.HandleFunc("DELETE /api/devices/{id}", s.requireAuth(s.handleDeleteDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
 	s.mux.HandleFunc("POST /api/devices/{id}/attachments", s.requireAuth(s.handleDeviceAttachments))
 	s.mux.HandleFunc("GET /api/devices/{id}/attachments/preview", s.requireAuth(s.handleDeviceAttachmentPreview))
@@ -412,6 +417,9 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) canAccessDevice(user User, deviceID string, minRole string) bool {
+	if !s.devices.active(deviceID) {
+		return false
+	}
 	if s.devices.owns(user, deviceID) {
 		return true
 	}
@@ -576,19 +584,16 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) canManageResource(user User, resourceType string, resourceID string) bool {
-	if user.Role == "admin" {
-		return true
-	}
 	if resourceType == resourceTypeDevice {
-		return s.devices.owns(user, resourceID)
+		return s.devices.exists(resourceID) && (user.Role == "admin" || s.devices.owns(user, resourceID))
 	}
 	if resourceType == resourceTypeProject {
 		project, err := s.resources.projectByID(resourceID)
-		return err == nil && project.OwnerUserID == user.ID
+		return err == nil && (user.Role == "admin" || project.OwnerUserID == user.ID)
 	}
 	if resourceType == resourceTypeSession {
 		session, err := s.resources.sessionByID(resourceID)
-		return err == nil && session.OwnerUserID == user.ID
+		return err == nil && (user.Role == "admin" || session.OwnerUserID == user.ID)
 	}
 	return false
 }
@@ -655,11 +660,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share_self", "cannot share a resource with yourself")
 		return
 	}
+	s.deviceLifecycleMu.Lock()
 	if !s.canManageResource(user, request.ResourceType, request.ResourceID) {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
 		return
 	}
 	grant, err := s.resources.createGrant(request, user.ID)
+	s.deviceLifecycleMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "share_create_failed", err.Error())
 		return
@@ -674,19 +682,24 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	s.deviceLifecycleMu.Lock()
 	grant, err := s.resources.getGrant(r.PathValue("id"))
 	if err != nil {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
 		return
 	}
 	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
 		return
 	}
 	if _, err := s.resources.deleteGrant(grant.ID); err != nil {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusBadRequest, "share_delete_failed", err.Error())
 		return
 	}
+	s.deviceLifecycleMu.Unlock()
 	s.notifyGrantChanged(grant, "delete")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -697,12 +710,15 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	s.deviceLifecycleMu.Lock()
 	grant, err := s.resources.getGrant(r.PathValue("id"))
 	if err != nil {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
 		return
 	}
 	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
 		return
 	}
@@ -710,10 +726,12 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 		Role string `json:"role"`
 	}
 	if err := readJSON(r, &request); err != nil {
+		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid share update request")
 		return
 	}
 	updated, err := s.resources.updateGrantRole(grant.ID, request.Role)
+	s.deviceLifecycleMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "share_update_failed", err.Error())
 		return
@@ -723,12 +741,16 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) notifyGrantChanged(grant ResourceGrant, action string) {
+	s.notifyGrantEvent(grant, s.grantDeviceID(grant), action)
+}
+
+func (s *Server) notifyGrantEvent(grant ResourceGrant, deviceID string, action string) {
 	if s.grantEvents == nil {
 		return
 	}
 	s.grantEvents.send(grantEvent{
 		TargetUserID: grant.UserID,
-		DeviceID:     s.grantDeviceID(grant),
+		DeviceID:     deviceID,
 		ResourceType: grant.ResourceType,
 		ResourceID:   grant.ResourceID,
 		Role:         grant.Role,
@@ -913,6 +935,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, createDeviceResponse{
 		Device: publicDevice(device),
 		Token:  token,
@@ -926,9 +949,100 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.devices.revoke(user, id) {
+	s.deviceLifecycleMu.Lock()
+	err := s.devices.revoke(user, id)
+	if err == nil {
+		s.disconnectDeviceLocked(id)
+	}
+	s.deviceLifecycleMu.Unlock()
+	if errors.Is(err, ErrDeviceNotFound) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
+	}
+	if err != nil {
+		zap.L().Error("could not revoke device", zap.String("deviceID", id), zap.Error(err))
+		writeError(w, http.StatusInternalServerError, "device_revoke_failed", "could not revoke device")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleRotateDeviceCredentials(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	id := r.PathValue("id")
+	s.deviceLifecycleMu.Lock()
+	device, token, err := s.devices.rotate(user, id)
+	if err == nil {
+		s.disconnectDeviceLocked(id)
+	}
+	s.deviceLifecycleMu.Unlock()
+	if errors.Is(err, ErrDeviceNotFound) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if err != nil {
+		zap.L().Error("could not re-associate device", zap.String("deviceID", id), zap.Error(err))
+		writeError(w, http.StatusInternalServerError, "device_reassociate_failed", "could not re-associate device")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, createDeviceResponse{Device: device, Token: token})
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	id := r.PathValue("id")
+	s.deviceLifecycleMu.Lock()
+	grants, err := s.devices.delete(user, id)
+	if err == nil {
+		s.disconnectDeviceLocked(id)
+	}
+	s.deviceLifecycleMu.Unlock()
+	if errors.Is(err, ErrDeviceNotFound) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if err != nil {
+		zap.L().Error("could not delete device", zap.String("deviceID", id), zap.Error(err))
+		writeError(w, http.StatusInternalServerError, "device_delete_failed", "could not delete device")
+		return
+	}
+	notified := make(map[string]struct{}, len(grants))
+	for _, grant := range grants {
+		if grant.UserID == "" {
+			continue
+		}
+		if _, seen := notified[grant.UserID]; seen {
+			continue
+		}
+		notified[grant.UserID] = struct{}{}
+		s.notifyGrantEvent(ResourceGrant{ResourceType: resourceTypeDevice, ResourceID: id, UserID: grant.UserID}, id, "device_delete")
+	}
+	// Administrators have implicit access and may have no explicit grant, including
+	// ownerless legacy devices. Notify each target through the existing user scope.
+	if s.auth == nil || s.auth.db == nil {
+		// In-memory development servers have no durable administrator list.
+	} else if users, listErr := s.auth.listUsers(); listErr != nil {
+		zap.L().Warn("could not list administrators for device deletion notification", zap.String("deviceID", id), zap.Error(listErr))
+	} else {
+		for _, candidate := range users {
+			if candidate.Role != "admin" || candidate.Disabled || candidate.ID == "" {
+				continue
+			}
+			if _, seen := notified[candidate.ID]; seen {
+				continue
+			}
+			notified[candidate.ID] = struct{}{}
+			s.notifyGrantEvent(ResourceGrant{ResourceType: resourceTypeDevice, ResourceID: id, UserID: candidate.ID}, id, "device_delete")
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

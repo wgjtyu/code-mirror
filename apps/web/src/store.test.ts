@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDBKeyRange, indexedDB } from "fake-indexeddb";
+import {
+  flushPendingMessageCacheWrites,
+  getCachedSessionMessages,
+  setCachedSessionMessages,
+} from "./messageCacheDb";
 import { useWebStore } from "./store";
 
 afterEach(() => {
@@ -53,56 +59,391 @@ afterEach(() => {
 
 describe("web store", () => {
   it("restores a target keyed cache when binding a different identity", () => {
-    useWebStore.setState({ selectedDeviceId: "dev_a", selectedSessionId: "ses_a", messages: [{ info: { id: "a" }, parts: [] }], messagesBySessionKey: { "dev_b:ses_b": [{ info: { id: "b" }, parts: [] }] } });
+    useWebStore.setState({
+      selectedDeviceId: "dev_a",
+      selectedSessionId: "ses_a",
+      messages: [{ info: { id: "a" }, parts: [] }],
+      messagesBySessionKey: {
+        "dev_b:ses_b": [{ info: { id: "b" }, parts: [] }],
+      },
+    });
     useWebStore.getState().bindSelectedSession("dev_b", "ses_b");
-    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["b"]);
+    expect(
+      useWebStore.getState().messages.map((message) => message.info.id),
+    ).toEqual(["b"]);
   });
 
   it("clears the projection when binding a different identity with no keyed cache", () => {
-    useWebStore.setState({ selectedDeviceId: "dev_a", selectedSessionId: "ses_a", messages: [{ info: { id: "a" }, parts: [] }], messagesBySessionKey: {} });
+    useWebStore.setState({
+      selectedDeviceId: "dev_a",
+      selectedSessionId: "ses_a",
+      messages: [{ info: { id: "a" }, parts: [] }],
+      messagesBySessionKey: {},
+    });
     useWebStore.getState().bindSelectedSession("dev_b", "ses_b");
     expect(useWebStore.getState().messages).toEqual([]);
   });
 
   it("clears sessions when binding a different device", () => {
-    useWebStore.setState({ selectedDeviceId: "dev_a", sessions: [{ id: "ses_a" }] });
+    useWebStore.setState({
+      selectedDeviceId: "dev_a",
+      sessions: [{ id: "ses_a" }],
+    });
     useWebStore.getState().bindSelectedSession("dev_b", "ses_b");
     expect(useWebStore.getState().sessions).toEqual([]);
   });
 
   it("preserves sessions when binding another session on the same device", () => {
-    useWebStore.setState({ selectedDeviceId: "dev_a", sessions: [{ id: "ses_a" }] });
+    useWebStore.setState({
+      selectedDeviceId: "dev_a",
+      sessions: [{ id: "ses_a" }],
+    });
     useWebStore.getState().bindSelectedSession("dev_a", "ses_b");
     expect(useWebStore.getState().sessions).toEqual([{ id: "ses_a" }]);
   });
 
   it("preserves a 1000-message live projection for the same exact identity", () => {
-    const messages = Array.from({ length: 1000 }, (_, index) => ({ info: { id: `m${index}` }, parts: [] }));
-    useWebStore.setState({ selectedDeviceId: "dev_a", selectedSessionId: "ses_a", messages, messagesBySessionKey: { "dev_a:ses_a": messages.slice(-500) } });
+    const messages = Array.from({ length: 1000 }, (_, index) => ({
+      info: { id: `m${index}` },
+      parts: [],
+    }));
+    useWebStore.setState({
+      selectedDeviceId: "dev_a",
+      selectedSessionId: "ses_a",
+      messages,
+      messagesBySessionKey: { "dev_a:ses_a": messages.slice(-500) },
+    });
     useWebStore.getState().bindSelectedSession("dev_a", "ses_a");
     expect(useWebStore.getState().messages).toHaveLength(1000);
   });
+  it("purges only one device's workspace caches, notifications, and preserves preferences", async () => {
+    useWebStore.setState({
+      devices: [
+        {
+          id: "dev_deleted",
+          name: "Deleted",
+          revoked: false,
+          online: false,
+          createdAt: "",
+        },
+        {
+          id: "dev_kept",
+          name: "Kept",
+          revoked: false,
+          online: true,
+          createdAt: "",
+        },
+      ],
+      selectedDeviceId: "dev_deleted",
+      projectPath: "/deleted",
+      activeProjectPath: "/deleted",
+      sessions: [{ id: "ses_deleted" }],
+      selectedSessionId: "ses_deleted",
+      messages: [{ info: { id: "msg_deleted" }, parts: [] }],
+      sessionsByProjectKey: {
+        "dev_deleted:/deleted": [{ id: "ses_deleted" }],
+        "dev_kept:/kept": [{ id: "ses_kept" }],
+      },
+      projectsByDeviceId: {
+        dev_deleted: [{ id: "p_deleted", worktree: "/deleted" }],
+        dev_kept: [{ id: "p_kept", worktree: "/kept" }],
+      },
+      messagesBySessionKey: {
+        "dev_deleted:ses_deleted": [{ info: { id: "msg_deleted" }, parts: [] }],
+        "dev_kept:ses_kept": [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      todosBySessionKey: {
+        "dev_deleted:ses_deleted": [
+          {
+            id: "todo_deleted",
+            content: "gone",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+        "dev_kept:ses_kept": [
+          {
+            id: "todo_kept",
+            content: "kept",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+      },
+      selectedModelBySessionId: {
+        ses_deleted: { providerID: "p", modelID: "gone" },
+        ses_kept: { providerID: "p", modelID: "kept" },
+      },
+      pendingTaskSessionIds: ["ses_deleted", "ses_kept"],
+      pendingTaskSessions: {
+        ses_deleted: {
+          sessionID: "ses_deleted",
+          deviceId: "dev_deleted",
+          createdAt: 1,
+        },
+        ses_kept: { sessionID: "ses_kept", deviceId: "dev_kept", createdAt: 1 },
+      },
+      pendingPermissions: [
+        {
+          id: "perm",
+          deviceId: "dev_deleted",
+          projectPath: "/deleted",
+          sessionID: "ses_deleted",
+          title: "gone",
+          createdAt: 1,
+        },
+      ],
+      notificationHistory: [
+        {
+          id: "deleted-device",
+          title: "Delete",
+          message: "history",
+          createdAt: 3,
+          target: { deviceId: "dev_deleted" },
+        },
+        {
+          id: "deleted-session",
+          title: "Delete",
+          message: "history",
+          createdAt: 2,
+          target: { sessionID: "ses_deleted" },
+        },
+        { id: "notice", title: "Keep", message: "history", createdAt: 1 },
+      ],
+      notificationUnreadCount: 2,
+      sendShortcut: "ctrl-enter",
+    });
+
+    await useWebStore.getState().purgeDeviceData("dev_deleted");
+
+    expect(useWebStore.getState()).toMatchObject({
+      devices: [{ id: "dev_kept" }],
+      selectedDeviceId: "",
+      projectPath: "",
+      activeProjectPath: "",
+      sessions: [],
+      selectedSessionId: "",
+      messages: [],
+      sessionsByProjectKey: { "dev_kept:/kept": [{ id: "ses_kept" }] },
+      projectsByDeviceId: { dev_kept: [{ id: "p_kept", worktree: "/kept" }] },
+      messagesBySessionKey: {
+        "dev_kept:ses_kept": [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      todosBySessionKey: {
+        "dev_kept:ses_kept": [
+          {
+            id: "todo_kept",
+            content: "kept",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+      },
+      selectedModelBySessionId: {
+        ses_kept: { providerID: "p", modelID: "kept" },
+      },
+      pendingTaskSessionIds: ["ses_kept"],
+      notificationHistory: [
+        { id: "notice", title: "Keep", message: "history", createdAt: 1 },
+      ],
+      notificationUnreadCount: 0,
+      sendShortcut: "ctrl-enter",
+    });
+  });
+  it("purges session-scoped settings inferred only from a device-prefixed message cache", async () => {
+    useWebStore.setState({
+      messagesBySessionKey: {
+        "dev_deleted:orphan_session": [{ info: { id: "message" }, parts: [] }],
+        "dev_kept:kept_session": [],
+      },
+      selectedModelBySessionId: {
+        orphan_session: { providerID: "provider", modelID: "deleted" },
+        kept_session: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: {
+        orphan_session: "deleted draft",
+        kept_session: "kept draft",
+      },
+      promptAgentBySessionId: { orphan_session: "plan", kept_session: "build" },
+      olderMessagesAvailableBySessionId: {
+        orphan_session: true,
+        kept_session: true,
+      },
+    });
+
+    await useWebStore.getState().purgeDeviceData("dev_deleted");
+
+    expect(useWebStore.getState()).toMatchObject({
+      messagesBySessionKey: { "dev_kept:kept_session": [] },
+      selectedModelBySessionId: {
+        kept_session: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: { kept_session: "kept draft" },
+      promptAgentBySessionId: { kept_session: "build" },
+      olderMessagesAvailableBySessionId: { kept_session: true },
+    });
+  });
+  it("purges session-scoped records indexed only by a deleted device", async () => {
+    useWebStore.setState({
+      sessionProjectIndex: {
+        orphan: { projectPath: "/deleted", deviceId: "dev_deleted" },
+        kept: { projectPath: "/kept", deviceId: "dev_kept" },
+      },
+      selectedModelBySessionId: {
+        orphan: { providerID: "provider", modelID: "deleted" },
+        kept: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: { orphan: "deleted", kept: "kept" },
+      recentIdleSessions: {
+        orphan: { sessionID: "orphan", createdAt: 1 },
+        kept: { sessionID: "kept", createdAt: 1 },
+      },
+    });
+
+    await useWebStore.getState().purgeDeviceData("dev_deleted");
+
+    expect(useWebStore.getState().sessionProjectIndex).toEqual({
+      kept: { projectPath: "/kept", deviceId: "dev_kept" },
+    });
+    expect(useWebStore.getState().selectedModelBySessionId).toEqual({
+      kept: { providerID: "provider", modelID: "kept" },
+    });
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({
+      kept: "kept",
+    });
+    expect(useWebStore.getState().recentIdleSessions).toEqual({
+      kept: { sessionID: "kept", createdAt: 1 },
+    });
+  });
+  it("purges reload-only durable message sessions and their orphan session metadata", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const deletedWrite = setCachedSessionMessages("dev_deleted:reload_only", [
+      { info: { id: "deleted", createdTime: 1 }, parts: [] },
+    ]);
+    const keptWrite = setCachedSessionMessages("dev_kept:kept", [
+      { info: { id: "kept", createdTime: 1 }, parts: [] },
+    ]);
+    await flushPendingMessageCacheWrites();
+    await Promise.all([deletedWrite, keptWrite]);
+    useWebStore.setState({
+      messagesBySessionKey: {},
+      notificationHistory: [
+        {
+          id: "reload-notice",
+          title: "Deleted",
+          message: "gone",
+          createdAt: 1,
+          target: { sessionID: "reload_only" },
+        },
+        {
+          id: "kept-notice",
+          title: "Kept",
+          message: "kept",
+          createdAt: 1,
+          target: { sessionID: "kept" },
+        },
+      ],
+      notificationUnreadCount: 1,
+      selectedModelBySessionId: {
+        reload_only: { providerID: "provider", modelID: "deleted" },
+        kept: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: {
+        reload_only: "deleted draft",
+        kept: "kept draft",
+      },
+      promptAgentBySessionId: { reload_only: "plan", kept: "build" },
+      olderMessagesAvailableBySessionId: { reload_only: true, kept: true },
+    });
+
+    await useWebStore.getState().purgeDeviceData("dev_deleted");
+
+    expect(await getCachedSessionMessages("dev_deleted:reload_only")).toEqual(
+      [],
+    );
+    expect(
+      (await getCachedSessionMessages("dev_kept:kept")).map(
+        (message) => message.info.id,
+      ),
+    ).toEqual(["kept"]);
+    expect(useWebStore.getState()).toMatchObject({
+      selectedModelBySessionId: {
+        kept: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: { kept: "kept draft" },
+      promptAgentBySessionId: { kept: "build" },
+      olderMessagesAvailableBySessionId: { kept: true },
+      notificationHistory: [
+        {
+          id: "kept-notice",
+          title: "Kept",
+          message: "kept",
+          createdAt: 1,
+          target: { sessionID: "kept" },
+        },
+      ],
+      notificationUnreadCount: 0,
+    });
+  });
   it("clears sensitive workspace state on reset and keeps promptAgent", () => {
     useWebStore.setState({
-      devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }],
+      devices: [
+        {
+          id: "dev_1",
+          name: "Mac",
+          revoked: false,
+          online: true,
+          createdAt: "",
+        },
+      ],
       selectedDeviceId: "dev_1",
       projectPath: "/workspace/project",
       activeProjectPath: "/workspace/project",
       sessions: [{ id: "ses_1", title: "Session" }],
-      sessionsByProjectKey: { "dev_1:/workspace/project": [{ id: "ses_1", title: "Session" }] },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/project": [{ id: "ses_1", title: "Session" }],
+      },
       selectedSessionIdByProjectKey: { "dev_1:/workspace/project": "ses_1" },
       hasOlderSessionsByProjectKey: { "dev_1:/workspace/project": true },
-      sessionProjectIndex: { ses_1: { projectPath: "/workspace/project", title: "Session" } },
-      projectsByDeviceId: { dev_1: [{ id: "proj_1", worktree: "/workspace/project" }] },
+      sessionProjectIndex: {
+        ses_1: { projectPath: "/workspace/project", title: "Session" },
+      },
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_1", worktree: "/workspace/project" }],
+      },
       selectedSessionId: "ses_1",
-      messages: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }],
-      messagesBySessionKey: { "dev_1:ses_1": [{ info: { id: "msg_1", role: "assistant" }, parts: [{ type: "text", text: "secret" }] }] },
+      messages: [
+        {
+          info: { id: "msg_1", role: "assistant" },
+          parts: [{ type: "text", text: "secret" }],
+        },
+      ],
+      messagesBySessionKey: {
+        "dev_1:ses_1": [
+          {
+            info: { id: "msg_1", role: "assistant" },
+            parts: [{ type: "text", text: "secret" }],
+          },
+        ],
+      },
       messageSyncAnchorBySessionKey: { "dev_1:ses_1": "msg_1" },
       messageNextCursorBySessionKey: { "dev_1:ses_1": "cur_next" },
-      todosBySessionKey: { "dev_1:ses_1": [{ id: "todo_1", content: "Secret task", status: "pending", priority: "high" }] },
+      todosBySessionKey: {
+        "dev_1:ses_1": [
+          {
+            id: "todo_1",
+            content: "Secret task",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+      },
       olderMessagesAvailableBySessionId: { ses_1: true },
       modelLimits: { "provider/model": { context: 1000 } },
-      selectedModelBySessionId: { ses_1: { providerID: "provider", modelID: "model" } },
+      selectedModelBySessionId: {
+        ses_1: { providerID: "provider", modelID: "model" },
+      },
       promptDraftBySessionId: { ses_1: "secret draft" },
       promptAgentBySessionId: { ses_1: "build" },
       promptAgent: "plan",
@@ -117,13 +458,68 @@ describe("web store", () => {
       printCustomFontFamily: "Inter, sans-serif",
       printFontSizePt: 14,
       pendingTaskSessionIds: ["ses_1"],
-      pendingTaskSessions: { ses_1: { sessionID: "ses_1", title: "Session", projectPath: "/workspace/project", createdAt: 1 } },
-      recentIdleSessions: { ses_1: { sessionID: "ses_1", title: "Session", projectPath: "/workspace/project", createdAt: 1 } },
-      notificationHistory: [{ id: "n_1", title: "Notify", message: "Secret", color: "blue", createdAt: 1 }],
+      pendingTaskSessions: {
+        ses_1: {
+          sessionID: "ses_1",
+          title: "Session",
+          projectPath: "/workspace/project",
+          createdAt: 1,
+        },
+      },
+      recentIdleSessions: {
+        ses_1: {
+          sessionID: "ses_1",
+          title: "Session",
+          projectPath: "/workspace/project",
+          createdAt: 1,
+        },
+      },
+      notificationHistory: [
+        {
+          id: "n_1",
+          title: "Notify",
+          message: "Secret",
+          color: "blue",
+          createdAt: 1,
+        },
+      ],
       notificationUnreadCount: 1,
-      pendingPermissions: [{ id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Approve", createdAt: 1 }],
-      pendingQuestions: [{ id: "q_1", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", questions: [], createdAt: 1 }],
-      inboxHistory: [{ id: "permission:perm_done", kind: "permission", item: { id: "perm_done", deviceId: "dev_1", projectPath: "/workspace/project", sessionID: "ses_1", title: "Done", createdAt: 1 }, response: "once", respondedAt: 2 }],
+      pendingPermissions: [
+        {
+          id: "perm_1",
+          deviceId: "dev_1",
+          projectPath: "/workspace/project",
+          sessionID: "ses_1",
+          title: "Approve",
+          createdAt: 1,
+        },
+      ],
+      pendingQuestions: [
+        {
+          id: "q_1",
+          deviceId: "dev_1",
+          projectPath: "/workspace/project",
+          sessionID: "ses_1",
+          questions: [],
+          createdAt: 1,
+        },
+      ],
+      inboxHistory: [
+        {
+          id: "permission:perm_done",
+          kind: "permission",
+          item: {
+            id: "perm_done",
+            deviceId: "dev_1",
+            projectPath: "/workspace/project",
+            sessionID: "ses_1",
+            title: "Done",
+            createdAt: 1,
+          },
+          response: "once",
+          respondedAt: 2,
+        },
+      ],
     });
 
     useWebStore.getState().resetWorkspaceState();
@@ -174,14 +570,17 @@ describe("web store", () => {
 
   it("keeps recent inbox history and prunes from 300 to 200", () => {
     for (let index = 0; index < 301; index += 1) {
-      useWebStore.getState().recordInboxPermissionResponse({
-        id: `perm_${index}`,
-        deviceId: "dev_1",
-        projectPath: "/workspace/project",
-        sessionID: "ses_1",
-        title: `Approve ${index}`,
-        createdAt: index,
-      }, "once");
+      useWebStore.getState().recordInboxPermissionResponse(
+        {
+          id: `perm_${index}`,
+          deviceId: "dev_1",
+          projectPath: "/workspace/project",
+          sessionID: "ses_1",
+          title: `Approve ${index}`,
+          createdAt: index,
+        },
+        "once",
+      );
     }
 
     const history = useWebStore.getState().inboxHistory;
@@ -226,12 +625,20 @@ describe("web store", () => {
     useWebStore.getState().setPrintFontPreset("mono");
     expect(useWebStore.getState().printFontPreset).toBe("mono");
 
-    useWebStore.getState().setPrintCustomFontFamily('Inter;\nbody{} <script>, "PingFang SC"');
-    expect(useWebStore.getState().printCustomFontFamily).toBe('Interbody script, "PingFang SC"');
+    useWebStore
+      .getState()
+      .setPrintCustomFontFamily('Inter;\nbody{} <script>, "PingFang SC"');
+    expect(useWebStore.getState().printCustomFontFamily).toBe(
+      'Interbody script, "PingFang SC"',
+    );
   });
 
   it("stores pending task session metadata", () => {
-    useWebStore.getState().addPendingTaskSession("ses_1", { title: "Implement search", projectPath: "/workspace/app", deviceId: "device_1" });
+    useWebStore.getState().addPendingTaskSession("ses_1", {
+      title: "Implement search",
+      projectPath: "/workspace/app",
+      deviceId: "device_1",
+    });
 
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual(["ses_1"]);
     expect(useWebStore.getState().pendingTaskSessions.ses_1).toMatchObject({
@@ -249,7 +656,11 @@ describe("web store", () => {
 
   it("keeps the latest 200 notification history items", () => {
     for (let index = 0; index < 205; index += 1) {
-      useWebStore.getState().addNotificationHistory({ title: `Notice ${index}`, message: `Message ${index}`, color: "green" });
+      useWebStore.getState().addNotificationHistory({
+        title: `Notice ${index}`,
+        message: `Message ${index}`,
+        color: "green",
+      });
     }
 
     const { notificationHistory } = useWebStore.getState();
@@ -342,14 +753,20 @@ describe("web store", () => {
     useWebStore.getState().setOlderMessagesAvailable("ses_1", true);
     useWebStore.getState().setOlderMessagesAvailable("ses_2", false);
 
-    expect(useWebStore.getState().olderMessagesAvailableBySessionId).toEqual({ ses_1: true, ses_2: false });
+    expect(useWebStore.getState().olderMessagesAvailableBySessionId).toEqual({
+      ses_1: true,
+      ses_2: false,
+    });
   });
 
   it("stores prompt drafts by session", () => {
     useWebStore.getState().setPromptDraft("ses_1", "Draft one");
     useWebStore.getState().setPromptDraft("ses_2", "Draft two");
 
-    expect(useWebStore.getState().promptDraftBySessionId).toEqual({ ses_1: "Draft one", ses_2: "Draft two" });
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({
+      ses_1: "Draft one",
+      ses_2: "Draft two",
+    });
 
     useWebStore.getState().clearPromptDraft("ses_1");
     useWebStore.getState().setPromptDraft("ses_2", "");
@@ -372,22 +789,48 @@ describe("web store", () => {
 
   it("canonicalizes active and keyed message writes before truncation", () => {
     const messages = [
-      { info: { id: "newer", createdTime: 20 }, parts: [{ id: "p2" }, { id: "p1" }] },
-      { info: { id: "older", createdTime: 10 }, parts: [{ text: "provisional-a" }, { id: "p1" }, { text: "provisional-b" }] },
+      {
+        info: { id: "newer", createdTime: 20 },
+        parts: [{ id: "p2" }, { id: "p1" }],
+      },
+      {
+        info: { id: "older", createdTime: 10 },
+        parts: [
+          { text: "provisional-a" },
+          { id: "p1" },
+          { text: "provisional-b" },
+        ],
+      },
     ];
 
     useWebStore.getState().setMessages(messages);
     useWebStore.getState().setSessionMessageCache("dev_1:ses_1", messages);
 
-    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["older", "newer"]);
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_1"].map((message) => message.info.id)).toEqual(["older", "newer"]);
-    expect(useWebStore.getState().messages[0]?.parts.map((part) => part.id || part.text)).toEqual(["p1", "provisional-a", "provisional-b"]);
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_1"][1]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
+    expect(
+      useWebStore.getState().messages.map((message) => message.info.id),
+    ).toEqual(["older", "newer"]);
+    expect(
+      useWebStore
+        .getState()
+        .messagesBySessionKey["dev_1:ses_1"].map((message) => message.info.id),
+    ).toEqual(["older", "newer"]);
+    expect(
+      useWebStore
+        .getState()
+        .messages[0]?.parts.map((part) => part.id || part.text),
+    ).toEqual(["p1", "provisional-a", "provisional-b"]);
+    expect(
+      useWebStore
+        .getState()
+        .messagesBySessionKey["dev_1:ses_1"][1]?.parts.map((part) => part.id),
+    ).toEqual(["p1", "p2"]);
   });
 
   it("keeps sync anchors runtime-only and prunes them to the session cache limit", () => {
     for (let index = 0; index <= 200; index += 1) {
-      useWebStore.getState().setMessageSyncAnchor(`dev_1:ses_${index}`, `msg_${index}`);
+      useWebStore
+        .getState()
+        .setMessageSyncAnchor(`dev_1:ses_${index}`, `msg_${index}`);
     }
 
     const anchors = useWebStore.getState().messageSyncAnchorBySessionKey;
@@ -396,26 +839,34 @@ describe("web store", () => {
     expect(anchors["dev_1:ses_200"]).toBe("msg_200");
 
     const partialize = useWebStore.persist.getOptions().partialize!;
-    const persisted = partialize(useWebStore.getState()) as Record<string, unknown>;
+    const persisted = partialize(useWebStore.getState()) as Record<
+      string,
+      unknown
+    >;
     expect(persisted).not.toHaveProperty("messageSyncAnchorBySessionKey");
     expect(persisted).not.toHaveProperty("messages");
   });
 
   it("migrates v3 without message projections or cursors while preserving selection and settings", async () => {
     const migrate = useWebStore.persist.getOptions().migrate!;
-    const migrated = await migrate({
-      selectedDeviceId: "dev_1",
-      selectedSessionId: "ses_1",
-      projectPath: "/workspace/project",
-      activeProjectPath: "/workspace/project",
-      sendShortcut: "ctrl-enter",
-      soundAlertsEnabled: false,
-      messages: [{ info: { id: "active" }, parts: [] }],
-      messagesBySessionKey: { "dev_1:ses_1": [{ info: { id: "cached" }, parts: [] }] },
-      messageSyncAnchorBySessionKey: { "dev_1:ses_1": "anchor" },
-      messageNextCursorBySessionKey: { "dev_1:ses_1": "cursor" },
-      olderMessagesAvailableBySessionId: { ses_1: true },
-    }, 3) as ReturnType<typeof useWebStore.getState>;
+    const migrated = (await migrate(
+      {
+        selectedDeviceId: "dev_1",
+        selectedSessionId: "ses_1",
+        projectPath: "/workspace/project",
+        activeProjectPath: "/workspace/project",
+        sendShortcut: "ctrl-enter",
+        soundAlertsEnabled: false,
+        messages: [{ info: { id: "active" }, parts: [] }],
+        messagesBySessionKey: {
+          "dev_1:ses_1": [{ info: { id: "cached" }, parts: [] }],
+        },
+        messageSyncAnchorBySessionKey: { "dev_1:ses_1": "anchor" },
+        messageNextCursorBySessionKey: { "dev_1:ses_1": "cursor" },
+        olderMessagesAvailableBySessionId: { ses_1: true },
+      },
+      3,
+    )) as ReturnType<typeof useWebStore.getState>;
 
     expect(migrated).toMatchObject({
       selectedDeviceId: "dev_1",
@@ -432,6 +883,98 @@ describe("web store", () => {
     });
   });
 
+  it("migrates v4 session metadata only when a device can be inferred", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = (await migrate(
+      {
+        selectedDeviceId: "dev_1",
+        selectedSessionId: "selected",
+        sessionsByProjectKey: { "dev_1:/workspace": [{ id: "cached" }] },
+        sessionProjectIndex: {
+          cached: { projectPath: "/workspace" },
+          selected: { projectPath: "/selected" },
+          orphan: { projectPath: "/unknown" },
+        },
+        promptDraftBySessionId: {
+          cached: "keep",
+          selected: "keep",
+          orphan: "drop",
+        },
+        pendingTaskSessionIds: ["cached", "orphan"],
+        pendingTaskSessions: {
+          cached: { sessionID: "cached", createdAt: 1 },
+          orphan: { sessionID: "orphan", createdAt: 1 },
+        },
+      },
+      4,
+    )) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated.sessionProjectIndex).toEqual({
+      cached: { projectPath: "/workspace", deviceId: "dev_1" },
+      selected: { projectPath: "/selected", deviceId: "dev_1" },
+    });
+    expect(migrated.promptDraftBySessionId).toEqual({
+      cached: "keep",
+      selected: "keep",
+    });
+    expect(migrated.pendingTaskSessionIds).toEqual(["cached"]);
+  });
+
+  it("migrates inferable unindexed sessions and pending task metadata", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = (await migrate(
+      {
+        selectedDeviceId: "dev_1",
+        sessionsByProjectKey: {
+          "dev_1:/workspace": [{ id: "cached", title: "Cached session" }],
+        },
+        pendingTaskSessions: {
+          pending: {
+            sessionID: "pending",
+            deviceId: "dev_2",
+            projectPath: "/tasks",
+            title: "Pending task",
+            createdAt: 1,
+          },
+        },
+        promptDraftBySessionId: {
+          cached: "draft",
+          pending: "pending draft",
+          orphan: "drop",
+        },
+        selectedModelBySessionId: {
+          cached: { providerID: "p", modelID: "m" },
+          pending: { providerID: "p", modelID: "m" },
+        },
+        recentIdleSessions: {
+          cached: { sessionID: "cached", createdAt: 1 },
+          pending: { sessionID: "pending", createdAt: 1 },
+        },
+        pendingTaskSessionIds: ["pending", "orphan"],
+      },
+      4,
+    )) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated.sessionProjectIndex).toEqual({
+      cached: {
+        deviceId: "dev_1",
+        projectPath: "/workspace",
+        title: "Cached session",
+      },
+      pending: {
+        deviceId: "dev_2",
+        projectPath: "/tasks",
+        title: "Pending task",
+      },
+    });
+    expect(migrated.promptDraftBySessionId).toEqual({
+      cached: "draft",
+      pending: "pending draft",
+    });
+    expect(migrated.pendingTaskSessionIds).toEqual(["pending"]);
+    expect(migrated.pendingTaskSessions).toHaveProperty("pending");
+  });
+
   it("does not persist messages to localStorage when IndexedDB is unavailable", () => {
     const messages = Array.from({ length: 505 }, (_, index) => ({
       info: { id: `msg_${index}` },
@@ -444,20 +987,58 @@ describe("web store", () => {
   });
 
   it("caps cached project sessions and session messages", () => {
-    const sessions = Array.from({ length: 35 }, (_, index) => ({ id: `ses_${index}`, title: `Session ${index}` }));
-    const messages = Array.from({ length: 505 }, (_, index) => ({ info: { id: `msg_${index}` }, parts: [{ type: "text", text: `Message ${index}` }] }));
+    const sessions = Array.from({ length: 35 }, (_, index) => ({
+      id: `ses_${index}`,
+      title: `Session ${index}`,
+    }));
+    const messages = Array.from({ length: 505 }, (_, index) => ({
+      info: { id: `msg_${index}` },
+      parts: [{ type: "text", text: `Message ${index}` }],
+    }));
 
-    useWebStore.getState().setProjectSessionCache("dev_1:/workspace/project", sessions, "ses_3", true);
+    useWebStore
+      .getState()
+      .setProjectSessionCache(
+        "dev_1:/workspace/project",
+        sessions,
+        "ses_3",
+        true,
+      );
     useWebStore.getState().setSessionMessageCache("dev_1:ses_3", messages);
 
-    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]).toHaveLength(30);
-    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]?.[0]?.id).toBe("ses_0");
-    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"]?.at(-1)?.id).toBe("ses_29");
-    expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_3");
-    expect(useWebStore.getState().hasOlderSessionsByProjectKey["dev_1:/workspace/project"]).toBe(true);
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]).toHaveLength(500);
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.[0]?.info.id).toBe("msg_5");
-    expect(useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info.id).toBe("msg_504");
+    expect(
+      useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"],
+    ).toHaveLength(30);
+    expect(
+      useWebStore.getState().sessionsByProjectKey[
+        "dev_1:/workspace/project"
+      ]?.[0]?.id,
+    ).toBe("ses_0");
+    expect(
+      useWebStore
+        .getState()
+        .sessionsByProjectKey["dev_1:/workspace/project"]?.at(-1)?.id,
+    ).toBe("ses_29");
+    expect(
+      useWebStore.getState().selectedSessionIdByProjectKey[
+        "dev_1:/workspace/project"
+      ],
+    ).toBe("ses_3");
+    expect(
+      useWebStore.getState().hasOlderSessionsByProjectKey[
+        "dev_1:/workspace/project"
+      ],
+    ).toBe(true);
+    expect(
+      useWebStore.getState().messagesBySessionKey["dev_1:ses_3"],
+    ).toHaveLength(500);
+    expect(
+      useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.[0]?.info.id,
+    ).toBe("msg_5");
+    expect(
+      useWebStore.getState().messagesBySessionKey["dev_1:ses_3"]?.at(-1)?.info
+        .id,
+    ).toBe("msg_504");
   });
 
   it("does not store sub-agent sessions with parent_id", () => {
@@ -465,41 +1046,119 @@ describe("web store", () => {
       { id: "ses_main", title: "Main" },
       { id: "ses_sub", parent_id: "ses_main", title: "Sub" },
     ]);
-    useWebStore.getState().setProjectSessionCache("dev_1:/workspace/project", [
-      { id: "ses_main", title: "Main" },
-      { id: "ses_sub", parent_id: "ses_main", title: "Sub" },
-    ], "ses_sub", true);
+    useWebStore.getState().setProjectSessionCache(
+      "dev_1:/workspace/project",
+      [
+        { id: "ses_main", title: "Main" },
+        { id: "ses_sub", parent_id: "ses_main", title: "Sub" },
+      ],
+      "ses_sub",
+      true,
+    );
 
-    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_main"]);
-    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/project"].map((session) => session.id)).toEqual(["ses_main"]);
-    expect(useWebStore.getState().selectedSessionIdByProjectKey["dev_1:/workspace/project"]).toBe("ses_main");
+    expect(
+      useWebStore.getState().sessions.map((session) => session.id),
+    ).toEqual(["ses_main"]);
+    expect(
+      useWebStore
+        .getState()
+        .sessionsByProjectKey["dev_1:/workspace/project"].map(
+          (session) => session.id,
+        ),
+    ).toEqual(["ses_main"]);
+    expect(
+      useWebStore.getState().selectedSessionIdByProjectKey[
+        "dev_1:/workspace/project"
+      ],
+    ).toBe("ses_main");
   });
 
   it("tracks session runtime statuses per project key, seeded by setDeviceProjects", () => {
     useWebStore.getState().setDeviceProjects("dev_1", [
-      { id: "proj_1", worktree: "/workspace/a", sessionStatuses: { ses_1: "busy", ses_2: "attention" }, mainSessionIDs: ["ses_1", "ses_2"] },
-      { id: "proj_2", worktree: "/workspace/b", sessionStatuses: { ses_4: "retry" }, mainSessionIDs: ["ses_4"] },
+      {
+        id: "proj_1",
+        worktree: "/workspace/a",
+        sessionStatuses: { ses_1: "busy", ses_2: "attention" },
+        mainSessionIDs: ["ses_1", "ses_2"],
+      },
+      {
+        id: "proj_2",
+        worktree: "/workspace/b",
+        sessionStatuses: { ses_4: "retry" },
+        mainSessionIDs: ["ses_4"],
+      },
     ]);
-    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "busy", ses_2: "attention" });
-    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/b"]).toEqual({ ses_4: "retry" });
-    expect(useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/a"]).toEqual(["ses_1", "ses_2"]);
-    expect(useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/b"]).toEqual(["ses_4"]);
-    expect(useWebStore.getState().projectsByDeviceId.dev_1[0]).not.toHaveProperty("sessionStatuses");
-    expect(useWebStore.getState().projectsByDeviceId.dev_1[1]).not.toHaveProperty("sessionStatuses");
-    expect(useWebStore.getState().projectsByDeviceId.dev_1[0]).not.toHaveProperty("mainSessionIDs");
-    expect(useWebStore.getState().projectsByDeviceId.dev_1[1]).not.toHaveProperty("mainSessionIDs");
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/a"
+      ],
+    ).toEqual({ ses_1: "busy", ses_2: "attention" });
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/b"
+      ],
+    ).toEqual({ ses_4: "retry" });
+    expect(
+      useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/a"],
+    ).toEqual(["ses_1", "ses_2"]);
+    expect(
+      useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/b"],
+    ).toEqual(["ses_4"]);
+    expect(
+      useWebStore.getState().projectsByDeviceId.dev_1[0],
+    ).not.toHaveProperty("sessionStatuses");
+    expect(
+      useWebStore.getState().projectsByDeviceId.dev_1[1],
+    ).not.toHaveProperty("sessionStatuses");
+    expect(
+      useWebStore.getState().projectsByDeviceId.dev_1[0],
+    ).not.toHaveProperty("mainSessionIDs");
+    expect(
+      useWebStore.getState().projectsByDeviceId.dev_1[1],
+    ).not.toHaveProperty("mainSessionIDs");
 
-    useWebStore.getState().setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_5", "busy");
-    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "busy", ses_2: "attention", ses_5: "busy" });
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_5", "busy");
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/a"
+      ],
+    ).toEqual({ ses_1: "busy", ses_2: "attention", ses_5: "busy" });
 
-    useWebStore.getState().setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "idle");
-    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"].ses_1).toBeUndefined();
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "idle");
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/a"
+      ].ses_1,
+    ).toBeUndefined();
 
-    useWebStore.getState().setDeviceProjects("dev_1", [{ id: "proj_1", worktree: "/workspace/a", sessionStatuses: { ses_9: "busy" }, mainSessionIDs: ["ses_9"] }]);
-    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_9: "busy" });
-    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/b"]).toBeUndefined();
-    expect(useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/a"]).toEqual(["ses_9"]);
-    expect(useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/b"]).toBeUndefined();
+    useWebStore.getState().setDeviceProjects("dev_1", [
+      {
+        id: "proj_1",
+        worktree: "/workspace/a",
+        sessionStatuses: { ses_9: "busy" },
+        mainSessionIDs: ["ses_9"],
+      },
+    ]);
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/a"
+      ],
+    ).toEqual({ ses_9: "busy" });
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/b"
+      ],
+    ).toBeUndefined();
+    expect(
+      useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/a"],
+    ).toEqual(["ses_9"]);
+    expect(
+      useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/b"],
+    ).toBeUndefined();
   });
 
   it("reorders existing projects without replacing project data or runtime maps", () => {
@@ -508,7 +1167,9 @@ describe("web store", () => {
       { id: "proj_b", worktree: "/workspace/b", vcs: "git" },
       { id: "proj_c", worktree: "/workspace/c", vcs: "git" },
     ];
-    const sessionRuntimeStatusByProjectKey = { "dev_1:/workspace/a": { ses_1: "busy" as const } };
+    const sessionRuntimeStatusByProjectKey = {
+      "dev_1:/workspace/a": { ses_1: "busy" as const },
+    };
     const mainSessionIDsByProjectKey = { "dev_1:/workspace/a": ["ses_1"] };
     useWebStore.setState({
       projectsByDeviceId: { dev_1: projects },
@@ -518,44 +1179,75 @@ describe("web store", () => {
     const subscriber = vi.fn();
     const unsubscribe = useWebStore.subscribe(subscriber);
 
-    useWebStore.getState().reorderDeviceProjects("dev_1", ["unknown", "proj_b"]);
+    useWebStore
+      .getState()
+      .reorderDeviceProjects("dev_1", ["unknown", "proj_b"]);
 
     const reorderedState = useWebStore.getState();
-    expect(reorderedState.projectsByDeviceId.dev_1).toEqual([projects[1], projects[0], projects[2]]);
+    expect(reorderedState.projectsByDeviceId.dev_1).toEqual([
+      projects[1],
+      projects[0],
+      projects[2],
+    ]);
     expect(reorderedState.projectsByDeviceId.dev_1[0]).toBe(projects[1]);
     expect(reorderedState.projectsByDeviceId.dev_1[1]).toBe(projects[0]);
     expect(reorderedState.projectsByDeviceId.dev_1[2]).toBe(projects[2]);
-    expect(reorderedState.sessionRuntimeStatusByProjectKey).toBe(sessionRuntimeStatusByProjectKey);
-    expect(reorderedState.mainSessionIDsByProjectKey).toBe(mainSessionIDsByProjectKey);
+    expect(reorderedState.sessionRuntimeStatusByProjectKey).toBe(
+      sessionRuntimeStatusByProjectKey,
+    );
+    expect(reorderedState.mainSessionIDsByProjectKey).toBe(
+      mainSessionIDsByProjectKey,
+    );
     expect(subscriber).toHaveBeenCalledTimes(1);
 
     subscriber.mockClear();
     const reorderedProjects = reorderedState.projectsByDeviceId.dev_1;
     useWebStore.getState().reorderDeviceProjects("dev_1", ["proj_b", "proj_a"]);
 
-    expect(useWebStore.getState().projectsByDeviceId.dev_1).toBe(reorderedProjects);
+    expect(useWebStore.getState().projectsByDeviceId.dev_1).toBe(
+      reorderedProjects,
+    );
     expect(subscriber).not.toHaveBeenCalled();
     unsubscribe();
   });
 
   it("strips sessionStatuses and mainSessionIDs from stored projects and keeps maps transient", () => {
-    useWebStore.getState().setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "busy");
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "busy");
     useWebStore.getState().setDeviceProjects("dev_1", [
-      { id: "proj_1", worktree: "/workspace/a", sessionStatuses: { ses_1: "retry" }, mainSessionIDs: ["ses_1"] },
+      {
+        id: "proj_1",
+        worktree: "/workspace/a",
+        sessionStatuses: { ses_1: "retry" },
+        mainSessionIDs: ["ses_1"],
+      },
     ]);
 
     const state = useWebStore.getState();
-    expect(state.projectsByDeviceId.dev_1[0]).not.toHaveProperty("sessionStatuses");
-    expect(state.projectsByDeviceId.dev_1[0]).not.toHaveProperty("mainSessionIDs");
+    expect(state.projectsByDeviceId.dev_1[0]).not.toHaveProperty(
+      "sessionStatuses",
+    );
+    expect(state.projectsByDeviceId.dev_1[0]).not.toHaveProperty(
+      "mainSessionIDs",
+    );
     expect(state.projectsByDeviceId.dev_1[0]?.id).toBe("proj_1");
-    expect(state.sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toEqual({ ses_1: "retry" });
-    expect(state.mainSessionIDsByProjectKey["dev_1:/workspace/a"]).toEqual(["ses_1"]);
+    expect(
+      state.sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"],
+    ).toEqual({ ses_1: "retry" });
+    expect(state.mainSessionIDsByProjectKey["dev_1:/workspace/a"]).toEqual([
+      "ses_1",
+    ]);
   });
 
   it("persists and restores deferred inbox keys for active permissions and questions", () => {
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_1");
     useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_1");
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_1");
 
     expect(useWebStore.getState().deferredInboxKeys).toEqual([
       "permission:dev_1:perm_1",
@@ -572,9 +1264,13 @@ describe("web store", () => {
       title: "Approve",
       createdAt: 1,
     });
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_1");
 
-    expect(useWebStore.getState().deferredInboxKeys).toEqual(["permission:dev_1:perm_1"]);
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([
+      "permission:dev_1:perm_1",
+    ]);
 
     useWebStore.getState().removePendingPermission("perm_1", "dev_1");
 
@@ -587,7 +1283,13 @@ describe("web store", () => {
       deviceId: "dev_1",
       projectPath: "/workspace/app",
       sessionID: "ses_1",
-      questions: [{ question: "Q", header: "H", options: [{ label: "A", description: "" }] }],
+      questions: [
+        {
+          question: "Q",
+          header: "H",
+          options: [{ label: "A", description: "" }],
+        },
+      ],
       createdAt: 1,
     });
     useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_1");
@@ -598,16 +1300,26 @@ describe("web store", () => {
   });
 
   it("reconciles deferred keys to only active interactions on demand", () => {
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_active");
-    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_stale");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_active");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("question:dev_1:q_stale");
 
-    useWebStore.getState().reconcileDeferredInboxKeys(["permission:dev_1:perm_active"]);
+    useWebStore
+      .getState()
+      .reconcileDeferredInboxKeys(["permission:dev_1:perm_active"]);
 
-    expect(useWebStore.getState().deferredInboxKeys).toEqual(["permission:dev_1:perm_active"]);
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([
+      "permission:dev_1:perm_active",
+    ]);
   });
 
   it("clears deferred inbox keys on reset", () => {
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_1");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_1");
     useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_1");
 
     useWebStore.getState().resetWorkspaceState();
@@ -618,23 +1330,49 @@ describe("web store", () => {
   it("normalizes persisted deferred keys to currently pending interactions", () => {
     useWebStore.setState({
       pendingPermissions: [
-        { id: "perm_active", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve", createdAt: 1 },
+        {
+          id: "perm_active",
+          deviceId: "dev_1",
+          projectPath: "/workspace/app",
+          sessionID: "ses_1",
+          title: "Approve",
+          createdAt: 1,
+        },
       ],
       pendingQuestions: [
-        { id: "q_active", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", questions: [], createdAt: 1 },
+        {
+          id: "q_active",
+          deviceId: "dev_1",
+          projectPath: "/workspace/app",
+          sessionID: "ses_1",
+          questions: [],
+          createdAt: 1,
+        },
       ],
     });
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_active");
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_stale");
-    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_active");
-    useWebStore.getState().markInboxInteractionDeferred("question:dev_1:q_stale");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_active");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_stale");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("question:dev_1:q_active");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("question:dev_1:q_stale");
     useWebStore.getState().markInboxInteractionDeferred("not-a-key");
-    useWebStore.getState().markInboxInteractionDeferred("permission:dev_1:perm_active");
+    useWebStore
+      .getState()
+      .markInboxInteractionDeferred("permission:dev_1:perm_active");
 
-    useWebStore.getState().reconcileDeferredInboxKeys([
-      "permission:dev_1:perm_active",
-      "question:dev_1:q_active",
-    ]);
+    useWebStore
+      .getState()
+      .reconcileDeferredInboxKeys([
+        "permission:dev_1:perm_active",
+        "question:dev_1:q_active",
+      ]);
 
     const keys = useWebStore.getState().deferredInboxKeys;
     expect(keys).toEqual([
@@ -642,5 +1380,4 @@ describe("web store", () => {
       "question:dev_1:q_active",
     ]);
   });
-
 });

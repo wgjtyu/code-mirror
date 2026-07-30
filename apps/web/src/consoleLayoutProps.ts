@@ -33,6 +33,7 @@ type UseConsoleLayoutPropsOptions = {
   activeDirectory: string;
   busyAction: BusyAction | null;
   canCreateSession: boolean;
+  canManageLegacyDevices: boolean;
   canShareSelectedDevice: boolean;
   canonicalProjectId: string;
   canPrintMessage: (message: MessageBundle) => boolean;
@@ -89,6 +90,8 @@ type UseConsoleLayoutPropsOptions = {
   olderSessionsLoading: boolean;
   openProjectShare: (project: ProjectResource) => void;
   openDeviceShare: () => void;
+  openDeviceReassociation: (device: Device) => void;
+  openDeviceDeletion: (device: Device) => void;
   openSessionShare: (session: Session) => void;
   printMessage: (message: MessageBundle, contentHTML: string) => void;
   projectPathInput: string;
@@ -135,6 +138,7 @@ export function buildConsoleLayoutProps({
   activeDirectory,
   busyAction,
   canCreateSession,
+  canManageLegacyDevices,
   canShareSelectedDevice,
   canonicalProjectId,
   canPrintMessage,
@@ -184,6 +188,8 @@ export function buildConsoleLayoutProps({
   olderSessionsLoading,
   openProjectShare,
   openDeviceShare,
+  openDeviceReassociation,
+  openDeviceDeletion,
   openSessionShare,
   printMessage,
   projectPathInput,
@@ -229,11 +235,14 @@ export function buildConsoleLayoutProps({
     refreshing: devicesRefreshing && busyAction !== "refreshDevices",
     selectedDeviceId,
     sharedDeviceIds,
-    shareDisabled: !canShareSelectedDevice,
+     shareDisabled: !canShareSelectedDevice,
+     canManageLegacyDevices,
     onAddDevice: () => setDeviceModalOpen(true),
     onRefresh: () => refreshDevices(),
     onSelectDevice: selectDevice,
     onShareDevice: openDeviceShare,
+    onReassociateDevice: openDeviceReassociation,
+    onDeleteDevice: openDeviceDeletion,
   };
   const baseProjectPanelProps = {
     busy: busyAction === "loadSessions",

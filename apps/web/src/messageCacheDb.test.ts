@@ -5,10 +5,12 @@ import {
   cancelPendingMessageCacheAutoPrune,
   clearCachedSessionMessages,
   deleteCachedSessionMessages,
+  deleteCachedDeviceSessionMessages,
   flushPendingMessageCacheWrites,
   getCachedSessionMessages,
   getSessionMessageCacheStats,
   pruneCachedSessionMessages,
+  restoreCachedDeviceSessionMessages,
   SESSION_MESSAGE_AUTO_PRUNE_INTERVAL_MS,
   SESSION_MESSAGE_PERSIST_DEBOUNCE_MS,
   SESSION_MESSAGES_STORE_NAME,
@@ -21,7 +23,15 @@ const PERSIST_FLUSH_BUFFER_MS = 250;
 beforeEach(async () => {
   vi.stubGlobal("indexedDB", indexedDB);
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "Date",
+    ],
+  });
   cancelPendingMessageCacheAutoPrune();
   await deleteDatabase(DB_NAME);
 });
@@ -35,38 +45,150 @@ afterEach(async () => {
 
 describe("messageCacheDb", () => {
   it("stores and restores messages by session key", async () => {
-    await persist(setCachedSessionMessages("dev_1:ses_1", [message("msg_1"), message("msg_2")]));
+    await persist(
+      setCachedSessionMessages("dev_1:ses_1", [
+        message("msg_1"),
+        message("msg_2"),
+      ]),
+    );
 
-    expect((await getCachedSessionMessages("dev_1:ses_1")).map((item) => item.info.id)).toEqual(["msg_1", "msg_2"]);
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_1")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["msg_1", "msg_2"]);
+  });
+
+  it("does not recreate a deleted device's records while preserving other devices", async () => {
+    await persist(
+      setCachedSessionMessages("dev_deleted:before", [message("before")]),
+    );
+    await persist(
+      setCachedSessionMessages("dev_kept:session", [message("kept")]),
+    );
+
+    await deleteCachedDeviceSessionMessages("dev_deleted");
+    await persist(
+      setCachedSessionMessages("dev_deleted:after", [message("after")]),
+    );
+
+    expect(await getCachedSessionMessages("dev_deleted:before")).toEqual([]);
+    expect(await getCachedSessionMessages("dev_deleted:after")).toEqual([]);
+    expect(
+      (await getCachedSessionMessages("dev_kept:session")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["kept"]);
+  });
+
+  it("deletes a queued write before allowing a later tombstone-checked write to resolve", async () => {
+    const queued = setCachedSessionMessages("dev_deleted:queued", [
+      message("queued"),
+    ]);
+    const purge = deleteCachedDeviceSessionMessages("dev_deleted");
+    await flushPendingMessageCacheWrites();
+    await Promise.all([queued, purge]);
+    await persist(
+      setCachedSessionMessages("dev_deleted:later", [message("later")]),
+    );
+
+    expect(await getCachedSessionMessages("dev_deleted:queued")).toEqual([]);
+    expect(await getCachedSessionMessages("dev_deleted:later")).toEqual([]);
+  });
+
+  it("allows caching again after reversible access-loss cleanup", async () => {
+    await persist(
+      setCachedSessionMessages("dev_shared:before", [message("before")]),
+    );
+    await deleteCachedDeviceSessionMessages("dev_shared", false);
+    await persist(
+      setCachedSessionMessages("dev_shared:after", [message("after")]),
+    );
+
+    expect(
+      (await getCachedSessionMessages("dev_shared:after")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["after"]);
+  });
+
+  it("restores message caching only when an authoritative response restores access", async () => {
+    await deleteCachedDeviceSessionMessages("dev_shared");
+    await deleteCachedDeviceSessionMessages("dev_hard_deleted");
+    await persist(
+      setCachedSessionMessages("dev_shared:blocked", [message("blocked")]),
+    );
+    expect(await getCachedSessionMessages("dev_shared:blocked")).toEqual([]);
+
+    await restoreCachedDeviceSessionMessages("dev_shared", Date.now() + 1);
+    await persist(
+      setCachedSessionMessages("dev_shared:restored", [message("restored")]),
+    );
+    await persist(
+      setCachedSessionMessages("dev_hard_deleted:blocked", [
+        message("blocked"),
+      ]),
+    );
+
+    expect(
+      (await getCachedSessionMessages("dev_shared:restored")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["restored"]);
+    expect(await getCachedSessionMessages("dev_hard_deleted:blocked")).toEqual(
+      [],
+    );
   });
 
   it("canonicalizes message and part order at the disk cache boundary", async () => {
-    await persist(setCachedSessionMessages("dev_1:ses_order", [
-      { info: { id: "m2", createdTime: 2 }, parts: [{ id: "p2" }, { id: "p1" }] },
-      { info: { id: "m1", createdTime: 1 }, parts: [{ text: "provisional" }, { id: "p1" }] },
-    ]));
+    await persist(
+      setCachedSessionMessages("dev_1:ses_order", [
+        {
+          info: { id: "m2", createdTime: 2 },
+          parts: [{ id: "p2" }, { id: "p1" }],
+        },
+        {
+          info: { id: "m1", createdTime: 1 },
+          parts: [{ text: "provisional" }, { id: "p1" }],
+        },
+      ]),
+    );
 
     const messages = await getCachedSessionMessages("dev_1:ses_order");
     expect(messages.map((item) => item.info.id)).toEqual(["m1", "m2"]);
-    expect(messages[0]?.parts.map((part) => part.id || part.text)).toEqual(["p1", "provisional"]);
+    expect(messages[0]?.parts.map((part) => part.id || part.text)).toEqual([
+      "p1",
+      "provisional",
+    ]);
     expect(messages[1]?.parts.map((part) => part.id)).toEqual(["p1", "p2"]);
   });
 
   it("migrates legacy creation time and filters persisted orphan placeholders", async () => {
     await putRawSessionMessages("dev_1:ses_legacy", [
       { info: { id: "msg_orphan" }, parts: [{ id: "part_orphan" }] },
-      { info: { id: "msg_raw", time: { created: 20 } }, parts: [{ id: "part_raw" }] },
+      {
+        info: { id: "msg_raw", time: { created: 20 } },
+        parts: [{ id: "part_raw" }],
+      },
       { info: { id: "msg_normal", createdTime: 30 }, parts: [] },
     ]);
 
     const messages = await getCachedSessionMessages("dev_1:ses_legacy");
-    expect(messages.map((message) => message.info.id)).toEqual(["msg_raw", "msg_normal"]);
+    expect(messages.map((message) => message.info.id)).toEqual([
+      "msg_raw",
+      "msg_normal",
+    ]);
     expect(messages[0]?.info.createdTime).toBe(20);
     expect(messages[1]?.info.createdTime).toBe(30);
   });
 
   it("keeps only the latest 500 messages per session", async () => {
-    await persist(setCachedSessionMessages("dev_1:ses_1", Array.from({ length: 505 }, (_, index) => message(`msg_${index}`))));
+    await persist(
+      setCachedSessionMessages(
+        "dev_1:ses_1",
+        Array.from({ length: 505 }, (_, index) => message(`msg_${index}`)),
+      ),
+    );
 
     const messages = await getCachedSessionMessages("dev_1:ses_1");
     expect(messages).toHaveLength(500);
@@ -81,12 +203,18 @@ describe("messageCacheDb", () => {
         setCachedSessionMessages("dev_1:ses_1", [message("msg_b")]),
         setCachedSessionMessages("dev_1:ses_1", [message("msg_c")]),
       ];
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+      );
       await Promise.all(writes);
     });
 
     expect(putCount).toBe(1);
-    expect((await getCachedSessionMessages("dev_1:ses_1")).map((item) => item.info.id)).toEqual(["msg_c"]);
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_1")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["msg_c"]);
   });
 
   it("serializes writes for distinct keys without interleaving", async () => {
@@ -97,13 +225,19 @@ describe("messageCacheDb", () => {
         setCachedSessionMessages("kA", [message("a2")]),
         setCachedSessionMessages("kB", [message("b2")]),
       ];
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+      );
       await Promise.all(writes);
     });
 
     expect(putCount).toBe(2);
-    expect((await getCachedSessionMessages("kA")).map((item) => item.info.id)).toEqual(["a2"]);
-    expect((await getCachedSessionMessages("kB")).map((item) => item.info.id)).toEqual(["b2"]);
+    expect(
+      (await getCachedSessionMessages("kA")).map((item) => item.info.id),
+    ).toEqual(["a2"]);
+    expect(
+      (await getCachedSessionMessages("kB")).map((item) => item.info.id),
+    ).toEqual(["b2"]);
   });
 
   it("prunes oldest sessions by updatedAt first", async () => {
@@ -116,8 +250,14 @@ describe("messageCacheDb", () => {
 
     await pruneCachedSessionMessages(1);
 
-    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 1, messageCount: 1 });
-    expect((await getCachedSessionMessages("dev:new")).map((item) => item.info.id)).toEqual(["msg_new"]);
+    expect(await getSessionMessageCacheStats()).toMatchObject({
+      available: true,
+      sessionCount: 1,
+      messageCount: 1,
+    });
+    expect(
+      (await getCachedSessionMessages("dev:new")).map((item) => item.info.id),
+    ).toEqual(["msg_new"]);
     expect(await getCachedSessionMessages("dev:old")).toEqual([]);
     expect(await getCachedSessionMessages("dev:mid")).toEqual([]);
   });
@@ -128,10 +268,16 @@ describe("messageCacheDb", () => {
 
     const sessionGetAllCalls: number[] = [];
     const originalGetAll = IDBObjectStore.prototype.getAll;
-    const getAllSpy = vi.spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
-      if (this.name === SESSION_MESSAGES_STORE_NAME) sessionGetAllCalls.push(Date.now());
-      return originalGetAll.apply(this, args as Parameters<typeof originalGetAll>);
-    });
+    const getAllSpy = vi
+      .spyOn(IDBObjectStore.prototype, "getAll")
+      .mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+        if (this.name === SESSION_MESSAGES_STORE_NAME)
+          sessionGetAllCalls.push(Date.now());
+        return originalGetAll.apply(
+          this,
+          args as Parameters<typeof originalGetAll>,
+        );
+      });
 
     try {
       await pruneCachedSessionMessages(1);
@@ -140,17 +286,26 @@ describe("messageCacheDb", () => {
       getAllSpy.mockRestore();
     }
 
-    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 1, messageCount: 1 });
-    expect((await getCachedSessionMessages("dev:kept")).map((item) => item.info.id)).toEqual(["kept"]);
+    expect(await getSessionMessageCacheStats()).toMatchObject({
+      available: true,
+      sessionCount: 1,
+      messageCount: 1,
+    });
+    expect(
+      (await getCachedSessionMessages("dev:kept")).map((item) => item.info.id),
+    ).toEqual(["kept"]);
   });
 
   it("flushes each coalescing window even when writes keep arriving (no starvation)", async () => {
     const putTimes: number[] = [];
     const originalPut = IDBObjectStore.prototype.put;
-    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
-      if (this.name === SESSION_MESSAGES_STORE_NAME) putTimes.push(Date.now());
-      return originalPut.apply(this, args as Parameters<typeof originalPut>);
-    });
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+        if (this.name === SESSION_MESSAGES_STORE_NAME)
+          putTimes.push(Date.now());
+        return originalPut.apply(this, args as Parameters<typeof originalPut>);
+      });
 
     try {
       const writes: Promise<void>[] = [];
@@ -177,13 +332,17 @@ describe("messageCacheDb", () => {
   it("coalesces writes inside one coalescing window into the latest snapshot", async () => {
     const putRecords: Array<{ messages: Array<{ info: { id: string } }> }> = [];
     const originalPut = IDBObjectStore.prototype.put;
-    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
-      if (this.name === SESSION_MESSAGES_STORE_NAME) {
-        const record = args[0] as { messages: Array<{ info: { id: string } }> };
-        putRecords.push(record);
-      }
-      return originalPut.apply(this, args as Parameters<typeof originalPut>);
-    });
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+        if (this.name === SESSION_MESSAGES_STORE_NAME) {
+          const record = args[0] as {
+            messages: Array<{ info: { id: string } }>;
+          };
+          putRecords.push(record);
+        }
+        return originalPut.apply(this, args as Parameters<typeof originalPut>);
+      });
 
     try {
       const writes: Promise<void>[] = [];
@@ -197,7 +356,9 @@ describe("messageCacheDb", () => {
       expect(putRecords).toEqual([]);
 
       // Cross the 500ms boundary to fire the timer.
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS - 360);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS - 360,
+      );
       await flushPendingMessageCacheWrites();
       await Promise.all(writes);
 
@@ -217,7 +378,9 @@ describe("messageCacheDb", () => {
         setCachedSessionMessages("k2", [message("b")]),
         setCachedSessionMessages("k1", [message("a2")]),
       ];
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+      );
       await flushPendingMessageCacheWrites();
       await Promise.all(writes);
 
@@ -236,7 +399,9 @@ describe("messageCacheDb", () => {
       // first schedule across many writes arms the timer; subsequent calls are no-ops.
       for (let i = 0; i < 5; i += 1) {
         const write = setCachedSessionMessages(`k${i}`, [message(`m_${i}`)]);
-        await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+        await vi.advanceTimersByTimeAsync(
+          SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+        );
         await flushPendingMessageCacheWrites();
         await write;
       }
@@ -254,7 +419,9 @@ describe("messageCacheDb", () => {
     const countSpy = vi.spyOn(IDBObjectStore.prototype, "count");
     try {
       const write = setCachedSessionMessages("k1", [message("m")]);
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+      );
       await flushPendingMessageCacheWrites();
       await write;
 
@@ -274,23 +441,33 @@ describe("messageCacheDb", () => {
     // Force every write to abort its transaction. Each set promise still resolves,
     // never rejects, and the writer queue keeps running for subsequent writes.
     const originalPut = IDBObjectStore.prototype.put;
-    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
-      if (this.name === SESSION_MESSAGES_STORE_NAME) {
-        const req = originalPut.call(this, args[0] as object, args[1] as IDBValidKey | undefined);
-        req.transaction?.abort();
-        return req;
-      }
-      return originalPut.apply(this, args as Parameters<typeof originalPut>);
-    });
+    const putSpy = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+        if (this.name === SESSION_MESSAGES_STORE_NAME) {
+          const req = originalPut.call(
+            this,
+            args[0] as object,
+            args[1] as IDBValidKey | undefined,
+          );
+          req.transaction?.abort();
+          return req;
+        }
+        return originalPut.apply(this, args as Parameters<typeof originalPut>);
+      });
 
     try {
       const writePromise = setCachedSessionMessages("k1", [message("msg_1")]);
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+      );
       await flushPendingMessageCacheWrites();
       await expect(writePromise).resolves.toBeUndefined();
 
       const writePromise2 = setCachedSessionMessages("k2", [message("msg_2")]);
-      await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+      await vi.advanceTimersByTimeAsync(
+        SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+      );
       await flushPendingMessageCacheWrites();
       await expect(writePromise2).resolves.toBeUndefined();
     } finally {
@@ -305,7 +482,11 @@ describe("messageCacheDb", () => {
 
     await clearCachedSessionMessages();
 
-    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 0, messageCount: 0 });
+    expect(await getSessionMessageCacheStats()).toMatchObject({
+      available: true,
+      sessionCount: 0,
+      messageCount: 0,
+    });
     expect(await flushPendingMessageCacheWrites()).toBeUndefined();
   });
 
@@ -315,11 +496,41 @@ describe("messageCacheDb", () => {
     await vi.advanceTimersByTimeAsync(200);
 
     await deleteCachedSessionMessages("k1");
-    await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+    await vi.advanceTimersByTimeAsync(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
     await flushPendingMessageCacheWrites();
 
     expect(await getCachedSessionMessages("k1")).toEqual([]);
-    expect((await getCachedSessionMessages("k2")).map((item) => item.info.id)).toEqual(["msg_2"]);
+    expect(
+      (await getCachedSessionMessages("k2")).map((item) => item.info.id),
+    ).toEqual(["msg_2"]);
+  });
+
+  it("deletes every durable record for one device and returns its session IDs", async () => {
+    await putRawSessionMessages("dev_deleted:reload_only", [
+      message("deleted"),
+    ]);
+    await putRawSessionMessages("dev_deleted:also_deleted", [
+      message("deleted_2"),
+    ]);
+    await putRawSessionMessages("dev_kept:kept", [message("kept")]);
+
+    await expect(
+      deleteCachedDeviceSessionMessages("dev_deleted"),
+    ).resolves.toEqual(expect.arrayContaining(["reload_only", "also_deleted"]));
+
+    expect(await getCachedSessionMessages("dev_deleted:reload_only")).toEqual(
+      [],
+    );
+    expect(await getCachedSessionMessages("dev_deleted:also_deleted")).toEqual(
+      [],
+    );
+    expect(
+      (await getCachedSessionMessages("dev_kept:kept")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["kept"]);
   });
 
   it("clear resolves promises for previously queued writes", async () => {
@@ -331,19 +542,34 @@ describe("messageCacheDb", () => {
   });
 
   it("reports stats and clears all session message caches", async () => {
-    await persist(setCachedSessionMessages("dev_1:ses_1", [message("msg_1"), message("msg_2")]));
+    await persist(
+      setCachedSessionMessages("dev_1:ses_1", [
+        message("msg_1"),
+        message("msg_2"),
+      ]),
+    );
     await persist(setCachedSessionMessages("dev_1:ses_2", [message("msg_3")]));
 
-    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 2, messageCount: 3 });
+    expect(await getSessionMessageCacheStats()).toMatchObject({
+      available: true,
+      sessionCount: 2,
+      messageCount: 3,
+    });
 
     await clearCachedSessionMessages();
 
-    expect(await getSessionMessageCacheStats()).toMatchObject({ available: true, sessionCount: 0, messageCount: 0 });
+    expect(await getSessionMessageCacheStats()).toMatchObject({
+      available: true,
+      sessionCount: 0,
+      messageCount: 0,
+    });
   });
 });
 
 async function persist(writePromise: Promise<void>) {
-  await vi.advanceTimersByTimeAsync(SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS);
+  await vi.advanceTimersByTimeAsync(
+    SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+  );
   await flushPendingMessageCacheWrites();
   await writePromise;
 }
@@ -351,10 +577,12 @@ async function persist(writePromise: Promise<void>) {
 async function countSessionPuts(run: () => Promise<void>) {
   let count = 0;
   const originalPut = IDBObjectStore.prototype.put;
-  const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
-    if (this.name === SESSION_MESSAGES_STORE_NAME) count += 1;
-    return originalPut.apply(this, args as Parameters<typeof originalPut>);
-  });
+  const spy = vi
+    .spyOn(IDBObjectStore.prototype, "put")
+    .mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+      if (this.name === SESSION_MESSAGES_STORE_NAME) count += 1;
+      return originalPut.apply(this, args as Parameters<typeof originalPut>);
+    });
   try {
     await run();
   } finally {
@@ -365,7 +593,10 @@ async function countSessionPuts(run: () => Promise<void>) {
 
 function message(id: string) {
   const createdTime = Number(id.match(/\d+/)?.[0] || 1) + 1;
-  return { info: { id, role: "assistant", createdTime }, parts: [{ type: "text", text: id }] };
+  return {
+    info: { id, role: "assistant", createdTime },
+    parts: [{ type: "text", text: id }],
+  };
 }
 
 function bigMessage(id: string) {
@@ -385,8 +616,13 @@ function deleteDatabase(name: string) {
 async function putRawSessionMessages(key: string, messages: unknown[]) {
   const db = await openCodeMirrorDB();
   await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(SESSION_MESSAGES_STORE_NAME, "readwrite");
-    transaction.objectStore(SESSION_MESSAGES_STORE_NAME).put({ key, messages, updatedAt: Date.now() });
+    const transaction = db.transaction(
+      SESSION_MESSAGES_STORE_NAME,
+      "readwrite",
+    );
+    transaction
+      .objectStore(SESSION_MESSAGES_STORE_NAME)
+      .put({ key, messages, updatedAt: Date.now() });
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error);

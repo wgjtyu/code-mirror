@@ -347,6 +347,7 @@ body {
 }
 
 .mobile-device-card {
+  position: relative;
   width: 100%;
   min-height: 68px;
   padding: 14px;
@@ -356,12 +357,33 @@ body {
   font: inherit;
   text-align: left;
   background: rgba(255, 255, 255, 0.84);
-  cursor: pointer;
   touch-action: manipulation;
   transition:
     border-color 160ms ease,
     background 160ms ease,
     box-shadow 160ms ease;
+}
+
+.mobile-device-select {
+  width: 100%;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mobile-device-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.mobile-device-card:has(.mobile-device-actions) .mobile-device-select {
+  padding-right: 30px;
 }
 
 .mobile-device-card:hover {
