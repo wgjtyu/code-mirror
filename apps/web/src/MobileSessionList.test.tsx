@@ -243,6 +243,33 @@ describe("MobileSessionList", () => {
     expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
   });
 
+  it("keeps activity time in the title row for normal and archived sessions", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          sessions={[
+            { ...baseProps.sessions[0], lastActivityTime: Date.now() },
+          ]}
+          archivedExpanded
+          archivedSessions={[
+            {
+              id: "ses_archived",
+              title: "Archived",
+              lastActivityTime: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    for (const activity of screen.getAllByLabelText(/Last activity/)) {
+      expect(
+        activity.closest(".mobile-session-title-group"),
+      ).toBeInTheDocument();
+    }
+  });
+
   it("renders runtime status and suppresses the idle dot", () => {
     render(
       <MantineProvider>

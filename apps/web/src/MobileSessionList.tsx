@@ -380,6 +380,7 @@ export function MobileSessionList({
                           >
                             {session.title || "Untitled session"}
                           </Text>
+                          <SessionActivity session={session} />
                           {recentlyIdle && (
                             <span
                               className="idle-notice-dot"
@@ -391,7 +392,6 @@ export function MobileSessionList({
                         <Code className="mobile-session-id wrap-code">
                           {session.id}
                         </Code>
-                        <SessionActivity session={session} />
                       </Box>
                     </button>
                     <Group
@@ -480,13 +480,19 @@ export function MobileSessionList({
                       className="mobile-session-main-button"
                       onClick={() => onLoadMessages(session)}
                     >
-                      <Text className="mobile-session-title" fw={800} size="sm">
-                        {session.title || "Untitled session"}
-                      </Text>
+                      <Group
+                        gap={6}
+                        wrap="nowrap"
+                        className="mobile-session-title-group"
+                      >
+                        <Text className="mobile-session-title" fw={800} size="sm">
+                          {session.title || "Untitled session"}
+                        </Text>
+                        <SessionActivity session={session} />
+                      </Group>
                       <Code className="mobile-session-id wrap-code">
                         {session.id}
                       </Code>
-                      <SessionActivity session={session} />
                     </button>
                     <SessionPreferenceActions
                       mobile

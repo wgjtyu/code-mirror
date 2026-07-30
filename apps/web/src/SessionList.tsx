@@ -391,6 +391,7 @@ export function SessionList({
                         <Text className="session-card-title" fw={700}>
                           {session.title || "Untitled session"}
                         </Text>
+                        <SessionActivity session={session} />
                         {recentlyIdle && (
                           <span
                             className="idle-notice-dot"
@@ -400,7 +401,6 @@ export function SessionList({
                         )}
                       </Group>
                       <Code className="wrap-code">{session.id}</Code>
-                      <SessionActivity session={session} />
                     </button>
                     <Group
                       gap="xs"
@@ -487,11 +487,17 @@ export function SessionList({
                       className="session-card-main-button"
                       onClick={() => onLoadMessages(session)}
                     >
-                      <Text className="session-card-title" fw={700}>
-                        {session.title || "Untitled session"}
-                      </Text>
+                      <Group
+                        gap={6}
+                        wrap="nowrap"
+                        className="session-card-title-group"
+                      >
+                        <Text className="session-card-title" fw={700}>
+                          {session.title || "Untitled session"}
+                        </Text>
+                        <SessionActivity session={session} />
+                      </Group>
                       <Code className="wrap-code">{session.id}</Code>
-                      <SessionActivity session={session} />
                     </button>
                     <Group gap="xs">
                       <SessionPreferenceActions

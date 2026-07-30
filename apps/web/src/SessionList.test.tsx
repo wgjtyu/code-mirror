@@ -182,6 +182,31 @@ describe("SessionList", () => {
     );
   });
 
+  it("keeps activity time in the title row for normal and archived sessions", () => {
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          sessions={[
+            { ...baseProps.sessions[0], lastActivityTime: Date.now() },
+          ]}
+          archivedExpanded
+          archivedSessions={[
+            {
+              id: "ses_archived",
+              title: "Archived",
+              lastActivityTime: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    for (const activity of screen.getAllByLabelText(/Last activity/)) {
+      expect(activity.closest(".session-card-title-group")).toBeInTheDocument();
+    }
+  });
+
   it("marks recently idle sessions", () => {
     render(
       <MantineProvider>

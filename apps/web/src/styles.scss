@@ -479,6 +479,7 @@ body {
 }
 
 .session-card-title {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -490,10 +491,11 @@ body {
 }
 
 .session-activity {
-  display: block;
-  margin-top: 3px;
+  flex: 0 0 auto;
+  margin-top: 0;
   color: #64748b;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .session-star-action.starred {
@@ -3279,6 +3281,7 @@ body {
 
   .mobile-project-name,
   .mobile-session-title {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
