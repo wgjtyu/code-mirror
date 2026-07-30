@@ -18,6 +18,11 @@ const SESSION_PAGE_LIMIT = 30;
 
 type BusyAction = "loadSessions" | "loadMessages" | null;
 
+type CachedMessageRestore = {
+  baseline: MessageBundle[];
+  messages: MessageBundle[];
+};
+
 type RefreshProjectsOptions = {
   force?: boolean;
   signal?: AbortSignal;
@@ -458,20 +463,26 @@ export function useProjectSessions({
   }
 
   async function restoreCachedMessages(deviceId: string, sessionId: string) {
+    return (await restoreCachedMessageState(deviceId, sessionId)).messages;
+  }
+
+  async function restoreCachedMessageState(deviceId: string, sessionId: string): Promise<CachedMessageRestore> {
     if (!deviceId || !sessionId) {
-      return [] as MessageBundle[];
+      return { baseline: [], messages: [] };
     }
     const key = sessionKey(deviceId, sessionId);
     const initialState = useWebStore.getState();
     if (Object.prototype.hasOwnProperty.call(initialState.messagesBySessionKey, key)) {
-      return safeMessages(initialState.messagesBySessionKey[key]);
+      const runtimeMessages = safeMessages(initialState.messagesBySessionKey[key]);
+      return { baseline: runtimeMessages, messages: runtimeMessages };
     }
     const diskMessages = safeMessages(await getCachedSessionMessages(key));
     const latestState = useWebStore.getState();
     if (Object.prototype.hasOwnProperty.call(latestState.messagesBySessionKey, key)) {
-      return mergeMessageDelta(diskMessages, safeMessages(latestState.messagesBySessionKey[key]));
+      const runtimeMessages = safeMessages(latestState.messagesBySessionKey[key]);
+      return { baseline: diskMessages, messages: mergeMessageDelta(runtimeMessages, diskMessages) };
     }
-    return diskMessages;
+    return { baseline: diskMessages, messages: diskMessages };
   }
 
   async function loadMessages(sessionId = selectedSessionId, options: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean; signal?: AbortSignal } = {}) {
@@ -495,12 +506,17 @@ export function useProjectSessions({
     const exactActive = initialState.selectedDeviceId === requestDeviceId && initialState.selectedSessionId === sessionId;
     bindSelectedSession(requestDeviceId, sessionId);
     const memoryMessages = exactActive && initialState.messages.length > 0 ? safeMessages(initialState.messages) : restoreMemoryMessages(requestDeviceId, sessionId);
-    const restoredMessages = exactActive ? memoryMessages : (memoryMessages.length > 0 ? memoryMessages : await restoreCachedMessages(requestDeviceId, sessionId));
+    const cachedRestore = memoryMessages.length > 0
+      ? { baseline: memoryMessages, messages: memoryMessages }
+      : await restoreCachedMessageState(requestDeviceId, sessionId);
+    const cachedMessages = cachedRestore.messages;
     if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
-    const hadCache = restoredMessages.length > 0;
-    if (exactActive) setMessages(restoredMessages);
-    else applyCachedMessages(requestDeviceId, sessionId, restoredMessages);
-    const cachedMessages = restoredMessages;
+    const hadCache = cachedMessages.length > 0;
+    if (exactActive && memoryMessages.length === 0 && cachedMessages.length > 0) {
+      setSessionMessageCache(sessionKey(requestDeviceId, sessionId), cachedMessages);
+      setMessages(cachedMessages);
+    } else if (exactActive) setMessages(cachedMessages);
+    else applyCachedMessages(requestDeviceId, sessionId, cachedMessages);
     const key = sessionKey(requestDeviceId, sessionId);
     const storedAnchor = useWebStore.getState().messageSyncAnchorBySessionKey[key] || "";
     const requestAnchor = validatedMessageSyncAnchor(storedAnchor, cachedMessages);
@@ -561,7 +577,7 @@ export function useProjectSessions({
       setMessageSyncAnchor(key, nextAnchor);
       const mergedMessages = anchorFound
         ? mergeMessageDelta(currentMessages, nextMessages)
-        : rebaseMessageBundles(currentMessages, nextMessages, cachedMessages);
+        : rebaseMessageBundles(currentMessages, nextMessages, cachedRestore.baseline);
       void logFrontend("info", "frontend session messages merged", {
         currentCount: currentMessages.length,
         currentLastMessageID: lastMessageID(currentMessages),
@@ -790,12 +806,10 @@ export function useProjectSessions({
   function applyCachedMessages(deviceId: string, sessionId: string, messages: MessageBundle[]) {
     const key = sessionKey(deviceId, sessionId);
     const state = useWebStore.getState();
-    const hasRuntime = Object.prototype.hasOwnProperty.call(state.messagesBySessionKey, key);
-    const nextMessages = hasRuntime ? safeMessages(state.messagesBySessionKey[key]) : messages;
-    setSessionMessageCache(key, nextMessages);
+    setSessionMessageCache(key, messages);
     if (state.selectedDeviceId === deviceId && state.selectedSessionId === sessionId) {
-      setMessages(nextMessages);
-      setOlderMessagesAvailable(sessionId, nextMessages.length >= MESSAGE_TAIL_LIMIT);
+      setMessages(messages);
+      setOlderMessagesAvailable(sessionId, messages.length >= MESSAGE_TAIL_LIMIT);
     }
   }
 }

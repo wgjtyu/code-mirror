@@ -1,11 +1,16 @@
 import { renderHook, act } from "@testing-library/react";
+import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, resetStore } from "./App.testUtils";
+import * as messageCacheDb from "./messageCacheDb";
+import { cancelPendingMessageCacheAutoPrune, deleteCachedSessionMessages, flushPendingMessageCacheWrites, setCachedSessionMessages } from "./messageCacheDb";
 import { useProjectSessions } from "./useProjectSessions";
 import { useWebStore } from "./store";
 
 afterEach(() => {
+  cancelPendingMessageCacheAutoPrune();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
   resetStore();
 });
@@ -337,6 +342,217 @@ describe("useProjectSessions cache handling", () => {
     expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_fresh"]);
   });
 
+  it("keeps a 600-message active projection and its anchor while revalidating", async () => {
+    const messages = Array.from({ length: 600 }, (_, index) => ({ info: { id: `msg_${index}`, createdTime: index }, parts: [] }));
+    let resolveMessages!: () => void;
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/message",
+      delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+      body: { ok: true, status: 200, body: [], headers: { "X-Code-Mirror-Anchor-Found": "true" } },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      messages,
+      messageSyncAnchorBySessionKey: { "dev_1:ses_live": "msg_599" },
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let loading!: Promise<void>;
+    await act(async () => { loading = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    expect(useWebStore.getState().messages).toHaveLength(600);
+    const request = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).find((body) => body.path === "/session/ses_live/message");
+    expect(request?.query).toBe("cmTail=30&cmAfter=msg_599");
+
+    await act(async () => {
+      resolveMessages();
+      await loading;
+    });
+    expect(useWebStore.getState().messages).toHaveLength(600);
+  });
+
+  it("restores disk messages into the active and keyed caches before revalidating", async () => {
+    const key = "dev_1:ses_disk";
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const write = setCachedSessionMessages(key, [{ info: { id: "msg_disk", createdTime: 10 }, parts: [] }]);
+    await flushPendingMessageCacheWrites();
+    await write;
+    cancelPendingMessageCacheAutoPrune();
+
+    let resolveMessages!: () => void;
+    const setMessagesLoading = vi.fn();
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_disk/message",
+      delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_fresh", time: { created: 20 } }, parts: [] }] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_disk",
+      messages: [],
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_disk", vi.fn(), setMessagesLoading));
+
+    let loading!: Promise<void>;
+    await act(async () => { loading = result.current.loadMessages("ses_disk", { requestDirectory: "/workspace/code-mirror", force: true, scrollToEnd: false }); });
+    await vi.waitFor(() => expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_disk"]));
+    expect(useWebStore.getState().messagesBySessionKey[key]?.map((message) => message.info.id)).toEqual(["msg_disk"]);
+    expect(setMessagesLoading).not.toHaveBeenCalledWith(true);
+
+    await act(async () => {
+      resolveMessages();
+      await loading;
+    });
+    await flushPendingMessageCacheWrites();
+    await deleteCachedSessionMessages(key);
+    cancelPendingMessageCacheAutoPrune();
+  });
+
+  it("treats an explicit empty runtime cache as newer than disk", async () => {
+    const key = "dev_1:ses_empty";
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const write = setCachedSessionMessages(key, [{ info: { id: "msg_disk", createdTime: 10 }, parts: [] }]);
+    await flushPendingMessageCacheWrites();
+    await write;
+    cancelPendingMessageCacheAutoPrune();
+    const read = vi.spyOn(messageCacheDb, "getCachedSessionMessages");
+
+    let resolveMessages!: () => void;
+    const setMessagesLoading = vi.fn();
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_empty/message",
+      delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+      body: { ok: true, status: 200, body: [] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      activeProjectPath: "/workspace/code-mirror",
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_empty",
+      messages: [],
+      messagesBySessionKey: { [key]: [] },
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_empty", vi.fn(), setMessagesLoading));
+
+    let loading!: Promise<void>;
+    await act(async () => { loading = result.current.loadMessages("ses_empty", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(setMessagesLoading).toHaveBeenCalledWith(true);
+    expect(read).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveMessages();
+      await loading;
+    });
+    await flushPendingMessageCacheWrites();
+    await deleteCachedSessionMessages(key);
+    cancelPendingMessageCacheAutoPrune();
+  });
+
+  it("merges disk history with SSE updates that arrive while IndexedDB restores", async () => {
+    const key = "dev_1:ses_restore_race";
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const write = setCachedSessionMessages(key, [{ info: { id: "msg_disk", createdTime: 10 }, parts: [{ id: "part_disk", type: "text", text: "disk" }] }]);
+    await flushPendingMessageCacheWrites();
+    await write;
+    cancelPendingMessageCacheAutoPrune();
+    const originalRead = messageCacheDb.getCachedSessionMessages;
+    const read = vi.spyOn(messageCacheDb, "getCachedSessionMessages");
+    let releaseRead!: () => void;
+    const readDelay = new Promise<void>((resolve) => { releaseRead = resolve; });
+    read.mockImplementation(async (cacheKey) => {
+      await readDelay;
+      return originalRead(cacheKey);
+    });
+
+    let resolveMessages!: () => void;
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_restore_race/message",
+      delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_disk", time: { created: 10 } }, parts: [{ id: "part_disk", type: "text", text: "disk" }] }] },
+    }], { matchByPath: true });
+    useWebStore.setState({ activeProjectPath: "/workspace/code-mirror", selectedDeviceId: "dev_1", selectedSessionId: "ses_restore_race", messages: [] });
+    const { result } = renderHook(() => projectSessionsHook("ses_restore_race"));
+
+    let loading!: Promise<void>;
+    await act(async () => { loading = result.current.loadMessages("ses_restore_race", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    act(() => {
+      useWebStore.getState().setSessionMessageCache(key, [
+        { info: { id: "msg_disk", createdTime: 10, role: "assistant" }, parts: [{ id: "part_disk", type: "text", text: "disk" }, { id: "part_sse", type: "text", text: "sse" }] },
+        { info: { id: "msg_sse", createdTime: 20 }, parts: [] },
+      ]);
+      useWebStore.getState().setMessages(useWebStore.getState().messagesBySessionKey[key]);
+      releaseRead();
+    });
+    await vi.waitFor(() => expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_disk", "msg_sse"]));
+
+    await act(async () => {
+      resolveMessages();
+      await loading;
+    });
+    expect(useWebStore.getState().messagesBySessionKey[key]?.map((message) => message.info.id)).toEqual(["msg_disk", "msg_sse"]);
+    expect(useWebStore.getState().messagesBySessionKey[key]?.[0]?.info.role).toBe("assistant");
+    expect(useWebStore.getState().messagesBySessionKey[key]?.[0]?.parts.some((part) => part.id === "part_sse" && part.text === "sse")).toBe(true);
+    await flushPendingMessageCacheWrites();
+    await deleteCachedSessionMessages(key);
+    cancelPendingMessageCacheAutoPrune();
+  });
+
+  it("applies disk history merged with SSE updates after switching to a non-active session", async () => {
+    const key = "dev_1:ses_switched";
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const write = setCachedSessionMessages(key, [{ info: { id: "msg_disk", createdTime: 10 }, parts: [] }]);
+    await flushPendingMessageCacheWrites();
+    await write;
+    cancelPendingMessageCacheAutoPrune();
+    const originalRead = messageCacheDb.getCachedSessionMessages;
+    const read = vi.spyOn(messageCacheDb, "getCachedSessionMessages");
+    let releaseRead!: () => void;
+    const readDelay = new Promise<void>((resolve) => { releaseRead = resolve; });
+    read.mockImplementation(async (cacheKey) => {
+      await readDelay;
+      return originalRead(cacheKey);
+    });
+
+    let resolveMessages!: () => void;
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_switched/message",
+      delay: new Promise<void>((resolve) => { resolveMessages = resolve; }),
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_disk", time: { created: 10 } }, parts: [] }] },
+    }], { matchByPath: true });
+    useWebStore.setState({ activeProjectPath: "/workspace/code-mirror", selectedDeviceId: "dev_1", selectedSessionId: "ses_other", messages: [{ info: { id: "other", createdTime: 1 }, parts: [] }] });
+    const { result } = renderHook(() => projectSessionsHook("ses_other"));
+
+    let loading!: Promise<void>;
+    await act(async () => { loading = result.current.loadMessages("ses_switched", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    act(() => {
+      useWebStore.getState().setSessionMessageCache(key, [{ info: { id: "msg_sse", createdTime: 20 }, parts: [] }]);
+      releaseRead();
+    });
+    await vi.waitFor(() => expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_disk", "msg_sse"]));
+    expect(useWebStore.getState().messagesBySessionKey[key]?.map((message) => message.info.id)).toEqual(["msg_disk", "msg_sse"]);
+
+    await act(async () => {
+      resolveMessages();
+      await loading;
+    });
+    expect(useWebStore.getState().messages.map((message) => message.info.id)).toEqual(["msg_disk", "msg_sse"]);
+    expect(useWebStore.getState().messagesBySessionKey[key]?.map((message) => message.info.id)).toEqual(["msg_disk", "msg_sse"]);
+    await flushPendingMessageCacheWrites();
+    await deleteCachedSessionMessages(key);
+    cancelPendingMessageCacheAutoPrune();
+  });
+
   it("merges stale message loads with live SSE updates", async () => {
     let resolveMessages: (() => void) | undefined;
     mockFetch([
@@ -577,7 +793,7 @@ describe("useProjectSessions cache handling", () => {
   });
 });
 
-function projectSessionsHook(selectedSessionId = "", setError = vi.fn()) {
+function projectSessionsHook(selectedSessionId = "", setError = vi.fn(), setMessagesLoading = vi.fn()) {
   return useProjectSessions({
     activeProjectPath: "/workspace/code-mirror",
     projectPath: "/workspace/code-mirror",
@@ -587,7 +803,7 @@ function projectSessionsHook(selectedSessionId = "", setError = vi.fn()) {
     selectedSessionId,
     setBusyAction: vi.fn(),
     setError,
-    setMessagesLoading: vi.fn(),
+    setMessagesLoading,
     setSessionStatus: vi.fn(),
     refreshPendingPermissions: vi.fn(),
   });
