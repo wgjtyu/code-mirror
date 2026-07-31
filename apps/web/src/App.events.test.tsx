@@ -595,6 +595,7 @@ describe("App event subscriptions", () => {
     vi.stubGlobal("EventSource", CapturingEventSource);
     useWebStore.setState({
       selectedDeviceId: "dev_1",
+      projectPath: "/workspace/app",
       activeProjectPath: "/workspace/app",
       selectedSessionId: "ses_1",
       sessions: [{ id: "ses_1", title: "Deploy session", directory: "/workspace/app" }],
@@ -603,6 +604,7 @@ describe("App event subscriptions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/notifications", body: { revision: 1, unreadCount: 0, notifications: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
 
     renderApp();
@@ -612,8 +614,13 @@ describe("App event subscriptions", () => {
     const opencodeEvents = eventSources.find((source) => String(source.url).endsWith("/opencode/events"));
     expect(opencodeEvents).toBeDefined();
 
-    act(() => {
-      opencodeEvents?.dispatchEvent(new MessageEvent("opencode", {
+    await act(async () => {
+      dispatchRelayConnected(opencodeEvents!);
+    });
+    await screen.findByLabelText("Live");
+
+    await act(async () => {
+      opencodeEvents!.dispatchEvent(new MessageEvent("opencode", {
         data: JSON.stringify({
           projectPath: "/workspace/app",
           body: {
