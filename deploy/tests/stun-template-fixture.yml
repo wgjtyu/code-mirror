@@ -1,0 +1,50 @@
+---
+- name: Verify the STUN-only coturn templates
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_root: /tmp/code-mirror-stun-template-fixture
+    code_mirror_stun_listen_address: 0.0.0.0
+    code_mirror_stun_listen_port: 3478
+    code_mirror_stun_external_ip: 203.0.113.10
+    code_mirror_stun_realm: fixture.example.test
+    code_mirror_stun_server_name: Fixture STUN
+  tasks:
+    - name: Prepare isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+
+    - name: Render STUN-only coturn config
+      ansible.builtin.template:
+        src: ../templates/turnserver.conf.j2
+        dest: "{{ fixture_root }}/turnserver.conf"
+        mode: "0600"
+
+    - name: Read rendered STUN-only coturn config
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/turnserver.conf"
+      register: code_mirror_stun_template
+
+    - name: Assert coturn config is STUN-only and has no TLS or CLI listener
+      ansible.builtin.assert:
+        that:
+          - "'listening-ip=0.0.0.0' in (code_mirror_stun_template.content | b64decode)"
+          - "'listening-port=3478' in (code_mirror_stun_template.content | b64decode)"
+          - "'external-ip=203.0.113.10' in (code_mirror_stun_template.content | b64decode)"
+          - "'stun-only' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-auth' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-tls' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-dtls' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-cli' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-rfc5780' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-stun-backward-compatibility' in (code_mirror_stun_template.content | b64decode)"
+          - "'no-software-attribute' in (code_mirror_stun_template.content | b64decode)"
+          - "'fingerprint' in (code_mirror_stun_template.content | b64decode)"
+
+    - name: Remove isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent

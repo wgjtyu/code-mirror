@@ -3,10 +3,13 @@ package agent
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,13 +46,22 @@ func titleMarkerSessionID(value any) string {
 }
 
 type eventFanout struct {
+	// barrier serializes an event cursor assignment with a message snapshot.
+	// It is deliberately separate from mu so subscriber lifecycle never waits
+	// for an upstream snapshot request.
+	barrier              sync.Mutex
 	mu                   sync.Mutex
 	subscribers          map[string]eventSubscriber
 	cancel               context.CancelFunc
 	running              bool
+	ready                chan struct{}
+	readyOnce            sync.Once
+	readyEver            bool
 	nextSubscriberToken  uint64
 	nextStreamGeneration uint64
 	streamGeneration     uint64
+	nextEventSequence    uint64
+	eventEpoch           string
 }
 
 func (p *OpencodeProxy) SubscribeEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
@@ -79,6 +91,12 @@ func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.
 	subscriberToken := fanout.nextSubscriberToken
 	fanout.subscribers[subscriptionID] = eventSubscriber{token: subscriberToken, emit: emit}
 	if !fanout.running {
+		if fanout.readyEver {
+			// A stopped fanout has an unobserved interval before this upstream
+			// stream. Its cursor must not appear contiguous with the old stream.
+			fanout.eventEpoch = newEventEpoch()
+			fanout.nextEventSequence = 0
+		}
 		p.pageCache().clear()
 		zap.L().Info("opencode event subscription started",
 			zap.String("baseURL", baseURL),
@@ -93,11 +111,22 @@ func (p *OpencodeProxy) subscribeEventURL(ctx context.Context, request protocol.
 		fanout.nextStreamGeneration++
 		streamGeneration := fanout.nextStreamGeneration
 		fanout.streamGeneration = streamGeneration
+		fanout.ready = make(chan struct{})
+		fanout.readyOnce = sync.Once{}
 		go p.runEventStream(streamCtx, key, streamGeneration, targetURL, request, func(event protocol.Envelope) error {
 			return p.broadcastEvent(key, event)
-		})
+		}, func() { p.markEventStreamReady(key, streamGeneration) })
 	}
+	ready := fanout.ready
 	fanout.mu.Unlock()
+	// Do not acknowledge a subscription until the Agent has accepted the
+	// upstream event response. The caller's request context bounds this wait.
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		p.unsubscribeEvent(key, subscriptionID, subscriberToken)
+		return ctx.Err()
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -120,7 +149,7 @@ func (p *OpencodeProxy) eventFanoutFor(key string) *eventFanout {
 		p.eventFanouts = map[string]*eventFanout{}
 	}
 	if p.eventFanouts[key] == nil {
-		p.eventFanouts[key] = &eventFanout{subscribers: map[string]eventSubscriber{}}
+		p.eventFanouts[key] = &eventFanout{subscribers: map[string]eventSubscriber{}, eventEpoch: newEventEpoch()}
 	}
 	return p.eventFanouts[key]
 }
@@ -149,33 +178,80 @@ func (p *OpencodeProxy) broadcastEvent(key string, event protocol.Envelope) erro
 	if fanout == nil {
 		return nil
 	}
+	fanout.barrier.Lock()
 	fanout.mu.Lock()
+	// Assign once while holding the fanout lock so every transport subscriber
+	// observes the same source-event sequence.
+	fanout.nextEventSequence++
+	headers := make(map[string]string, len(event.Headers)+2)
+	for name, value := range event.Headers {
+		headers[name] = value
+	}
+	headers[protocol.OpencodeEventSequenceHeader] = strconv.FormatUint(fanout.nextEventSequence, 10)
+	headers[protocol.OpencodeEventEpochHeader] = fanout.eventEpoch
+	event.Headers = headers
 	subscribers := make([]eventSubscriber, 0, len(fanout.subscribers))
 	for _, subscriber := range fanout.subscribers {
 		subscribers = append(subscribers, subscriber)
 	}
 	fanout.mu.Unlock()
+	fanout.barrier.Unlock()
 
 	for _, subscriber := range subscribers {
-		if err := subscriber.emit(event); err != nil {
+		// A subscriber must not be able to mutate another subscriber's envelope.
+		copy := event
+		copy.Headers = make(map[string]string, len(event.Headers))
+		for name, value := range event.Headers {
+			copy.Headers[name] = value
+		}
+		if err := subscriber.emit(copy); err != nil {
 			zap.L().Warn("opencode event subscriber emit failed", zap.Error(err))
 		}
 	}
 	return nil
 }
 
-func (p *OpencodeProxy) runEventStream(ctx context.Context, fanoutKey string, streamGeneration uint64, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) {
+func newEventEpoch() string {
+	value := make([]byte, 24)
+	if _, err := rand.Read(value); err != nil {
+		panic(fmt.Sprintf("generate event epoch: %v", err))
+	}
+	return base64.RawURLEncoding.EncodeToString(value)
+}
+
+func (p *OpencodeProxy) markEventStreamReady(key string, generation uint64) {
+	fanout := p.eventFanoutFor(key)
+	fanout.mu.Lock()
+	if fanout.running && fanout.streamGeneration == generation {
+		fanout.readyEver = true
+		fanout.readyOnce.Do(func() { close(fanout.ready) })
+	}
+	fanout.mu.Unlock()
+}
+
+func (p *OpencodeProxy) rotateEventEpoch(key string) {
+	fanout := p.eventFanoutFor(key)
+	fanout.barrier.Lock()
+	fanout.mu.Lock()
+	fanout.eventEpoch = newEventEpoch()
+	fanout.nextEventSequence = 0
+	fanout.mu.Unlock()
+	fanout.barrier.Unlock()
+}
+
+func (p *OpencodeProxy) runEventStream(ctx context.Context, fanoutKey string, streamGeneration uint64, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error, ready ...func()) {
 	defer p.markEventStreamStopped(fanoutKey, streamGeneration)
 	defer p.pageCache().clear()
 	p.pageCache().clear()
 	backoff := 200 * time.Millisecond
 	for ctx.Err() == nil && p.eventFanoutHasSubscribers(fanoutKey) {
-		err := p.streamEventsOnce(ctx, targetURL, request, emit)
+		err := p.streamEventsOnce(ctx, targetURL, request, emit, ready...)
 		if ctx.Err() != nil || !p.eventFanoutHasSubscribers(fanoutKey) {
 			return
 		}
 		// A clean EOF can also lose events between the last frame and reconnect.
 		p.pageCache().clear()
+		p.rotateEventEpoch(fanoutKey)
 		if err != nil {
 			zap.L().Warn("opencode event stream failed; retrying",
 				zap.String("requestDirectory", request.ProjectPath),
@@ -207,7 +283,7 @@ func minEventRetryBackoff(left time.Duration, right time.Duration) time.Duration
 	return right
 }
 
-func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, request protocol.Envelope, emit func(protocol.Envelope) error, ready ...func()) error {
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return fmt.Errorf("create event request: %w", err)
@@ -223,6 +299,9 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("event stream returned status %d", response.StatusCode)
+	}
+	if len(ready) > 0 && ready[0] != nil {
+		ready[0]()
 	}
 	p.pageCache().clear()
 

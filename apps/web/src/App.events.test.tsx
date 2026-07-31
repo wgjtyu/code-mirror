@@ -1,7 +1,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { dispatchRelayConnected, mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
 const workspaceProjectId = "projmeta_dev_1_workspaceproject";
@@ -176,7 +176,7 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
-    eventSources[0].onopen?.(new Event("open"));
+    dispatchRelayConnected(eventSources[0]);
     expect(await screen.findByLabelText("Live")).toBeInTheDocument();
 
     eventSources[0].dispatchEvent(new MessageEvent("opencode", {
@@ -230,6 +230,8 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
+    dispatchRelayConnected(eventSources[0]);
+    await screen.findByLabelText("Live");
     eventSources[0].dispatchEvent(new MessageEvent("opencode", {
       data: JSON.stringify({
         event: "resource_grants_changed",
@@ -278,7 +280,7 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
-    eventSources[0].onopen?.(new Event("open"));
+    dispatchRelayConnected(eventSources[0]);
 
     expect(await screen.findByLabelText(/Retrying.*attempt 15.*Origin Time-out/)).toBeInTheDocument();
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/status"'))).toBe(true));
@@ -358,6 +360,8 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
+    dispatchRelayConnected(eventSources[0]);
+    await screen.findByLabelText("Live");
     await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"'))).toBe(true));
     const initialMessageCalls = fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/session/ses_1/message"')).length;
     vi.useFakeTimers();
@@ -416,6 +420,8 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
+    dispatchRelayConnected(eventSources[0]);
+    await screen.findByLabelText("Live");
 
     act(() => {
       eventSources[0].dispatchEvent(new MessageEvent("opencode", {
@@ -464,6 +470,8 @@ describe("App event subscriptions", () => {
     renderApp(workspaceChatRoute);
 
     await waitFor(() => expect(eventSources).toHaveLength(1));
+    dispatchRelayConnected(eventSources[0]);
+    await screen.findByLabelText("Live");
     act(() => {
       eventSources[0].dispatchEvent(new MessageEvent("opencode", {
         data: JSON.stringify({
@@ -514,7 +522,7 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
-    eventSources[0].onopen?.(new Event("open"));
+    dispatchRelayConnected(eventSources[0]);
 
     await waitFor(() => {
       const questionCalls = fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/question"'));
@@ -560,7 +568,7 @@ describe("App event subscriptions", () => {
 
     await screen.findByText("alice");
     await waitFor(() => expect(eventSources).toHaveLength(1));
-    eventSources[0].onopen?.(new Event("open"));
+    dispatchRelayConnected(eventSources[0]);
 
     await waitFor(() => {
       const ids = useWebStore.getState().pendingQuestions.map((q) => q.id);

@@ -394,7 +394,7 @@ export function mockFetch(
         bodyPath.endsWith("/todo")
       ) {
         return new Response(
-          JSON.stringify({ ok: true, status: 200, body: [] }),
+          JSON.stringify(realtimeSnapshotResponse({ ok: true, status: 200, body: [] }, init)),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -407,7 +407,7 @@ export function mockFetch(
         bodyPath === "/permission"
       ) {
         return new Response(
-          JSON.stringify({ ok: true, status: 200, body: [] }),
+          JSON.stringify(realtimeSnapshotResponse({ ok: true, status: 200, body: [] }, init)),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -457,7 +457,7 @@ export function mockFetch(
         bodyPath === "/question"
       ) {
         return new Response(
-          JSON.stringify({ ok: true, status: 200, body: [] }),
+          JSON.stringify(realtimeSnapshotResponse({ ok: true, status: 200, body: [] }, init)),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -524,7 +524,7 @@ export function mockFetch(
         bodyPath.endsWith("/message")
       ) {
         return new Response(
-          JSON.stringify({ ok: true, status: 200, body: [] }),
+          JSON.stringify(realtimeSnapshotResponse({ ok: true, status: 200, body: [] }, init)),
           {
             status: 200,
             headers: { "Content-Type": "application/json" },
@@ -536,17 +536,45 @@ export function mockFetch(
       if (signal?.aborted) {
         throw new DOMException("aborted", "AbortError");
       }
-      return new Response(JSON.stringify(next.body), {
-        status: next.status || 200,
-        headers: {
-          "Content-Type": "application/json",
-          ...(next?.headers || {}),
+		return new Response(JSON.stringify(realtimeSnapshotResponse(next.body, init)), {
+			status: next.status || 200,
+			headers: {
+				"Content-Type": "application/json",
+				...(next?.headers || {}),
         },
       });
     },
   );
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+function isRealtimeSnapshot(init: RequestInit | undefined) {
+	try {
+		const payload = JSON.parse(String(init?.body || "{}")) as { headers?: Record<string, string> };
+		return Object.entries(payload.headers || {}).some(([name, value]) => name.toLowerCase() === "x-code-mirror-realtime-snapshot" && value.toLowerCase() === "true");
+	} catch {
+		return false;
+	}
+}
+
+function realtimeSnapshotResponse(body: unknown, init: RequestInit | undefined) {
+	if (!isRealtimeSnapshot(init) || !body || typeof body !== "object" || Array.isArray(body)) return body;
+	const envelope = body as Record<string, unknown>;
+	return {
+		...envelope,
+		headers: {
+			...(envelope.headers as Record<string, string> | undefined),
+			"X-Code-Mirror-Event-Epoch": "abcdefghijklmnop",
+			"X-Code-Mirror-Event-Sequence": "3",
+		},
+	};
+}
+
+export function dispatchRelayConnected(source: EventTarget) {
+	source.dispatchEvent(new MessageEvent("opencode", {
+		data: JSON.stringify({ event: "connected", body: { deviceId: "dev_1" } }),
+	}));
 }
 
 async function honorSignal(

@@ -24,6 +24,7 @@ import {
   listNotifications,
   markNotificationsRead,
   notificationEventsURL,
+  opencodeControlEventsWSURL,
 } from "./api";
 
 const gzipJSONContentType = "application/x-code-mirror-gzip-json";
@@ -374,6 +375,12 @@ describe("notification api", () => {
     expect(JSON.parse(String(calls[1]?.[1]?.body))).toMatchObject({ sourceKey: "permission:dev_1:perm_1" });
     expect(JSON.parse(String(calls[2]?.[1]?.body))).toEqual({ throughRevision: 4 });
     expect(notificationEventsURL()).toBe("/api/notifications/events");
+  });
+});
+
+describe("opencode event urls", () => {
+  it("builds the control event websocket URL", () => {
+    expect(opencodeControlEventsWSURL("dev/a")).toBe(`ws://${window.location.host}/api/devices/dev/a/control/events/ws`);
   });
 });
 

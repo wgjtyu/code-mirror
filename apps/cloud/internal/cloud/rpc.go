@@ -175,6 +175,13 @@ func (t *agentTunnel) deliver(message protocol.Envelope) bool {
 	return true
 }
 
+func (t *agentTunnel) forceClose() {
+	t.closePending(ErrTunnelClosed)
+	if t.conn != nil {
+		t.conn.CloseNow()
+	}
+}
+
 func (t *agentTunnel) write(ctx context.Context, message protocol.Envelope) error {
 	select {
 	case t.writeGate <- struct{}{}:
@@ -204,6 +211,12 @@ func (t *agentTunnel) closePending(err error) {
 		}
 	}
 	t.mu.Unlock()
+}
+
+func (t *agentTunnel) closedError() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
 }
 
 func max(a, b int64) int64 {

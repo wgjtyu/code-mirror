@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { MessageBundle } from "./api";
 import { canonicalPartOrder, mergeMessageBundles, mergeMessageDelta, rebaseMessageBundles, removeMessagePart, upsertMessageInfo, upsertMessagePart } from "./messageReducers";
+import { parseOpencodeEvent } from "./opencodeEventParser";
+import { normalizeSnapshotReplay } from "./useRealtimeEventStream";
 
 describe("messageReducers", () => {
+	it("replays a full part after a snapshot without appending its already-visible delta", async () => {
+		const snapshot: MessageBundle[] = [{ info: { id: "msg_1" }, parts: [{ id: "part_1", messageID: "msg_1", text: "hello" }] }];
+		const frame = JSON.stringify({ event: "message.part.updated", body: { type: "message.part.updated", properties: { part: { id: "part_1", messageID: "msg_1", sessionID: "ses_1", text: "hello" }, delta: "hello" } } });
+		const replay = await parseOpencodeEvent(normalizeSnapshotReplay(frame));
+		expect(replay?.part).toMatchObject({ text: "hello" });
+		expect(replay?.delta).toBe("");
+		expect(upsertMessagePart(snapshot, replay!.part!, replay!.delta)[0]?.parts[0]?.text).toBe("hello");
+
+		const absent = upsertMessagePart([{ info: { id: "msg_1" }, parts: [] }], replay!.part!, replay!.delta);
+		expect(absent[0]?.parts[0]?.text).toBe("hello");
+	});
+
   it("upserts message info without mutating existing messages", () => {
     const messages: MessageBundle[] = [{ info: { id: "m1", role: "user" }, parts: [] }];
     const next = upsertMessageInfo(messages, { id: "m1", role: "assistant", time: 10 });

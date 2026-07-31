@@ -1,0 +1,152 @@
+---
+- name: Verify disabled STUN cleanup
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_root: /tmp/code-mirror-stun-disable-fixture
+    code_mirror_stun_enabled: false
+    code_mirror_stun_fixture_mode: true
+    code_mirror_coturn_default_path: "{{ fixture_root }}/coturn"
+    code_mirror_turnserver_config_path: "{{ fixture_root }}/turnserver.conf"
+  tasks:
+    - name: Prepare isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+
+    - name: Create managed coturn files
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "0600"
+      loop:
+        - path: "{{ code_mirror_coturn_default_path }}"
+          content: "# Code Mirror managed coturn enablement.\nTURNSERVER_ENABLED=1\n"
+        - path: "{{ code_mirror_turnserver_config_path }}"
+          content: "# Code Mirror managed coturn configuration.\nstun-only\n"
+
+    - name: Remove managed files while STUN is disabled
+      ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+
+    - name: Remove managed files after ownership preflight
+      ansible.builtin.include_tasks: ../tasks/coturn.yml
+
+    - name: Assert managed coturn authorizes cleanup
+      ansible.builtin.assert:
+        that: code_mirror_coturn_managed | bool
+
+    - name: Verify managed coturn files were removed
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+      register: code_mirror_removed_coturn_files
+
+    - name: Assert managed coturn files are absent
+      ansible.builtin.assert:
+        that: not item.stat.exists
+      loop: "{{ code_mirror_removed_coturn_files.results }}"
+
+    - name: Create unmanaged coturn files
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "operator-managed\n"
+        mode: "0600"
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+
+    - name: Preserve unmanaged files while STUN is disabled
+      ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+
+    - name: Preserve unmanaged files after ownership preflight
+      ansible.builtin.include_tasks: ../tasks/coturn.yml
+
+    - name: Assert unmanaged coturn does not authorize service management
+      ansible.builtin.assert:
+        that: not (code_mirror_coturn_managed | bool)
+
+    - name: Verify unmanaged coturn files were preserved
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+      register: code_mirror_preserved_coturn_files
+
+    - name: Assert unmanaged coturn files remain
+      ansible.builtin.assert:
+        that: item.stat.exists
+      loop: "{{ code_mirror_preserved_coturn_files.results }}"
+
+    - name: Create a managed enablement file beside an unmanaged configuration
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "0600"
+      loop:
+        - path: "{{ code_mirror_coturn_default_path }}"
+          content: "# Code Mirror managed coturn enablement.\nTURNSERVER_ENABLED=1\n"
+        - path: "{{ code_mirror_turnserver_config_path }}"
+          content: "operator-managed configuration\n"
+
+    - name: Preserve partial ownership with only the enablement file managed
+      ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+
+    - name: Preserve partial enablement ownership after preflight
+      ansible.builtin.include_tasks: ../tasks/coturn.yml
+
+    - name: Read preserved partially managed coturn files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+      register: code_mirror_enablement_only_files
+
+    - name: Assert partial enablement ownership does not authorize cleanup
+      ansible.builtin.assert:
+        that:
+          - not (code_mirror_coturn_managed | bool)
+          - "(code_mirror_enablement_only_files.results[0].content | b64decode) == '# Code Mirror managed coturn enablement.\\nTURNSERVER_ENABLED=1\\n'"
+          - "(code_mirror_enablement_only_files.results[1].content | b64decode) == 'operator-managed configuration\\n'"
+
+    - name: Create an unmanaged enablement file beside a managed configuration
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "0600"
+      loop:
+        - path: "{{ code_mirror_coturn_default_path }}"
+          content: "operator-managed enablement\n"
+        - path: "{{ code_mirror_turnserver_config_path }}"
+          content: "# Code Mirror managed coturn configuration.\nstun-only\n"
+
+    - name: Preserve partial ownership with only the configuration managed
+      ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+
+    - name: Preserve partial configuration ownership after preflight
+      ansible.builtin.include_tasks: ../tasks/coturn.yml
+
+    - name: Read preserved partially managed coturn files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+      register: code_mirror_config_only_files
+
+    - name: Assert partial configuration ownership does not authorize cleanup
+      ansible.builtin.assert:
+        that:
+          - not (code_mirror_coturn_managed | bool)
+          - "(code_mirror_config_only_files.results[0].content | b64decode) == 'operator-managed enablement\\n'"
+          - "(code_mirror_config_only_files.results[1].content | b64decode) == '# Code Mirror managed coturn configuration.\\nstun-only\\n'"
+
+    - name: Remove isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent

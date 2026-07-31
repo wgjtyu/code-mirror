@@ -1,0 +1,702 @@
+export const DIRECT_VERSION = 1;
+export const DIRECT_LABEL = "code-mirror-direct-v1";
+export const DIRECT_HEADER_BYTES = 20;
+export const DIRECT_MAX_PAYLOAD = 16 * 1024;
+export const DIRECT_MAX_ENVELOPE = 60 * 1024 * 1024;
+export const DIRECT_MAX_DECOMPRESSED = 60 * 1024 * 1024;
+const DIRECT_MAX_IN_PROGRESS = DIRECT_MAX_ENVELOPE;
+const CONNECT_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 240_000;
+const CLOSE_EARLY_MS = 5_000;
+const EVENT_RETRY_MAX_MS = 30_000;
+const PING_INTERVAL_MS = 20_000;
+const CANCELED_REQUEST_CAP = 128;
+const MESSAGE_QUEUE_MAX_FRAMES = 128;
+const MESSAGE_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
+
+export type DirectEnvelope = {
+  id?: string;
+  type?: string;
+  method?: string;
+  path?: string;
+  query?: string;
+  projectId?: string;
+  projectPath?: string;
+  subscriptionId?: string;
+  event?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+  status?: number;
+  ok?: boolean;
+  error?: string;
+  timeoutMs?: number;
+};
+
+const EVENT_SEQUENCE_HEADER = "x-code-mirror-event-sequence";
+const EVENT_EPOCH_HEADER = "x-code-mirror-event-epoch";
+
+function eventCursor(headers?: Record<string, string>): { epoch: string; sequence: number } | undefined {
+  if (!headers) return undefined;
+  let epoch: string | undefined;
+  let sequence: number | undefined;
+  for (const [name, value] of Object.entries(headers)) {
+    if (typeof value !== "string") continue;
+    if (name.toLowerCase() === EVENT_EPOCH_HEADER && /^[A-Za-z0-9_-]{16,128}$/.test(value)) {
+      epoch = value;
+    }
+    if (name.toLowerCase() === EVENT_SEQUENCE_HEADER && /^[1-9]\d*$/.test(value)) {
+      const parsed = Number(value);
+      if (Number.isSafeInteger(parsed)) {
+        sequence = parsed;
+      }
+    }
+  }
+  return epoch !== undefined && sequence !== undefined ? { epoch, sequence } : undefined;
+}
+
+export type DirectPayload = {
+  method: string;
+  path: string;
+  query?: string;
+  projectPath?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+};
+export type DirectTransportState = "unavailable" | "warming" | "ready" | "closed";
+
+export class DirectTransportUnavailableError extends Error {
+  constructor(message = "direct transport unavailable") {
+    super(message);
+    this.name = "DirectTransportUnavailableError";
+  }
+}
+
+type Frame = {
+  kind: number;
+  streamId: number;
+  chunkIndex: number;
+  total: number;
+  final: boolean;
+  payload: Uint8Array;
+};
+
+type PartialFrame = {
+  kind: number;
+  total: number;
+  next: number;
+  bytes: Uint8Array[];
+  size: number;
+};
+
+export function parseDirectFrame(data: ArrayBuffer | Uint8Array): Frame {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (bytes.length <= DIRECT_HEADER_BYTES) throw new Error("direct frame payload is required");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const flags = bytes[2];
+  const stream = view.getBigUint64(4, false);
+  const total = view.getUint32(16, false);
+  const payload = bytes.slice(DIRECT_HEADER_BYTES);
+  const valid = bytes[0] === DIRECT_VERSION
+    && (bytes[1] === 1 || bytes[1] === 2)
+    && bytes[3] === 0
+    && (flags & ~1) === 0
+    && stream !== 0n
+    && stream <= BigInt(Number.MAX_SAFE_INTEGER)
+    && total > 0
+    && total <= DIRECT_MAX_ENVELOPE
+    && payload.length <= DIRECT_MAX_PAYLOAD
+    && payload.length <= total;
+  if (!valid) throw new Error("invalid direct frame");
+  return { kind: bytes[1], streamId: Number(stream), chunkIndex: view.getUint32(12, false), total, final: (flags & 1) !== 0, payload };
+}
+
+export class DirectFrameReassembler {
+  private partial = new Map<string, PartialFrame>();
+  private inProgress = 0;
+  constructor(private readonly onFailure: () => void = () => {}) {}
+
+  push(data: ArrayBuffer | Uint8Array): { kind: number; streamId: number; bytes: Uint8Array } | null {
+    try {
+      const frame = parseDirectFrame(data);
+      const key = `${frame.kind}:${frame.streamId}`;
+      let partial = this.partial.get(key);
+      if (!partial) {
+        if (frame.chunkIndex !== 0 || frame.total > DIRECT_MAX_IN_PROGRESS || this.inProgress + frame.total > DIRECT_MAX_IN_PROGRESS) {
+          throw new Error("invalid direct frame order");
+        }
+        partial = { kind: frame.kind, total: frame.total, next: 0, bytes: [], size: 0 };
+        this.partial.set(key, partial);
+        this.inProgress += frame.total;
+      }
+      if (partial.total !== frame.total || partial.next !== frame.chunkIndex || partial.size + frame.payload.length > partial.total) {
+        throw new Error("invalid direct frame sequence");
+      }
+      partial.bytes.push(frame.payload);
+      partial.size += frame.payload.length;
+      partial.next++;
+      if (!frame.final) return null;
+      if (partial.size !== partial.total) throw new Error("invalid direct final frame size");
+      const bytes = new Uint8Array(partial.total);
+      let offset = 0;
+      for (const chunk of partial.bytes) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      this.partial.delete(key);
+      this.inProgress -= partial.total;
+      return { kind: frame.kind, streamId: frame.streamId, bytes };
+    } catch (error) {
+      this.partial.clear();
+      this.inProgress = 0;
+      this.onFailure();
+      throw error;
+    }
+  }
+}
+
+export async function decodeDirectEnvelope(data: Uint8Array, maxOutputBytes = DIRECT_MAX_DECOMPRESSED): Promise<DirectEnvelope> {
+  const stream = new ReadableStream<BufferSource>({
+    start(controller) {
+      controller.enqueue(Uint8Array.from(data).buffer);
+      controller.close();
+    },
+  }).pipeThrough(new DecompressionStream("gzip"));
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let complete = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxOutputBytes) throw new Error("direct envelope exceeds decompressed size limit");
+      chunks.push(value);
+    }
+    complete = true;
+  } finally {
+    if (!complete) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid direct envelope");
+  return parsed as DirectEnvelope;
+}
+
+type Pending = {
+  resolve: (value: DirectEnvelope) => void;
+  reject: (reason: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  abort?: () => void;
+};
+type CanceledControl = { subscriptionId?: string };
+type DirectConfig = { enabled: boolean; stunUrls: string[] };
+type DirectAnswer = { leaseId: string; answerSdp: string; expiresAt: string };
+
+class Transport {
+  state: DirectTransportState = "closed";
+  private pc?: RTCPeerConnection;
+  private channel?: RTCDataChannel;
+  private leaseId?: string;
+  private expiresAt = 0;
+  private pending = new Map<number, Pending>();
+  private canceled = new Map<number, CanceledControl>();
+  private nextID = 1;
+  private expiryTimer?: ReturnType<typeof setTimeout>;
+  private readyTimer?: ReturnType<typeof setTimeout>;
+  private rejectReady?: (reason: Error) => void;
+  private resolveReady?: () => void;
+  private warmController?: AbortController;
+  private generation = 0;
+  private messageChain = Promise.resolve();
+  private queuedMessageFrames = 0;
+  private queuedMessageBytes = 0;
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private reassembler = new DirectFrameReassembler(() => this.close("invalid_frame"));
+  constructor(readonly deviceId: string, private readonly notify: () => void) {}
+
+  async warm(): Promise<void> {
+    if (this.state === "ready" || this.state === "warming" || this.state === "unavailable") return;
+    if (typeof RTCPeerConnection === "undefined" || typeof DecompressionStream === "undefined") {
+      this.setState("unavailable");
+      return;
+    }
+    this.setState("warming");
+    const generation = ++this.generation;
+    const controller = this.warmController = new AbortController();
+    this.messageChain = Promise.resolve();
+    try {
+      this.reassembler = new DirectFrameReassembler(() => this.close("invalid_frame"));
+      const config = await this.fetchJSON<DirectConfig>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/config`, {}, controller.signal);
+      if (!this.isCurrent(generation)) return;
+      if (!config.enabled || !Array.isArray(config.stunUrls) || !config.stunUrls.every((url) => typeof url === "string")) {
+        this.setState("unavailable");
+        return;
+      }
+      const pc = this.pc = new RTCPeerConnection({ iceServers: config.stunUrls.map((urls) => ({ urls })) });
+      const channel = this.channel = pc.createDataChannel(DIRECT_LABEL, { ordered: true });
+      channel.binaryType = "arraybuffer";
+      channel.onmessage = (event) => this.enqueueMessage(generation, event.data);
+      channel.onerror = () => {
+        if (this.isCurrent(generation)) this.close("channel_error");
+      };
+      channel.onclose = () => {
+        if (this.isCurrent(generation)) this.close("channel_closed");
+      };
+      pc.onconnectionstatechange = () => {
+        if (!this.isCurrent(generation)) return;
+        if (["failed", "closed"].includes(pc.connectionState)) this.close("connection_failed");
+        if (pc.connectionState === "disconnected") {
+          this.setTimer(() => {
+            if (this.isCurrent(generation) && pc.connectionState === "disconnected") {
+              this.close("connection_disconnected");
+            }
+          }, CONNECT_TIMEOUT_MS);
+        }
+      };
+      const offer = await pc.createOffer();
+      if (!this.isCurrent(generation)) return;
+      await pc.setLocalDescription(offer);
+      if (!this.isCurrent(generation)) return;
+      await this.waitICE(pc, controller.signal);
+      if (!this.isCurrent(generation)) return;
+      const offerSdp = pc.localDescription?.sdp;
+      if (!offerSdp) throw new DirectTransportUnavailableError();
+      const answer = await this.fetchJSON<DirectAnswer>(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/offer`, { method: "POST", body: JSON.stringify({ offerSdp }) }, controller.signal);
+      if (!this.isCurrent(generation)) return;
+      if (typeof answer.leaseId === "string" && answer.leaseId) this.leaseId = answer.leaseId;
+      const expiry = Date.parse(answer.expiresAt);
+      if (!this.leaseId || typeof answer.answerSdp !== "string" || !answer.answerSdp || !Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 15 * 60_000) {
+        throw new DirectTransportUnavailableError("invalid direct answer");
+      }
+      this.expiresAt = expiry;
+      await pc.setRemoteDescription({ type: "answer", sdp: answer.answerSdp });
+      if (!this.isCurrent(generation)) return;
+      this.expiryTimer = this.setTimer(() => this.close("expired"), Math.max(0, expiry - Date.now() - CLOSE_EARLY_MS));
+      await this.waitReady(controller.signal);
+    } catch (error) {
+      if (this.isCurrent(generation)) {
+        this.close("warm_failed");
+        if (error instanceof DirectConfigUnavailableError) this.setState("unavailable");
+      }
+    } finally {
+      if (this.warmController === controller) this.warmController = undefined;
+    }
+  }
+
+  request(payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope> {
+    if (this.state !== "ready" || !this.channel || this.channel.readyState !== "open") return Promise.reject(new DirectTransportUnavailableError());
+    if (signal?.aborted) return Promise.reject(new DOMException("aborted", "AbortError"));
+    if (this.pending.size >= 32) return Promise.reject(new DirectTransportUnavailableError("direct request limit reached"));
+    const id = this.nextID++;
+    return new Promise((resolve, reject) => {
+      let pending!: Pending;
+      const fail = (error: Error, sendCancel = false) => {
+        if (this.pending.get(id) !== pending) return;
+        this.pending.delete(id);
+        if (sendCancel) this.rememberCanceled(id);
+        clearTimeout(pending.timer);
+        pending.abort?.();
+        if (sendCancel) {
+        try {
+          this.send({ type: "cancel", id });
+        } catch {}
+        }
+        reject(error);
+      };
+      const cancel = () => fail(new DOMException("aborted", "AbortError"), true);
+      pending = {
+        resolve,
+        reject,
+        timer: setTimeout(() => fail(new DirectTransportUnavailableError("direct request timed out"), true), REQUEST_TIMEOUT_MS),
+        abort: () => signal?.removeEventListener("abort", cancel),
+      };
+      this.pending.set(id, pending);
+      signal?.addEventListener("abort", cancel, { once: true });
+      if (signal?.aborted) cancel();
+      else {
+        try {
+          this.send({
+            type: "request",
+            id,
+            method: payload.method,
+            path: payload.path,
+            query: payload.query,
+            projectPath: payload.projectPath,
+            headers: payload.headers,
+            timeoutMs: REQUEST_TIMEOUT_MS,
+          });
+        } catch (error) {
+          fail(error instanceof Error ? error : new DirectTransportUnavailableError());
+        }
+      }
+    });
+  }
+
+  close(reason = "closed") {
+    this.generation++;
+    this.warmController?.abort();
+    this.warmController = undefined;
+    const leaseId = this.leaseId;
+    this.leaseId = undefined;
+    clearTimeout(this.expiryTimer);
+    clearTimeout(this.readyTimer);
+    this.readyTimer = undefined;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    this.rejectReady?.(new DirectTransportUnavailableError());
+    this.rejectReady = undefined;
+    this.resolveReady = undefined;
+    this.channel?.close();
+    this.pc?.close();
+    this.channel = undefined;
+    this.pc = undefined;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.abort?.();
+      pending.reject(new DirectTransportUnavailableError());
+    }
+    this.pending.clear();
+    this.canceled.clear();
+    if (this.state !== "unavailable") this.setState("closed");
+    if (leaseId) {
+      void fetch(`/api/devices/${encodeURIComponent(this.deviceId)}/direct/close`, {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leaseId, reason }),
+      }).catch(() => undefined);
+    }
+  }
+
+  private setState(state: DirectTransportState) {
+    this.state = state;
+    this.notify();
+  }
+
+  private isCurrent(generation: number) {
+    return this.generation === generation;
+  }
+
+  private setTimer(callback: () => void, delay: number) {
+    let timer!: ReturnType<typeof setTimeout>;
+    timer = setTimeout(() => {
+      this.timers.delete(timer);
+      callback();
+    }, delay);
+    this.timers.add(timer);
+    return timer;
+  }
+  private send(value: Record<string, unknown>) {
+    if (!this.channel || this.channel.readyState !== "open") throw new DirectTransportUnavailableError();
+    this.channel.send(JSON.stringify(value));
+  }
+
+  private rememberCanceled(id: number, canceled: CanceledControl = {}) {
+    this.canceled.set(id, canceled);
+    if (this.canceled.size > CANCELED_REQUEST_CAP) {
+      this.canceled.delete(this.canceled.keys().next().value!);
+    }
+  }
+  private enqueueMessage(generation: number, data: unknown) {
+    const bytes = typeof data === "string"
+      ? new TextEncoder().encode(data).byteLength
+      : data instanceof ArrayBuffer || ArrayBuffer.isView(data)
+        ? data.byteLength
+        : 0;
+    if (++this.queuedMessageFrames > MESSAGE_QUEUE_MAX_FRAMES || (this.queuedMessageBytes += bytes) > MESSAGE_QUEUE_MAX_BYTES) {
+      this.queuedMessageFrames--;
+      this.queuedMessageBytes -= bytes;
+      this.close("message_queue_overflow");
+      return;
+    }
+    this.messageChain = this.messageChain
+      .then(() => this.message(generation, data))
+      .catch(() => undefined)
+      .finally(() => {
+        this.queuedMessageFrames--;
+        this.queuedMessageBytes -= bytes;
+      });
+  }
+  private async message(generation: number, data: unknown) {
+    try {
+      if (!this.isCurrent(generation)) return;
+      emitActivity(this.deviceId);
+      if (typeof data === "string") {
+        const control = JSON.parse(data) as DirectEnvelope;
+        if (control.type === "ready") {
+          if (this.state === "warming") {
+            this.setState("ready");
+            this.resolveReady?.();
+          }
+          return;
+        }
+        const id = Number(control.id);
+        const pending = this.pending.get(id);
+        if (control.type === "pong") return;
+        if (control.type === "subscribe" || control.type === "error") {
+          const canceled = Number.isSafeInteger(id) ? this.canceled.get(id) : undefined;
+          if (canceled) {
+            if (canceled.subscriptionId && control.type === "subscribe" && typeof control.subscriptionId === "string" && control.subscriptionId) {
+              this.unsubscribe(control.subscriptionId);
+            }
+            return;
+          }
+          if (!Number.isSafeInteger(id) || !pending) throw new Error("unexpected direct control response");
+          this.pending.delete(id);
+          clearTimeout(pending.timer);
+          pending.abort?.();
+          pending.resolve(control);
+          return;
+        }
+        throw new Error("unexpected direct control");
+      }
+      const complete = this.reassembler.push(data instanceof ArrayBuffer ? data : new Uint8Array(data as ArrayBufferLike));
+      if (!complete) return;
+      const envelope = await decodeDirectEnvelope(complete.bytes);
+      if (generation !== this.generation) return;
+      if (complete.kind === 2) { emitEvent(this.deviceId, envelope); return; }
+      const id = Number(envelope.id);
+      const pending = this.pending.get(id);
+      if (Number.isSafeInteger(id) && this.canceled.has(id)) return;
+      if (!Number.isSafeInteger(id) || !pending) throw new Error("unexpected direct response");
+      this.pending.delete(id);
+      clearTimeout(pending.timer);
+      pending.abort?.();
+      pending.resolve(envelope);
+    } catch {
+      if (generation === this.generation) this.close("message_error");
+    }
+  }
+  async subscribe(subscriptionId: string): Promise<DirectEnvelope> {
+    return this.control({ type: "subscribe", subscriptionId });
+  }
+  unsubscribe(subscriptionId: string) {
+    try {
+      this.send({ type: "unsubscribe", subscriptionId });
+    } catch {}
+  }
+
+  ping() {
+    try {
+      this.send({ type: "ping", id: this.nextID++ });
+    } catch {
+      this.close("ping_failed");
+    }
+  }
+  private control(value: Record<string, unknown>): Promise<DirectEnvelope> {
+    if (this.state !== "ready") return Promise.reject(new DirectTransportUnavailableError());
+    const id = this.nextID++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const canceled = value.type === "subscribe" && typeof value.subscriptionId === "string"
+          ? { subscriptionId: value.subscriptionId }
+          : {};
+        this.rememberCanceled(id, canceled);
+        reject(new DirectTransportUnavailableError("direct control timed out"));
+      }, CONNECT_TIMEOUT_MS);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.send({ ...value, id });
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new DirectTransportUnavailableError());
+      }
+    });
+  }
+  private async fetchJSON<T>(url: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) controller.abort();
+    const timer = this.setTimer(() => controller.abort(), CONNECT_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal, credentials: "include", cache: "no-store", headers: { "Content-Type": "application/json", ...init.headers } });
+      if (!response.ok) {
+        if (url.endsWith("/config") && [401, 403, 404].includes(response.status)) throw new DirectConfigUnavailableError();
+        throw new DirectTransportUnavailableError();
+      }
+      return response.json() as Promise<T>;
+    } catch (error) {
+      if (controller.signal.aborted) throw new DirectTransportUnavailableError("direct fetch timed out");
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.timers.delete(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  private waitICE(pc: RTCPeerConnection, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      if (pc.iceGatheringState === "complete") return resolve();
+      const abort = () => {
+        clearTimeout(timer);
+        this.timers.delete(timer);
+        reject(new DirectTransportUnavailableError());
+      };
+      const timer = this.setTimer(() => {
+        signal.removeEventListener("abort", abort);
+        reject(new DirectTransportUnavailableError("ICE gathering timed out"));
+      }, CONNECT_TIMEOUT_MS);
+      signal.addEventListener("abort", abort, { once: true });
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState !== "complete") return;
+        clearTimeout(timer);
+        this.timers.delete(timer);
+        signal.removeEventListener("abort", abort);
+        resolve();
+      };
+    });
+  }
+
+  private waitReady(signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+      if (signal.aborted) { reject(new DirectTransportUnavailableError()); return; }
+      if (this.state === "ready") return resolve();
+      const finish = (error?: Error) => {
+        clearTimeout(this.readyTimer);
+        if (this.readyTimer) this.timers.delete(this.readyTimer);
+        this.readyTimer = undefined;
+        this.rejectReady = undefined;
+        this.resolveReady = undefined;
+        signal.removeEventListener("abort", abort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const abort = () => finish(new DirectTransportUnavailableError());
+      this.rejectReady = finish;
+      this.resolveReady = () => finish();
+      this.readyTimer = this.setTimer(() => finish(new DirectTransportUnavailableError("direct ready timed out")), CONNECT_TIMEOUT_MS);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
+}
+
+class DirectConfigUnavailableError extends DirectTransportUnavailableError {}
+
+const transports = new Map<string, Transport>();
+const listeners = new Set<(deviceId: string, state: DirectTransportState) => void>();
+const eventListeners = new Set<(deviceId: string, envelope: DirectEnvelope) => void>();
+const activityListeners = new Set<(deviceId: string) => void>();
+function get(deviceId: string) {
+  let transport = transports.get(deviceId);
+  if (!transport) {
+    transport = new Transport(deviceId, () => {
+      listeners.forEach((listener) => listener(deviceId, transport!.state));
+    });
+    transports.set(deviceId, transport);
+  }
+  return transport;
+}
+
+function emitEvent(deviceId: string, envelope: DirectEnvelope) {
+  eventListeners.forEach((listener) => listener(deviceId, envelope));
+}
+
+function emitActivity(deviceId: string) {
+  activityListeners.forEach((listener) => listener(deviceId));
+}
+
+export function warmDirectTransport(deviceId: string) {
+  void get(deviceId).warm();
+}
+
+export function directTransportState(deviceId: string) {
+  return transports.get(deviceId)?.state ?? "closed";
+}
+
+export function subscribeDirectTransport(listener: (deviceId: string, state: DirectTransportState) => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function subscribeDirectEvents(listener: (deviceId: string, envelope: DirectEnvelope) => void) {
+  eventListeners.add(listener);
+  return () => eventListeners.delete(listener);
+}
+type DirectEventOptions = { onOpen: () => void; onEvent: (data: string) => void; onUnavailable: () => void; onActivity: () => void };
+type DirectEventSubscription = { listeners: Set<DirectEventOptions>; subscriptionId?: string; retry?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval>; retryDelay: number; stopped: boolean; cleanup: Array<() => void> };
+const eventSubscriptions = new Map<string, DirectEventSubscription>();
+let nextSubscriptionID = 1;
+
+function startDirectEventSubscription(deviceId: string, subscription: DirectEventSubscription) {
+  if (subscription.stopped || subscription.subscriptionId || directTransportState(deviceId) === "unavailable") return;
+  const transport = get(deviceId);
+  if (transport.state !== "ready") { void transport.warm(); return; }
+  const subscriptionId = `event_${nextSubscriptionID++}`;
+  void transport.subscribe(subscriptionId).then((ack) => {
+    if (subscription.stopped) { transport.unsubscribe(subscriptionId); return; }
+    if (ack.type !== "subscribe" || !ack.ok || ack.subscriptionId !== subscriptionId) throw new DirectTransportUnavailableError("direct event subscription failed");
+    subscription.subscriptionId = subscriptionId;
+    subscription.retryDelay = 1_000;
+    subscription.ping = setInterval(() => transport.ping(), PING_INTERVAL_MS);
+    subscription.listeners.forEach((listener) => listener.onOpen());
+  }).catch(() => {
+    if (!subscription.stopped) scheduleDirectEventRetry(deviceId, subscription);
+  });
+}
+function scheduleDirectEventRetry(deviceId: string, subscription: DirectEventSubscription) {
+  if (subscription.stopped || subscription.retry || directTransportState(deviceId) === "unavailable") {
+    if (directTransportState(deviceId) === "unavailable") subscription.listeners.forEach((listener) => listener.onUnavailable());
+    return;
+  }
+  subscription.subscriptionId = undefined; clearInterval(subscription.ping);
+  subscription.listeners.forEach((listener) => listener.onUnavailable());
+  const delay = subscription.retryDelay;
+  subscription.retryDelay = Math.min(subscription.retryDelay * 2, EVENT_RETRY_MAX_MS);
+  subscription.retry = setTimeout(() => { subscription.retry = undefined; startDirectEventSubscription(deviceId, subscription); }, delay);
+}
+export function subscribeDirectEventStream(deviceId: string, options: DirectEventOptions) {
+  let subscription = eventSubscriptions.get(deviceId);
+  if (!subscription) {
+    subscription = { listeners: new Set(), retryDelay: 1_000, stopped: false, cleanup: [] };
+    eventSubscriptions.set(deviceId, subscription);
+    subscription.cleanup.push(subscribeDirectTransport((id, state) => {
+      if (id !== deviceId || subscription!.stopped) return;
+      if (state === "ready") startDirectEventSubscription(deviceId, subscription!);
+      if (state === "closed") scheduleDirectEventRetry(deviceId, subscription!);
+      if (state === "unavailable") subscription!.listeners.forEach((listener) => listener.onUnavailable());
+    }));
+    subscription.cleanup.push(subscribeDirectEvents((id, envelope) => {
+      if (id !== deviceId || !subscription!.subscriptionId || envelope.subscriptionId !== subscription!.subscriptionId) return;
+       const cursor = eventCursor(envelope.headers);
+       subscription!.listeners.forEach((listener) => listener.onEvent(JSON.stringify({ event: envelope.event ?? "", projectId: envelope.projectId ?? "", projectPath: envelope.projectPath ?? "", body: envelope.body ?? null, ...(cursor === undefined ? {} : cursor) })));
+    }));
+    // Incoming direct frames count as liveness for every event consumer.
+    const removeActivity = (id: string) => { if (id === deviceId) subscription!.listeners.forEach((listener) => listener.onActivity()); };
+    activityListeners.add(removeActivity); subscription.cleanup.push(() => activityListeners.delete(removeActivity));
+  }
+  subscription.listeners.add(options);
+  if (directTransportState(deviceId) === "unavailable") options.onUnavailable();
+  else startDirectEventSubscription(deviceId, subscription);
+  return () => {
+    subscription!.listeners.delete(options);
+    if (subscription!.listeners.size) return;
+    subscription!.stopped = true; clearTimeout(subscription!.retry); clearInterval(subscription!.ping);
+    if (subscription!.subscriptionId) get(deviceId).unsubscribe(subscription!.subscriptionId);
+    subscription!.cleanup.forEach((cleanup) => cleanup()); eventSubscriptions.delete(deviceId);
+  };
+}
+export async function tryDirectOpencode(deviceId: string, payload: DirectPayload, signal?: AbortSignal): Promise<DirectEnvelope | null> { const transport = get(deviceId); if (transport.state !== "ready") { warmDirectTransport(deviceId); return null; } return transport.request(payload, signal); }
+export function closeDirectTransport(deviceId: string) { const transport = transports.get(deviceId); if (transport) { transport.close(); transports.delete(deviceId); } }
+export function closeAllDirectTransports() { for (const id of [...transports.keys()]) closeDirectTransport(id); }
+export function isEligibleDirectRead(payload: DirectPayload) {
+  if (payload.method !== "GET" || payload.body !== undefined || !/^\/(?!\/)(?:[A-Za-z0-9_/-]+)$/.test(payload.path) || payload.path.includes("..") || payload.path.includes("//")) return false;
+  if (["/project", "/project/current", "/session", "/event"].includes(payload.path)) return false;
+  if (["/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status"].includes(payload.path)) return true;
+  const parts = payload.path.split("/"); const safe = (value: string) => /^[A-Za-z0-9_-]{1,256}$/.test(value);
+  if (parts.length < 4 || parts[1] !== "session" || !parts[2].startsWith("ses") || !safe(parts[2])) return false;
+  if (parts[3] === "message") return (parts.length === 4 || parts.length === 5 && safe(parts[4]) || parts.length === 8 && safe(parts[4]) && parts[5] === "part" && safe(parts[6]) && parts[7] === "blob" || parts.length === 9 && safe(parts[4]) && parts[5] === "part" && safe(parts[6]) && parts[7] === "blob" && safe(parts[8]));
+  return (parts[3] === "todo" || parts[3] === "diff") && parts.length === 4;
+}

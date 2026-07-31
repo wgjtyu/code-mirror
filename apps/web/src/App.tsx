@@ -1086,6 +1086,19 @@ export function App() {
     markPendingSessionActivity: (sessionID: string) =>
       markPendingSessionActivityRef.current(sessionID),
     refreshSelectedSessionStatus,
+    refreshSelectedSessionSnapshot: async () => {
+      const sessionID = selectedSessionIdRef.current;
+      const directory = activeDirectoryRef.current;
+      if (!sessionID || !directory) return { epoch: "", sequence: 0 };
+      return loadMessages(sessionID, {
+        deviceId: selectedDeviceId,
+        requestDirectory: directory,
+        silent: true,
+        force: true,
+        scrollToEnd: false,
+        realtimeSnapshot: true,
+      });
+    },
     refreshPendingPermissions,
     refreshPendingQuestions,
     refreshDevices,

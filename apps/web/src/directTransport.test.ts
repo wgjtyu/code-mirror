@@ -1,0 +1,289 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { opencode } from "./api";
+import { DIRECT_HEADER_BYTES, DirectFrameReassembler, closeAllDirectTransports, closeDirectTransport, decodeDirectEnvelope, directTransportState, isEligibleDirectRead, parseDirectFrame, subscribeDirectEventStream, tryDirectOpencode, warmDirectTransport } from "./directTransport";
+
+function frame(kind: number, id: number, index: number, total: number, final: boolean, payload: Uint8Array) {
+  const bytes = new Uint8Array(DIRECT_HEADER_BYTES + payload.length);
+  const view = new DataView(bytes.buffer);
+  bytes[0] = 1; bytes[1] = kind; bytes[2] = final ? 1 : 0;
+  view.setBigUint64(4, BigInt(id), false); view.setUint32(12, index, false); view.setUint32(16, total, false);
+  bytes.set(payload, DIRECT_HEADER_BYTES); return bytes;
+}
+async function gzip(value: unknown) {
+  const stream = new ReadableStream<BufferSource>({ start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify(value))); controller.close(); } }).pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+afterEach(() => { closeAllDirectTransports(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("direct framing", () => {
+  it("matches the Go big-endian frame fixture", () => {
+    const bytes = frame(1, 0x01020304050607, 0x08090a0b, 3, true, new Uint8Array([1, 2, 3]));
+    expect([...bytes.slice(0, DIRECT_HEADER_BYTES)]).toEqual([1, 1, 1, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 0, 3]);
+    expect(parseDirectFrame(bytes)).toMatchObject({ kind: 1, streamId: 0x01020304050607, chunkIndex: 0x08090a0b, total: 3, final: true });
+  });
+
+  it("reassembles gzip payloads and rejects malformed ordering", async () => {
+    const payload = await gzip({ id: "7", ok: true, status: 200, body: { value: 1 } });
+    const reassembler = new DirectFrameReassembler();
+    expect(reassembler.push(frame(1, 7, 0, payload.length, false, payload.slice(0, 4)))).toBeNull();
+    const complete = reassembler.push(frame(1, 7, 1, payload.length, true, payload.slice(4)));
+    expect(complete?.bytes).toEqual(payload);
+    expect(() => reassembler.push(frame(1, 8, 1, 1, true, new Uint8Array([1])))).toThrow();
+    expect(() => parseDirectFrame(frame(1, 2, 0, 1, true, new Uint8Array(16 * 1024 + 1)))).toThrow();
+  });
+
+  it("limits decompressed envelopes before concatenating them", async () => {
+    const cancel = vi.spyOn(ReadableStreamDefaultReader.prototype, "cancel");
+    await expect(decodeDirectEnvelope(await gzip({ body: "too large" }), 4)).rejects.toThrow("decompressed size limit");
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+});
+
+class MockChannel {
+  readyState: RTCDataChannelState = "open";
+  binaryType: BinaryType = "arraybuffer";
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  onclose: ((event: Event) => void) | null = null;
+  sent: string[] = [];
+  send(value: string) { this.sent.push(value); }
+  close() { this.readyState = "closed"; }
+}
+class MockPeer {
+  localDescription: RTCSessionDescription | null = { type: "offer", sdp: "offer" } as RTCSessionDescription;
+  iceGatheringState: RTCIceGatheringState = "complete";
+  connectionState: RTCPeerConnectionState = "connected";
+  onicegatheringstatechange: ((event: Event) => void) | null = null;
+  onconnectionstatechange: ((event: Event) => void) | null = null;
+  channel = new MockChannel();
+  createDataChannel = vi.fn(() => this.channel);
+  createOffer = vi.fn(async () => ({ type: "offer" as RTCSdpType, sdp: "offer" }));
+  setLocalDescription = vi.fn(async () => undefined);
+  setRemoteDescription = vi.fn(async () => undefined);
+  close = vi.fn();
+}
+
+describe("direct transport lifecycle", () => {
+  it("negotiates once, waits for ready, sends GET and cancels aborted work", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/config")) return new Response(JSON.stringify({ enabled: true, stunUrls: ["stun:example.test"] }), { status: 200 });
+      if (url.endsWith("/offer")) return new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+    warmDirectTransport("dev/a");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    expect(directTransportState("dev/a")).toBe("warming");
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev/a")).toBe("ready"));
+    const request = opencode<{ healthy: boolean }>("dev/a", { method: "GET", path: "/global/health" });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    const response = await gzip({ id: String(sent.id), ok: true, status: 200, body: { healthy: true } });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, response.length, true, response).buffer } as MessageEvent);
+    await expect(request).resolves.toEqual({ healthy: true });
+    expect((fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map((call) => String(call[0]))).not.toContain("/api/dev/a/opencode");
+    const controller = new AbortController();
+    const pending = tryDirectOpencode("dev/a", { method: "GET", path: "/global/health" }, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(peer.channel.sent.map((value) => JSON.parse(value))).toContainEqual(expect.objectContaining({ type: "cancel" }));
+    const canceled = JSON.parse(peer.channel.sent.find((value) => JSON.parse(value).type === "cancel")!);
+    const lateResponse = await gzip({ id: String(canceled.id), ok: true, status: 200, body: { stale: true } });
+    peer.channel.onmessage?.({ data: frame(1, canceled.id, 0, lateResponse.length, true, lateResponse).buffer } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev/a")).toBe("ready"));
+    closeAllDirectTransports();
+    expect(peer.close).toHaveBeenCalled();
+  });
+
+  it("rejects an aborted request when closing the channel makes cancel fail", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const controller = new AbortController();
+    const request = tryDirectOpencode("dev", { method: "GET", path: "/global/health" }, controller.signal);
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+
+    peer.channel.readyState = "closed";
+    controller.abort();
+
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("ignores a late response after a direct request timeout", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    vi.useFakeTimers();
+    const request = tryDirectOpencode("dev", { method: "GET", path: "/global/health" });
+    const timedOut = expect(request).rejects.toThrow("timed out");
+    const sent = JSON.parse(peer.channel.sent[0]);
+    await vi.advanceTimersByTimeAsync(240_000);
+    await timedOut;
+    const lateResponse = await gzip({ id: String(sent.id), ok: true, status: 200, body: { stale: true } });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, lateResponse.length, true, lateResponse).buffer } as MessageEvent);
+    await Promise.resolve();
+    expect(directTransportState("dev")).toBe("ready");
+    vi.useRealTimers();
+  });
+
+  it("returns null while unavailable and keeps metadata and writes in relay", async () => {
+    vi.stubGlobal("RTCPeerConnection", undefined);
+    await expect(tryDirectOpencode("dev", { method: "GET", path: "/global/health" })).resolves.toBeNull();
+    expect(isEligibleDirectRead({ method: "GET", path: "/session" })).toBe(false);
+    expect(isEligibleDirectRead({ method: "POST", path: "/session" })).toBe(false);
+    expect(isEligibleDirectRead({ method: "GET", path: "/session/ses_1/message" })).toBe(true);
+    expect(isEligibleDirectRead({ method: "GET", path: "/session/ses_1/message/msg_1" })).toBe(true);
+  });
+
+  it("aborts warming work and ignores continuations after close", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      (init?.signal as AbortSignal).addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    })));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    closeDirectTransport("dev");
+    await Promise.resolve();
+    expect(peer.createDataChannel).not.toHaveBeenCalled();
+    expect(directTransportState("dev")).toBe("closed");
+  });
+
+  it("acknowledges one shared event subscription, converts envelopes, and reports activity", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const onOpen = vi.fn(), onEvent = vi.fn(), onActivity = vi.fn(), onUnavailable = vi.fn();
+    const cleanup = subscribeDirectEventStream("dev", { onOpen, onEvent, onActivity, onUnavailable });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const subscribe = JSON.parse(peer.channel.sent[0]);
+    expect(subscribe).toMatchObject({ type: "subscribe", id: expect.any(Number) });
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "subscribe", id: subscribe.id, ok: true, status: 200, subscriptionId: subscribe.subscriptionId }) } as MessageEvent);
+    await vi.waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
+    const payload = await gzip({ subscriptionId: subscribe.subscriptionId, event: "session.updated", projectId: "p1", projectPath: "/work", body: { id: "ses_1" }, headers: { "X-Code-Mirror-Event-Epoch": "abcdefghijklmnop", "X-Code-Mirror-Event-Sequence": "42" } });
+    peer.channel.onmessage?.({ data: frame(2, 9, 0, payload.length, true, payload).buffer } as MessageEvent);
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledWith(JSON.stringify({ event: "session.updated", projectId: "p1", projectPath: "/work", body: { id: "ses_1" }, epoch: "abcdefghijklmnop", sequence: 42 })));
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "pong" }) } as MessageEvent);
+    await vi.waitFor(() => expect(onActivity).toHaveBeenCalled());
+    cleanup();
+    expect(peer.channel.sent.map((value) => JSON.parse(value))).toContainEqual(expect.objectContaining({ type: "unsubscribe", subscriptionId: subscribe.subscriptionId }));
+    expect(onUnavailable).not.toHaveBeenCalled();
+  });
+
+	it("closes the transport when queued decode frames exceed the bound", async () => {
+		const peer = new MockPeer();
+		vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+		vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+			? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+			: new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+		warmDirectTransport("overflow");
+		await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+		peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+		await vi.waitFor(() => expect(directTransportState("overflow")).toBe("ready"));
+		for (let index = 0; index < 129; index++) peer.channel.onmessage?.({ data: JSON.stringify({ type: "pong" }) } as MessageEvent);
+		await vi.waitFor(() => expect(directTransportState("overflow")).toBe("closed"));
+	});
+
+  it("unsubscribes when a subscription ACK arrives after its consumer stopped", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const cleanup = subscribeDirectEventStream("dev", { onOpen: vi.fn(), onEvent: vi.fn(), onActivity: vi.fn(), onUnavailable: vi.fn() });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const subscribe = JSON.parse(peer.channel.sent[0]);
+    cleanup();
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "subscribe", id: subscribe.id, ok: true, status: 200, subscriptionId: subscribe.subscriptionId }) } as MessageEvent);
+    await vi.waitFor(() => expect(peer.channel.sent.map((value) => JSON.parse(value))).toContainEqual(expect.objectContaining({ type: "unsubscribe", subscriptionId: subscribe.subscriptionId })));
+  });
+
+  it("unsubscribes when a timed-out subscription ACK arrives late", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))));
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    vi.useFakeTimers();
+    const cleanup = subscribeDirectEventStream("dev", { onOpen: vi.fn(), onEvent: vi.fn(), onActivity: vi.fn(), onUnavailable: vi.fn() });
+    const subscribe = JSON.parse(peer.channel.sent[0]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "subscribe", id: subscribe.id, ok: true, status: 200, subscriptionId: subscribe.subscriptionId }) } as MessageEvent);
+    await vi.waitFor(() => expect(peer.channel.sent.map((value) => JSON.parse(value))).toContainEqual(expect.objectContaining({ type: "unsubscribe", subscriptionId: subscribe.subscriptionId })));
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it("does not relay-retry a direct application error", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const fetchMock = vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : url.endsWith("/offer")
+        ? new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+        : new Response(JSON.stringify({ ok: true })));
+    vi.stubGlobal("fetch", fetchMock);
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const request = opencode("dev", { method: "GET", path: "/session/ses_1/message/msg_1" });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    const response = await gzip({ id: String(sent.id), ok: false, status: 404, error: "missing" });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, response.length, true, response).buffer } as MessageEvent);
+    await expect(request).rejects.toMatchObject({ name: "OpencodeError", status: 404 });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/api/devices/dev/opencode");
+  });
+
+  it("retries a direct GET through the relay when the fallback header requests it", async () => {
+    const peer = new MockPeer();
+    vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return peer; }));
+    const fetchMock = vi.fn(async (url: string) => url.endsWith("/config")
+      ? new Response(JSON.stringify({ enabled: true, stunUrls: [] }))
+      : url.endsWith("/offer")
+        ? new Response(JSON.stringify({ leaseId: "lease_1", answerSdp: "answer", expiresAt: new Date(Date.now() + 60_000).toISOString() }))
+        : new Response(JSON.stringify({ ok: true, status: 200, body: { relay: true } })));
+    vi.stubGlobal("fetch", fetchMock);
+    warmDirectTransport("dev");
+    await vi.waitFor(() => expect(peer.setRemoteDescription).toHaveBeenCalled());
+    peer.channel.onmessage?.({ data: JSON.stringify({ type: "ready" }) } as MessageEvent);
+    await vi.waitFor(() => expect(directTransportState("dev")).toBe("ready"));
+    const request = opencode("dev", { method: "GET", path: "/global/health" });
+    await vi.waitFor(() => expect(peer.channel.sent).toHaveLength(1));
+    const sent = JSON.parse(peer.channel.sent[0]);
+    const response = await gzip({ id: String(sent.id), ok: false, status: 503, error: "relay", headers: { "x-code-mirror-direct-fallback": "TRUE" } });
+    peer.channel.onmessage?.({ data: frame(1, sent.id, 0, response.length, true, response).buffer } as MessageEvent);
+    await expect(request).resolves.toEqual({ relay: true });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain("/api/devices/dev/opencode");
+  });
+});

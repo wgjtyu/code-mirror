@@ -1,4 +1,5 @@
 import { decodeCompressedValues } from "./compressedValue";
+import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, isEligibleDirectRead, tryDirectOpencode } from "./directTransport";
 
 export type Device = {
   id: string;
@@ -494,16 +495,20 @@ export async function changePassword(
   currentPassword: string,
   newPassword: string,
 ) {
-  return request<{ ok: boolean }>("/api/auth/change-password", {
+  const result = await request<{ ok: boolean }>("/api/auth/change-password", {
     method: "POST",
     body: JSON.stringify({ currentPassword, newPassword }),
   });
+  closeAllDirectTransports();
+  return result;
 }
 
 export async function logout() {
-  return request<{ ok: boolean }>("/api/auth/logout", {
+  const result = await request<{ ok: boolean }>("/api/auth/logout", {
     method: "POST",
   });
+  closeAllDirectTransports();
+  return result;
 }
 
 export function listNotifications(options: RequestSignalOptions = {}) {
@@ -741,19 +746,23 @@ export async function registerDevice(name: string) {
 }
 
 export async function rotateDeviceCredentials(deviceId: string) {
-  return request<{ device: Device; token: string }>(
+  const result = await request<{ device: Device; token: string }>(
     `/api/devices/${encodeURIComponent(deviceId)}/credentials/rotate`,
     {
       method: "POST",
       cache: "no-store",
     },
   );
+  closeDirectTransport(deviceId);
+  return result;
 }
 
 export async function deleteDevice(deviceId: string) {
-  return request<{ ok: true }>(`/api/devices/${encodeURIComponent(deviceId)}`, {
+  const result = await request<{ ok: true }>(`/api/devices/${encodeURIComponent(deviceId)}`, {
     method: "DELETE",
   });
+  closeDirectTransport(deviceId);
+  return result;
 }
 
 export async function opencode<T>(
@@ -764,6 +773,7 @@ export async function opencode<T>(
     query?: string;
     projectPath?: string;
     body?: unknown;
+    headers?: Record<string, string>;
   },
   options: RequestSignalOptions = {},
 ): Promise<T> {
@@ -778,9 +788,25 @@ export async function opencodeWithMeta<T>(
     query?: string;
     projectPath?: string;
     body?: unknown;
+    headers?: Record<string, string>;
   },
   options: RequestSignalOptions = {},
 ): Promise<OpencodeResult<T>> {
+  if (isEligibleDirectRead(payload)) {
+    try {
+      const direct = await tryDirectOpencode(deviceId, payload, options.signal);
+      if (direct) {
+        if (!direct.ok && hasDirectFallbackHeader(direct.headers)) throw new DirectTransportUnavailableError();
+        if (!direct.ok) throw new OpencodeError(direct.error || `opencode returned ${direct.status}`, direct.status || 500);
+        return { body: await decodeCompressedValues(direct.body as T), headers: normalizeEnvelopeHeaders(direct.headers), status: direct.status || 200 };
+      }
+    } catch (error) {
+      if (isAbortError(error) || options.signal?.aborted) throw new AbortError();
+      if (error instanceof OpencodeError) throw error;
+      if (!(error instanceof DirectTransportUnavailableError) && !(error instanceof TypeError)) throw error;
+    }
+  }
+  if (options.signal?.aborted) throw new AbortError();
   const response = await withAbortError(
     fetch(`/api/devices/${deviceId}/opencode`, {
       method: "POST",
@@ -795,6 +821,7 @@ export async function opencodeWithMeta<T>(
         query: payload.query,
         projectPath: payload.projectPath,
         body: payload.body === undefined ? undefined : payload.body,
+        headers: payload.headers,
       }),
       signal: options.signal,
     }),
@@ -828,6 +855,10 @@ function normalizeEnvelopeHeaders(headers: Record<string, string> | undefined) {
   return Object.fromEntries(
     Object.entries(headers).filter(([, value]) => typeof value === "string"),
   );
+}
+
+function hasDirectFallbackHeader(headers: Record<string, string> | undefined) {
+  return Object.entries(headers ?? {}).some(([name, value]) => name.toLowerCase() === "x-code-mirror-direct-fallback" && value.toLowerCase() === "true");
 }
 
 async function readOpencodeEnvelope<T>(
@@ -967,6 +998,11 @@ export function opencodeEventsWSURL(deviceId: string, projectPath = "") {
   const path = `/api/devices/${deviceId}/opencode/events/ws${queryString ? `?${queryString}` : ""}`;
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}${path}`;
+}
+
+export function opencodeControlEventsWSURL(deviceId: string) {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/api/devices/${deviceId}/control/events/ws`;
 }
 
 type FrontendLogLevel = "debug" | "info" | "warn" | "error";

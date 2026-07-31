@@ -2,6 +2,8 @@ package cloud
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -30,8 +32,51 @@ func TestDeviceOpencodeEventsWaitsForAgentWhenOffline(t *testing.T) {
 	response, reader := openEventStream(t, testServer.URL, device.ID, cookie, "?projectPath=/tmp/project")
 	defer response.Body.Close()
 
-	waitForSSE(t, reader, "event: connected")
 	waitForSSE(t, reader, `"event":"agent_offline"`)
+}
+
+func TestOpencodeEventWrappersIncludeOnlyStrictAgentCursor(t *testing.T) {
+	cursor := opencodeEventCursor(protocol.Envelope{Headers: map[string]string{"x-code-mirror-event-sequence": "42", "x-code-mirror-event-epoch": "abcdefghijklmnop"}})
+	if cursor == nil || cursor.Sequence != 42 || cursor.Epoch != "abcdefghijklmnop" {
+		t.Fatalf("cursor = %#v", cursor)
+	}
+	for _, value := range []string{"", "0", " 42", "+42", "42x"} {
+		if got := opencodeEventCursor(protocol.Envelope{Headers: map[string]string{protocol.OpencodeEventSequenceHeader: value, protocol.OpencodeEventEpochHeader: "abcdefghijklmnop"}}); got != nil {
+			t.Fatalf("invalid sequence %q = %#v", value, got)
+		}
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(mustJSON(opencodeEventPayload("message", "", "", map[string]string{}, cursor))), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["sequence"] != float64(42) {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if payload["epoch"] != "abcdefghijklmnop" {
+		t.Fatalf("payload = %#v", payload)
+	}
+	if _, ok := opencodeEventPayload("resource_grants_changed", "", "", map[string]string{})["sequence"]; ok {
+		t.Fatal("control payload unexpectedly has a sequence")
+	}
+}
+
+func TestEventHubClosesOverflowedSubscriber(t *testing.T) {
+	hub := newEventHub()
+	ch := hub.subscribe("slow")
+	for i := 0; i < 200; i++ {
+		hub.send(protocol.Envelope{SubscriptionID: "slow", Event: "message"})
+	}
+	closed := make(chan struct{})
+	go func() {
+		for range ch {
+		}
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("overflowed event subscriber remained open")
+	}
 }
 
 func TestProjectShareCanOpenOpencodeEventsWhenAgentOffline(t *testing.T) {
@@ -52,7 +97,6 @@ func TestProjectShareCanOpenOpencodeEventsWhenAgentOffline(t *testing.T) {
 	response, reader := openEventStream(t, testServer.URL, device.ID, memberCookie, "")
 	defer response.Body.Close()
 
-	waitForSSE(t, reader, "event: connected")
 	waitForSSE(t, reader, `"event":"agent_offline"`)
 }
 
@@ -174,6 +218,85 @@ func TestSessionPreferenceEventHubPublishesOnlyMinimalPayloadToTargetUser(t *tes
 	}
 }
 
+func TestDeviceControlEventsWSForwardsOnlyDeviceControlEvents(t *testing.T) {
+	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	cookie := login(t, server)
+	device := createDeviceForTest(t, server, cookie, "macbook")
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var agentEventSubscriptions int32
+	go runEventAgent(t, ctx, testServer.URL, device.Device.ID, device.Token, &agentEventSubscriptions, make(chan struct{}))
+	waitForTunnel(t, server, device.Device.ID)
+
+	conn := openControlEventsWS(t, testServer.URL, device.Device.ID, cookie)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	if event := readControlEvent(t, ctx, conn); event.Event != "connected" {
+		t.Fatalf("first event = %#v", event)
+	}
+	if got := atomic.LoadInt32(&agentEventSubscriptions); got != 0 {
+		t.Fatalf("control stream created %d Agent event subscriptions", got)
+	}
+	server.eventBridges.mu.Lock()
+	bridgeCount := len(server.eventBridges.bridges)
+	server.eventBridges.mu.Unlock()
+	if bridgeCount != 0 {
+		t.Fatalf("control stream created %d Agent event bridges", bridgeCount)
+	}
+	user := currentUser(t, server, cookie)
+	server.grantEvents.send(grantEvent{TargetUserID: user.ID, DeviceID: device.Device.ID, ResourceType: resourceTypeDevice, ResourceID: device.Device.ID, Action: "upsert"})
+	if event := readControlEvent(t, ctx, conn); event.Event != "resource_grants_changed" || event.Body.(map[string]any)["deviceId"] != device.Device.ID {
+		t.Fatalf("grant event = %#v", event)
+	}
+	server.preferenceEvents.send(sessionPreferenceEvent{TargetUserID: user.ID, DeviceID: "other-device", ProjectID: "other", Revision: 1})
+	server.preferenceEvents.send(sessionPreferenceEvent{TargetUserID: user.ID, DeviceID: device.Device.ID, ProjectID: "project", Revision: 2})
+	if event := readControlEvent(t, ctx, conn); event.Event != "session_preferences_changed" || event.ProjectID != "project" {
+		t.Fatalf("preference event = %#v", event)
+	}
+	if got := atomic.LoadInt32(&agentEventSubscriptions); got != 0 {
+		t.Fatalf("control stream created %d Agent event subscriptions", got)
+	}
+}
+
+type controlEvent struct {
+	Event     string `json:"event"`
+	ProjectID string `json:"projectId"`
+	Body      any    `json:"body"`
+}
+
+func openControlEventsWS(t *testing.T, serverURL string, deviceID string, cookie *http.Cookie) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(serverURL, "http") + "/api/devices/" + deviceID + "/control/events/ws"
+	conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": []string{cookie.String()}}})
+	if err != nil {
+		t.Fatalf("open control events websocket: %v", err)
+	}
+	return conn
+}
+
+func readControlEvent(t *testing.T, ctx context.Context, conn *websocket.Conn) controlEvent {
+	t.Helper()
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, body, err := conn.Read(readCtx)
+	if err != nil {
+		t.Fatalf("read control event: %v", err)
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("open control event gzip: %v", err)
+	}
+	defer reader.Close()
+	var event controlEvent
+	if err := json.NewDecoder(reader).Decode(&event); err != nil {
+		t.Fatalf("decode control event: %v", err)
+	}
+	return event
+}
+
 func TestDeviceOpencodeEventsSubscribesAfterOfflineAgentReconnects(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret"})
 	device, token, err := server.devices.create("", "macbook")
@@ -186,7 +309,6 @@ func TestDeviceOpencodeEventsSubscribesAfterOfflineAgentReconnects(t *testing.T)
 
 	response, reader := openEventStream(t, testServer.URL, device.ID, cookie, "")
 	defer response.Body.Close()
-	waitForSSE(t, reader, "event: connected")
 	waitForSSE(t, reader, `"event":"agent_offline"`)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -196,6 +318,7 @@ func TestDeviceOpencodeEventsSubscribesAfterOfflineAgentReconnects(t *testing.T)
 	go runEventAgent(t, ctx, testServer.URL, device.ID, token, &eventRequests, sendEvent)
 	waitForTunnel(t, server, device.ID)
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&eventRequests) == 1 })
+	waitForSSE(t, reader, `"event":"connected"`)
 	close(sendEvent)
 	waitForSSE(t, reader, "event: opencode")
 }
@@ -219,10 +342,10 @@ func TestDeviceOpencodeEventsSharesAgentSubscriptionPerDevice(t *testing.T) {
 	cookie := login(t, server)
 	firstResponse, firstReader := openEventStream(t, testServer.URL, device.ID, cookie, "?projectPath=/workspace/other")
 	defer firstResponse.Body.Close()
-	waitForSSE(t, firstReader, "event: connected")
 	secondResponse, secondReader := openEventStream(t, testServer.URL, device.ID, cookie, "")
 	defer secondResponse.Body.Close()
-	waitForSSE(t, secondReader, "event: connected")
+	waitForSSE(t, firstReader, `"event":"connected"`)
+	waitForSSE(t, secondReader, `"event":"connected"`)
 
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&eventRequests) == 1 })
 	close(sendEvent)
@@ -252,17 +375,22 @@ func TestDeviceOpencodeEventsResubscribesAfterTunnelReplacement(t *testing.T) {
 	cookie := login(t, server)
 	response, reader := openEventStream(t, testServer.URL, device.ID, cookie, "")
 	defer response.Body.Close()
-	waitForSSE(t, reader, "event: connected")
+	waitForSSE(t, reader, `"event":"connected"`)
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&eventRequests) == 1 })
 
 	secondCtx, secondCancel := context.WithCancel(context.Background())
 	defer secondCancel()
 	secondEvent := make(chan struct{})
 	go runEventAgent(t, secondCtx, testServer.URL, device.ID, token, &eventRequests, secondEvent)
-	waitForCondition(t, func() bool { return server.tunnels.get(device.ID) != nil && atomic.LoadInt32(&eventRequests) == 2 })
+	waitForTunnel(t, server, device.ID)
 	firstCancel()
+	waitForSSE(t, reader, `"event":"event_subscribe_failed"`)
+	secondResponse, secondReader := openEventStream(t, testServer.URL, device.ID, cookie, "")
+	defer secondResponse.Body.Close()
+	waitForCondition(t, func() bool { return atomic.LoadInt32(&eventRequests) == 2 })
+	waitForSSE(t, secondReader, `"event":"connected"`)
 	close(secondEvent)
-	waitForSSE(t, reader, "event: opencode")
+	waitForSSE(t, secondReader, "event: opencode")
 }
 
 func runEventAgent(t *testing.T, ctx context.Context, serverURL string, deviceID string, token string, eventRequests *int32, sendEvent <-chan struct{}) {

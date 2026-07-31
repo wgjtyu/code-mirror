@@ -1,0 +1,195 @@
+---
+- name: Verify enabled STUN ownership and production path preflight
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_root: /tmp/code-mirror-stun-enabled-preflight-fixture
+    code_mirror_stun_enabled: true
+    code_mirror_stun_fixture_mode: true
+    code_mirror_coturn_default_path: "{{ fixture_root }}/coturn"
+    code_mirror_turnserver_config_path: "{{ fixture_root }}/turnserver.conf"
+    code_mirror_stun_listen_address: 0.0.0.0
+    code_mirror_stun_listen_port: 3478
+    code_mirror_stun_external_ip: ""
+    code_mirror_stun_realm: fixture.example.test
+    code_mirror_stun_server_name: Fixture STUN
+  tasks:
+    - name: Prepare isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+
+    - name: Create an unmanaged coturn configuration
+      ansible.builtin.copy:
+        dest: "{{ code_mirror_turnserver_config_path }}"
+        content: "operator-managed\n"
+        mode: "0600"
+
+    - name: Reject unmanaged coturn during enabled preflight
+      block:
+        - ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+        - ansible.builtin.fail:
+            msg: Enabled preflight accepted an unmanaged coturn configuration.
+      rescue:
+        - ansible.builtin.set_fact:
+            code_mirror_unmanaged_coturn_rejected: true
+
+    - name: Assert unmanaged coturn was rejected without modification
+      ansible.builtin.assert:
+        that:
+          - code_mirror_unmanaged_coturn_rejected | default(false) | bool
+
+    - name: Read preserved unmanaged coturn configuration
+      ansible.builtin.slurp:
+        src: "{{ code_mirror_turnserver_config_path }}"
+      register: code_mirror_preserved_unmanaged_config
+
+    - name: Assert unmanaged coturn configuration is unchanged
+      ansible.builtin.assert:
+        that: (code_mirror_preserved_unmanaged_config.content | b64decode) == 'operator-managed\n'
+
+    - name: Reject custom coturn paths outside explicit fixture mode
+      block:
+        - ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+          vars:
+            code_mirror_stun_enabled: false
+            code_mirror_stun_fixture_mode: false
+        - ansible.builtin.fail:
+            msg: Disabled production preflight accepted custom coturn paths.
+      rescue:
+        - ansible.builtin.set_fact:
+            code_mirror_custom_path_rejected: true
+
+    - name: Assert custom production paths were rejected while STUN is disabled
+      ansible.builtin.assert:
+        that: code_mirror_custom_path_rejected | default(false) | bool
+
+    - name: Replace fixture files with Code Mirror managed files
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "0600"
+      loop:
+        - path: "{{ code_mirror_coturn_default_path }}"
+          content: "# Code Mirror managed coturn enablement.\nTURNSERVER_ENABLED=1\n"
+        - path: "{{ code_mirror_turnserver_config_path }}"
+          content: "# Code Mirror managed coturn configuration.\nstun-only\n"
+
+    - name: Accept managed coturn in explicit fixture mode
+      ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+
+    - name: Assert Code Mirror ownership decision
+      ansible.builtin.assert:
+        that: code_mirror_coturn_managed | bool
+
+    - name: Remove managed files to model a fresh coturn install
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+
+    - name: Reject an existing coturn service with absent canonical files
+      block:
+        - ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+          vars:
+            ansible_facts:
+              services:
+                coturn.service:
+                  name: coturn.service
+                  state: running
+                  status: enabled
+        - ansible.builtin.fail:
+            msg: Enabled preflight accepted an existing coturn service without canonical files.
+      rescue:
+        - ansible.builtin.set_fact:
+            code_mirror_existing_service_rejected: true
+
+    - name: Assert existing coturn service was rejected without modification
+      ansible.builtin.assert:
+        that: code_mirror_existing_service_rejected | default(false) | bool
+
+    - name: Accept absent coturn files before package installation
+      ansible.builtin.include_tasks: ../tasks/coturn-preflight.yml
+      vars:
+        ansible_facts:
+          services: {}
+
+    - name: Assert fresh install is not yet Code Mirror managed
+      ansible.builtin.assert:
+        that:
+          - not (code_mirror_coturn_default_managed | bool)
+          - not (code_mirror_turnserver_config_managed | bool)
+
+    - name: Simulate Debian package creating coturn defaults
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "0600"
+      loop:
+        - path: "{{ code_mirror_coturn_default_path }}"
+          content: "TURNSERVER_ENABLED=0\n"
+        - path: "{{ code_mirror_turnserver_config_path }}"
+          content: "listening-port=3478\n"
+
+    - name: Render Code Mirror files over package-created defaults
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - src: ../templates/coturn.default.j2
+          dest: "{{ code_mirror_coturn_default_path }}"
+        - src: ../templates/turnserver.conf.j2
+          dest: "{{ code_mirror_turnserver_config_path }}"
+
+    - name: Read Code Mirror files rendered after package defaults
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+      register: code_mirror_fresh_rendered_coturn_files
+
+    - name: Assert package-created defaults were replaced by managed files
+      ansible.builtin.assert:
+        that:
+           - "'# Code Mirror managed coturn enablement.' in (code_mirror_fresh_rendered_coturn_files.results[0].content | b64decode)"
+           - "'# Code Mirror managed coturn configuration.' in (code_mirror_fresh_rendered_coturn_files.results[1].content | b64decode)"
+
+    - name: Remove rendered files before testing the coturn fixture role
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ code_mirror_coturn_default_path }}"
+        - "{{ code_mirror_turnserver_config_path }}"
+
+    - name: Render enabled coturn fixture without service actions
+      ansible.builtin.include_tasks: ../tasks/coturn.yml
+
+    - name: Flush fixture handlers to detect coturn notifications
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify fixture rendering did not notify a coturn service handler
+      ansible.builtin.stat:
+        path: "{{ fixture_root }}/coturn-service-action"
+      register: code_mirror_fixture_coturn_service_action
+
+    - name: Assert fixture rendering avoided coturn service actions
+      ansible.builtin.assert:
+        that: not code_mirror_fixture_coturn_service_action.stat.exists
+
+    - name: Remove isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent
+  handlers:
+    - name: restart coturn
+      ansible.builtin.copy:
+        dest: "{{ fixture_root }}/coturn-service-action"
+        content: restarted
+        mode: "0600"

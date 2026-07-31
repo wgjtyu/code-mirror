@@ -5,7 +5,10 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
+
+	"code-mirror/packages/protocol"
 )
 
 type Config struct {
@@ -28,6 +31,7 @@ type Config struct {
 	LogProjectID         uint
 	LogKey               string
 	LogLevel             string
+	DirectSTUNURLs       []string
 }
 
 const defaultResourceHMACSecret = "code-mirror-default-resource-secret-change-in-production"
@@ -69,6 +73,7 @@ func LoadConfig() Config {
 		LogProjectID:         getenvUint("CODE_MIRROR_LOG_PROJECT_ID", 0),
 		LogKey:               os.Getenv("CODE_MIRROR_LOG_KEY"),
 		LogLevel:             getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
+		DirectSTUNURLs:       getenvCSV("CODE_MIRROR_DIRECT_STUN_URLS"),
 	}
 }
 
@@ -103,6 +108,9 @@ func (c Config) Validate() error {
 		if c.ResourceHMACSecret == defaultResourceHMACSecret {
 			return fmt.Errorf("CODE_MIRROR_RESOURCE_SECRET must not use the development default in production")
 		}
+	}
+	if err := protocol.ValidateSTUNURLs(c.DirectSTUNURLs); err != nil {
+		return fmt.Errorf("CODE_MIRROR_DIRECT_STUN_URLS: %w", err)
 	}
 	return nil
 }
@@ -153,4 +161,16 @@ func getenvDuration(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return parsed
+}
+
+func getenvCSV(key string) []string {
+	value := os.Getenv(key)
+	if value == "" {
+		return nil
+	}
+	values := strings.Split(value, ",")
+	for i := range values {
+		values[i] = strings.TrimSpace(values[i])
+	}
+	return values
 }

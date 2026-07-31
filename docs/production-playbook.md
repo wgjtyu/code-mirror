@@ -47,6 +47,35 @@ An incorrect phrase aborts the play before managed-file writes. Hosts run one at
 
 Run the focused fixture suite with `deploy/tests/run-caddy-reload-fixtures.sh`.
 
+## Optional Direct STUN
+
+Enable direct WebRTC candidate discovery with these inventory or Vault variables:
+
+```ini
+code_mirror_stun_enabled=true
+code_mirror_direct_stun_dns_name=stun.example.com
+code_mirror_stun_listen_address=0.0.0.0
+code_mirror_stun_listen_port=3478
+# Set only when the VPS is behind NAT.
+code_mirror_stun_external_ip=
+code_mirror_stun_realm=code-mirror-stun
+code_mirror_stun_server_name=Code Mirror STUN
+```
+
+`code_mirror_direct_stun_urls` automatically becomes `stun:stun.example.com:3478` when STUN is enabled; configured URLs must use that hostname and port. The playbook supports Debian-family coturn only and installs it only when enabled. Its generated configuration is STUN-only: it enables no TURN allocations or relay fallback, has no credentials, and disables TLS/DTLS listeners and the coturn CLI. Logs go to syslog/journald rather than an unbounded application log file. Production always uses Debian's `/etc/turnserver.conf` and `/etc/default/coturn`; path overrides are reserved for isolated test fixtures. The enabled preflight treats an existing `coturn.service` with both canonical files absent as an unmanaged installation, because it may have alternate configuration or systemd overrides.
+
+Create `stun.example.com` as a DNS-only A record that resolves directly to the VPS when using the default IPv4 listener (`0.0.0.0`). Publish an AAAA record only after configuring coturn to listen on IPv6. It must not be proxied by a CDN, Caddy, or any HTTP/TLS proxy. Open UDP `3478` (or the configured port) directly in both the provider firewall and host firewall. TCP on that port is optional for STUN-over-TCP clients. The playbook does not guess or manage an unknown host firewall.
+
+Verify from a client on a separate network after deployment:
+
+```sh
+turnutils_stunclient -p 3478 stun.example.com
+```
+
+The deployment verifies only that coturn has a local UDP listener; it cannot verify public DNS, firewall, or NAT traversal. If STUN or direct WebRTC fails, Code Mirror keeps using the existing Cloud tunnel. It does not deploy TURN, so symmetric NAT and other blocked peer-to-peer cases have no relay fallback.
+
+To disable the local STUN service, set `code_mirror_stun_enabled=false` and rerun the playbook. It stops and disables `coturn.service` and removes its files only when both the Debian enablement file and main configuration have their exact Code Mirror managed markers. Missing, partially managed, and unrelated coturn installations are preserved. DNS records and provider or host firewall rules remain the operator's responsibility.
+
 By default `code_mirror_runtime_dir` is `/run/code-mirror`, `code_mirror_cloud_socket` is derived from it as `/run/code-mirror/cloud.sock`, and Caddy proxies to it with `reverse_proxy unix//run/code-mirror/cloud.sock`. A custom runtime directory must be a single safe path component directly below `/run`, with the socket directly inside it. Override `code_mirror_cloud_socket` with an empty value if you need the older TCP listener.
 
 Unix socket mode installs the `acl` package independently of the overridable base-package list. On every Cloud start, a privileged `ExecStartPre` installs the access and default ACLs before Cloud can create the socket, so the new socket inherits Caddy's `rw-` entry. Systemd then reapplies its `RuntimeDirectoryMode=0700` baseline while launching Cloud, which can reset the directory access ACL mask, and an identical `ExecStartPost` restores that mask. The named `caddy` user has traverse-only (`--x`) directory access; Caddy cannot list, create, or delete directory entries. The data directory remains mode `0700`, Cloud uses `UMask=0007`, and explicit ACL entries provide the narrow exception to the runtime directory's `0700` systemd baseline while keeping its owning-group entry at `---`.

@@ -55,6 +55,22 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 	}
 }
 
+func TestIsAllowedDirectReadRequest(t *testing.T) {
+	for _, path := range []string{"/global/health", "/cm/models", "/file", "/file/content", "/vcs/diff", "/session/status", "/session/ses_1/message", "/session/ses_1/message/msg_1", "/session/ses_1/message/msg_1/part/prt_1/blob/blob_1", "/session/ses_1/todo", "/session/ses_1/diff"} {
+		if !IsAllowedDirectReadRequest("GET", path) {
+			t.Errorf("GET %s should be allowed", path)
+		}
+	}
+	for _, path := range []string{"/project", "/project/current", "/session", "/session/ses_1", "/session/ses_1/children", "/event", "/internal/direct/offer", "/session//ses_1/message", "/session/ses_1/../message", "/session/ses_1/./message", "/session/ses_1/message/", "/session/ses_1/message%2Fmsg", "/session/ses_1/message?x=1", "/session/ses_1/message#part", "/session\\ses_1\\message"} {
+		if IsAllowedDirectReadRequest("GET", path) {
+			t.Errorf("GET %s should be denied", path)
+		}
+	}
+	if IsAllowedDirectReadRequest("POST", "/session/ses_1/message") {
+		t.Fatal("direct write was allowed")
+	}
+}
+
 func TestExactMessagePathIDs(t *testing.T) {
 	for _, tc := range []struct {
 		method, path, session, message string

@@ -59,6 +59,44 @@
           - (code_mirror_cloud_socket | default('') | length == 0) or (code_mirror_cloud_socket | dirname == code_mirror_runtime_dir)
         fail_msg: "Set the required domain, URL, secrets, and a single-level /run/<safe-name> runtime directory; a non-empty code_mirror_cloud_socket must be directly inside code_mirror_runtime_dir."
 
+    - name: Validate optional direct STUN deployment
+      ansible.builtin.assert:
+        that:
+          - ansible_os_family == 'Debian'
+          - code_mirror_direct_stun_dns_name | default('') is match('^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z]{2,63}$')
+          - code_mirror_stun_listen_port | string is match('^[0-9]+$')
+          - code_mirror_stun_listen_port | int >= 1
+          - code_mirror_stun_listen_port | int <= 65535
+          - code_mirror_stun_listen_address | default('') is match('^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9A-Fa-f:]+$')
+          - code_mirror_stun_external_ip | default('') is match('^$|^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9A-Fa-f:]+)(?:/(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9A-Fa-f:]+))?$')
+          - code_mirror_stun_realm | default('') is match('^[^\\x00-\\x1F\\x7F]+$')
+          - code_mirror_stun_server_name | default('') is match('^[^\\x00-\\x1F\\x7F]+$')
+          - code_mirror_direct_stun_urls | default('') is match('^stun:' ~ code_mirror_direct_stun_dns_name ~ ':' ~ (code_mirror_stun_listen_port | string) ~ '(?:,stun:' ~ code_mirror_direct_stun_dns_name ~ ':' ~ (code_mirror_stun_listen_port | string) ~ ')*$')
+        fail_msg: >-
+          Direct STUN requires a Debian-family host with coturn, a DNS hostname, a valid port, and a STUN URL.
+          The STUN DNS record must be DNS-only and resolve directly to this host: do not place it behind a CDN,
+          HTTP proxy, or Caddy. Open UDP {{ code_mirror_stun_listen_port | default(3478) }} directly in the
+          provider and host firewalls; optionally open the same TCP port for STUN over TCP.
+      when: code_mirror_stun_enabled | default(false) | bool
+
+    - name: Validate coturn IP literals without external Ansible collections
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - >-
+            import ipaddress, sys; external = sys.argv[2]; parts = external.split('/'); assert not external or (len(parts) in (1, 2) and all(parts)); ipaddress.ip_address(sys.argv[1]); [ipaddress.ip_address(part) for part in parts if part]
+          - "{{ code_mirror_stun_listen_address }}"
+          - "{{ code_mirror_stun_external_ip | default('') }}"
+      changed_when: false
+      when: code_mirror_stun_enabled | default(false) | bool
+
+    - name: Gather service facts before coturn ownership preflight
+      ansible.builtin.service_facts:
+
+    - name: Preflight coturn ownership before package installation
+      ansible.builtin.include_tasks: tasks/coturn-preflight.yml
+
     - name: Update apt cache
       ansible.builtin.apt:
         update_cache: true
@@ -69,6 +107,12 @@
       ansible.builtin.package:
         name: "{{ code_mirror_base_packages }}"
         state: present
+
+    - name: Install coturn for direct STUN
+      ansible.builtin.apt:
+        name: coturn
+        state: present
+      when: code_mirror_stun_enabled | default(false) | bool
 
     - name: Install ACL support for the Cloud socket
       ansible.builtin.package:
@@ -174,6 +218,9 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Configure optional coturn STUN service
+      ansible.builtin.include_tasks: tasks/coturn.yml
 
     - name: Upload Cloud binary
       ansible.builtin.copy:
@@ -314,6 +361,7 @@
           - "Caddy is serving {{ code_mirror_public_url }}"
           - "Caddy TLS certificate: {{ code_mirror_tls_cert_path }}"
           - "Data path: {{ code_mirror_data_dir }}"
+          - "Direct STUN: {{ code_mirror_direct_stun_urls | default('disabled') if (code_mirror_stun_enabled | default(false) | bool) else 'disabled' }} (UDP {{ code_mirror_stun_listen_port | default(3478) }} must be opened directly; optional TCP)"
 
   handlers:
     - name: reload systemd
@@ -324,3 +372,9 @@
       ansible.builtin.service:
         name: "{{ code_mirror_service_name }}"
         state: restarted
+
+    - name: restart coturn
+      ansible.builtin.service:
+        name: coturn
+        state: restarted
+      when: not (code_mirror_stun_fixture_mode | default(false) | bool)

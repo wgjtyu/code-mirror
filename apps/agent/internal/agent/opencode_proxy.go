@@ -121,7 +121,49 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
 	}
+	if p.isRealtimeSnapshotRequest(request) {
+		return p.handleRealtimeSnapshot(ctx, request)
+	}
 	return p.handle(ctx, request, true)
+}
+
+func (p *OpencodeProxy) isRealtimeSnapshotRequest(request protocol.Envelope) bool {
+	if request.Method != http.MethodGet || messageSessionID(request.Path) == "" {
+		return false
+	}
+	for name, value := range request.Headers {
+		if strings.EqualFold(name, protocol.RealtimeSnapshotHeader) && strings.EqualFold(value, "true") {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *OpencodeProxy) handleRealtimeSnapshot(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	baseURL, err := p.baseURL(ctx, request.ProjectPath)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	key, err := joinURL(baseURL, "/global/event", "")
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	fanout := p.eventFanoutFor(key)
+	fanout.barrier.Lock()
+	defer fanout.barrier.Unlock()
+	response, err := p.handle(ctx, request, true)
+	if err != nil || !response.OK || response.Status < http.StatusOK || response.Status >= http.StatusMultipleChoices {
+		return response, err
+	}
+	fanout.mu.Lock()
+	epoch, sequence := fanout.eventEpoch, fanout.nextEventSequence
+	fanout.mu.Unlock()
+	if response.Headers == nil {
+		response.Headers = map[string]string{}
+	}
+	response.Headers[protocol.OpencodeEventEpochHeader] = epoch
+	response.Headers[protocol.OpencodeEventSequenceHeader] = strconv.FormatUint(sequence, 10)
+	return response, nil
 }
 
 func (p *OpencodeProxy) handleSessionCatalog(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
@@ -608,7 +650,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		mutation = p.pageCache().beginMutation(request.ProjectPath, sessionID)
 		defer p.pageCache().endMutation(mutation)
 	}
-	cacheablePage := request.Method == http.MethodGet && sessionID != "" && paging.enabled() && paging.after == "" && paging.kind == "message" && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message")
+	cacheablePage := !p.isRealtimeSnapshotRequest(request) && request.Method == http.MethodGet && sessionID != "" && paging.enabled() && paging.after == "" && paging.kind == "message" && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message")
 	serveEpoch := uint64(0)
 	if p.Manager != nil && p.ResolveBaseURL == nil {
 		serveEpoch = p.Manager.ServeEpoch(request.ProjectPath)

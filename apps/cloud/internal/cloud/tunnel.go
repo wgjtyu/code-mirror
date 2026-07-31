@@ -34,6 +34,7 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	previous := s.tunnels.take(deviceID)
+	leases := s.directLeases.removeDevice(deviceID)
 	if previous != nil {
 		previous.closePending(ErrTunnelClosed)
 		if previous.conn != nil {
@@ -45,22 +46,27 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	s.tunnels.install(deviceID, tunnel)
 	s.devices.setOnline(deviceID, true)
 	s.deviceLifecycleMu.Unlock()
+	s.closeActiveDirectLeases(leases)
 	defer func() {
 		tunnel.closePending(ErrTunnelClosed)
 		s.deviceLifecycleMu.Lock()
+		var leases []*directLease
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
+			leases = s.directLeases.removeDevice(deviceID)
 			s.eventBridges.removeDevice(deviceID)
 			s.devices.setOnline(deviceID, false)
 		}
 		s.deviceLifecycleMu.Unlock()
+		s.closeActiveDirectLeases(leases)
 	}()
 
 	s.serveAgentTunnel(r.Context(), deviceID, tunnel)
 }
 
 // disconnectDeviceLocked must run under deviceLifecycleMu after persistence succeeds.
-func (s *Server) disconnectDeviceLocked(deviceID string) {
+func (s *Server) disconnectDeviceLocked(deviceID string) []*directLease {
 	tunnel := s.tunnels.take(deviceID)
+	leases := s.directLeases.removeDevice(deviceID)
 	if tunnel != nil {
 		tunnel.closePending(ErrTunnelClosed)
 		if tunnel.conn != nil {
@@ -69,6 +75,7 @@ func (s *Server) disconnectDeviceLocked(deviceID string) {
 	}
 	s.eventBridges.removeDevice(deviceID)
 	s.devices.setOnline(deviceID, false)
+	return leases
 }
 
 func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *agentTunnel) {

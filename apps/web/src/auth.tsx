@@ -2,6 +2,7 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { Link } from "react-router";
 import { Box, Button, Card, Loader, Stack, Text, Title } from "@mantine/core";
 import { CurrentUser, login as apiLogin, logout as apiLogout, me, unauthorizedEventName } from "./api";
+import { closeAllDirectTransports } from "./directTransport";
 
 export type AuthState = "checking" | "anonymous" | "authenticated";
 
@@ -21,6 +22,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null);
 
   const clearLocalAuth = useCallback(() => {
+    closeAllDirectTransports();
     setCurrentUser(null);
     setAuth("anonymous");
   }, []);
@@ -49,9 +51,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuth("authenticated");
     },
     signOut: async () => {
-      await apiLogout();
-      setCurrentUser(null);
-      setAuth("anonymous");
+      try {
+        await apiLogout();
+      } finally {
+        clearLocalAuth();
+      }
     },
     clearLocalAuth,
     refreshCurrentUser: async () => {

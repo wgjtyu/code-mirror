@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -85,6 +87,13 @@ type deviceEventSubscriber struct {
 	ch chan protocol.Envelope
 }
 
+func (b *deviceEventBridge) closeSubscribersLocked() {
+	for id, subscriber := range b.subscribers {
+		delete(b.subscribers, id)
+		close(subscriber.ch)
+	}
+}
+
 func newEventHub() *eventHub {
 	hub := &eventHub{
 		register:   make(chan eventSubscriber),
@@ -126,10 +135,7 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 	if bridge != nil && bridge.tunnel != tunnel {
 		delete(b.bridges, deviceID)
 		stale = bridge
-		for subscriberID, subscriber := range bridge.subscribers {
-			delete(bridge.subscribers, subscriberID)
-			close(subscriber.ch)
-		}
+		bridge.closeSubscribersLocked()
 		bridge = nil
 		zap.L().Warn("opencode event bridge replaced stale tunnel", zap.String("deviceID", deviceID), zap.String("subscriptionID", stale.subscriptionID))
 	}
@@ -196,18 +202,32 @@ func (b *deviceEventBridges) runBridge(deviceID string, bridge *deviceEventBridg
 			b.mu.Unlock()
 			return
 		}
-		subscribers := make([]deviceEventSubscriber, 0, len(bridge.subscribers))
-		for _, subscriber := range bridge.subscribers {
-			subscribers = append(subscribers, subscriber)
-		}
-		b.mu.Unlock()
-
-		for _, subscriber := range subscribers {
+		for id, subscriber := range bridge.subscribers {
 			select {
 			case subscriber.ch <- event:
 			default:
+				// A slow browser cannot safely resume after an event loss. Closing
+				// its stream makes it reconnect through a snapshot boundary.
+				delete(bridge.subscribers, id)
+				close(subscriber.ch)
 			}
 		}
+		b.mu.Unlock()
+	}
+	b.removeBridge(deviceID, bridge)
+}
+
+func (b *deviceEventBridges) removeBridge(deviceID string, expected *deviceEventBridge) {
+	var cleanup *deviceEventBridge
+	b.mu.Lock()
+	if b.bridges[deviceID] == expected {
+		delete(b.bridges, deviceID)
+		cleanup = expected
+		expected.closeSubscribersLocked()
+	}
+	b.mu.Unlock()
+	if cleanup != nil {
+		b.closeBridge(cleanup)
 	}
 }
 
@@ -237,10 +257,7 @@ func (b *deviceEventBridges) removeDevice(deviceID string) {
 	if bridge := b.bridges[deviceID]; bridge != nil {
 		delete(b.bridges, deviceID)
 		cleanup = bridge
-		for subscriberID, subscriber := range bridge.subscribers {
-			delete(bridge.subscribers, subscriberID)
-			close(subscriber.ch)
-		}
+		bridge.closeSubscribersLocked()
 	}
 	b.mu.Unlock()
 	if cleanup != nil {
@@ -275,6 +292,9 @@ func (h *eventHub) run() {
 			select {
 			case ch <- event:
 			default:
+				delete(subscribers, event.SubscriptionID)
+				close(ch)
+				zap.L().Warn("event hub subscriber overflow", zap.String("subscriptionID", event.SubscriptionID), zap.String("event", event.Event))
 			}
 		}
 	}
@@ -294,7 +314,10 @@ func (h *eventHub) send(event protocol.Envelope) {
 	select {
 	case h.publish <- event:
 	default:
-		zap.L().Warn("event hub dropped event", zap.String("subscriptionID", event.SubscriptionID), zap.String("event", event.Event))
+		// The hub owns channel closure. Queue the removal rather than silently
+		// losing a state mutation for a browser that cannot reconcile it.
+		go h.unsubscribe(event.SubscriptionID)
+		zap.L().Warn("event hub publish overflow", zap.String("subscriptionID", event.SubscriptionID), zap.String("event", event.Event))
 	}
 }
 
@@ -434,10 +457,6 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	_, _ = fmt.Fprintf(w, "event: connected\ndata: %s\n\n", mustJSON(map[string]string{"deviceId": deviceID}))
-	flusher.Flush()
-	zap.L().Info("opencode events stream connected", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
-
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
 	retrySubscribe := time.NewTicker(2 * time.Second)
@@ -447,6 +466,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 
 	var events chan protocol.Envelope
 	lastAgentOffline := false
+	connected := false
 	trySubscribe := func() {
 		if events != nil {
 			return
@@ -473,6 +493,13 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		events = nextEvents
 		release = nextRelease
 		lastAgentOffline = false
+		if !connected {
+			eventsSent++
+			writeOpencodeSSE(w, "connected", "", "", map[string]string{"deviceId": deviceID})
+			flusher.Flush()
+			connected = true
+			zap.L().Info("opencode events stream connected", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
+		}
 	}
 	trySubscribe()
 	for {
@@ -508,14 +535,14 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			flusher.Flush()
 		case event, ok := <-events:
 			if !ok {
-				events = nil
 				if release != nil {
 					release()
 					release = nil
 				}
-				lastAgentOffline = false
-				trySubscribe()
-				continue
+				eventsSent++
+				writeOpencodeSSE(w, "event_subscribe_failed", "", "", map[string]string{"message": "event bridge closed"})
+				flusher.Flush()
+				return
 			}
 			name := event.Event
 			if name == "" {
@@ -545,7 +572,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 				continue
 			}
 			eventsSent++
-			writeOpencodeSSE(w, name, event.ProjectID, event.ProjectPath, json.RawMessage(event.Body))
+			writeOpencodeSSE(w, name, event.ProjectID, event.ProjectPath, json.RawMessage(event.Body), opencodeEventCursor(event))
 			flusher.Flush()
 		}
 	}
@@ -585,11 +612,6 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 		zap.L().Info("opencode events websocket closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
-	if err := writeOpencodeWS(r.Context(), conn, "connected", "", "", map[string]string{"deviceId": deviceID}); err != nil {
-		return
-	}
-	zap.L().Info("opencode events websocket connected", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
-
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
 	retrySubscribe := time.NewTicker(2 * time.Second)
@@ -599,6 +621,7 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 
 	var events chan protocol.Envelope
 	lastAgentOffline := false
+	connected := false
 	trySubscribe := func() bool {
 		if events != nil {
 			return true
@@ -627,6 +650,14 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 		events = nextEvents
 		release = nextRelease
 		lastAgentOffline = false
+		if !connected {
+			eventsSent++
+			if err := writeOpencodeWS(r.Context(), conn, "connected", "", "", map[string]string{"deviceId": deviceID}); err != nil {
+				return false
+			}
+			connected = true
+			zap.L().Info("opencode events websocket connected", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
+		}
 		return true
 	}
 	if !trySubscribe() {
@@ -670,16 +701,13 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 			}
 		case event, ok := <-events:
 			if !ok {
-				events = nil
 				if release != nil {
 					release()
 					release = nil
 				}
-				lastAgentOffline = false
-				if !trySubscribe() {
-					return
-				}
-				continue
+				eventsSent++
+				_ = writeOpencodeWS(r.Context(), conn, "event_subscribe_failed", "", "", map[string]string{"message": "event bridge closed"})
+				return
 			}
 			name := event.Event
 			if name == "" {
@@ -709,7 +737,81 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 				continue
 			}
 			eventsSent++
-			if err := writeOpencodeWS(r.Context(), conn, name, event.ProjectID, event.ProjectPath, json.RawMessage(event.Body)); err != nil {
+			if err := writeOpencodeWS(r.Context(), conn, name, event.ProjectID, event.ProjectPath, json.RawMessage(event.Body), opencodeEventCursor(event)); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleDeviceControlEventsWS(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	cookie, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
+	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)
+	defer releaseGrantEvents()
+	defer releasePreferenceEvents()
+	if err := writeOpencodeWS(r.Context(), conn, "connected", "", "", map[string]string{"deviceId": deviceID}); err != nil {
+		return
+	}
+
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+	refreshAccess := time.NewTicker(30 * time.Second)
+	defer refreshAccess.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepalive.C:
+			if err := writeOpencodeWS(r.Context(), conn, "keepalive", "", "", map[string]string{"deviceId": deviceID}); err != nil {
+				return
+			}
+		case <-refreshAccess.C:
+			currentUser, valid := s.auth.userForToken(cookie.Value)
+			if !valid || currentUser.ID != user.ID || !s.canAccessDevice(currentUser, deviceID, resourceRoleViewer) {
+				_ = conn.Close(websocket.StatusPolicyViolation, "access revoked")
+				return
+			}
+		case event, ok := <-grantEvents:
+			if !ok {
+				grantEvents = nil
+				continue
+			}
+			if event.DeviceID != deviceID {
+				continue
+			}
+			if err := writeOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", event); err != nil {
+				return
+			}
+		case event, ok := <-preferenceEvents:
+			if !ok {
+				preferenceEvents = nil
+				continue
+			}
+			if event.DeviceID != deviceID {
+				continue
+			}
+			if err := writeOpencodeWS(r.Context(), conn, "session_preferences_changed", event.ProjectID, "", event); err != nil {
 				return
 			}
 		}
@@ -908,14 +1010,14 @@ func stringFromNested(value any, keys ...string) string {
 	return ""
 }
 
-func writeOpencodeSSE(w http.ResponseWriter, name string, projectID string, projectPath string, body any) {
-	payload := mustJSON(map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body})
+func writeOpencodeSSE(w http.ResponseWriter, name string, projectID string, projectPath string, body any, cursor ...*opencodeEventCursorValue) {
+	payload := mustJSON(opencodeEventPayload(name, projectID, projectPath, body, cursor...))
 	_, _ = fmt.Fprint(w, "event: opencode\n")
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 }
 
-func writeOpencodeWS(ctx context.Context, conn *websocket.Conn, name string, projectID string, projectPath string, body any) error {
-	payload, err := json.Marshal(map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body})
+func writeOpencodeWS(ctx context.Context, conn *websocket.Conn, name string, projectID string, projectPath string, body any, cursor ...*opencodeEventCursorValue) error {
+	payload, err := json.Marshal(opencodeEventPayload(name, projectID, projectPath, body, cursor...))
 	if err != nil {
 		return err
 	}
@@ -929,6 +1031,57 @@ func writeOpencodeWS(ctx context.Context, conn *websocket.Conn, name string, pro
 		return err
 	}
 	return conn.Write(ctx, websocket.MessageBinary, buffer.Bytes())
+}
+
+func opencodeEventPayload(name, projectID, projectPath string, body any, cursor ...*opencodeEventCursorValue) map[string]any {
+	payload := map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body}
+	if len(cursor) == 1 && cursor[0] != nil {
+		payload["epoch"] = cursor[0].Epoch
+		payload["sequence"] = cursor[0].Sequence
+	}
+	return payload
+}
+
+type opencodeEventCursorValue struct {
+	Epoch    string
+	Sequence uint64
+}
+
+func opencodeEventCursor(event protocol.Envelope) *opencodeEventCursorValue {
+	var epoch, sequenceValue string
+	for name, value := range event.Headers {
+		switch {
+		case strings.EqualFold(name, protocol.OpencodeEventEpochHeader):
+			epoch = value
+		case strings.EqualFold(name, protocol.OpencodeEventSequenceHeader):
+			sequenceValue = value
+		}
+	}
+	if !validOpencodeEventEpoch(epoch) || sequenceValue == "" {
+		return nil
+	}
+	for _, r := range sequenceValue {
+		if r < '0' || r > '9' {
+			return nil
+		}
+	}
+	sequence, err := strconv.ParseUint(sequenceValue, 10, 64)
+	if err == nil && sequence > 0 {
+		return &opencodeEventCursorValue{Epoch: epoch, Sequence: sequence}
+	}
+	return nil
+}
+
+func validOpencodeEventEpoch(value string) bool {
+	if len(value) < 16 || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }
 
 func mustJSON(value any) string {

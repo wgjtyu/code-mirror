@@ -48,6 +48,7 @@ type sessionDiagnostic struct {
 type sessionValidation struct {
 	User       User
 	OK         bool
+	ExpiresAt  time.Time
 	Diagnostic sessionDiagnostic
 }
 
@@ -233,10 +234,16 @@ func (a *authStore) validateSession(token string) sessionValidation {
 		return sessionValidation{Diagnostic: sessionDiagnostic{Reason: "missing_cookie"}}
 	}
 	if a.db == nil {
-		valid := a.valid(token)
+		a.mu.Lock()
+		expiresAt, valid := a.sessions[token]
+		if valid && !time.Now().UTC().Before(expiresAt) {
+			delete(a.sessions, token)
+			valid = false
+		}
+		a.mu.Unlock()
 		if valid {
 			user := User{Username: a.username, Role: "admin"}
-			return sessionValidation{User: user, OK: true, Diagnostic: sessionDiagnostic{Reason: "valid", Exists: true, Username: a.username}}
+			return sessionValidation{User: user, OK: true, ExpiresAt: expiresAt, Diagnostic: sessionDiagnostic{Reason: "valid", Exists: true, Username: a.username}}
 		}
 		return sessionValidation{Diagnostic: sessionDiagnostic{Reason: "invalid_session"}}
 	}
@@ -260,7 +267,8 @@ WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.Expi
 	diagnostic.Exists = true
 	diagnostic.UserDisabled = disabled != 0
 	diagnostic.Username = user.Username
-	if expiresAt, err := time.Parse(time.RFC3339Nano, diagnostic.ExpiresAt); err == nil && time.Now().UTC().After(expiresAt) {
+	expiresAt, err := time.Parse(time.RFC3339Nano, diagnostic.ExpiresAt)
+	if err != nil || !time.Now().UTC().Before(expiresAt) {
 		diagnostic.Expired = true
 		diagnostic.Reason = "session_expired"
 		return sessionValidation{Diagnostic: diagnostic}
@@ -279,7 +287,7 @@ WHERE auth_sessions.token = ?`, token).Scan(&diagnostic.UserID, &diagnostic.Expi
 	user.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
 	user.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
 	diagnostic.Reason = "valid"
-	return sessionValidation{User: user, OK: true, Diagnostic: diagnostic}
+	return sessionValidation{User: user, OK: true, ExpiresAt: expiresAt, Diagnostic: diagnostic}
 }
 
 func sessionTokenFingerprint(token string) string {

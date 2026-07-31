@@ -4,6 +4,7 @@ import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, RequireAdmin, useAuth } from "./auth";
+import * as directTransport from "./directTransport";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -41,12 +42,25 @@ describe("AuthProvider", () => {
       { path: "/api/auth/logout", body: { ok: true } },
     ]);
 
-    renderAuth(<SignOutProbe />);
+    renderAuth(<HandledSignOutProbe />);
 
     expect(await screen.findByText("authenticated:admin")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
     expect(await screen.findByText("anonymous:none")).toBeInTheDocument();
+  });
+
+  it("closes direct transports even when logout fails", async () => {
+    const close = vi.spyOn(directTransport, "closeAllDirectTransports");
+    mockFetch([
+      { path: "/api/me", body: user("admin", "admin") },
+      { path: "/api/auth/logout", status: 500, body: { error: { message: "logout failed" } } },
+    ]);
+    renderAuth(<HandledSignOutProbe />);
+    expect(await screen.findByText("authenticated:admin")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("anonymous:none")).toBeInTheDocument();
+    expect(close).toHaveBeenCalled();
   });
 });
 
@@ -99,6 +113,16 @@ function SignOutProbe() {
     <>
       <div>{auth}:{currentUser?.username || "none"}</div>
       <button onClick={() => void signOut()}>Sign out</button>
+    </>
+  );
+}
+
+function HandledSignOutProbe() {
+  const { auth, currentUser, signOut } = useAuth();
+  return (
+    <>
+      <div>{auth}:{currentUser?.username || "none"}</div>
+      <button onClick={() => void signOut().catch(() => undefined)}>Sign out</button>
     </>
   );
 }

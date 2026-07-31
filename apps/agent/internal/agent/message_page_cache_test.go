@@ -291,10 +291,10 @@ func TestSubscribeEventsClearsCacheBeforeStreamStarts(t *testing.T) {
 	p := &OpencodeProxy{ResolveBaseURL: func(string) (string, error) { return "http://127.0.0.1:1", nil }}
 	cache := p.pageCache()
 	before := cache.generationSnapshot()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := p.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub"}, func(protocol.Envelope) error { return nil }); err != nil {
-		t.Fatal(err)
+	if err := p.SubscribeEvents(ctx, protocol.Envelope{SubscriptionID: "sub"}, func(protocol.Envelope) error { return nil }); err == nil {
+		t.Fatal("subscription unexpectedly acknowledged without an upstream event response")
 	}
 	if got := cache.generationSnapshot(); got <= before {
 		t.Fatalf("generation=%d, want greater than %d", got, before)

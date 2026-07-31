@@ -1,5 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from "react";
-import { logFrontend, me, opencodeEventsURL, opencodeEventsWSURL } from "./api";
+import { logFrontend, me, opencodeControlEventsWSURL, opencodeEventsURL, opencodeEventsWSURL } from "./api";
+import { closeDirectTransport, subscribeDirectEventStream } from "./directTransport";
 import { decodeOpencodeWSMessage, dispatchSubAgentMessageEvent, errorMessage } from "./appHelpers";
 import { opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParser";
 import { SubAgentMessageListener } from "./messageRendering";
@@ -20,6 +21,7 @@ type UseRealtimeEventStreamOptions = {
   scrollMessagesToEndIfNearBottom: () => void;
   notifyTaskCompleted: (sessionID: string) => void;
   refreshSelectedSessionStatus: (reason: string) => Promise<void>;
+  refreshSelectedSessionSnapshot: () => Promise<EventCursor>;
   markPendingSessionActivity: (sessionID: string) => void;
   refreshPendingPermissions: () => Promise<boolean>;
   refreshPendingQuestions: (reason?: string) => Promise<boolean>;
@@ -33,19 +35,65 @@ type UseRealtimeEventStreamOptions = {
   navigateHome: () => void;
 };
 
+const DIRECT_HANDOFF_MAX_EVENTS = 256;
+const DIRECT_HANDOFF_MAX_BYTES = 1 << 20;
+
+type EventCursor = { epoch: string; sequence: number };
+type BufferedEvent = { data: string; cursor: EventCursor };
+
+export function normalizeSnapshotReplay(data: string): string {
+  try {
+    const frame = JSON.parse(data) as { body?: unknown };
+    const body = frame.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return data;
+    const payload = (body as { payload?: unknown }).payload;
+    const event = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload as Record<string, unknown>
+      : body as Record<string, unknown>;
+    if (event.type !== "message.part.updated") return data;
+    const properties = event.properties;
+    if (!properties || typeof properties !== "object" || Array.isArray(properties) || !("part" in properties)) return data;
+    const copy = JSON.parse(data) as { body: Record<string, unknown> };
+    const target = copy.body.payload && typeof copy.body.payload === "object" ? copy.body.payload as Record<string, unknown> : copy.body;
+    const targetProperties = target.properties as Record<string, unknown>;
+    delete targetProperties.delta;
+    return JSON.stringify(copy);
+  } catch {
+    return data;
+  }
+}
+
+function opencodeEventCursor(data: string): EventCursor | undefined {
+  try {
+    const value: unknown = JSON.parse(data);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const { epoch, sequence } = value as { epoch?: unknown; sequence?: unknown };
+    const valid = typeof epoch === "string"
+      && /^[A-Za-z0-9_-]{16,128}$/.test(epoch)
+      && typeof sequence === "number"
+      && Number.isSafeInteger(sequence)
+      && sequence > 0;
+    return valid ? { epoch, sequence } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createSerializedFrameQueue<T>(
   isCancelled: () => boolean,
-  apply: (value: T) => Promise<void> | void,
+  apply: (value: T, isCurrent: () => boolean) => Promise<void> | void,
   onError: (error: unknown) => void,
 ) {
   let tail = Promise.resolve();
   return function enqueueFrame(decode: () => Promise<T> | T, isCurrent: () => boolean = () => true) {
-    tail = tail.then(async () => {
-      if (isCancelled() || !isCurrent()) return;
-      const value = await decode();
-      if (isCancelled() || !isCurrent()) return;
-      await apply(value);
-    }).catch(onError);
+    tail = tail
+      .then(async () => {
+        if (isCancelled() || !isCurrent()) return;
+        const value = await decode();
+        if (isCancelled() || !isCurrent()) return;
+        await apply(value, isCurrent);
+      })
+      .catch(onError);
   };
 }
 
@@ -63,6 +111,7 @@ export function useRealtimeEventStream({
   scrollMessagesToEndIfNearBottom,
   notifyTaskCompleted,
   refreshSelectedSessionStatus,
+  refreshSelectedSessionSnapshot,
   markPendingSessionActivity,
   refreshPendingPermissions,
   refreshPendingQuestions,
@@ -76,6 +125,7 @@ export function useRealtimeEventStream({
   navigateHome,
 }: UseRealtimeEventStreamOptions) {
   const refreshSelectedSessionStatusRef = useRef(refreshSelectedSessionStatus);
+  const refreshSelectedSessionSnapshotRef = useRef(refreshSelectedSessionSnapshot);
   const refreshPendingPermissionsRef = useRef(refreshPendingPermissions);
   const refreshPendingQuestionsRef = useRef(refreshPendingQuestions);
   const refreshDevicesRef = useRef(refreshDevices);
@@ -87,6 +137,7 @@ export function useRealtimeEventStream({
   const refreshMySharesRef = useRef(refreshMyShares);
 
   refreshSelectedSessionStatusRef.current = refreshSelectedSessionStatus;
+  refreshSelectedSessionSnapshotRef.current = refreshSelectedSessionSnapshot;
   refreshPendingPermissionsRef.current = refreshPendingPermissions;
   refreshPendingQuestionsRef.current = refreshPendingQuestions;
   refreshDevicesRef.current = refreshDevices;
@@ -106,12 +157,29 @@ export function useRealtimeEventStream({
     let cancelled = false;
     let source: EventSource | undefined;
     let socket: WebSocket | undefined;
+    let controlSocket: WebSocket | undefined;
     let fallbackStarted = false;
     let hasOpened = false;
+    let activeSource: "direct" | "relay" | undefined;
+    let transportGeneration = 0;
+    let directGeneration = 0;
+    let relayGeneration = 0;
+    let handoff: "toDirect" | "toRelay" | undefined;
+    let directBuffer: BufferedEvent[] = [];
+    let directBufferBytes = 0;
+    let currentEpoch: string | undefined;
+    let highestSequence = 0;
+    let relaySnapshotInFlight = false;
+    let latestRelaySnapshotGeneration = 0;
     let sessionRefreshInFlight: Promise<void> | undefined;
     let lastEventAt = Date.now();
     const touchEventStream = () => {
       lastEventAt = Date.now();
+    };
+    const activateSource = (next: "direct" | "relay") => {
+      if (activeSource !== next) transportGeneration++;
+      activeSource = next;
+      return transportGeneration;
     };
     const refreshRealtimeState = (reason: string) => {
       void refreshSelectedSessionStatusRef.current(reason);
@@ -143,15 +211,31 @@ export function useRealtimeEventStream({
       if (hasOpened) refreshSessionsAfterReconnect();
       hasOpened = true;
     };
-    const handleOpencodeEventData = async (data: string) => {
+    const handleOpencodeEventData = async (data: string, isCurrent: () => boolean) => {
       if (!data) return;
+      const cursor = opencodeEventCursor(data);
+      // Live OpenCode events always come from an established Agent epoch. An
+      // epoch change is reconciled through a fresh snapshot, never guessed.
+      if (cursor && currentEpoch && cursor.epoch !== currentEpoch) {
+        reconcileEventStream();
+        return;
+      }
+      if (cursor && cursor.sequence <= highestSequence) return;
+      if (cursor && currentEpoch === cursor.epoch && cursor.sequence > highestSequence + 1) {
+        reconcileEventStream();
+        return;
+      }
       const earlySessionID = opencodeEventSessionID(data);
       const opencodeEvent = await parseOpencodeEvent(data).catch((err) => {
         void logFrontend("warn", "opencode event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
         return null;
       });
-      if (cancelled) return;
+      if (cancelled || !isCurrent()) return;
       if (!opencodeEvent) return;
+      if (cursor) {
+        currentEpoch ||= cursor.epoch;
+        highestSequence = cursor.sequence;
+      }
       const eventDeviceId = opencodeEvent.deviceId;
       if (earlySessionID) markPendingSessionActivity(earlySessionID);
       opencodeEvent.deviceId ||= selectedDeviceId;
@@ -255,14 +339,37 @@ export function useRealtimeEventStream({
         void logFrontend("warn", "opencode realtime event application failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
       },
     );
+    const isControlFrame = (data: string) => {
+      try {
+        const event = JSON.parse(data) as { event?: unknown };
+        return ["connected", "keepalive", "agent_offline", "event_subscribe_failed", "resource_grants_changed", "session_preferences_changed"].includes(String(event.event));
+      } catch {
+        return false;
+      }
+    };
+    const isConnectedControlFrame = (data: string) => {
+      try {
+        return JSON.parse(data).event === "connected";
+      } catch {
+        return false;
+      }
+    };
+    const bufferHandoffEvent = (data: string) => {
+      const cursor = opencodeEventCursor(data);
+      if (!cursor || directBuffer.length >= DIRECT_HANDOFF_MAX_EVENTS || directBufferBytes + data.length > DIRECT_HANDOFF_MAX_BYTES) return false;
+      directBuffer.push({ data, cursor });
+      directBufferBytes += data.length;
+      return true;
+    };
     const startSSE = () => {
       if (cancelled || source) return;
       const nextSource = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
+      const generation = ++relayGeneration;
       source = nextSource;
-      const isCurrentSource = () => source === nextSource;
+      const isCurrentSource = () => source === nextSource && (activeSource === "relay" || handoff !== undefined);
       nextSource.onopen = () => {
         if (!isCurrentSource()) return;
-        handleStreamOpen();
+        touchEventStream();
       };
       nextSource.onerror = () => {
         if (!isCurrentSource()) return;
@@ -278,6 +385,14 @@ export function useRealtimeEventStream({
       nextSource.addEventListener("opencode", (event) => {
         if (!isCurrentSource()) return;
         touchEventStream();
+        if (isConnectedControlFrame(event.data)) {
+          if (handoff === "toRelay") void completeRelayHandoff(generation);
+          return;
+        }
+        if (handoff && !isControlFrame(event.data)) {
+          if (!bufferHandoffEvent(event.data)) invalidateDirect();
+          return;
+        }
         enqueueFrame(() => event.data, isCurrentSource);
       });
       nextSource.addEventListener("keepalive", () => {
@@ -294,54 +409,279 @@ export function useRealtimeEventStream({
       currentSocket.onclose = null;
       currentSocket.close();
     };
+    const retireControlSocket = () => {
+      const currentSocket = controlSocket;
+      if (!currentSocket) return;
+      controlSocket = undefined;
+      currentSocket.onopen = null;
+      currentSocket.onmessage = null;
+      currentSocket.onerror = null;
+      currentSocket.onclose = null;
+      currentSocket.close();
+    };
+    const retireSSE = () => {
+      const currentSource = source;
+      if (!currentSource) return;
+      source = undefined;
+      currentSource.onopen = null;
+      currentSource.onerror = null;
+      currentSource.close();
+    };
     const startSSEFallback = () => {
       if (fallbackStarted || cancelled) return;
       fallbackStarted = true;
       retireWebSocket();
+      if (handoff === "toDirect") {
+        directGeneration++;
+        retireControlSocket();
+        closeDirectTransport(selectedDeviceId);
+      }
+      // WebSocket-to-SSE has an unsubscribed interval. Treat the SSE stream as
+      // a fresh candidate instead of continuing with its first frame.
+      handoff = "toRelay";
+      directBuffer = [];
+      directBufferBytes = 0;
       void logFrontend("warn", "opencode events websocket fallback to sse", { deviceId: selectedDeviceId });
       startSSE();
     };
-    if (import.meta.env.MODE !== "test" && typeof WebSocket !== "undefined" && typeof DecompressionStream !== "undefined") {
-      const nextSocket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
-      socket = nextSocket;
-      const isCurrentSocket = () => socket === nextSocket;
-      nextSocket.binaryType = "arraybuffer";
-      nextSocket.onopen = () => {
-        if (!isCurrentSocket()) return;
-        handleStreamOpen();
-      };
-      nextSocket.onmessage = (event) => {
-        if (!isCurrentSocket()) return;
-        touchEventStream();
-        enqueueFrame(async () => {
-          try {
-            return await decodeOpencodeWSMessage(event.data);
-          } catch (err) {
-            if (!isCurrentSocket()) return "";
-            void logFrontend("warn", "opencode websocket event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
-            startSSEFallback();
-            return "";
+    const startRelay = () => {
+      if (cancelled || fallbackStarted || socket || source) return;
+      if (!activeSource && !handoff) handoff = "toRelay";
+      if (import.meta.env.MODE !== "test" && typeof WebSocket !== "undefined" && typeof DecompressionStream !== "undefined") {
+        const nextSocket = new WebSocket(opencodeEventsWSURL(selectedDeviceId));
+        const generation = ++relayGeneration;
+        socket = nextSocket;
+        const isCurrentSocket = () => socket === nextSocket && generation === relayGeneration && (activeSource === "relay" || handoff !== undefined);
+        nextSocket.binaryType = "arraybuffer";
+        nextSocket.onopen = () => {
+          if (!isCurrentSocket()) return;
+          touchEventStream();
+        };
+        nextSocket.onmessage = (event) => {
+          if (!isCurrentSocket()) return;
+          touchEventStream();
+          if (handoff && typeof event.data === "string" && isConnectedControlFrame(event.data)) {
+            void completeRelayHandoff(generation);
+            return;
           }
-        }, isCurrentSocket);
-      };
-      nextSocket.onerror = () => {
-        if (!isCurrentSocket()) return;
+          if (handoff) {
+            void decodeOpencodeWSMessage(event.data).then((data) => {
+              if (!isCurrentSocket() || !handoff) return;
+              if (isConnectedControlFrame(data)) {
+                void completeRelayHandoff(generation);
+              } else if (isControlFrame(data)) {
+                enqueueFrame(() => data, isCurrentSocket);
+              } else if (!bufferHandoffEvent(data)) {
+                invalidateDirect();
+              }
+            }).catch((err) => {
+              if (!isCurrentSocket()) return;
+              void logFrontend("warn", "opencode websocket event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
+              startSSEFallback();
+            });
+            return;
+          }
+          enqueueFrame(async () => {
+            try {
+              return await decodeOpencodeWSMessage(event.data);
+            } catch (err) {
+              if (!isCurrentSocket()) return "";
+              void logFrontend("warn", "opencode websocket event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
+              startSSEFallback();
+              return "";
+            }
+          }, isCurrentSocket);
+        };
+        nextSocket.onerror = () => {
+          if (!isCurrentSocket()) return;
+          setEventState("reconnecting");
+          startSSEFallback();
+        };
+        nextSocket.onclose = () => {
+          if (cancelled || !isCurrentSocket()) return;
+          setEventState("reconnecting");
+          startSSEFallback();
+        };
+      } else {
+        startSSE();
+      }
+    };
+    const refreshDirectBaseline = async () => {
+      const directory = activeDirectoryRef.current;
+      const snapshot = Promise.resolve().then(() => refreshSelectedSessionSnapshotRef.current());
+      await Promise.allSettled([
+        Promise.resolve().then(() => refreshSelectedSessionStatusRef.current("direct-handoff")),
+        Promise.resolve().then(() => refreshPendingPermissionsRef.current()),
+        Promise.resolve().then(() => refreshPendingQuestionsRef.current("direct-handoff")),
+        Promise.resolve().then(() => refreshProjectsRef.current()),
+        directory ? Promise.resolve().then(() => refreshActiveProjectSessionsRef.current(selectedDeviceId, directory)) : Promise.resolve(),
+      ]);
+      return snapshot;
+    };
+    const replayBufferedEvents = (boundary: EventCursor, isCurrent: () => boolean) => {
+      const buffered = directBuffer;
+      directBuffer = [];
+      directBufferBytes = 0;
+      for (const frame of buffered.sort((left, right) => left.cursor.sequence - right.cursor.sequence)) {
+        if (frame.cursor.epoch !== boundary.epoch || frame.cursor.sequence <= boundary.sequence) continue;
+        enqueueFrame(() => normalizeSnapshotReplay(frame.data), isCurrent);
+      }
+    };
+    const invalidateDirect = () => {
+      directGeneration++;
+      handoff = activeSource === "direct" ? "toRelay" : undefined;
+      directBuffer = [];
+      directBufferBytes = 0;
+      retireControlSocket();
+      if (activeSource === "direct") {
+        transportGeneration++;
+        activeSource = undefined;
+      }
+      closeDirectTransport(selectedDeviceId);
+      startRelay();
+    };
+    const completeRelayHandoff = async (generation = relayGeneration) => {
+      if (handoff !== "toRelay") return;
+      latestRelaySnapshotGeneration = Math.max(latestRelaySnapshotGeneration, generation);
+      if (relaySnapshotInFlight) return;
+      relaySnapshotInFlight = true;
+      const snapshotGeneration = latestRelaySnapshotGeneration;
+      try {
+        const boundary = await refreshSelectedSessionSnapshotRef.current();
+        if (cancelled || handoff !== "toRelay" || snapshotGeneration !== relayGeneration || snapshotGeneration !== latestRelaySnapshotGeneration) return;
+        currentEpoch = boundary.epoch;
+        highestSequence = boundary.sequence;
+        activateSource("relay");
+        handoff = undefined;
+        handleStreamOpen();
+        replayBufferedEvents(boundary, () => !cancelled && activeSource === "relay");
+      } catch {
         setEventState("reconnecting");
-        startSSEFallback();
-      };
-      nextSocket.onclose = () => {
-        if (cancelled || !isCurrentSocket()) return;
+        if (handoff === "toRelay" && snapshotGeneration === relayGeneration && snapshotGeneration === latestRelaySnapshotGeneration) {
+          retireWebSocket();
+          retireSSE();
+          handoff = undefined;
+          window.setTimeout(() => startRelay(), 200);
+        }
+      } finally {
+        relaySnapshotInFlight = false;
+        if (handoff === "toRelay" && latestRelaySnapshotGeneration > snapshotGeneration) {
+          void completeRelayHandoff();
+        }
+      }
+    };
+    const reconcileEventStream = () => {
+      if (activeSource === "direct") {
+        invalidateDirect();
+        return;
+      }
+      if (handoff === "toRelay") return;
+      handoff = "toRelay";
+      directBuffer = [];
+      directBufferBytes = 0;
+      void completeRelayHandoff();
+    };
+    const directCleanup = subscribeDirectEventStream(selectedDeviceId, {
+      onOpen: () => {
+        if (cancelled) return;
+        retireControlSocket();
+        const generation = ++directGeneration;
+        handoff = "toDirect";
+        directBuffer = [];
+        directBufferBytes = 0;
+        const nextControlSocket = new WebSocket(opencodeControlEventsWSURL(selectedDeviceId));
+        controlSocket = nextControlSocket;
+        // Relay must stay live until the snapshot establishes the direct baseline.
+        startRelay();
+        const isCurrentControlSocket = () => !cancelled && controlSocket === nextControlSocket && generation === directGeneration;
+        const failControl = () => {
+          if (!isCurrentControlSocket()) return;
+          invalidateDirect();
+        };
+        nextControlSocket.binaryType = "arraybuffer";
+        nextControlSocket.onopen = () => {
+          if (!isCurrentControlSocket()) return;
+          void refreshDirectBaseline().then((boundary) => {
+            if (!isCurrentControlSocket() || handoff !== "toDirect") return;
+            retireWebSocket();
+            retireSSE();
+            fallbackStarted = false;
+            activateSource("direct");
+            handoff = undefined;
+            handleStreamOpen();
+            currentEpoch = boundary.epoch;
+            highestSequence = boundary.sequence;
+            const activeGeneration = transportGeneration;
+            replayBufferedEvents(boundary, () => isCurrentControlSocket() && activeSource === "direct" && activeGeneration === transportGeneration && generation === directGeneration);
+          }).catch(() => {
+            if (isCurrentControlSocket()) invalidateDirect();
+          });
+        };
+        nextControlSocket.onmessage = (event) => {
+          if (!isCurrentControlSocket()) return;
+          const activeGeneration = transportGeneration;
+          touchEventStream();
+          void decodeOpencodeWSMessage(event.data).then((data) => {
+            if (!isCurrentControlSocket()) return;
+            // The relay remains the only control authority until direct activates.
+            if (handoff === "toDirect") return;
+            if (activeSource === "direct") enqueueFrame(() => data, () =>
+              isCurrentControlSocket() && activeSource === "direct" && activeGeneration === transportGeneration,
+            );
+          }).catch((err) => {
+            void logFrontend("warn", "opencode control event decode failed", { deviceId: selectedDeviceId, message: errorMessage(err) });
+            failControl();
+          });
+        };
+        nextControlSocket.onerror = failControl;
+        nextControlSocket.onclose = failControl;
+      },
+      onEvent: (data) => {
+        if (cancelled) return;
+        if (handoff === "toDirect") {
+          // A predecessor Agent cannot prove overlap ordering; fail closed.
+          if (!bufferHandoffEvent(data)) {
+            invalidateDirect();
+            return;
+          }
+          return;
+        }
+        if (activeSource !== "direct") return;
+        const generation = transportGeneration;
+        const activeDirectGeneration = directGeneration;
+        touchEventStream();
+        enqueueFrame(() => data, () => !cancelled && activeSource === "direct" && generation === transportGeneration && activeDirectGeneration === directGeneration);
+      },
+      onUnavailable: () => {
+        if (cancelled) return;
+        directGeneration++;
+        handoff = activeSource === "direct" ? "toRelay" : undefined;
+        directBuffer = [];
+        directBufferBytes = 0;
+        retireControlSocket();
+        if (activeSource === "direct") {
+          transportGeneration++;
+          activeSource = undefined;
+        }
         setEventState("reconnecting");
-        startSSEFallback();
-      };
-    } else {
-      startSSE();
-    }
+        startRelay();
+      },
+      onActivity: () => {
+        if (controlSocket) touchEventStream();
+      },
+    });
+    // The relay is the initial candidate. Do not leave an event-sized gap
+    // while WebRTC is still warming up.
+    startRelay();
     const staleTimer = window.setInterval(() => {
       if (cancelled || Date.now() - lastEventAt < 60_000) return;
       touchEventStream();
       setEventState("reconnecting");
       void logFrontend("warn", "opencode events heartbeat timeout", { deviceId: selectedDeviceId });
+      if (activeSource === "direct") {
+        invalidateDirect();
+        return;
+      }
       if (socket) {
         startSSEFallback();
         return;
@@ -354,10 +694,14 @@ export function useRealtimeEventStream({
     }, 10_000);
     return () => {
       cancelled = true;
+      handoff = undefined;
+      directBuffer = [];
+      directCleanup();
       sseAuthCheckInFlightRef.current = false;
       window.clearInterval(staleTimer);
       retireWebSocket();
-      source?.close();
+      retireControlSocket();
+      retireSSE();
       setEventState("offline");
     };
   }, [auth, selectedDeviceId]);

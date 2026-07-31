@@ -207,12 +207,14 @@ func (a *DesktopApp) restartLocked() {
 	manager.OnStatusChange = a.emitStatus
 	a.manager = manager
 	proxy := &agent.OpencodeProxy{Manager: manager}
+	direct := agent.NewDirectManager(config.DeviceID, proxy)
 	tunnel := agent.TunnelClient{
 		CloudURL:     config.CloudURL,
 		DeviceID:     config.DeviceID,
 		DeviceToken:  config.DeviceToken,
-		Handler:      proxy.Handle,
+		Handler:      direct.Handle,
 		EventHandler: proxy.SubscribeEvents,
+		OnDisconnect: direct.CloseAll,
 		OnStatus:     a.setConnectionStatus,
 		Logger:       a.logger,
 	}

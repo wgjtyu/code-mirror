@@ -32,6 +32,7 @@ func main() {
 	config := agent.LoadConfig()
 	manager := agent.NewOpencodeManager(config, logger)
 	proxy := &agent.OpencodeProxy{Manager: manager}
+	direct := agent.NewDirectManager(config.DeviceID, proxy)
 
 	logger.Info("code-mirror agent ready", zap.String("cloudURL", config.CloudURL), zap.String("logPath", loggerInfo.Path))
 	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
@@ -49,8 +50,9 @@ func main() {
 		CloudURL:     config.CloudURL,
 		DeviceID:     config.DeviceID,
 		DeviceToken:  config.DeviceToken,
-		Handler:      proxy.Handle,
+		Handler:      direct.Handle,
 		EventHandler: proxy.SubscribeEvents,
+		OnDisconnect: direct.CloseAll,
 		Logger:       logger,
 	}
 	if err := tunnel.Run(context.Background()); err != nil {

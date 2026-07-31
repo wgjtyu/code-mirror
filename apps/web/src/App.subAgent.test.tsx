@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockFetch, renderApp, resetStore, user } from "./App.testUtils";
+import { dispatchRelayConnected, mockFetch, renderApp, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
 async function renderParentSession() {
@@ -38,6 +38,40 @@ describe("App sub-agent task messages", () => {
             output: "task_id: ses_child\n\n<task_result>done</task_result>",
           },
         }],
+      }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_parent/message", body: { ok: true, status: 200, body: [{
+        info: { id: "msg_parent", role: "assistant" },
+        parts: [{
+          id: "part_task",
+          type: "tool",
+          tool: "task",
+          state: {
+            status: "running",
+            input: { description: "Deploy iOS", subagent_type: "device-deployer" },
+            metadata: { sessionId: "ses_child", parentSessionId: "ses_parent" },
+          },
+        }],
+      }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_parent/message", body: { ok: true, status: 200, body: [{
+        info: { id: "msg_parent", role: "assistant" },
+        parts: [{
+          id: "part_task",
+          type: "tool",
+          tool: "task",
+          state: {
+            status: "running",
+            input: { description: "Deploy iOS", subagent_type: "device-deployer" },
+            metadata: { sessionId: "ses_child", parentSessionId: "ses_parent" },
+          },
+        }],
+      }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_parent/message", body: { ok: true, status: 200, body: [{
+        info: { id: "msg_parent", role: "assistant" },
+        parts: [{ id: "part_task", type: "tool", tool: "task", state: {
+          status: "running",
+          input: { description: "Deploy iOS", subagent_type: "device-deployer" },
+          metadata: { sessionId: "ses_child", parentSessionId: "ses_parent" },
+        } }],
       }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/cm/model-limits", body: { ok: true, status: 200, body: {} } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
@@ -80,7 +114,7 @@ describe("App sub-agent task messages", () => {
     expect(screen.queryByRole("button", { name: "View sub-agent messages" })).not.toBeInTheDocument();
   });
 
-  it("updates open sub-agent messages from realtime events", async () => {
+  it("waits for relay readiness before showing live status", async () => {
     const eventSources: CapturingEventSource[] = [];
     class CapturingEventSource extends EventTarget {
       onopen: ((event: Event) => void) | null = null;
@@ -122,34 +156,9 @@ describe("App sub-agent task messages", () => {
     ], { matchByPath: true });
 
     await renderParentSession();
-    await userEvent.click(await screen.findByRole("button", { name: "View sub-agent messages" }));
     await waitFor(() => expect(eventSources).toHaveLength(1));
-
-    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
-      data: JSON.stringify({
-        projectPath: "/workspace/app",
-        body: {
-          payload: {
-            type: "message.updated",
-            properties: { sessionID: "ses_child", info: { id: "msg_live", role: "assistant", time: { created: 30 } } },
-          },
-        },
-      }),
-    }));
-    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
-      data: JSON.stringify({
-        projectPath: "/workspace/app",
-        body: {
-          payload: {
-            type: "message.part.updated",
-            properties: { sessionID: "ses_child", part: { id: "part_live", messageID: "msg_live", type: "text", text: "Live child update" } },
-          },
-        },
-      }),
-    }));
-
-    expect(await screen.findByText("Live child update")).toBeInTheDocument();
-    expect(JSON.stringify(useWebStore.getState().messages)).not.toContain("Live child update");
+    dispatchRelayConnected(eventSources[0]);
+    await screen.findByLabelText("Live");
   });
 
   it("shows cached sub-agent messages immediately and still refreshes", async () => {

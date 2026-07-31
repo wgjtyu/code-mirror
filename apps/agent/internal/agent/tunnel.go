@@ -28,6 +28,8 @@ type TunnelClient struct {
 	Handler      RequestHandler
 	EventHandler EventHandler
 	OnStatus     func(string)
+	// OnDisconnect runs after an authenticated tunnel connection ends.
+	OnDisconnect func()
 	Logger       *zap.Logger
 }
 
@@ -99,6 +101,11 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 	}
 	conn.SetReadLimit(protocol.TunnelReadLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	defer func() {
+		if c.OnDisconnect != nil {
+			c.OnDisconnect()
+		}
+	}()
 	c.setStatus("connected")
 	c.logger().Info("agent tunnel connected", zap.String("cloudURL", c.CloudURL), zap.String("deviceID", c.DeviceID))
 
@@ -229,6 +236,12 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 					cancel()
 				}
 				jobsMu.Unlock()
+			}
+			continue
+		}
+		if message.Method == http.MethodPost && message.Path == protocol.DirectClosePath {
+			if err := c.handleJob(ctx, conn, writeMu, message); err != nil {
+				return err
 			}
 			continue
 		}

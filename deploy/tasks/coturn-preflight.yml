@@ -1,0 +1,67 @@
+---
+- name: Require production coturn paths outside fixtures
+  ansible.builtin.assert:
+    that:
+      - code_mirror_stun_fixture_mode | default(false) | bool or (code_mirror_turnserver_config_path | default('/etc/turnserver.conf')) == '/etc/turnserver.conf'
+      - code_mirror_stun_fixture_mode | default(false) | bool or (code_mirror_coturn_default_path | default('/etc/default/coturn')) == '/etc/default/coturn'
+    fail_msg: >-
+      Production coturn uses Debian's /etc/turnserver.conf and /etc/default/coturn paths. Path overrides are only
+      permitted with code_mirror_stun_fixture_mode=true for isolated deployment fixtures.
+- name: Inspect coturn files before deciding Code Mirror ownership
+  ansible.builtin.stat:
+    path: "{{ code_mirror_coturn_default_path | default('/etc/default/coturn') }}"
+    follow: false
+  register: code_mirror_coturn_default_file
+
+- name: Inspect coturn configuration before deciding Code Mirror ownership
+  ansible.builtin.stat:
+    path: "{{ code_mirror_turnserver_config_path | default('/etc/turnserver.conf') }}"
+    follow: false
+  register: code_mirror_turnserver_config_file
+
+- name: Read regular coturn enablement file before deciding Code Mirror ownership
+  ansible.builtin.slurp:
+    src: "{{ code_mirror_coturn_default_path | default('/etc/default/coturn') }}"
+  when: code_mirror_coturn_default_file.stat.isreg | default(false)
+  register: code_mirror_coturn_default_contents
+
+- name: Read regular coturn configuration before deciding Code Mirror ownership
+  ansible.builtin.slurp:
+    src: "{{ code_mirror_turnserver_config_path | default('/etc/turnserver.conf') }}"
+  when: code_mirror_turnserver_config_file.stat.isreg | default(false)
+  register: code_mirror_turnserver_config_contents
+
+- name: Record Code Mirror coturn ownership
+  ansible.builtin.set_fact:
+    code_mirror_coturn_default_managed: >-
+      {{ '# Code Mirror managed coturn enablement.' in (code_mirror_coturn_default_contents.content | default('') | b64decode).splitlines() }}
+    code_mirror_turnserver_config_managed: >-
+      {{ '# Code Mirror managed coturn configuration.' in (code_mirror_turnserver_config_contents.content | default('') | b64decode).splitlines() }}
+
+- name: Refuse to overwrite an unmanaged coturn install
+  ansible.builtin.assert:
+    that:
+      - not (code_mirror_coturn_default_file.stat.exists | default(false)) or (code_mirror_coturn_default_file.stat.isreg | default(false) and code_mirror_coturn_default_managed | bool)
+      - not (code_mirror_turnserver_config_file.stat.exists | default(false)) or (code_mirror_turnserver_config_file.stat.isreg | default(false) and code_mirror_turnserver_config_managed | bool)
+    fail_msg: >-
+      Refusing to overwrite coturn files not marked as Code Mirror managed. Move the existing coturn configuration or
+      disable Code Mirror STUN; this playbook never takes over an unmanaged coturn installation.
+  when: code_mirror_stun_enabled | default(false) | bool
+
+- name: Refuse a fresh install when coturn service already exists
+  ansible.builtin.assert:
+    that: >-
+      'coturn.service' not in (ansible_facts.services | default({}))
+    fail_msg: >-
+      Refusing to install coturn because coturn.service already exists while both canonical coturn files are absent.
+      It may use an alternate configuration or systemd override; remove or migrate that installation before enabling
+      Code Mirror STUN.
+  when:
+    - code_mirror_stun_enabled | default(false) | bool
+    - not (code_mirror_coturn_default_file.stat.exists | default(false))
+    - not (code_mirror_turnserver_config_file.stat.exists | default(false))
+
+- name: Record whether coturn is Code Mirror managed
+  ansible.builtin.set_fact:
+    code_mirror_coturn_managed: >-
+      {{ code_mirror_coturn_default_managed | bool and code_mirror_turnserver_config_managed | bool }}

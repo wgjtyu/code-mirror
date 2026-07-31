@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,140 @@ func TestEventFanoutOldSubscriptionCancellationDoesNotRemoveReplacement(t *testi
 	}
 }
 
+func TestBroadcastEventSequencesAndClonesSubscriberHeaders(t *testing.T) {
+	p := &OpencodeProxy{}
+	key := "events"
+	first := make(chan protocol.Envelope, 2)
+	second := make(chan protocol.Envelope, 2)
+	fanout := p.eventFanoutFor(key)
+	fanout.mu.Lock()
+	fanout.subscribers["first"] = eventSubscriber{emit: func(event protocol.Envelope) error { first <- event; return nil }}
+	fanout.subscribers["second"] = eventSubscriber{emit: func(event protocol.Envelope) error { second <- event; return nil }}
+	fanout.mu.Unlock()
+
+	input := protocol.Envelope{Headers: map[string]string{"X-Source": "one"}}
+	if err := p.broadcastEvent(key, input); err != nil {
+		t.Fatal(err)
+	}
+	firstEvent, secondEvent := <-first, <-second
+	if firstEvent.Headers[protocol.OpencodeEventSequenceHeader] != "1" || secondEvent.Headers[protocol.OpencodeEventSequenceHeader] != "1" {
+		t.Fatalf("first event sequences = %q, %q", firstEvent.Headers[protocol.OpencodeEventSequenceHeader], secondEvent.Headers[protocol.OpencodeEventSequenceHeader])
+	}
+	if firstEvent.Headers[protocol.OpencodeEventEpochHeader] == "" || firstEvent.Headers[protocol.OpencodeEventEpochHeader] != secondEvent.Headers[protocol.OpencodeEventEpochHeader] {
+		t.Fatalf("fanout epochs = %q, %q", firstEvent.Headers[protocol.OpencodeEventEpochHeader], secondEvent.Headers[protocol.OpencodeEventEpochHeader])
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(firstEvent.Headers[protocol.OpencodeEventEpochHeader]); err != nil {
+		t.Fatalf("fanout epoch is not base64url: %v", err)
+	}
+	firstEvent.Headers["X-Source"] = "changed"
+	if secondEvent.Headers["X-Source"] != "one" || input.Headers[protocol.OpencodeEventSequenceHeader] != "" {
+		t.Fatalf("event headers were aliased: %#v %#v", secondEvent.Headers, input.Headers)
+	}
+	if err := p.broadcastEvent(key, protocol.Envelope{}); err != nil {
+		t.Fatal(err)
+	}
+	if event := <-first; event.Headers[protocol.OpencodeEventSequenceHeader] != "2" || event.Headers[protocol.OpencodeEventEpochHeader] != firstEvent.Headers[protocol.OpencodeEventEpochHeader] {
+		t.Fatalf("second sequence = %q", event.Headers[protocol.OpencodeEventSequenceHeader])
+	}
+}
+
+func TestBroadcastReleasesSnapshotBarrierBeforeSubscriberIO(t *testing.T) {
+	p := &OpencodeProxy{}
+	key := "events"
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fanout := p.eventFanoutFor(key)
+	fanout.mu.Lock()
+	fanout.subscribers["blocked"] = eventSubscriber{emit: func(protocol.Envelope) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	fanout.mu.Unlock()
+	done := make(chan struct{})
+	go func() { _ = p.broadcastEvent(key, protocol.Envelope{}); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("subscriber was not invoked")
+	}
+	acquired := make(chan struct{})
+	go func() { fanout.barrier.Lock(); fanout.barrier.Unlock(); close(acquired) }()
+	select {
+	case <-acquired:
+	case <-time.After(time.Second):
+		t.Fatal("blocked subscriber I/O held the snapshot barrier")
+	}
+	close(release)
+	<-done
+}
+
+func TestRealtimeSnapshotIsAnEventCursorBarrier(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/session/ses_snapshot/message" {
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+		close(started)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer opencode.Close()
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	setServeInstanceForTest(t, manager, workspace, opencode.URL)
+	proxy := OpencodeProxy{Manager: manager}
+	key := opencode.URL + "/global/event"
+	if err := proxy.broadcastEvent(key, protocol.Envelope{}); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan protocol.Envelope, 1)
+	go func() {
+		response, err := proxy.Handle(context.Background(), protocol.Envelope{
+			Method: http.MethodGet, Path: "/session/ses_snapshot/message", ProjectPath: workspace,
+			Headers: map[string]string{protocol.RealtimeSnapshotHeader: "true"},
+		})
+		if err != nil {
+			t.Errorf("snapshot: %v", err)
+		}
+		result <- response
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("snapshot did not reach upstream")
+	}
+	delivered := make(chan struct{})
+	go func() {
+		_ = proxy.broadcastEvent(key, protocol.Envelope{})
+		close(delivered)
+	}()
+	select {
+	case <-delivered:
+		t.Fatal("event crossed active snapshot barrier")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	response := <-result
+	if response.Headers[protocol.OpencodeEventSequenceHeader] != "1" || response.Headers[protocol.OpencodeEventEpochHeader] == "" {
+		t.Fatalf("snapshot boundary headers = %#v", response.Headers)
+	}
+	select {
+	case <-delivered:
+	case <-time.After(time.Second):
+		t.Fatal("event remained blocked after snapshot")
+	}
+	fanout := proxy.eventFanoutFor(key)
+	fanout.mu.Lock()
+	sequence := fanout.nextEventSequence
+	fanout.mu.Unlock()
+	if sequence != 2 {
+		t.Fatalf("event after snapshot sequence = %d, want 2", sequence)
+	}
+}
+
 func TestEventFanoutOldStreamStopDoesNotClearNewOwnership(t *testing.T) {
 	p := &OpencodeProxy{}
 	fanout := p.eventFanoutFor("events")
@@ -68,6 +203,7 @@ func TestSubscribeEventsFansOutSingleUpstreamStream(t *testing.T) {
 			t.Fatal("response writer does not flush")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		flusher.Flush()
 		select {
 		case <-allowSend:
 		case <-release:
@@ -138,6 +274,7 @@ func TestSubscribeEventsUsesGlobalEventForDeviceSubscription(t *testing.T) {
 			t.Fatal("response writer does not flush")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		flusher.Flush()
 		select {
 		case <-allowSend:
 		case <-release:
@@ -204,6 +341,9 @@ func TestSubscribeEventsLogsGlobalEventSubscriptionStart(t *testing.T) {
 		}
 		atomic.AddInt32(&requests, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
 		<-release
 	}))
 	defer func() {
@@ -270,6 +410,7 @@ func TestSubscribeEventsRetriesInitialStreamFailure(t *testing.T) {
 			t.Fatal("response writer does not flush")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		flusher.Flush()
 		select {
 		case <-allowSend:
 		case <-release:
@@ -323,6 +464,7 @@ func newEventTestServer(t *testing.T, requestCount *int32, sessionID string, all
 			t.Fatal("response writer does not flush")
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		flusher.Flush()
 		select {
 		case <-allowSend:
 		case <-release:

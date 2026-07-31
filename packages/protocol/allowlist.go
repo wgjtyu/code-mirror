@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"net/url"
+	pathutil "path"
 	"strings"
 )
 
@@ -38,6 +39,65 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 			isQuestionResponsePath(path)
 	}
 	return false
+}
+
+// IsAllowedDirectReadRequest is the narrower browser-direct subset of the
+// Opencode allowlist. Direct peers never receive metadata or control routes.
+func IsAllowedDirectReadRequest(method string, path string) bool {
+	if method != "GET" || !canonicalDirectPath(path) {
+		return false
+	}
+	switch path {
+	case "/global/health", "/cm/models", "/cm/model-limits", "/agent", "/config", "/command", "/lsp", "/mcp", "/path", "/permission", "/question", "/vcs", "/vcs/diff", "/file/status", "/file", "/file/content", "/session/status":
+		return true
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) < 4 || parts[1] != "session" || !safeSessionID(parts[2]) {
+		return false
+	}
+	// Session metadata, list children, and the event relay are intentionally
+	// excluded. Only content endpoints with fixed route shapes cross directly.
+	switch parts[3] {
+	case "message":
+		if len(parts) == 4 {
+			return true
+		}
+		if len(parts) == 5 && safeDirectSegment(parts[4]) {
+			return true
+		}
+		if len(parts) == 8 && safeDirectSegment(parts[4]) && parts[5] == "part" && safeDirectSegment(parts[6]) && parts[7] == "blob" {
+			return true
+		}
+		return len(parts) == 9 && safeDirectSegment(parts[4]) && parts[5] == "part" && safeDirectSegment(parts[6]) && parts[7] == "blob" && safeDirectSegment(parts[8])
+	case "todo", "diff":
+		return len(parts) == 4
+	}
+	return false
+}
+
+func canonicalDirectPath(value string) bool {
+	if value == "" || !strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\?#%") || strings.Contains(value, "//") || pathutil.Clean(value) != value {
+		return false
+	}
+	for _, part := range strings.Split(value, "/") {
+		if part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func safeDirectSegment(value string) bool {
+	if value == "" || len(value) > 256 {
+		return false
+	}
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func IsSessionTitleRegenerationPath(path string) bool {

@@ -32,6 +32,8 @@ type Server struct {
 	grantEvents        *grantEventHub
 	preferenceEvents   *sessionPreferenceEventHub
 	eventBridges       *deviceEventBridges
+	directLeases       *directLeaseRegistry
+	directCloseQueue   chan directCloseJob
 	deviceLifecycleMu  sync.Mutex
 	mux                *http.ServeMux
 	startupErr         error
@@ -71,8 +73,13 @@ func NewServer(config Config) *Server {
 		grantEvents:        newGrantEventHub(),
 		preferenceEvents:   newSessionPreferenceEventHub(),
 		eventBridges:       newDeviceEventBridges(),
+		directLeases:       newDirectLeaseRegistry(),
+		directCloseQueue:   make(chan directCloseJob, directGlobalLeaseCap),
 		mux:                http.NewServeMux(),
 		startupErr:         startupErr,
+	}
+	for range directCloseWorkerCount {
+		go server.runDirectCloseWorker()
 	}
 	server.routes()
 	return server
@@ -152,6 +159,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/opencode", s.requireAuth(s.handleDeviceOpencode))
 	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events", s.requireAuth(s.handleDeviceOpencodeEvents))
 	s.mux.HandleFunc("GET /api/devices/{id}/opencode/events/ws", s.requireAuth(s.handleDeviceOpencodeEventsWS))
+	s.mux.HandleFunc("GET /api/devices/{id}/control/events/ws", s.requireAuth(s.handleDeviceControlEventsWS))
+	s.mux.HandleFunc("GET /api/devices/{id}/direct/config", s.requireAuth(s.handleDirectConfig))
+	s.mux.HandleFunc("POST /api/devices/{id}/direct/offer", s.requireAuth(s.handleDirectOffer))
+	s.mux.HandleFunc("POST /api/devices/{id}/direct/close", s.requireAuth(s.handleDirectClose))
 	s.mux.HandleFunc("GET /agent/connect", s.handleAgentTunnel)
 	s.mux.HandleFunc("GET /", s.handleWeb)
 }
@@ -268,9 +279,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	user, _ := s.currentUser(r)
 	if cookie, err := r.Cookie(sessionCookieName); err == nil {
 		s.auth.logout(cookie.Value)
 	}
+	s.closeActiveDirectLeases(s.directLeases.removeUser(user.ID))
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
@@ -307,6 +320,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "password_change_failed", err.Error())
 		return
 	}
+	s.closeActiveDirectLeases(s.directLeases.removeUser(user.ID))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -677,11 +691,16 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, err := s.resources.createGrant(request, user.ID)
+	var leases []*directLease
+	if err == nil && grant.ResourceType == resourceTypeDevice {
+		leases = s.directLeases.removeUserDevice(grant.UserID, grant.ResourceID)
+	}
 	s.deviceLifecycleMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "share_create_failed", err.Error())
 		return
 	}
+	s.closeActiveDirectLeases(leases)
 	s.notifyGrantChanged(grant, "upsert")
 	writeJSON(w, http.StatusCreated, grant)
 }
@@ -709,7 +728,12 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share_delete_failed", err.Error())
 		return
 	}
+	var leases []*directLease
+	if grant.ResourceType == resourceTypeDevice {
+		leases = s.directLeases.removeUserDevice(grant.UserID, grant.ResourceID)
+	}
 	s.deviceLifecycleMu.Unlock()
+	s.closeActiveDirectLeases(leases)
 	s.notifyGrantChanged(grant, "delete")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -741,11 +765,16 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, err := s.resources.updateGrantRole(grant.ID, request.Role)
+	var leases []*directLease
+	if err == nil && updated.ResourceType == resourceTypeDevice {
+		leases = s.directLeases.removeUserDevice(updated.UserID, updated.ResourceID)
+	}
 	s.deviceLifecycleMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "share_update_failed", err.Error())
 		return
 	}
+	s.closeActiveDirectLeases(leases)
 	s.notifyGrantChanged(updated, "upsert")
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -820,6 +849,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "user_update_failed", err.Error())
 		return
 	}
+	s.closeActiveDirectLeases(s.directLeases.removeUser(user.ID))
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -833,6 +863,7 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "password_reset_failed", err.Error())
 		return
 	}
+	s.closeActiveDirectLeases(s.directLeases.removeUser(r.PathValue("id")))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -842,6 +873,7 @@ func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "user_disable_failed", err.Error())
 		return
 	}
+	s.closeActiveDirectLeases(s.directLeases.removeUser(user.ID))
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -962,6 +994,9 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	s.deviceLifecycleMu.Lock()
 	err := s.devices.revoke(user, id)
 	if err == nil {
+		// Keep the old tunnel current until its direct peers acknowledge closure.
+		// The lifecycle lock prevents a replacement tunnel being affected.
+		s.closeActiveDirectLeases(s.directLeases.removeDevice(id))
 		s.disconnectDeviceLocked(id)
 	}
 	s.deviceLifecycleMu.Unlock()
@@ -987,6 +1022,7 @@ func (s *Server) handleRotateDeviceCredentials(w http.ResponseWriter, r *http.Re
 	s.deviceLifecycleMu.Lock()
 	device, token, err := s.devices.rotate(user, id)
 	if err == nil {
+		s.closeActiveDirectLeases(s.directLeases.removeDevice(id))
 		s.disconnectDeviceLocked(id)
 	}
 	s.deviceLifecycleMu.Unlock()
@@ -1013,6 +1049,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	s.deviceLifecycleMu.Lock()
 	grants, err := s.devices.delete(user, id)
 	if err == nil {
+		s.closeActiveDirectLeases(s.directLeases.removeDevice(id))
 		s.disconnectDeviceLocked(id)
 	}
 	s.deviceLifecycleMu.Unlock()

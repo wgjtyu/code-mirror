@@ -1,0 +1,590 @@
+package agent
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"code-mirror/packages/protocol"
+	"github.com/pion/webrtc/v4"
+)
+
+const (
+	maxDirectOfferBody   = 2 << 20
+	maxDirectSDP         = 256 << 10
+	maxDirectControlBody = 64 << 10
+	maxDirectPeers       = 8
+	maxDirectInFlight    = 32
+	directBufferedHigh   = 1 << 20
+	directBufferedLow    = 256 << 10
+	directEventQueue     = 128
+	directEventQueueSize = 8 << 20
+	directEstablishWait  = 30 * time.Second
+)
+
+type DirectManager struct {
+	DeviceID string
+	Proxy    *OpencodeProxy
+	MaxPeers int
+
+	mu      sync.Mutex
+	peers   map[string]*directPeer
+	pending map[string]bool
+	nextID  atomic.Uint64
+}
+
+type directPeer struct {
+	manager *DirectManager
+	leaseID string
+	expires time.Time
+	pc      *webrtc.PeerConnection
+	ctx     context.Context
+	cancel  context.CancelFunc
+
+	mu             sync.Mutex
+	dc             *webrtc.DataChannel
+	requests       map[uint64]context.CancelFunc
+	subscribers    map[string]struct{}
+	eventCtx       context.Context
+	eventCancel    context.CancelFunc
+	eventQueue     chan queuedDirectEvent
+	eventQueueSize int
+	inFlight       int
+	fast           chan struct{}
+	heavy          chan struct{}
+	closed         bool
+	timer          *time.Timer
+	establishTimer *time.Timer
+	sendMu         sync.Mutex
+}
+
+type queuedDirectEvent struct {
+	envelope protocol.Envelope
+	size     int
+}
+
+func NewDirectManager(deviceID string, proxy *OpencodeProxy) *DirectManager {
+	return &DirectManager{DeviceID: deviceID, Proxy: proxy, MaxPeers: maxDirectPeers, peers: make(map[string]*directPeer), pending: make(map[string]bool)}
+}
+
+func (m *DirectManager) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	switch {
+	case request.Method == http.MethodPost && request.Path == protocol.DirectOfferPath:
+		return m.handleOffer(ctx, request)
+	case request.Method == http.MethodPost && request.Path == protocol.DirectClosePath:
+		return m.handleClose(request)
+	}
+	if m.Proxy == nil {
+		return directError(http.StatusServiceUnavailable, "opencode proxy is unavailable"), nil
+	}
+	response, err := m.Proxy.Handle(ctx, request)
+	if err != nil {
+		return directFallbackError(http.StatusInternalServerError, "direct request failed"), nil
+	}
+	return response, nil
+}
+
+func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if len(request.Body) == 0 || len(request.Body) > maxDirectOfferBody {
+		return directError(http.StatusBadRequest, "invalid direct offer"), nil
+	}
+	var offer protocol.DirectOfferRequest
+	now := time.Now()
+	if json.Unmarshal(request.Body, &offer) != nil || offer.DeviceID != m.DeviceID || offer.LeaseID == "" || len(offer.LeaseID) > 256 || len(offer.OfferSDP) == 0 || len(offer.OfferSDP) > maxDirectSDP || offer.Scope.Validate(now) != nil || offer.Scope.ExpiresAt.After(now.Add(protocol.MaxDirectLeaseDuration)) || protocol.ValidateSTUNURLs(offer.STUNURLs) != nil || protocol.ValidateDirectSDP(offer.OfferSDP) != nil {
+		return directError(http.StatusBadRequest, "invalid direct offer"), nil
+	}
+	m.mu.Lock()
+	maxPeers := m.MaxPeers
+	if maxPeers <= 0 {
+		maxPeers = maxDirectPeers
+	}
+	if m.pending[offer.LeaseID] || m.peers[offer.LeaseID] != nil || len(m.peers)+len(m.pending) >= maxPeers {
+		m.mu.Unlock()
+		return directError(http.StatusConflict, "direct lease is unavailable"), nil
+	}
+	m.pending[offer.LeaseID] = true
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); delete(m.pending, offer.LeaseID); m.mu.Unlock() }()
+
+	servers := make([]webrtc.ICEServer, len(offer.STUNURLs))
+	for i, value := range offer.STUNURLs {
+		servers[i] = webrtc.ICEServer{URLs: []string{value}}
+	}
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: servers})
+	if err != nil {
+		return directError(http.StatusBadRequest, "invalid direct offer"), nil
+	}
+	peerCtx, cancel := context.WithCancel(context.Background())
+	peer := &directPeer{manager: m, leaseID: offer.LeaseID, expires: offer.Scope.ExpiresAt, pc: pc, ctx: peerCtx, cancel: cancel, requests: make(map[uint64]context.CancelFunc), subscribers: make(map[string]struct{}), eventQueue: make(chan queuedDirectEvent, directEventQueue), fast: make(chan struct{}, 8), heavy: make(chan struct{}, 1)}
+	pc.OnDataChannel(peer.attachDataChannel)
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+			go peer.close()
+		}
+	})
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer.OfferSDP}); err != nil {
+		peer.close()
+		return directError(http.StatusBadRequest, "invalid direct offer"), nil
+	}
+	answer, err := pc.CreateAnswer(nil)
+	if err == nil {
+		err = pc.SetLocalDescription(answer)
+	}
+	if err != nil {
+		peer.close()
+		return directError(http.StatusBadRequest, "invalid direct offer"), nil
+	}
+	select {
+	case <-webrtc.GatheringCompletePromise(pc):
+	case <-ctx.Done():
+		peer.close()
+		return protocol.Envelope{}, ctx.Err()
+	}
+	local := pc.LocalDescription()
+	if ctx.Err() != nil || local == nil || len(local.SDP) > maxDirectSDP || time.Now().Compare(peer.expires) >= 0 {
+		peer.close()
+		if ctx.Err() != nil {
+			return protocol.Envelope{}, ctx.Err()
+		}
+		return directError(http.StatusBadRequest, "invalid direct offer"), nil
+	}
+	m.mu.Lock()
+	if ctx.Err() != nil || m.peers[offer.LeaseID] != nil || len(m.peers) >= maxPeers {
+		m.mu.Unlock()
+		peer.close()
+		if ctx.Err() != nil {
+			return protocol.Envelope{}, ctx.Err()
+		}
+		return directError(http.StatusConflict, "direct lease is unavailable"), nil
+	}
+	m.peers[offer.LeaseID] = peer
+	m.mu.Unlock()
+	peer.mu.Lock()
+	peer.timer = time.AfterFunc(time.Until(peer.expires), peer.close)
+	peer.establishTimer = time.AfterFunc(directEstablishWait, peer.close)
+	peer.mu.Unlock()
+	go peer.sendEvents()
+	body, _ := json.Marshal(protocol.DirectOfferResponse{LeaseID: offer.LeaseID, AnswerSDP: local.SDP, ExpiresAt: offer.Scope.ExpiresAt})
+	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (m *DirectManager) handleClose(request protocol.Envelope) (protocol.Envelope, error) {
+	var closeRequest protocol.DirectCloseRequest
+	if len(request.Body) == 0 || len(request.Body) > maxDirectControlBody || json.Unmarshal(request.Body, &closeRequest) != nil || closeRequest.LeaseID == "" {
+		return directError(http.StatusBadRequest, "invalid direct close"), nil
+	}
+	m.mu.Lock()
+	peer := m.peers[closeRequest.LeaseID]
+	m.mu.Unlock()
+	if peer != nil {
+		peer.close()
+	}
+	return protocol.Envelope{OK: true, Status: http.StatusOK}, nil
+}
+
+func (m *DirectManager) CloseAll() {
+	m.mu.Lock()
+	peers := make([]*directPeer, 0, len(m.peers))
+	for _, peer := range m.peers {
+		peers = append(peers, peer)
+	}
+	m.mu.Unlock()
+	for _, peer := range peers {
+		peer.close()
+	}
+}
+
+func directError(status int, message string) protocol.Envelope {
+	return protocol.Envelope{OK: false, Status: status, Error: message}
+}
+
+func directFallbackError(status int, message string) protocol.Envelope {
+	response := directError(status, message)
+	response.Headers = map[string]string{protocol.DirectFallbackHeader: "true"}
+	return response
+}
+
+func (p *directPeer) attachDataChannel(dc *webrtc.DataChannel) {
+	p.mu.Lock()
+	invalid := p.closed || p.dc != nil || dc.Label() != protocol.DirectDataChannelLabel || !dc.Ordered() || dc.MaxRetransmits() != nil || dc.MaxPacketLifeTime() != nil
+	if !invalid {
+		p.dc = dc
+	}
+	p.mu.Unlock()
+	if invalid {
+		_ = dc.Close()
+		go p.close()
+		return
+	}
+	dc.OnOpen(func() {
+		p.mu.Lock()
+		if p.establishTimer != nil {
+			p.establishTimer.Stop()
+		}
+		p.mu.Unlock()
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlReady})
+	})
+	dc.OnClose(func() { go p.close() })
+	dc.OnError(func(error) { go p.close() })
+	dc.OnMessage(func(message webrtc.DataChannelMessage) {
+		if !message.IsString || len(message.Data) == 0 || len(message.Data) > maxDirectControlBody {
+			_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, Error: "invalid direct control message"})
+			return
+		}
+		var control protocol.DirectControlMessage
+		if json.Unmarshal(message.Data, &control) != nil {
+			_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, Error: "invalid direct control message"})
+			return
+		}
+		p.handleControl(control)
+	})
+}
+
+func (p *directPeer) handleControl(control protocol.DirectControlMessage) {
+	if time.Now().Compare(p.expires) >= 0 {
+		p.close()
+		return
+	}
+	switch control.Type {
+	case protocol.DirectControlPing:
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlPong, ID: control.ID})
+	case protocol.DirectControlCancel:
+		p.mu.Lock()
+		cancel := p.requests[control.ID]
+		p.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	case protocol.DirectControlSubscribe:
+		p.subscribe(control)
+	case protocol.DirectControlUnsubscribe:
+		p.unsubscribe(control)
+	case protocol.DirectControlRequest:
+		p.request(control)
+	default:
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "unsupported direct control"})
+	}
+}
+
+func (p *directPeer) request(control protocol.DirectControlMessage) {
+	if control.ID == 0 {
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, Error: "direct request ID is required"})
+		return
+	}
+	if !validDirectRequest(control) {
+		p.response(control.ID, directFallbackError(http.StatusForbidden, "direct request is not allowed"))
+		return
+	}
+	p.mu.Lock()
+	if p.closed || p.requests[control.ID] != nil {
+		p.mu.Unlock()
+		p.response(control.ID, directError(http.StatusTooManyRequests, "direct request is unavailable"))
+		return
+	}
+	if p.inFlight >= maxDirectInFlight {
+		p.mu.Unlock()
+		p.response(control.ID, directFallbackError(http.StatusTooManyRequests, "direct request is unavailable"))
+		return
+	}
+	p.inFlight++
+	requestCtx, cancel := context.WithTimeout(p.ctx, directTimeout(control.TimeoutMS))
+	p.requests[control.ID] = cancel
+	p.mu.Unlock()
+	queue := p.fast
+	if heavyRequest(protocol.Envelope{Method: control.Method, Path: control.Path}) {
+		queue = p.heavy
+	}
+	select {
+	case queue <- struct{}{}:
+		go func() {
+			defer func() { <-queue; p.finishRequest(control.ID) }()
+			response, err := p.manager.Proxy.Handle(requestCtx, protocol.Envelope{ID: fmt.Sprintf("%d", control.ID), Type: protocol.MessageTypeRequest, Method: control.Method, Path: control.Path, Query: control.Query, ProjectID: control.ProjectID, ProjectPath: control.ProjectPath, Headers: control.Headers})
+			if err != nil {
+				response = directFallbackError(http.StatusInternalServerError, "direct request failed")
+			}
+			p.response(control.ID, response)
+		}()
+	default:
+		p.finishRequest(control.ID)
+		p.response(control.ID, directFallbackError(http.StatusTooManyRequests, "agent queue saturated"))
+	}
+}
+
+func validDirectRequest(control protocol.DirectControlMessage) bool {
+	return control.ID != 0 && control.Method == http.MethodGet && protocol.IsAllowedDirectReadRequest(control.Method, control.Path) && len(bytes.TrimSpace(control.Body)) == 0
+}
+
+func directTimeout(value int64) time.Duration {
+	if value <= 0 || value > 240_000 {
+		return 240 * time.Second
+	}
+	return time.Duration(value) * time.Millisecond
+}
+
+func (p *directPeer) finishRequest(id uint64) {
+	p.mu.Lock()
+	if cancel := p.requests[id]; cancel != nil {
+		cancel()
+		delete(p.requests, id)
+		p.inFlight--
+	}
+	p.mu.Unlock()
+}
+
+func (p *directPeer) response(id uint64, response protocol.Envelope) {
+	if id != 0 {
+		response.ID, response.Type = fmt.Sprintf("%d", id), protocol.MessageTypeResponse
+		_ = p.sendEnvelope(protocol.DirectFrameResponse, id, response)
+	}
+}
+
+func (p *directPeer) subscribe(control protocol.DirectControlMessage) {
+	if control.ID == 0 || control.SubscriptionID == "" || p.manager.Proxy == nil {
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "invalid direct subscription"})
+		return
+	}
+	p.mu.Lock()
+	if p.closed || len(p.subscribers) > 0 {
+		p.mu.Unlock()
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "direct subscription is unavailable"})
+		return
+	}
+	p.subscribers[control.SubscriptionID] = struct{}{}
+	p.eventCtx, p.eventCancel = context.WithCancel(p.ctx)
+	eventCtx := p.eventCtx
+	p.mu.Unlock()
+	// The lease-scoped ID is internal. Browser project metadata is never forwarded.
+	if err := p.manager.Proxy.SubscribeEvents(eventCtx, protocol.Envelope{ID: "direct:" + p.leaseID, Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/event", SubscriptionID: "direct:" + p.leaseID}, p.enqueueEvent); err != nil {
+		p.mu.Lock()
+		eventCancel := p.eventCancel
+		if p.eventCtx == eventCtx {
+			delete(p.subscribers, control.SubscriptionID)
+			p.eventCtx, p.eventCancel = nil, nil
+		}
+		p.mu.Unlock()
+		if eventCancel != nil {
+			eventCancel()
+		}
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "direct event subscription failed"})
+		return
+	}
+	_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlSubscribe, ID: control.ID, OK: true, Status: http.StatusOK, SubscriptionID: control.SubscriptionID})
+}
+
+func (p *directPeer) unsubscribe(control protocol.DirectControlMessage) {
+	p.mu.Lock()
+	if _, ok := p.subscribers[control.SubscriptionID]; !ok {
+		p.mu.Unlock()
+		_ = p.sendControl(protocol.DirectControlMessage{Type: protocol.DirectControlError, ID: control.ID, Error: "unknown direct subscription"})
+		return
+	}
+	delete(p.subscribers, control.SubscriptionID)
+	if len(p.subscribers) == 0 && p.eventCancel != nil {
+		p.eventCancel()
+		p.eventCtx, p.eventCancel = nil, nil
+	}
+	p.mu.Unlock()
+}
+
+func (p *directPeer) enqueueEvent(event protocol.Envelope) error {
+	p.mu.Lock()
+	ids := make([]string, 0, len(p.subscribers))
+	for id := range p.subscribers {
+		ids = append(ids, id)
+	}
+	closed := p.closed
+	p.mu.Unlock()
+	for _, id := range ids {
+		copy := event
+		copy.SubscriptionID = id
+		data, err := json.Marshal(copy)
+		if err != nil {
+			return errors.New("direct event is invalid")
+		}
+		queued := queuedDirectEvent{envelope: copy, size: len(data)}
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return errors.New("direct peer is closed")
+		}
+		if p.eventQueueSize+queued.size > directEventQueueSize {
+			p.mu.Unlock()
+			go p.close()
+			return errors.New("direct event queue is full")
+		}
+		p.eventQueueSize += queued.size
+		p.mu.Unlock()
+		select {
+		case p.eventQueue <- queued:
+		case <-p.ctx.Done():
+			p.mu.Lock()
+			p.eventQueueSize -= queued.size
+			p.mu.Unlock()
+			return errors.New("direct peer is closed")
+		default:
+			p.mu.Lock()
+			p.eventQueueSize -= queued.size
+			p.mu.Unlock()
+			go p.close()
+			return errors.New("direct event queue is full")
+		}
+	}
+	if closed {
+		return errors.New("direct peer is closed")
+	}
+	return nil
+}
+
+func (p *directPeer) sendEvents() {
+	for {
+		event, ok := p.nextEvent()
+		if !ok {
+			return
+		}
+		if err := p.sendEnvelope(protocol.DirectFrameEvent, p.manager.nextEventID(), event); err != nil {
+			return
+		}
+	}
+}
+
+func (p *directPeer) nextEvent() (protocol.Envelope, bool) {
+	select {
+	case event := <-p.eventQueue:
+		p.mu.Lock()
+		p.eventQueueSize -= event.size
+		p.mu.Unlock()
+		return event.envelope, true
+	case <-p.ctx.Done():
+		return protocol.Envelope{}, false
+	}
+}
+
+func (m *DirectManager) nextEventID() uint64 {
+	for {
+		if id := m.nextID.Add(1); id != 0 {
+			return id
+		}
+	}
+}
+
+func (p *directPeer) sendControl(control protocol.DirectControlMessage) error {
+	data, err := json.Marshal(control)
+	if err != nil {
+		p.close()
+		return err
+	}
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+	dc, closed := p.dataChannel()
+	if closed || dc == nil {
+		err = errors.New("direct data channel is closed")
+	} else {
+		err = dc.SendText(string(data))
+	}
+	if err != nil {
+		go p.close()
+	}
+	return err
+}
+
+func (p *directPeer) dataChannel() (*webrtc.DataChannel, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dc, p.closed
+}
+
+func (p *directPeer) sendEnvelope(kind protocol.DirectFrameKind, streamID uint64, envelope protocol.Envelope) error {
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
+	// Serialize encoding as well as writes so concurrent responses cannot retain
+	// multiple large JSON and gzip buffers for the same peer.
+	data, err := json.Marshal(envelope)
+	if err != nil || len(data) > protocol.MaxSerializedEnvelope {
+		go p.close()
+		return errors.New("direct envelope is invalid")
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err = writer.Write(data); err == nil {
+		err = writer.Close()
+	}
+	if err != nil || compressed.Len() == 0 || compressed.Len() > protocol.MaxSerializedEnvelope {
+		go p.close()
+		return errors.New("direct envelope is invalid")
+	}
+	dc, closed := p.dataChannel()
+	if closed || dc == nil {
+		go p.close()
+		return errors.New("direct data channel is closed")
+	}
+	for offset, index := 0, uint32(0); offset < compressed.Len(); index++ {
+		if dc.BufferedAmount() > directBufferedHigh {
+			deadline := time.Now().Add(5 * time.Second)
+			for dc.BufferedAmount() > directBufferedLow && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if dc.BufferedAmount() > directBufferedLow {
+				go p.close()
+				return errors.New("direct data channel is backpressured")
+			}
+		}
+		end := min(offset+protocol.MaxDirectFramePayload, compressed.Len())
+		frame, frameErr := protocol.MarshalDirectFrame(protocol.DirectFrameHeader{Version: protocol.DirectProtocolVersion, Kind: kind, Final: end == compressed.Len(), StreamID: streamID, ChunkIndex: index, TotalCompressedSize: uint32(compressed.Len())}, compressed.Bytes()[offset:end])
+		if frameErr != nil {
+			go p.close()
+			return frameErr
+		}
+		if err = dc.Send(frame); err != nil {
+			go p.close()
+			return err
+		}
+		offset = end
+	}
+	return nil
+}
+
+func (p *directPeer) close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	if p.establishTimer != nil {
+		p.establishTimer.Stop()
+	}
+	cancels := make([]context.CancelFunc, 0, len(p.requests))
+	for _, cancel := range p.requests {
+		cancels = append(cancels, cancel)
+	}
+	p.requests = map[uint64]context.CancelFunc{}
+	eventCancel := p.eventCancel
+	dc := p.dc
+	p.mu.Unlock()
+	p.cancel()
+	if eventCancel != nil {
+		eventCancel()
+	}
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if dc != nil {
+		_ = dc.Close()
+	}
+	_ = p.pc.Close()
+	p.manager.mu.Lock()
+	if p.manager.peers[p.leaseID] == p {
+		delete(p.manager.peers, p.leaseID)
+	}
+	p.manager.mu.Unlock()
+}

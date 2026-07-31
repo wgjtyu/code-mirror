@@ -1148,17 +1148,23 @@ export function useProjectSessions({
     return { baseline: diskMessages, messages: diskMessages };
   }
 
+  type LoadMessagesOptions = {
+    deviceId?: string;
+    requestDirectory?: string;
+    silent?: boolean;
+    scrollToEnd?: boolean;
+    force?: boolean;
+    signal?: AbortSignal;
+  };
+  type RealtimeSnapshotBoundary = { epoch: string; sequence: number };
+  function loadMessages(sessionId: string | undefined, options: LoadMessagesOptions & { realtimeSnapshot: true }): Promise<RealtimeSnapshotBoundary>;
+  function loadMessages(sessionId?: string, options?: LoadMessagesOptions): Promise<void>;
   async function loadMessages(
     sessionId = selectedSessionId,
-    options: {
-      deviceId?: string;
-      requestDirectory?: string;
-      silent?: boolean;
-      scrollToEnd?: boolean;
-      force?: boolean;
-      signal?: AbortSignal;
+    options: LoadMessagesOptions & {
+      realtimeSnapshot?: boolean;
     } = {},
-  ) {
+  ): Promise<RealtimeSnapshotBoundary | void> {
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId || !sessionId) return;
     const requestDirectory =
@@ -1257,6 +1263,7 @@ export function useProjectSessions({
           path: `/session/${sessionId}/message`,
           query,
           projectPath: requestDirectory,
+          headers: options.realtimeSnapshot ? { "X-Code-Mirror-Realtime-Snapshot": "true" } : undefined,
         },
         { signal },
       );
@@ -1371,7 +1378,8 @@ export function useProjectSessions({
         requestDirectory,
         sessionID: sessionId,
       });
-      if (options.scrollToEnd !== false) scrollMessagesToEnd();
+       if (options.scrollToEnd !== false) scrollMessagesToEnd();
+       if (options.realtimeSnapshot) return realtimeSnapshotBoundary(result.headers);
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return;
       if (generation !== messageRequestIdRef.current) return;
@@ -1776,6 +1784,16 @@ function prependUniqueMessages(
 
 function nextMessageCursor(headers: Record<string, string>) {
   return headers["X-Next-Cursor"] || headers["x-next-cursor"] || "";
+}
+
+function realtimeSnapshotBoundary(headers: Record<string, string>) {
+  const epoch = headers["X-Code-Mirror-Event-Epoch"] || headers["x-code-mirror-event-epoch"];
+  const rawSequence = headers["X-Code-Mirror-Event-Sequence"] || headers["x-code-mirror-event-sequence"];
+  const sequence = Number(rawSequence);
+  if (!epoch || !/^[A-Za-z0-9_-]{16,128}$/.test(epoch) || !Number.isSafeInteger(sequence) || sequence < 0) {
+    throw new Error("realtime snapshot response is missing its event boundary");
+  }
+  return { epoch, sequence };
 }
 
 function normalizeSessions(value: unknown): Session[] {
