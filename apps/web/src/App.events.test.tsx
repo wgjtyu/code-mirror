@@ -568,4 +568,62 @@ describe("App event subscriptions", () => {
       expect(ids).toContain("q_keep_dev2");
     });
   });
+
+  it("keeps permission alerts local after cloud notification bootstrap", async () => {
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      selectedSessionId: "ses_1",
+      sessions: [{ id: "ses_1", title: "Deploy session", directory: "/workspace/app" }],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/notifications", body: { revision: 1, unreadCount: 0, notifications: [] } },
+    ], { matchByPath: true });
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/notifications")).toBe(true));
+    const opencodeEvents = eventSources.find((source) => String(source.url).endsWith("/opencode/events"));
+    expect(opencodeEvents).toBeDefined();
+
+    act(() => {
+      opencodeEvents?.dispatchEvent(new MessageEvent("opencode", {
+        data: JSON.stringify({
+          projectPath: "/workspace/app",
+          body: {
+            payload: {
+              type: "permission.asked",
+              properties: { id: "per_1", sessionID: "ses_1", title: "Approve deploy" },
+            },
+          },
+        }),
+      }));
+    });
+
+    await waitFor(() => expect(useWebStore.getState().pendingPermissions).toEqual([
+      expect.objectContaining({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app" }),
+    ]));
+    expect(await screen.findByText("Inbox(1)")).toBeInTheDocument();
+    expect(await screen.findByText(/Approve deploy needs approval\./)).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/notifications" && init?.method === "POST")).toBe(false);
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+  });
 });
