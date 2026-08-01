@@ -196,6 +196,9 @@ func (s *notificationStore) create(userID string, request createNotificationRequ
 	if _, err := tx.Exec("DELETE FROM notifications WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?", userID, now.Add(-notificationTombstoneRetention).Format(time.RFC3339Nano)); err != nil {
 		return Notification{}, false, 0, err
 	}
+	if err := collapseTaskNotificationsTx(tx, userID, notification); err != nil {
+		return Notification{}, false, 0, err
+	}
 	if _, err := tx.Exec(`UPDATE notifications SET deleted_at = ? WHERE user_id = ? AND deleted_at IS NULL AND id IN (
 SELECT id FROM notifications WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_revision DESC LIMIT -1 OFFSET ?
 )`, now.Format(time.RFC3339Nano), userID, userID, notificationHistoryLimit); err != nil {
@@ -205,6 +208,23 @@ SELECT id FROM notifications WHERE user_id = ? AND deleted_at IS NULL ORDER BY c
 		return Notification{}, false, 0, err
 	}
 	return notification, true, revision, nil
+}
+
+func collapseTaskNotificationsTx(tx *sql.Tx, userID string, inserted Notification) error {
+	if inserted.Target == nil {
+		return nil
+	}
+	deviceID := inserted.Target.DeviceID
+	sessionID := inserted.Target.SessionID
+	if deviceID == "" || sessionID == "" {
+		return nil
+	}
+	if !strings.HasPrefix(inserted.SourceKey, "task:") {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE notifications SET deleted_at = ? WHERE user_id = ? AND deleted_at IS NULL AND id != ? AND source_key GLOB 'task:*' AND device_id = ? AND session_id = ?`,
+		inserted.CreatedAt.Format(time.RFC3339Nano), userID, inserted.ID, deviceID, sessionID)
+	return err
 }
 
 func (s *notificationStore) markRead(userID string, throughRevision int64) (int64, bool, error) {

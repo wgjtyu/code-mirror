@@ -3,6 +3,7 @@ package cloud
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -195,6 +196,171 @@ func TestNotificationCreatePrunesExpiredTombstones(t *testing.T) {
 	}
 	if _, created, _, err := server.notifications.create("usr_admin", createNotificationRequest{SourceKey: "expired:replay", Kind: "info", Title: "New", Message: "two"}); err != nil || !created {
 		t.Fatalf("expected expired tombstone to be pruned: created=%t err=%v", created, err)
+	}
+}
+
+func TestNotificationCreateCollapsesSameTaskScopeAndPreservesUnread(t *testing.T) {
+	server := notificationTestServer(t)
+	cookie := login(t, server)
+	scope := `{"deviceId":"dev_1","projectPath":"/work","sessionID":"ses_1"}`
+	first := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:1","kind":"success","title":"First","message":"one","target":`+scope+`}`, http.StatusCreated)
+	second := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:2","kind":"success","title":"Second","message":"two","target":`+scope+`}`, http.StatusCreated)
+	if first.Revision != 1 || second.Revision != 2 {
+		t.Fatalf("expected revisions 1 and 2, got %d and %d", first.Revision, second.Revision)
+	}
+	snapshot := listNotifications(t, server, cookie)
+	if len(snapshot.Notifications) != 1 || snapshot.Notifications[0].ID != second.Notification.ID || snapshot.Notifications[0].ReadAt != nil {
+		t.Fatalf("expected only the new task notification active, got %#v", snapshot.Notifications)
+	}
+	if snapshot.UnreadCount != 1 || snapshot.Revision != 2 {
+		t.Fatalf("expected unread=1 revision=2, got %d/%d", snapshot.UnreadCount, snapshot.Revision)
+	}
+	var deletedAt sql.NullString
+	var readAt sql.NullString
+	if err := server.notifications.db.QueryRow("SELECT read_at, deleted_at FROM notifications WHERE id = ?", first.Notification.ID).Scan(&readAt, &deletedAt); err != nil {
+		t.Fatalf("query collapsed row: %v", err)
+	}
+	if !deletedAt.Valid {
+		t.Fatalf("expected collapsed notification to have deleted_at tombstone")
+	}
+	if readAt.Valid {
+		t.Fatalf("expected collapsed notification to remain unread, got read_at=%v", readAt.String)
+	}
+}
+
+func TestNotificationCreateDoesNotCollapseAcrossDeviceOrSession(t *testing.T) {
+	server := notificationTestServer(t)
+	cookie := login(t, server)
+	createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:1","kind":"success","title":"A","message":"a","target":{"deviceId":"dev_1","projectPath":"/work","sessionID":"ses_1"}}`, http.StatusCreated)
+	createNotification(t, server, cookie, `{"sourceKey":"task:dev_2:ses_1:1","kind":"success","title":"B","message":"b","target":{"deviceId":"dev_2","projectPath":"/work","sessionID":"ses_1"}}`, http.StatusCreated)
+	createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_2:1","kind":"success","title":"C","message":"c","target":{"deviceId":"dev_1","projectPath":"/work","sessionID":"ses_2"}}`, http.StatusCreated)
+	snapshot := listNotifications(t, server, cookie)
+	if len(snapshot.Notifications) != 3 {
+		t.Fatalf("expected three active task notifications across scopes, got %#v", snapshot.Notifications)
+	}
+	if snapshot.UnreadCount != 3 || snapshot.Revision != 3 {
+		t.Fatalf("expected three independent revisions, got %d/%d", snapshot.UnreadCount, snapshot.Revision)
+	}
+}
+
+func TestNotificationCreateDoesNotCollapseNonTaskOrMissingDevice(t *testing.T) {
+	server := notificationTestServer(t)
+	cookie := login(t, server)
+	scope := `{"deviceId":"dev_1","projectPath":"/work","sessionID":"ses_1"}`
+	uppercaseTask := createNotification(t, server, cookie, `{"sourceKey":"Task:dev_1:ses_1:99","kind":"success","title":"Upper","message":"upper","target":`+scope+`}`, http.StatusCreated)
+	permission := createNotification(t, server, cookie, `{"sourceKey":"permission:dev_1:per_1","kind":"warning","title":"Permission","message":"a","target":`+scope+`}`, http.StatusCreated)
+	sessionOnly := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:1","kind":"success","title":"Session only","message":"b","target":{"sessionID":"ses_1"}}`, http.StatusCreated)
+	noTarget := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:2","kind":"success","title":"No target","message":"c"}`, http.StatusCreated)
+	newTask := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:3","kind":"success","title":"New task","message":"d","target":`+scope+`}`, http.StatusCreated)
+	if uppercaseTask.Revision != 1 || permission.Revision != 2 || sessionOnly.Revision != 3 || noTarget.Revision != 4 || newTask.Revision != 5 {
+		t.Fatalf("expected revisions 1..5, got %d %d %d %d %d", uppercaseTask.Revision, permission.Revision, sessionOnly.Revision, noTarget.Revision, newTask.Revision)
+	}
+	snapshot := listNotifications(t, server, cookie)
+	if len(snapshot.Notifications) != 5 || snapshot.UnreadCount != 5 || snapshot.Revision != 5 {
+		t.Fatalf("expected all five active at revision 5, got %d/%d/%#v", snapshot.UnreadCount, snapshot.Revision, snapshot.Notifications)
+	}
+	var uppercaseDeletedAt sql.NullString
+	if err := server.notifications.db.QueryRow("SELECT deleted_at FROM notifications WHERE id = ?", uppercaseTask.Notification.ID).Scan(&uppercaseDeletedAt); err != nil {
+		t.Fatalf("query uppercase row: %v", err)
+	}
+	if uppercaseDeletedAt.Valid {
+		t.Fatalf("expected uppercase Task: row to stay active when a new task: is created, got deleted_at=%v", uppercaseDeletedAt.String)
+	}
+}
+
+func TestNotificationCreateOldKeyReplayDoesNotCollapseNew(t *testing.T) {
+	server := notificationTestServer(t)
+	cookie := login(t, server)
+	scope := `{"deviceId":"dev_1","projectPath":"/work","sessionID":"ses_1"}`
+	first := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:1","kind":"success","title":"A","message":"a","target":`+scope+`}`, http.StatusCreated)
+	second := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:2","kind":"success","title":"B","message":"b","target":`+scope+`}`, http.StatusCreated)
+	replay := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:1","kind":"success","title":"Replay","message":"ignored","target":`+scope+`}`, http.StatusOK)
+	if replay.Created || replay.Revision != 2 || replay.Notification.ID != first.Notification.ID || replay.Notification.Title != "A" {
+		t.Fatalf("expected replay to return the collapsed tombstone, got %#v", replay)
+	}
+	snapshot := listNotifications(t, server, cookie)
+	if len(snapshot.Notifications) != 1 || snapshot.Notifications[0].ID != second.Notification.ID {
+		t.Fatalf("expected the newer task to remain active, got %#v", snapshot.Notifications)
+	}
+}
+
+func TestNotificationCreateCycleAfterManualDelete(t *testing.T) {
+	server := notificationTestServer(t)
+	cookie := login(t, server)
+	scope := `{"deviceId":"dev_1","projectPath":"/work","sessionID":"ses_1"}`
+	first := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:1","kind":"success","title":"A","message":"a","target":`+scope+`}`, http.StatusCreated)
+	if first.Revision != 1 {
+		t.Fatalf("expected first revision 1, got %d", first.Revision)
+	}
+	deleted := notificationRequest(t, server, cookie, http.MethodDelete, "/api/notifications/"+first.Notification.ID, "")
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", deleted.Code, deleted.Body.String())
+	}
+	second := createNotification(t, server, cookie, `{"sourceKey":"task:dev_1:ses_1:2","kind":"success","title":"B","message":"b","target":`+scope+`}`, http.StatusCreated)
+	if second.Revision != 3 {
+		t.Fatalf("expected second revision 3, got %d", second.Revision)
+	}
+	snapshot := listNotifications(t, server, cookie)
+	if len(snapshot.Notifications) != 1 || snapshot.Notifications[0].ID != second.Notification.ID {
+		t.Fatalf("expected new task active and previous tombstone hidden, got %#v", snapshot.Notifications)
+	}
+	var deletedAt sql.NullString
+	if err := server.notifications.db.QueryRow("SELECT deleted_at FROM notifications WHERE id = ?", first.Notification.ID).Scan(&deletedAt); err != nil {
+		t.Fatalf("query first row: %v", err)
+	}
+	if !deletedAt.Valid {
+		t.Fatalf("expected manual delete to leave a tombstone")
+	}
+}
+
+func TestNotificationCreateConcurrentSameScopeCollapsesToOneActive(t *testing.T) {
+	server := notificationTestServer(t)
+	requests := []createNotificationRequest{
+		{SourceKey: "task:dev_1:ses_1:1", Kind: "success", Title: "A", Message: "one", Target: &notificationTarget{DeviceID: "dev_1", ProjectPath: "/work", SessionID: "ses_1"}},
+		{SourceKey: "task:dev_1:ses_1:2", Kind: "success", Title: "B", Message: "two", Target: &notificationTarget{DeviceID: "dev_1", ProjectPath: "/work", SessionID: "ses_1"}},
+	}
+	results := make(chan struct {
+		created  bool
+		revision int64
+		err      error
+	}, len(requests))
+	var group sync.WaitGroup
+	for _, request := range requests {
+		group.Add(1)
+		go func(request createNotificationRequest) {
+			defer group.Done()
+			_, created, revision, err := server.notifications.create("usr_admin", request)
+			results <- struct {
+				created  bool
+				revision int64
+				err      error
+			}{created, revision, err}
+		}(request)
+	}
+	group.Wait()
+	close(results)
+	totalRevision := int64(0)
+	createdCount := 0
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("concurrent create error: %v", result.err)
+		}
+		if result.revision > totalRevision {
+			totalRevision = result.revision
+		}
+		if result.created {
+			createdCount++
+		}
+	}
+	if createdCount != 2 || totalRevision != 2 {
+		t.Fatalf("expected two creates with revision 2, got created=%d max revision=%d", createdCount, totalRevision)
+	}
+	notifications, unread, revision, err := server.notifications.snapshot("usr_admin")
+	if err != nil || len(notifications) != 1 || unread != 1 || revision != 2 {
+		t.Fatalf("expected one active task at revision 2 unread 1, got notifications=%#v unread=%d revision=%d err=%v", notifications, unread, revision, err)
+	}
+	if notifications[0].Target == nil || notifications[0].Target.DeviceID != "dev_1" || notifications[0].Target.SessionID != "ses_1" {
+		t.Fatalf("expected active task to retain scope, got %#v", notifications[0])
 	}
 }
 
