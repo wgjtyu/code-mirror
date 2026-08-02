@@ -95,6 +95,8 @@ type UseOpencodeEventsOptions = {
   upsertSession: (sessions: Session[], session: Session) => Session[];
   removeMessagePart: (messages: MessageBundle[], messageID: string, partID: string) => MessageBundle[];
   fetchExactMessage?: (deviceId: string, sessionID: string, messageID: string, projectPath: string, signal: AbortSignal) => Promise<unknown>;
+  preferenceAwareProjectRef?: RefObject<boolean>;
+  preferenceAwareProjectPathsRef?: RefObject<Set<string>>;
 };
 
 export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
@@ -212,11 +214,19 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath);
       options.rememberSessionProjects([session], projectPath);
       if (!sameProject) {
+        if (options.preferenceAwareProjectPathsRef?.current.has(projectPath)) {
+          const cached = useWebStore.getState().sessionsByProjectKey[`${currentDeviceId}:${projectPath}`] || [];
+          if (!cached.some((item) => item.id === session.id)) return;
+        }
         const nextSessions = cacheProjectSession(currentDeviceId, projectPath, session, new Set());
         logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, [], nextSessions);
         return;
       }
       options.setSessions((current) => {
+        if (options.preferenceAwareProjectRef?.current && !current.some((item) => item.id === session.id)) {
+          logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "unknown_preference_aware_session", projectPath, current, current);
+          return current;
+        }
         const nextSessions = visibleAwareUpsertSession(current, session, options.visibleSessionKeysRef.current, options.upsertSession);
         logSessionEvent("applied", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, current, nextSessions);
         queueMicrotask(() => {

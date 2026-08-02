@@ -68,7 +68,7 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	catalog, fullCatalogRevision, err := s.requestSessionCatalog(r.Context(), deviceID, project)
+	catalog, fullCatalogRevision, tunnel, err := s.requestSessionCatalog(r.Context(), deviceID, project)
 	if err != nil {
 		status, code := tunnelHTTPError(err)
 		if errors.Is(err, errAgentOffline) {
@@ -86,13 +86,33 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "session_preferences_list_failed", err.Error())
 		return
 	}
+	s.deviceLifecycleMu.Lock()
+	if !s.devices.active(deviceID) || s.tunnels.get(deviceID) != tunnel {
+		s.deviceLifecycleMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent connection changed")
+		return
+	}
+	s.cacheSessionCatalogMetadataLocked(project.OwnerUserID, deviceID, project.Directory, catalog.Sessions)
+	visibleCatalog := s.visibleSessionCatalog(user, catalog.Sessions)
 	visibilityRevision := s.resources.sessionCatalogVisibilityRevision(user.ID, deviceID, project.ID)
+	reconciled, err := s.resources.reconcileArchivedSessionPreferences(user.ID, deviceID, project.ID, visibleCatalog, preferences)
+	s.deviceLifecycleMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "session_preferences_reconcile_failed", err.Error())
+		return
+	}
+	if reconciled.Changed {
+		s.preferenceEvents.send(sessionPreferenceEvent{TargetUserID: user.ID, DeviceID: deviceID, ProjectID: project.ID, Revision: reconciled.Revision})
+		preferences, err = s.resources.listSessionPreferences(user.ID, deviceID, project.ID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "session_preferences_list_failed", err.Error())
+			return
+		}
+	}
 	if sessionCatalogCursorStale(cursor, fullCatalogRevision, preferences.Revision, visibilityRevision) {
 		writeError(w, http.StatusConflict, "cursor_stale", "session catalog or preferences changed")
 		return
 	}
-
-	visibleCatalog := s.visibleSessionCatalog(user, catalog.Sessions)
 	items, archivedCount := s.composeProjectSessionCards(user, project, visibleCatalog, preferences.Preferences, section)
 	offset := 0
 	if cursor != nil {
@@ -187,16 +207,16 @@ func sessionCatalogCursorStale(cursor *sessionCatalogCursor, catalogRevision str
 	return cursor != nil && (cursor.CatalogRevision != catalogRevision || cursor.PreferenceRevision != preferenceRevision || cursor.VisibilityRevision != visibilityRevision)
 }
 
-func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, project projectResource) (protocol.SessionCatalog, string, error) {
+func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, project projectResource) (protocol.SessionCatalog, string, *agentTunnel, error) {
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
-		return protocol.SessionCatalog{}, "", errAgentOffline
+		return protocol.SessionCatalog{}, "", nil, errAgentOffline
 	}
 	ctx, cancel := context.WithTimeout(parent, opencodeLargeMessageRPCTimeout)
 	defer cancel()
 	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/cm/session-catalog", ProjectPath: project.Directory})
 	if err != nil {
-		return protocol.SessionCatalog{}, "", err
+		return protocol.SessionCatalog{}, "", tunnel, err
 	}
 	if sessionCatalogFallbackSupported(response) {
 		response, err = tunnel.request(ctx, protocol.Envelope{
@@ -204,35 +224,40 @@ func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, 
 			Query: "directory=" + url.QueryEscape(project.Directory) + "&roots=true&limit=1000",
 		})
 		if err != nil {
-			return protocol.SessionCatalog{}, "", err
+			return protocol.SessionCatalog{}, "", tunnel, err
 		}
 		if !response.OK {
-			return protocol.SessionCatalog{}, "", errInvalidSessionCatalog
+			return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 		}
 		catalog, err := legacySessionCatalog(response.Body)
 		if err != nil {
-			return protocol.SessionCatalog{}, "", err
+			return protocol.SessionCatalog{}, "", tunnel, err
 		}
 		response.Body, _ = json.Marshal(catalog)
 	}
 	if !response.OK {
-		return protocol.SessionCatalog{}, "", errInvalidSessionCatalog
+		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 	}
 	catalog, err := decodeSessionCatalog(response.Body)
 	if err != nil {
-		return protocol.SessionCatalog{}, "", err
+		return protocol.SessionCatalog{}, "", tunnel, err
 	}
 	if catalog.Revision == "" {
-		sum := sha256.Sum256(response.Body)
-		catalog.Revision = hex.EncodeToString(sum[:])
+		catalog.Revision = sessionCatalogPublicRevision(catalog.Sessions)
 	}
-	metadata := make([]sessionMetadata, 0, len(catalog.Sessions))
-	for _, card := range catalog.Sessions {
-		metadata = append(metadata, sessionMetadata{ID: card.ID, Title: card.Title, Directory: project.Directory, UpdatedAt: card.UpdatedAt, LastActivityTime: card.LastActivityTime})
+	// Agent revisions are diagnostic only; cursor integrity uses canonical cards.
+	fullRevision := sessionCatalogPublicRevision(catalog.Sessions)
+	return catalog, fullRevision, tunnel, nil
+}
+
+// cacheSessionCatalogMetadataLocked is called only while deviceLifecycleMu is held.
+func (s *Server) cacheSessionCatalogMetadataLocked(ownerUserID, deviceID, directory string, cards []protocol.SessionCatalogCard) {
+	metadata := make([]sessionMetadata, 0, len(cards))
+	for _, card := range cards {
+		metadata = append(metadata, sessionMetadata{ID: card.ID, Title: card.Title, Directory: directory, UpdatedAt: card.UpdatedAt, LastActivityTime: card.LastActivityTime})
 	}
 	body, _ := json.Marshal(metadata)
-	s.resources.upsertSessions(project.OwnerUserID, deviceID, project.Directory, body)
-	return catalog, catalog.Revision, nil
+	s.resources.upsertSessions(ownerUserID, deviceID, directory, body)
 }
 
 func sessionCatalogFallbackSupported(response protocol.Envelope) bool {
@@ -342,6 +367,13 @@ func decodeSessionCatalog(body []byte) (protocol.SessionCatalog, error) {
 		if strings.TrimSpace(card.ID) == "" {
 			return protocol.SessionCatalog{}, errInvalidSessionCatalog
 		}
+	}
+	seen := make(map[string]struct{}, len(catalog.Sessions))
+	for _, card := range catalog.Sessions {
+		if _, ok := seen[card.ID]; ok {
+			return protocol.SessionCatalog{}, errInvalidSessionCatalog
+		}
+		seen[card.ID] = struct{}{}
 	}
 	return catalog, nil
 }

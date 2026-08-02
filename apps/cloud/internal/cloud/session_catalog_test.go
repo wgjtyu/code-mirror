@@ -175,6 +175,26 @@ func TestDecodeSessionCatalogRejectsMalformedAndOversizedBodies(t *testing.T) {
 	}
 }
 
+func TestDecodeSessionCatalogRejectsDuplicateIDs(t *testing.T) {
+	if _, err := decodeSessionCatalog([]byte(`{"revision":"same","sessions":[{"id":"ses_duplicate"},{"id":"ses_duplicate"}]}`)); err == nil {
+		t.Fatal("duplicate catalog IDs were accepted")
+	}
+}
+
+func TestSessionCatalogRevisionUsesCanonicalCardsNotAgentRevision(t *testing.T) {
+	first, err := decodeSessionCatalog([]byte(`{"revision":"agent-revision","sessions":[{"id":"ses_one","title":"One"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := decodeSessionCatalog([]byte(`{"revision":"agent-revision","sessions":[{"id":"ses_one","title":"Changed"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessionCatalogPublicRevision(first.Sessions) == sessionCatalogPublicRevision(second.Sessions) {
+		t.Fatal("changed canonical cards reused the same internal revision")
+	}
+}
+
 func TestProjectSessionsHandlerUsesPreferenceBlindCatalogRequest(t *testing.T) {
 	server, cookie, user, device, project := seedSessionCatalogProject(t)
 	testServer := httptest.NewServer(server.Handler())
@@ -225,6 +245,103 @@ func TestProjectSessionsHandlerUsesPreferenceBlindCatalogRequest(t *testing.T) {
 		t.Fatalf("catalog request exposed caller state %#v", seen)
 	}
 	_ = user
+}
+
+func TestProjectSessionsHandlerAutoUnarchivesActiveCatalogCards(t *testing.T) {
+	server, cookie, user, device, project := seedSessionCatalogProject(t)
+	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_active"},{"id":"ses_archived"}]`))
+	session, err := server.resources.sessionByID("ses_archived")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.resources.updateSessionPreference(user.ID, session, sessionPreferenceArchived); err != nil {
+		t.Fatal(err)
+	}
+	preferences, err := server.resources.listSessionPreferences(user.ID, device.ID, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, release := server.preferenceEvents.subscribe(user.ID)
+	defer release()
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(testServer.URL, "http")+"/agent/connect?deviceId="+url.QueryEscape(device.ID), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + device.Token}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+	go func() {
+		for i := 0; i < 2; i++ {
+			var request protocol.Envelope
+			if wsjson.Read(ctx, conn, &request) != nil {
+				return
+			}
+			body, _ := json.Marshal(protocol.SessionCatalog{Sessions: []protocol.SessionCatalogCard{
+				{ID: "ses_active", LastActivityTime: time.Now().Add(time.Minute).UnixMilli()},
+				{ID: "ses_archived", LastActivityTime: time.Now().Add(time.Minute).UnixMilli()},
+			}})
+			_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body})
+		}
+	}()
+	request, _ := http.NewRequest(http.MethodGet, testServer.URL+"/api/resources/projects/"+project.ID+"/sessions?deviceId="+device.ID, nil)
+	request.AddCookie(cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected status %d", response.StatusCode)
+	}
+	var body projectSessionsResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 2 || body.ArchivedCount == nil || *body.ArchivedCount != 0 {
+		t.Fatalf("unexpected active response %#v", body)
+	}
+	updated, err := server.resources.listSessionPreferences(user.ID, device.ID, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Preferences) != 0 || updated.Revision != preferences.Revision+1 {
+		t.Fatalf("preferences did not converge: before=%#v after=%#v", preferences, updated)
+	}
+	select {
+	case event := <-events:
+		if event.Revision != updated.Revision || event.TargetUserID != user.ID {
+			t.Fatalf("unexpected preference event %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing preference event")
+	}
+	archivedRequest, _ := http.NewRequest(http.MethodGet, testServer.URL+"/api/resources/projects/"+project.ID+"/sessions?deviceId="+device.ID+"&section=archived", nil)
+	archivedRequest.AddCookie(cookie)
+	archivedResponse, err := http.DefaultClient.Do(archivedRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archivedResponse.Body.Close()
+	var archivedBody projectSessionsResponse
+	if archivedResponse.StatusCode != http.StatusOK || json.NewDecoder(archivedResponse.Body).Decode(&archivedBody) != nil || len(archivedBody.Items) != 0 {
+		t.Fatalf("unexpected archived response status=%d body=%#v", archivedResponse.StatusCode, archivedBody)
+	}
+	if archivedBody.ArchivedCount != nil {
+		t.Fatalf("archived response unexpectedly included count %#v", archivedBody)
+	}
+	unchanged, err := server.resources.listSessionPreferences(user.ID, device.ID, project.ID)
+	if err != nil || unchanged.Revision != updated.Revision || len(unchanged.Preferences) != 0 {
+		t.Fatalf("archived request changed preferences: %#v, %v", unchanged, err)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("unexpected duplicate preference event %#v", event)
+	case <-time.After(50 * time.Millisecond):
+	}
 }
 
 func TestProjectSessionsHandlerFallsBackToLegacyCatalogForUnsupportedRoute(t *testing.T) {
@@ -318,7 +435,7 @@ func TestSessionCatalogDoesNotFallbackForOtherAgentFailures(t *testing.T) {
 					_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: false, Status: status, Error: "failed"})
 				}
 			}()
-			if _, _, err := server.requestSessionCatalog(ctx, device.ID, project); !errors.Is(err, errInvalidSessionCatalog) {
+			if _, _, _, err := server.requestSessionCatalog(ctx, device.ID, project); !errors.Is(err, errInvalidSessionCatalog) {
 				t.Fatalf("error = %v", err)
 			}
 			if request := <-requests; request.Path != "/cm/session-catalog" {

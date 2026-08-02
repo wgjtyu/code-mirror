@@ -309,6 +309,14 @@ describe("session preferences api", () => {
       body: JSON.stringify({ deviceId: "dev_1", state: "archived" }),
     });
   });
+
+  it("decodes preference mutation revisions as numbers", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify({ preference: { state: "archived" }, revision: 7 }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    await expect(updateSessionPreference("ses_1", "dev_1", "archived")).resolves.toMatchObject({ revision: 7 });
+  });
 });
 
 describe("device lifecycle api", () => {

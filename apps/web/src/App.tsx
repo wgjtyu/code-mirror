@@ -286,6 +286,8 @@ export function App() {
     removeNotificationHistory,
   } = useCloudNotifications({ currentUser, presentRef: presentNotificationRef });
   const sseAuthCheckInFlightRef = useRef(false);
+  const preferenceAwareProjectRef = useRef(false);
+  const preferenceAwareProjectPathsRef = useRef(new Set<string>());
   const markPendingSessionActivityRef = useRef<(sessionID: string) => void>(
     () => undefined,
   );
@@ -421,6 +423,12 @@ export function App() {
       project.deviceId === selectedDeviceId &&
       (project.id === routeProjectId || project.opencodeProjectId === routeProjectId),
   )?.id || "";
+  preferenceAwareProjectRef.current = Boolean(routeProjectResourceId);
+  preferenceAwareProjectPathsRef.current = new Set(
+    projectResourcesRef.current
+      .filter((project) => project.deviceId === selectedDeviceId && project.id)
+      .map((project) => project.directory),
+  );
   const {
     archivedCount,
     archivedExpanded,
@@ -460,6 +468,7 @@ export function App() {
     setMessagesLoading,
     setSessionStatus,
     refreshPendingPermissions,
+    currentUserId: currentUser?.id || "",
   });
   const {
     clearDeviceWorkspaceState,
@@ -1003,6 +1012,9 @@ export function App() {
       setPromptDraft,
       setPromptWithoutSession,
       setSessionStatus,
+      refreshActiveProjectSessions: (deviceId, directory) =>
+        revalidateSessions(directory, { deviceId }),
+      currentUserId: currentUser?.id || "",
     });
   usePromptKeyboardShortcuts({
     auth,
@@ -1031,6 +1043,8 @@ export function App() {
   const { applyOpencodeEvent } = useOpencodeEvents({
     activeOpencodeProjectIdRef,
     activeProjectPathRef: activeDirectoryRef,
+    preferenceAwareProjectRef,
+    preferenceAwareProjectPathsRef,
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
     selectedDeviceIdRef,
@@ -1064,7 +1078,7 @@ export function App() {
 
   useEffect(() => {
     activeOpencodeProjectIdRef.current = derived.activeOpencodeProjectId;
-  }, [derived.activeOpencodeProjectId]);
+  }, [derived.activeOpencodeProjectId, routeProjectResourceId]);
 
   useEffect(() => {
     visibleSessionKeysRef.current = new Set();

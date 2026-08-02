@@ -380,6 +380,48 @@ describe("useRealtimeEventStream frame queue", () => {
     expect(refreshSessionPreferences).toHaveBeenCalledTimes(1);
     result.unmount();
   });
+  it("coalesces relevant activity and ignores cross-project or removal activity", async () => {
+    vi.useFakeTimers();
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
+    activeDirectoryRef.current = "/workspace/code-mirror";
+    const source = eventSources[0];
+    connectRelay(source);
+    await act(async () => { await Promise.resolve(); });
+    const frame = (type: string, projectPath = "/workspace/code-mirror") => source.dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({ event: type, body: { type, sessionID: "ses-1", projectPath, part: { sessionID: "ses-1", messageID: "msg-1", id: "part-1" } } }) }));
+    frame("session.updated");
+    frame("message.updated");
+    frame("message.part.updated");
+    frame("message.part.updated", "/other-project");
+    frame("session.removed");
+    frame("todo.updated");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(100); await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1);
+    result.unmount();
+  });
+  it("queues one follow-up when activity arrives during refresh and retries after failure", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<void>();
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
+    activeDirectoryRef.current = "/workspace/code-mirror";
+    refreshActiveProjectSessions.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const source = eventSources[0];
+    connectRelay(source);
+    await act(async () => { await Promise.resolve(); });
+    const send = () => source.dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({ event: "message.part.updated", body: { type: "message.part.updated", sessionID: "ses-1", part: { sessionID: "ses-1", messageID: "msg-1", id: "part-1" } } }) }));
+    send();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(100); await Promise.resolve(); });
+    send();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { pending.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    await act(async () => { vi.advanceTimersByTime(100); await Promise.resolve(); await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(2);
+    send();
+    await act(async () => { for (let index = 0; index < 5; index += 1) await Promise.resolve(); vi.advanceTimersByTime(100); for (let index = 0; index < 5; index += 1) await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(2);
+    result.unmount();
+  });
   it("skips the first open and coalesces repeated exact-directory refreshes while a reopen refresh is pending", async () => {
     const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
     const source = eventSources[0];

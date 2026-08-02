@@ -172,6 +172,8 @@ export function useRealtimeEventStream({
     let relaySnapshotInFlight = false;
     let latestRelaySnapshotGeneration = 0;
     let sessionRefreshInFlight: Promise<void> | undefined;
+    let sessionRefreshQueued = false;
+    let sessionRefreshTimer: number | undefined;
     let lastEventAt = Date.now();
     const touchEventStream = () => {
       lastEventAt = Date.now();
@@ -187,22 +189,40 @@ export function useRealtimeEventStream({
       void refreshPendingQuestionsRef.current(reason);
       void refreshProjectsRef.current();
     };
-    const refreshSessionsAfterReconnect = () => {
-      const activeDirectory = activeDirectoryRef.current;
-      if (!activeDirectory || sessionRefreshInFlight) return;
-      const refresh = Promise.resolve()
-        .then(() => refreshActiveProjectSessionsRef.current(selectedDeviceId, activeDirectory))
+    const scheduleActiveProjectCatalogRefresh = (reason: string, event?: OpencodeEvent) => {
+      const directory = activeDirectoryRef.current;
+      const eventDirectory = event?.projectPath;
+      if (!directory || (eventDirectory && eventDirectory !== directory) || (event && !event.sessionID && !event.session?.id)) return;
+      sessionRefreshQueued = true;
+      if (sessionRefreshTimer !== undefined) window.clearTimeout(sessionRefreshTimer);
+      sessionRefreshTimer = window.setTimeout(() => {
+        sessionRefreshTimer = undefined;
+        if (sessionRefreshInFlight) return;
+        sessionRefreshQueued = false;
+        const requestDeviceId = selectedDeviceIdRef.current;
+        const requestDirectory = activeDirectoryRef.current;
+        if (!requestDeviceId || !requestDirectory || requestDirectory !== directory) return;
+        const refresh = Promise.resolve()
+        .then(() => refreshActiveProjectSessionsRef.current(requestDeviceId, requestDirectory))
         .catch((err) => {
-          void logFrontend("warn", "active project sessions reconnect refresh failed", {
-            deviceId: selectedDeviceId,
-            directory: activeDirectory,
+          void logFrontend("warn", "active project catalog activity refresh failed", {
+            deviceId: requestDeviceId,
+            directory: requestDirectory,
+            reason,
             message: errorMessage(err),
           });
         })
         .finally(() => {
-          if (sessionRefreshInFlight === refresh) sessionRefreshInFlight = undefined;
+          if (sessionRefreshInFlight === refresh) {
+            sessionRefreshInFlight = undefined;
+            if (sessionRefreshQueued && !cancelled) scheduleActiveProjectCatalogRefresh("queued");
+          }
         });
       sessionRefreshInFlight = refresh;
+      }, reason === "message.part.updated" ? 100 : 0);
+    };
+    const refreshSessionsAfterReconnect = () => {
+      scheduleActiveProjectCatalogRefresh("reconnect");
     };
     const handleStreamOpen = () => {
       touchEventStream();
@@ -246,6 +266,9 @@ export function useRealtimeEventStream({
         return;
       }
       setEventState("live");
+      if (["session.updated", "message.updated", "message.part.updated", "session.status", "session.idle", "permission.asked", "permission.updated", "question.asked", "question.updated"].includes(opencodeEvent.type)) {
+        scheduleActiveProjectCatalogRefresh(opencodeEvent.type, opencodeEvent);
+      }
       if (opencodeEvent.type === "session_preferences_changed") {
         const deviceId = eventDeviceId || selectedDeviceId;
         const projectId = opencodeEvent.projectID || "";
@@ -367,10 +390,11 @@ export function useRealtimeEventStream({
       const generation = ++relayGeneration;
       source = nextSource;
       const isCurrentSource = () => source === nextSource && (activeSource === "relay" || handoff !== undefined);
-      nextSource.onopen = () => {
-        if (!isCurrentSource()) return;
-        touchEventStream();
-      };
+       nextSource.onopen = () => {
+         if (!isCurrentSource()) return;
+         touchEventStream();
+         if (hasOpened && activeSource === "relay") scheduleActiveProjectCatalogRefresh("relay-reconnect");
+       };
       nextSource.onerror = () => {
         if (!isCurrentSource()) return;
         setEventState("reconnecting");
@@ -699,6 +723,7 @@ export function useRealtimeEventStream({
       directCleanup();
       sseAuthCheckInFlightRef.current = false;
       window.clearInterval(staleTimer);
+      if (sessionRefreshTimer !== undefined) window.clearTimeout(sessionRefreshTimer);
       retireWebSocket();
       retireControlSocket();
       retireSSE();

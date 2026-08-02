@@ -1,9 +1,9 @@
-import { FormEvent, KeyboardEvent } from "react";
+import { FormEvent, KeyboardEvent, useEffect, useRef } from "react";
 import { FilePartInput, Session, logFrontend, opencode, uploadAttachments } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { isSendShortcutEvent } from "./modelUtils";
-import { PromptAgent, SelectedModel, SendShortcut } from "./store";
+import { PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
 
 type UsePromptSubmissionOptions = {
   activeDirectory: string;
@@ -29,6 +29,8 @@ type UsePromptSubmissionOptions = {
   setPromptDraft: (sessionID: string, draft: string) => void;
   setPromptWithoutSession: (draft: string | ((current: string) => string)) => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
+  refreshActiveProjectSessions?: (deviceId: string, directory: string) => Promise<void>;
+  currentUserId: string;
 };
 
 export function usePromptSubmission({
@@ -55,7 +57,16 @@ export function usePromptSubmission({
   setPromptDraft,
   setPromptWithoutSession,
   setSessionStatus,
+  refreshActiveProjectSessions,
+  currentUserId,
 }: UsePromptSubmissionOptions) {
+  const currentUserIdRef = useRef(currentUserId);
+  const delayedRefreshTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  currentUserIdRef.current = currentUserId;
+  useEffect(() => () => {
+    for (const timer of delayedRefreshTimersRef.current) clearTimeout(timer);
+    delayedRefreshTimersRef.current = [];
+  }, [currentUserId]);
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
     await submitPrompt();
@@ -65,12 +76,18 @@ export function usePromptSubmission({
     if (!selectedDeviceId || !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0)) return;
     if (selectedSessionViewOnly) return;
     if (busyAction === "sendPrompt") return;
+    const requestDeviceId = selectedDeviceId;
+    const requestDirectory = activeDirectory || projectPathInput.trim();
+    const requestUserId = currentUserId;
+    const identityIsCurrent = () => currentUserIdRef.current === requestUserId
+      && useWebStore.getState().selectedDeviceId === requestDeviceId
+      && useWebStore.getState().activeProjectPath === requestDirectory;
     setBusyAction("sendPrompt");
     setError("");
     try {
       let fileParts: FilePartInput[] = [];
       if (promptAttachments.length > 0) {
-        const upload = await uploadAttachments(selectedDeviceId, {
+        const upload = await uploadAttachments(requestDeviceId, {
           sessionId: selectedSessionId,
           projectPath: activeDirectory || projectPathInput.trim(),
           files: promptAttachments,
@@ -81,13 +98,28 @@ export function usePromptSubmission({
         { type: "text", text: prompt.trim() || "Please inspect the attached image." },
         ...fileParts,
       ];
-      await opencode(selectedDeviceId, {
+      await opencode(requestDeviceId, {
         method: "POST",
         path: `/session/${selectedSessionId}/prompt_async`,
         projectPath: activeDirectory || projectPathInput.trim(),
         body: { agent: currentPromptAgent, model: selectedPromptModel, parts },
       });
       scrollMessagesToEnd();
+      if (refreshActiveProjectSessions && requestDirectory && identityIsCurrent()) {
+        void refreshActiveProjectSessions(requestDeviceId, requestDirectory).catch((err) => {
+          void logFrontend("warn", "prompt active project catalog refresh failed", { deviceId: requestDeviceId, directory: requestDirectory, message: errorMessage(err) });
+        });
+        const timer = window.setTimeout(() => {
+          delayedRefreshTimersRef.current = delayedRefreshTimersRef.current.filter((item) => item !== timer);
+          const current = useWebStore.getState();
+          if (currentUserIdRef.current === requestUserId && current.selectedDeviceId === requestDeviceId && current.activeProjectPath === requestDirectory) {
+            void refreshActiveProjectSessions(requestDeviceId, requestDirectory).catch((err) => {
+              void logFrontend("warn", "prompt delayed catalog refresh failed", { deviceId: requestDeviceId, directory: requestDirectory, message: errorMessage(err) });
+            });
+          }
+        }, 500);
+        delayedRefreshTimersRef.current.push(timer);
+      }
       const pendingTaskTitle = resolveSessionTitle(selectedSessionId);
       const pendingTaskProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
       addPendingTaskSession(selectedSessionId, {

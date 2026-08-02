@@ -106,6 +106,85 @@ func TestListSessionPreferencesReturnsRowsAndRevisionFromOneSnapshot(t *testing.
 	}
 }
 
+func TestReconcileArchivedSessionPreferencesUsesLiveActivityAndOneRevision(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	cookie := login(t, server)
+	admin, device, projectID, sessionID := seedPreferenceSession(t, server, cookie)
+	secondID := "ses_preferences_second"
+	for _, row := range []struct {
+		id, state, changedAt string
+	}{{sessionID, sessionPreferenceArchived, "2026-01-01T00:00:00Z"}, {secondID, sessionPreferenceArchived, "2026-01-02T00:00:00Z"}, {"ses_equal", sessionPreferenceArchived, "2026-02-01T00:00:00Z"}, {"ses_older", sessionPreferenceArchived, "2026-03-01T00:00:00Z"}, {"ses_zero", sessionPreferenceArchived, "2026-01-01T00:00:00Z"}, {"ses_starred", sessionPreferenceStarred, "2026-01-01T00:00:00Z"}, {"ses_malformed", sessionPreferenceArchived, "not-a-time"}} {
+		_, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, admin.ID, device.ID, row.id, projectID, row.state, row.changedAt, row.changedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := server.resources.listSessionPreferences(admin.ID, device.ID, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := server.resources.reconcileArchivedSessionPreferences(admin.ID, device.ID, projectID, []protocol.SessionCatalogCard{{ID: sessionID, LastActivityTime: 1770000000000}, {ID: secondID, LastActivityTime: 1770000000000}, {ID: "ses_equal", LastActivityTime: 1769904000000}, {ID: "ses_older", LastActivityTime: 1769904000000}, {ID: "ses_zero", LastActivityTime: 0}, {ID: "ses_starred", LastActivityTime: 1770000000000}, {ID: "ses_malformed", LastActivityTime: 1770000000000}}, snapshot)
+	if err != nil || !result.Changed || result.Revision != 1 {
+		t.Fatalf("reconcile result = %#v, %v", result, err)
+	}
+	remaining, err := server.resources.listSessionPreferences(admin.ID, device.ID, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining.Preferences) != 5 || remaining.Revision != 1 {
+		t.Fatalf("remaining preferences = %#v", remaining)
+	}
+	for _, preference := range remaining.Preferences {
+		if preference.State == sessionPreferenceArchived && preference.SessionID != "ses_malformed" && preference.SessionID != "ses_equal" && preference.SessionID != "ses_older" && preference.SessionID != "ses_zero" {
+			t.Fatalf("newer archived preference remained: %#v", preference)
+		}
+		if preference.SessionID == "ses_starred" && preference.State != sessionPreferenceStarred {
+			t.Fatalf("starred preference changed: %#v", preference)
+		}
+	}
+	result, err = server.resources.reconcileArchivedSessionPreferences(admin.ID, device.ID, projectID, []protocol.SessionCatalogCard{{ID: "ses_malformed", LastActivityTime: 0}}, remaining)
+	if err != nil || result.Changed || result.Revision != 1 {
+		t.Fatalf("zero activity changed state: %#v, %v", result, err)
+	}
+}
+
+func TestReconcileArchivedSessionPreferencesConditionalDeleteLosesToRearchive(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	cookie := login(t, server)
+	admin, device, projectID, sessionID := seedPreferenceSession(t, server, cookie)
+	changedAt := "2026-01-01T00:00:00Z"
+	if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, ?, ?, 'archived', ?, ?)`, admin.ID, device.ID, sessionID, projectID, changedAt, changedAt); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := server.resources.listSessionPreferences(admin.ID, device.ID, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.resources.db.Exec(`UPDATE session_preferences SET state_changed_at = '2026-02-01T00:00:00Z', updated_at = '2026-02-01T00:00:00Z' WHERE user_id = ? AND device_id = ? AND session_id = ?`, admin.ID, device.ID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	result, err := server.resources.reconcileArchivedSessionPreferences(admin.ID, device.ID, projectID, []protocol.SessionCatalogCard{{ID: sessionID, LastActivityTime: 1770000000000}}, snapshot)
+	if err != nil || result.Changed || result.Revision != 0 {
+		t.Fatalf("stale snapshot won: %#v, %v", result, err)
+	}
+}
+
+func TestReconcileArchivedSessionPreferencesIgnoresFutureActivity(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	cookie := login(t, server)
+	admin, device, projectID, sessionID := seedPreferenceSession(t, server, cookie)
+	now := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	changedAt := now.Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, ?, ?, 'archived', ?, ?)`, admin.ID, device.ID, sessionID, projectID, changedAt, changedAt); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := sessionPreferencesResponse{Preferences: []sessionPreference{{DeviceID: device.ID, SessionID: sessionID, ProjectID: projectID, State: sessionPreferenceArchived, StateChangedAt: now.Add(-time.Hour), stateChangedAtText: changedAt}}}
+	result, err := server.resources.reconcileArchivedSessionPreferencesAt(admin.ID, device.ID, projectID, []protocol.SessionCatalogCard{{ID: sessionID, LastActivityTime: now.Add(6 * time.Minute).UnixMilli()}}, snapshot, now)
+	if err != nil || result.Changed || result.Revision != 0 {
+		t.Fatalf("future activity changed archive: %#v, %v", result, err)
+	}
+}
+
 func TestSessionPreferenceUpdateNotifiesOnlyTheAuthenticatedUser(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)

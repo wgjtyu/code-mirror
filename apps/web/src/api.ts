@@ -729,7 +729,7 @@ export async function updateSessionPreference(
 ) {
   return request<{
     preference: { state: SessionPreference } | null;
-    revision: string;
+    revision: number;
   }>(`/api/resources/sessions/${encodeURIComponent(sessionId)}/preference`, {
     method: "PUT",
     body: JSON.stringify({ deviceId, state }),
