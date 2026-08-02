@@ -67,4 +67,25 @@ describe("ProjectPanel", () => {
     render(<MantineProvider><ProjectPanel {...baseProps} /></MantineProvider>);
     expect(screen.queryByRole("button", { name: "Back to devices" })).not.toBeInTheDocument();
   });
+
+  it("keeps the refresh indicator slot mounted as refreshing changes", () => {
+    const { container, rerender } = render(<MantineProvider><ProjectPanel {...baseProps} /></MantineProvider>);
+    const slot = container.querySelector(".refresh-indicator-slot");
+
+    expect(slot).toHaveAttribute("data-refreshing", "false");
+    expect(slot).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByLabelText("Refreshing projects")).not.toBeInTheDocument();
+
+    rerender(<MantineProvider><ProjectPanel {...baseProps} refreshing /></MantineProvider>);
+    expect(container.querySelector(".refresh-indicator-slot")).toBe(slot);
+    expect(slot).toHaveAttribute("data-refreshing", "true");
+    expect(slot).toHaveAttribute("aria-hidden", "false");
+    expect(screen.getByLabelText("Refreshing projects")).toBeInTheDocument();
+
+    rerender(<MantineProvider><ProjectPanel {...baseProps} /></MantineProvider>);
+    expect(container.querySelector(".refresh-indicator-slot")).toBe(slot);
+    expect(slot).toHaveAttribute("data-refreshing", "false");
+    expect(slot).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByLabelText("Refreshing projects")).not.toBeInTheDocument();
+  });
 });

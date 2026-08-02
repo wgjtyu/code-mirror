@@ -19,6 +19,10 @@
   box-sizing: border-box;
 }
 
+.refresh-indicator-slot[data-refreshing="false"] {
+  visibility: hidden;
+}
+
 html,
 body {
   min-width: 320px;

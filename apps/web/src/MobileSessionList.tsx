@@ -287,18 +287,19 @@ export function MobileSessionList({
           </Badge>
         </Group>
       </Group>
-      {refreshing && (
-        <Progress
-          aria-label="Refreshing sessions"
-          animated
-          color="blue"
-          mb="sm"
-          radius="xl"
-          size="xs"
-          striped
-          value={100}
-        />
-      )}
+      <Progress
+        aria-hidden={!refreshing}
+        aria-label={refreshing ? "Refreshing sessions" : undefined}
+        className="refresh-indicator-slot"
+        data-refreshing={refreshing ? "true" : "false"}
+        animated={refreshing}
+        color="blue"
+        mb="sm"
+        radius="xl"
+        size="xs"
+        striped={refreshing}
+        value={100}
+      />
       <ScrollArea
         className="mobile-session-scroll-area"
         offsetScrollbars

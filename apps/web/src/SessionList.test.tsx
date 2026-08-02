@@ -126,14 +126,25 @@ describe("SessionList", () => {
     expect(onLoadMoreSessions).not.toHaveBeenCalled();
   });
 
-  it("shows a linear indicator while refreshing cached sessions", () => {
-    render(
-      <MantineProvider>
-        <SessionList {...baseProps} refreshing />
-      </MantineProvider>,
-    );
+  it("keeps the refresh indicator slot mounted as refreshing changes", () => {
+    const { container, rerender } = render(<MantineProvider><SessionList {...baseProps} /></MantineProvider>);
+    const slot = container.querySelector(".refresh-indicator-slot");
 
+    expect(slot).toHaveAttribute("data-refreshing", "false");
+    expect(slot).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByLabelText("Refreshing sessions")).not.toBeInTheDocument();
+
+    rerender(<MantineProvider><SessionList {...baseProps} refreshing /></MantineProvider>);
+    expect(container.querySelector(".refresh-indicator-slot")).toBe(slot);
+    expect(slot).toHaveAttribute("data-refreshing", "true");
+    expect(slot).toHaveAttribute("aria-hidden", "false");
     expect(screen.getByLabelText("Refreshing sessions")).toBeInTheDocument();
+
+    rerender(<MantineProvider><SessionList {...baseProps} /></MantineProvider>);
+    expect(container.querySelector(".refresh-indicator-slot")).toBe(slot);
+    expect(slot).toHaveAttribute("data-refreshing", "false");
+    expect(slot).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByLabelText("Refreshing sessions")).not.toBeInTheDocument();
     expect(screen.getByText("First session")).toBeInTheDocument();
   });
 

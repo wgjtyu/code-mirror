@@ -62,7 +62,19 @@ export function ProjectPanel({
           <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
         </Group>
       </Group>
-      {refreshing && <Progress aria-label="Refreshing projects" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
+      <Progress
+        aria-hidden={!refreshing}
+        aria-label={refreshing ? "Refreshing projects" : undefined}
+        className="refresh-indicator-slot"
+        data-refreshing={refreshing ? "true" : "false"}
+        animated={refreshing}
+        color="blue"
+        mb="sm"
+        radius="xl"
+        size="xs"
+        striped={refreshing}
+        value={100}
+      />
       <Stack className="project-content" gap="sm">
         <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} projectStatusByPath={projectStatusByPath} onSelect={onSelectProject} onShareProject={onShareProject} onProjectListMetricsChange={onProjectListMetricsChange} projectResourcesByDirectory={projectResourcesByDirectory} />
         <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">

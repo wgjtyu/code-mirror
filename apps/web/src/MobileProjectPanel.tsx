@@ -85,7 +85,19 @@ export function MobileProjectPanel({
           </Tooltip>
         </Group>
       </Group>
-      {refreshing && <Progress aria-label="Refreshing projects" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
+      <Progress
+        aria-hidden={!refreshing}
+        aria-label={refreshing ? "Refreshing projects" : undefined}
+        className="refresh-indicator-slot"
+        data-refreshing={refreshing ? "true" : "false"}
+        animated={refreshing}
+        color="blue"
+        mb="sm"
+        radius="xl"
+        size="xs"
+        striped={refreshing}
+        value={100}
+      />
       <ScrollArea className="mobile-project-scroll-area" offsetScrollbars viewportRef={viewportRef}>
         <Stack gap="sm" pr="xs">
           {projects.length === 0 ? (

@@ -148,14 +148,25 @@ describe("MobileProjectPanel", () => {
     expect(screen.getByText("No recent projects")).toBeInTheDocument();
   });
 
-  it("shows a progress bar while refreshing", () => {
-    render(
-      <MantineProvider>
-        <MobileProjectPanel {...baseProps} refreshing />
-      </MantineProvider>,
-    );
+  it("keeps the refresh indicator slot mounted as refreshing changes", () => {
+    const { container, rerender } = render(<MantineProvider><MobileProjectPanel {...baseProps} /></MantineProvider>);
+    const slot = container.querySelector(".refresh-indicator-slot");
 
+    expect(slot).toHaveAttribute("data-refreshing", "false");
+    expect(slot).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByLabelText("Refreshing projects")).not.toBeInTheDocument();
+
+    rerender(<MantineProvider><MobileProjectPanel {...baseProps} refreshing /></MantineProvider>);
+    expect(container.querySelector(".refresh-indicator-slot")).toBe(slot);
+    expect(slot).toHaveAttribute("data-refreshing", "true");
+    expect(slot).toHaveAttribute("aria-hidden", "false");
     expect(screen.getByLabelText("Refreshing projects")).toBeInTheDocument();
+
+    rerender(<MantineProvider><MobileProjectPanel {...baseProps} /></MantineProvider>);
+    expect(container.querySelector(".refresh-indicator-slot")).toBe(slot);
+    expect(slot).toHaveAttribute("data-refreshing", "false");
+    expect(slot).toHaveAttribute("aria-hidden", "true");
+    expect(screen.queryByLabelText("Refreshing projects")).not.toBeInTheDocument();
   });
 
   it("marks recently idle projects", () => {
