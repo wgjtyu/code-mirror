@@ -66,6 +66,27 @@ const mobileMultiDeviceAuthenticatedMocks = [
   { path: "/api/resources/sessions", body: { sessions: [] } },
 ];
 
+describe("Empty account deep-link resolution", () => {
+  it("resolves a deep device-scoped link to the device list when the account has no devices", async () => {
+    mockFetch([...authenticatedMocks]);
+    renderApp("/devices/dev_missing/projects");
+
+    expect(
+      await screen.findByText("No devices yet", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Project" })).not.toBeInTheDocument();
+  });
+
+  it("resolves a deep project/session link to the device list when the account has no devices", async () => {
+    mockFetch([...authenticatedMocks]);
+    renderApp("/devices/dev_missing/projects/proj_x/sessions/ses_y");
+
+    expect(
+      await screen.findByText("No devices yet", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("Desktop standalone route pages", () => {
   it("renders the Inbox page at /inbox with standalone back button and title", async () => {
     mockFetch([...authenticatedMocks]);
@@ -243,7 +264,7 @@ describe("Mobile unified header: titles", () => {
     expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
   });
 
-  it("root auto-replaces to projects and shows no back button with single device", async () => {
+  it("root auto-replaces to recent and shows no back button with single device", async () => {
     mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
     renderApp("/");
 

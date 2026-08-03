@@ -724,8 +724,12 @@ func (s *Server) cacheOpencodeMetadataForTunnel(ownerUserID string, deviceID str
 	if s.resources == nil || len(response.Body) == 0 {
 		return
 	}
-	s.deviceLifecycleMu.Lock()
-	defer s.deviceLifecycleMu.Unlock()
+	// The per-device lifecycle lock keeps metadata persistence atomic with
+	// tunnel replacement and device deletion for this device only, so a stale
+	// tunnel can never recreate metadata for a replaced or deleted device while
+	// unrelated devices keep operating concurrently.
+	unlock := s.deviceLocks.lock(deviceID)
+	defer unlock()
 	if !s.devices.active(deviceID) || (tunnel != nil && s.tunnels.get(deviceID) != tunnel) {
 		return
 	}
@@ -745,6 +749,6 @@ func (s *Server) cacheOpencodeMetadataForTunnel(ownerUserID string, deviceID str
 		return
 	}
 	if request.Path == "/session" || (strings.HasPrefix(request.Path, "/session/") && !strings.HasSuffix(request.Path, "/message")) {
-		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
+		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body, request.Path == "/session")
 	}
 }

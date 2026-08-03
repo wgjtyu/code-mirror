@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
+  deleteCachedSessionMessages,
   flushPendingMessageCacheWrites,
   getCachedSessionMessages,
   setCachedSessionMessages,
 } from "./messageCacheDb";
+import { publishIndexedDbPurgeSignal } from "./indexedDbStorage";
 import { useWebStore } from "./store";
 
 afterEach(() => {
@@ -55,6 +57,7 @@ afterEach(() => {
     inboxHistory: [],
     deferredInboxKeys: [],
   });
+
 });
 
 describe("web store", () => {
@@ -314,6 +317,406 @@ describe("web store", () => {
     expect(useWebStore.getState().recentIdleSessions).toEqual({
       kept: { sessionID: "kept", createdAt: 1 },
     });
+  });
+  it("purges a single revoked session's state while preserving other sessions and their IndexedDB caches", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_revoked",
+      messages: [{ info: { id: "msg_revoked" }, parts: [] }],
+      sessions: [{ id: "ses_revoked" }, { id: "ses_kept" }],
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_revoked" },
+          { id: "ses_kept" },
+        ],
+      },
+      selectedSessionIdByProjectKey: {
+        "dev_1:/workspace/app": "ses_revoked",
+      },
+      sessionProjectIndex: {
+        ses_revoked: { projectPath: "/workspace/app", deviceId: "dev_1" },
+        ses_kept: { projectPath: "/workspace/app", deviceId: "dev_1" },
+      },
+      messagesBySessionKey: {
+        "dev_1:ses_revoked": [{ info: { id: "msg_revoked" }, parts: [] }],
+        "dev_1:ses_kept": [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      messageSyncAnchorBySessionKey: {
+        "dev_1:ses_revoked": "anchor_revoked",
+        "dev_1:ses_kept": "anchor_kept",
+      },
+      messageNextCursorBySessionKey: {
+        "dev_1:ses_revoked": "cursor_revoked",
+        "dev_1:ses_kept": "cursor_kept",
+      },
+      todosBySessionKey: {
+        "dev_1:ses_revoked": [
+          {
+            id: "todo_revoked",
+            content: "gone",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+        "dev_1:ses_kept": [
+          {
+            id: "todo_kept",
+            content: "kept",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+      },
+      olderMessagesAvailableBySessionId: {
+        ses_revoked: true,
+        ses_kept: true,
+      },
+      selectedModelBySessionId: {
+        ses_revoked: { providerID: "provider", modelID: "gone" },
+        ses_kept: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: {
+        ses_revoked: "gone draft",
+        ses_kept: "kept draft",
+      },
+      promptAgentBySessionId: { ses_revoked: "plan", ses_kept: "build" },
+      observedSessionActivityByKey: {
+        "dev_1:ses_revoked": 1,
+        "dev_1:ses_kept": 2,
+      },
+      recentIdleSessions: {
+        ses_revoked: { sessionID: "ses_revoked", createdAt: 1 },
+        ses_kept: { sessionID: "ses_kept", createdAt: 1 },
+      },
+      pendingTaskSessionIds: ["ses_revoked", "ses_kept"],
+      pendingTaskSessions: {
+        ses_revoked: { sessionID: "ses_revoked", deviceId: "dev_1", createdAt: 1 },
+        ses_kept: { sessionID: "ses_kept", deviceId: "dev_1", createdAt: 1 },
+      },
+      pendingPermissions: [
+        {
+          id: "perm",
+          deviceId: "dev_1",
+          sessionID: "ses_revoked",
+          projectPath: "/workspace/app",
+          title: "gone",
+          createdAt: 1,
+        },
+      ],
+    });
+    await setCachedSessionMessages("dev_1:ses_revoked", [
+      { info: { id: "disk_revoked", createdTime: 1 }, parts: [] },
+    ]);
+    await setCachedSessionMessages("dev_1:ses_kept", [
+      { info: { id: "disk_kept", createdTime: 1 }, parts: [] },
+    ]);
+    await flushPendingMessageCacheWrites();
+
+    await useWebStore.getState().purgeSessionData("dev_1", "ses_revoked");
+
+    expect(useWebStore.getState()).toMatchObject({
+      selectedSessionId: "",
+      messages: [],
+      sessions: [{ id: "ses_kept" }],
+      sessionsByProjectKey: { "dev_1:/workspace/app": [{ id: "ses_kept" }] },
+      selectedSessionIdByProjectKey: { "dev_1:/workspace/app": "" },
+      sessionProjectIndex: {
+        ses_kept: { projectPath: "/workspace/app", deviceId: "dev_1" },
+      },
+      messagesBySessionKey: {
+        "dev_1:ses_kept": [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      messageSyncAnchorBySessionKey: { "dev_1:ses_kept": "anchor_kept" },
+      messageNextCursorBySessionKey: { "dev_1:ses_kept": "cursor_kept" },
+      todosBySessionKey: {
+        "dev_1:ses_kept": [
+          {
+            id: "todo_kept",
+            content: "kept",
+            status: "pending",
+            priority: "high",
+          },
+        ],
+      },
+      olderMessagesAvailableBySessionId: { ses_kept: true },
+      selectedModelBySessionId: {
+        ses_kept: { providerID: "provider", modelID: "kept" },
+      },
+      promptDraftBySessionId: { ses_kept: "kept draft" },
+      promptAgentBySessionId: { ses_kept: "build" },
+      observedSessionActivityByKey: { "dev_1:ses_kept": 2 },
+      recentIdleSessions: {
+        ses_kept: { sessionID: "ses_kept", createdAt: 1 },
+      },
+      pendingTaskSessionIds: ["ses_kept"],
+      pendingPermissions: [],
+    });
+    expect(await getCachedSessionMessages("dev_1:ses_revoked")).toEqual([]);
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_kept")).map(
+        (message) => message.info.id,
+      ),
+    ).toEqual(["disk_kept"]);
+    await deleteCachedSessionMessages("dev_1:ses_kept");
+  });
+  it("purges every session of a revoked project while preserving other projects and devices", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const revokedProjectSession = "ses_proj_revoked";
+    const keptSession = "ses_proj_kept";
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: revokedProjectSession,
+      messages: [{ info: { id: "msg_app" }, parts: [] }],
+      sessions: [{ id: revokedProjectSession }, { id: keptSession }],
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [{ id: revokedProjectSession }],
+        "dev_1:/workspace/other": [{ id: keptSession }],
+      },
+      selectedSessionIdByProjectKey: {
+        "dev_1:/workspace/app": revokedProjectSession,
+        "dev_1:/workspace/other": keptSession,
+      },
+      sessionProjectIndex: {
+        [revokedProjectSession]: {
+          projectPath: "/workspace/app",
+          projectID: "proj_app",
+          deviceId: "dev_1",
+        },
+        [keptSession]: {
+          projectPath: "/workspace/other",
+          projectID: "proj_other",
+          deviceId: "dev_1",
+        },
+      },
+      messagesBySessionKey: {
+        [`dev_1:${revokedProjectSession}`]: [
+          { info: { id: "msg_app" }, parts: [] },
+        ],
+        [`dev_1:${keptSession}`]: [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      messageSyncAnchorBySessionKey: {
+        [`dev_1:${revokedProjectSession}`]: "anchor_app",
+        [`dev_1:${keptSession}`]: "anchor_kept",
+      },
+      messageNextCursorBySessionKey: {
+        [`dev_1:${revokedProjectSession}`]: "cursor_app",
+        [`dev_1:${keptSession}`]: "cursor_kept",
+      },
+      todosBySessionKey: {
+        [`dev_1:${revokedProjectSession}`]: [
+          { id: "todo_app", content: "gone", status: "pending", priority: "medium" },
+        ],
+      },
+      olderMessagesAvailableBySessionId: {
+        [revokedProjectSession]: true,
+        [keptSession]: true,
+      },
+      selectedModelBySessionId: {
+        [revokedProjectSession]: { providerID: "p", modelID: "app" },
+        [keptSession]: { providerID: "p", modelID: "kept" },
+      },
+      promptDraftBySessionId: {
+        [revokedProjectSession]: "app draft",
+        [keptSession]: "kept draft",
+      },
+      promptAgentBySessionId: {
+        [revokedProjectSession]: "plan",
+        [keptSession]: "build",
+      },
+      observedSessionActivityByKey: {
+        [`dev_1:${revokedProjectSession}`]: 1,
+        [`dev_1:${keptSession}`]: 2,
+      },
+      recentIdleSessions: {
+        [revokedProjectSession]: { sessionID: revokedProjectSession, createdAt: 1 },
+        [keptSession]: { sessionID: keptSession, createdAt: 1 },
+      },
+      pendingTaskSessionIds: [revokedProjectSession, keptSession],
+      pendingTaskSessions: {
+        [revokedProjectSession]: {
+          sessionID: revokedProjectSession,
+          deviceId: "dev_1",
+          createdAt: 1,
+        },
+        [keptSession]: {
+          sessionID: keptSession,
+          deviceId: "dev_1",
+          createdAt: 1,
+        },
+      },
+      pendingPermissions: [
+        {
+          id: "perm",
+          deviceId: "dev_1",
+          sessionID: revokedProjectSession,
+          projectPath: "/workspace/app",
+          title: "gone",
+          createdAt: 1,
+        },
+      ],
+    });
+    await setCachedSessionMessages(`dev_1:${revokedProjectSession}`, [
+      { info: { id: "disk_app", createdTime: 1 }, parts: [] },
+    ]);
+    await setCachedSessionMessages(`dev_1:${keptSession}`, [
+      { info: { id: "disk_kept", createdTime: 1 }, parts: [] },
+    ]);
+    await flushPendingMessageCacheWrites();
+
+    await useWebStore.getState().purgeProjectSessions("dev_1", [
+      revokedProjectSession,
+      "ses_proj_unknown",
+    ]);
+
+    expect(useWebStore.getState()).toMatchObject({
+      selectedSessionId: "",
+      messages: [],
+      sessions: [{ id: keptSession }],
+      sessionsByProjectKey: { "dev_1:/workspace/other": [{ id: keptSession }] },
+      selectedSessionIdByProjectKey: {
+        "dev_1:/workspace/other": keptSession,
+      },
+      sessionProjectIndex: {
+        [keptSession]: {
+          projectPath: "/workspace/other",
+          projectID: "proj_other",
+          deviceId: "dev_1",
+        },
+      },
+      messagesBySessionKey: {
+        [`dev_1:${keptSession}`]: [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      messageSyncAnchorBySessionKey: { [`dev_1:${keptSession}`]: "anchor_kept" },
+      messageNextCursorBySessionKey: { [`dev_1:${keptSession}`]: "cursor_kept" },
+      todosBySessionKey: {},
+      olderMessagesAvailableBySessionId: { [keptSession]: true },
+      selectedModelBySessionId: {
+        [keptSession]: { providerID: "p", modelID: "kept" },
+      },
+      promptDraftBySessionId: { [keptSession]: "kept draft" },
+      promptAgentBySessionId: { [keptSession]: "build" },
+      observedSessionActivityByKey: { [`dev_1:${keptSession}`]: 2 },
+      recentIdleSessions: {
+        [keptSession]: { sessionID: keptSession, createdAt: 1 },
+      },
+      pendingTaskSessionIds: [keptSession],
+      pendingPermissions: [],
+    });
+    expect(await getCachedSessionMessages(`dev_1:${revokedProjectSession}`)).toEqual([]);
+    expect(
+      (await getCachedSessionMessages(`dev_1:${keptSession}`)).map(
+        (message) => message.info.id,
+      ),
+    ).toEqual(["disk_kept"]);
+    await deleteCachedSessionMessages(`dev_1:${keptSession}`);
+  });
+  it("strips a session from Zustand state when a remote session purge signal arrives, preserving other sessions", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_revoked",
+      messages: [{ info: { id: "msg_revoked" }, parts: [] }],
+      messagesBySessionKey: {
+        "dev_1:ses_revoked": [{ info: { id: "msg_revoked" }, parts: [] }],
+        "dev_1:ses_kept": [{ info: { id: "msg_kept" }, parts: [] }],
+      },
+      messageSyncAnchorBySessionKey: {
+        "dev_1:ses_revoked": "anchor_revoked",
+        "dev_1:ses_kept": "anchor_kept",
+      },
+      messageNextCursorBySessionKey: {
+        "dev_1:ses_revoked": "cursor_revoked",
+        "dev_1:ses_kept": "cursor_kept",
+      },
+      todosBySessionKey: {
+        "dev_1:ses_revoked": [
+          { id: "todo_revoked", content: "gone", status: "pending", priority: "medium" },
+        ],
+      },
+      olderMessagesAvailableBySessionId: { ses_revoked: true, ses_kept: true },
+      selectedModelBySessionId: {
+        ses_revoked: { providerID: "p", modelID: "gone" },
+        ses_kept: { providerID: "p", modelID: "kept" },
+      },
+      promptDraftBySessionId: { ses_revoked: "gone draft", ses_kept: "kept draft" },
+      promptAgentBySessionId: { ses_revoked: "plan", ses_kept: "build" },
+      sessionProjectIndex: {
+        ses_revoked: { projectPath: "/workspace/app", deviceId: "dev_1" },
+        ses_kept: { projectPath: "/workspace/app", deviceId: "dev_1" },
+      },
+      observedSessionActivityByKey: { "dev_1:ses_revoked": 1, "dev_1:ses_kept": 2 },
+      recentIdleSessions: {
+        ses_revoked: { sessionID: "ses_revoked", createdAt: 1 },
+        ses_kept: { sessionID: "ses_kept", createdAt: 1 },
+      },
+      pendingTaskSessionIds: ["ses_revoked", "ses_kept"],
+      pendingTaskSessions: {
+        ses_revoked: { sessionID: "ses_revoked", deviceId: "dev_1", createdAt: 1 },
+        ses_kept: { sessionID: "ses_kept", deviceId: "dev_1", createdAt: 1 },
+      },
+      pendingPermissions: [
+        {
+          id: "perm",
+          deviceId: "dev_1",
+          sessionID: "ses_revoked",
+          projectPath: "/workspace/app",
+          title: "gone",
+          createdAt: 1,
+        },
+      ],
+      pendingQuestions: [
+        {
+          id: "question",
+          deviceId: "dev_1",
+          sessionID: "ses_revoked",
+          projectPath: "/workspace/app",
+          questions: [],
+          createdAt: 1,
+        },
+      ],
+    });
+
+    publishIndexedDbPurgeSignal({
+      scope: "session",
+      deviceId: "dev_1",
+      sessionId: "ses_revoked",
+    });
+
+    const state = useWebStore.getState();
+    expect(state.selectedSessionId).toBe("");
+    expect(state.messages).toEqual([]);
+    expect(state.messagesBySessionKey).toEqual({
+      "dev_1:ses_kept": [{ info: { id: "msg_kept" }, parts: [] }],
+    });
+    expect(state.messageSyncAnchorBySessionKey).toEqual({
+      "dev_1:ses_kept": "anchor_kept",
+    });
+    expect(state.messageNextCursorBySessionKey).toEqual({
+      "dev_1:ses_kept": "cursor_kept",
+    });
+    expect(state.todosBySessionKey).toEqual({});
+    expect(state.olderMessagesAvailableBySessionId).toEqual({ ses_kept: true });
+    expect(state.selectedModelBySessionId).toEqual({
+      ses_kept: { providerID: "p", modelID: "kept" },
+    });
+    expect(state.promptDraftBySessionId).toEqual({ ses_kept: "kept draft" });
+    expect(state.promptAgentBySessionId).toEqual({ ses_kept: "build" });
+    expect(state.sessionProjectIndex).toEqual({
+      ses_kept: { projectPath: "/workspace/app", deviceId: "dev_1" },
+    });
+    expect(state.observedSessionActivityByKey).toEqual({ "dev_1:ses_kept": 2 });
+    expect(state.recentIdleSessions).toEqual({
+      ses_kept: { sessionID: "ses_kept", createdAt: 1 },
+    });
+    expect(state.pendingTaskSessionIds).toEqual(["ses_kept"]);
+    expect(state.pendingTaskSessions).toEqual({
+      ses_kept: { sessionID: "ses_kept", deviceId: "dev_1", createdAt: 1 },
+    });
+    expect(state.pendingPermissions).toEqual([]);
+    expect(state.pendingQuestions).toEqual([]);
+    expect(state.sessions).toEqual([]);
   });
   it("purges reload-only durable message sessions and their orphan session metadata", async () => {
     vi.stubGlobal("indexedDB", indexedDB);
@@ -1400,5 +1803,17 @@ describe("web store", () => {
       "permission:dev_1:perm_active",
       "question:dev_1:q_active",
     ]);
+  });
+
+  it("tracks observed activity monotonically and resets it", () => {
+    const mark = useWebStore.getState().markObservedSessionActivity;
+    const observedAt = Date.now();
+    mark("dev_1", "session", observedAt + 200);
+    mark("dev_1", "session", observedAt + 100);
+    expect(useWebStore.getState().observedSessionActivityByKey).toEqual({
+      "dev_1:session": observedAt + 200,
+    });
+    useWebStore.getState().resetWorkspaceState();
+    expect(useWebStore.getState().observedSessionActivityByKey).toEqual({});
   });
 });

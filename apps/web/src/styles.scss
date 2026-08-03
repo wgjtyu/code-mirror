@@ -111,6 +111,11 @@ body {
   padding: 0 24px;
 }
 
+.app-navbar-inner-with-tabs {
+  flex-wrap: wrap;
+  align-content: center;
+}
+
 .app-main {
   min-height: calc(
     100vh - var(--app-shell-header-height, var(--cm-header-height))
@@ -120,11 +125,67 @@ body {
   );
 }
 
+.recent-sessions-panel {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.recent-sessions-scroll {
+  min-height: 0;
+  flex: 1;
+}
+
+.recent-sessions-list {
+  display: grid;
+  gap: 12px;
+  padding: 16px 0;
+}
+
+.recent-session-card {
+  display: block;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.recent-session-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.recent-session-preview {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 6px;
+}
+
+.recent-session-preview .mantine-Text-root {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
 .navbar-brand {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 220px;
+}
+
+.mobile-workspace-tabs {
+  display: flex;
+  flex: 0 0 100%;
+  order: 3;
+  gap: 6px;
+  min-width: 0;
 }
 
 .navbar-title {
@@ -232,6 +293,15 @@ body {
   min-height: 620px;
   align-items: stretch;
   overflow: hidden;
+}
+
+.mobile-workspace-tabs {
+  position: absolute;
+  left: 50%;
+  bottom: 0.35rem;
+  display: flex;
+  gap: 0.25rem;
+  transform: translateX(-50%);
 }
 
 .workspace-navigator {
@@ -3488,6 +3558,21 @@ body {
   .app-navbar-inner {
     padding: 0 12px;
     gap: 10px;
+  }
+
+  .app-navbar-inner-with-tabs {
+    align-content: space-between;
+    height: 116px;
+    padding-block: 10px;
+  }
+
+  .app-navbar-inner-with-tabs .navbar-brand,
+  .app-navbar-inner-with-tabs .mobile-topbar-actions {
+    min-width: 0;
+  }
+
+  .app-navbar-inner-with-tabs .mobile-workspace-tabs {
+    flex-basis: 100%;
   }
 
   .navbar-brand {

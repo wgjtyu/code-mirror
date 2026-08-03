@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type SetStateAction } from "react";
 import {
+  IncompleteCatalogError,
   MessageBundle,
   ModelLimits,
   OpencodeProject,
@@ -38,12 +39,42 @@ import { sortProjectsByActivity } from "./resourceMerging";
 const MESSAGE_TAIL_LIMIT = 30;
 const MESSAGE_PAGE_LIMIT = 30;
 const SESSION_PAGE_LIMIT = 30;
+const PREFERENCE_REPLAY_BASE_DELAY_MS = 100;
+const PREFERENCE_REPLAY_MAX_DELAY_MS = 30_000;
 
 type BusyAction = "loadSessions" | "loadMessages" | null;
 
 type CachedMessageRestore = {
   baseline: MessageBundle[];
   messages: MessageBundle[];
+};
+
+type PendingPreferenceRevision = {
+  scope: string;
+  generation: number;
+  deviceId: string;
+  projectId: string;
+  revision: string;
+  attempts: number;
+  activeConfirmed: boolean;
+};
+
+type SessionPaginationSnapshot = {
+  activeCursor: string;
+  archivedCursor: string;
+  hasOlderActive: boolean;
+  hasOlderArchived: boolean;
+  activeLoading: boolean;
+  archivedLoading: boolean;
+  activeRequestId: number;
+  archivedRequestId: number;
+};
+
+type SessionCatalogSnapshot = {
+  activeSessions: Session[];
+  archivedSessions: Session[];
+  archivedCount: number;
+  pagination: SessionPaginationSnapshot;
 };
 
 type RefreshProjectsOptions = {
@@ -55,17 +86,30 @@ type RefreshProjectsOptions = {
 export type LoadSessionsOptions = RefreshProjectsOptions & {
   activateSession?: boolean;
   deviceId?: string;
+  skipCacheRestore?: boolean;
 };
 
+export type PreferenceRevision = string | number;
+
+export function normalizePreferenceRevision(value: unknown): string | undefined {
+  if (typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value)) return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return String(value);
+  return undefined;
+}
+
 export function acceptsSessionPreferenceRevision(
-  revisions: Map<string, number>,
+  revisions: Map<string, string | number>,
   deviceId: string,
   projectId: string,
-  revision: number,
+  revision: PreferenceRevision,
 ) {
+  const normalized = normalizePreferenceRevision(revision);
+  if (normalized === undefined) return false;
   const key = `${deviceId}:${projectId}`;
-  if (revision <= (revisions.get(key) || 0)) return false;
-  revisions.set(key, revision);
+  const previous = normalizePreferenceRevision(revisions.get(key)) || "0";
+  if (BigInt(normalized) <= BigInt(previous)) return false;
+  revisions.set(key, normalized);
   return true;
 }
 
@@ -83,6 +127,9 @@ export function useProjectSessions({
   setSessionStatus,
   refreshPendingPermissions,
   currentUserId,
+  onSessionPreferenceCommitted,
+  preferenceUserId,
+  sessionResources = [],
 }: {
   activeProjectPath: string;
   projectPath: string;
@@ -99,6 +146,9 @@ export function useProjectSessions({
     options?: RefreshPendingPermissionsOptions,
   ) => Promise<boolean>;
   currentUserId?: string;
+  onSessionPreferenceCommitted?: () => void | Promise<void>;
+  preferenceUserId?: string;
+  sessionResources?: { id: string; deviceId: string }[];
 }) {
   const normalizedCurrentUserId = currentUserId || "";
   const projectsByDeviceId = useWebStore((state) => state.projectsByDeviceId);
@@ -135,19 +185,31 @@ export function useProjectSessions({
     (state) => state.rememberSessionProjects,
   );
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
-  const [olderSessionsLoading, setOlderSessionsLoading] = useState(false);
+  const [olderSessionsLoading, setOlderSessionsLoadingState] = useState(false);
   const [messagesRefreshing, setMessagesRefreshing] = useState(false);
   const [projectsRefreshing, setProjectsRefreshing] = useState(false);
   const [sessionsRefreshing, setSessionsRefreshing] = useState(false);
-  const [hasOlderSessions, setHasOlderSessions] = useState(false);
-  const [archivedSessions, setArchivedSessions] = useState<Session[]>([]);
-  const [archivedCount, setArchivedCount] = useState(0);
+  const [hasOlderSessions, setHasOlderSessionsState] = useState(false);
+  const [archivedSessions, setArchivedSessionsState] = useState<Session[]>([]);
+  const [archivedCount, setArchivedCountState] = useState(0);
   const [archivedExpanded, setArchivedExpanded] = useState(false);
-  const [archivedLoading, setArchivedLoading] = useState(false);
-  const [hasOlderArchivedSessions, setHasOlderArchivedSessions] =
+  const archivedExpandedRef = useRef(false);
+  archivedExpandedRef.current = archivedExpanded;
+  const [archivedLoading, setArchivedLoadingState] = useState(false);
+  const [hasOlderArchivedSessions, setHasOlderArchivedSessionsState] =
     useState(false);
   const [preferencePendingSessionIds, setPreferencePendingSessionIds] =
     useState<Set<string>>(new Set());
+  const [incompleteActive, setIncompleteActiveState] = useState(false);
+  const incompleteActiveRef = useRef(false);
+  const [incompleteArchived, setIncompleteArchivedState] = useState(false);
+  const incompleteArchivedRef = useRef(false);
+  const olderSessionsLoadingRef = useRef(false);
+  const hasOlderSessionsRef = useRef(false);
+  const archivedSessionsRef = useRef<Session[]>([]);
+  const archivedCountRef = useRef(0);
+  const archivedLoadingRef = useRef(false);
+  const hasOlderArchivedSessionsRef = useRef(false);
   const messageRequestIdRef = useRef(0);
   const sessionLoadRequestIdRef = useRef(0);
   const sessionLoadPendingRef = useRef(false);
@@ -159,10 +221,313 @@ export function useProjectSessions({
   const archivedNextCursorRef = useRef("");
   const archivedIdentityRef = useRef("");
   const projectResourceIdentityRef = useRef("");
-  const sessionPreferenceRevisionRef = useRef(new Map<string, number>());
+  const sessionPreferenceRevisionRef = useRef(new Map<string, string>());
+  const activePreferenceRevisionRef = useRef<string | undefined>(undefined);
+  const archivedPreferenceRevisionRef = useRef<string | undefined>(undefined);
   const sessionPreferenceMutationRef = useRef(new Map<string, number>());
+  const pendingPreferenceMutationRef = useRef(new Set<string>());
+  const preferenceScopeRef = useRef("");
+  const preferenceScopeGenerationRef = useRef(0);
+  const pendingPreferenceRevisionRef = useRef<PendingPreferenceRevision | undefined>(undefined);
+  const preferenceReplayTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const preferenceReplayRunningRef = useRef(false);
+  const preferenceReplayRunningTokenRef = useRef(0);
+  const preferenceReplayTokenRef = useRef(0);
+  const preferenceReplayHighWaterRef = useRef(new Map<string, string>());
   const sessionCatalogGenerationRef = useRef(0);
   const archivedRequestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const requestAbortRef = useRef<AbortController | null>(null);
+  const preferenceUserIdRef = useRef<string | undefined>(undefined);
+  preferenceUserIdRef.current = preferenceUserId;
+  const preferenceReplayRef = useRef<() => void>(() => undefined);
+  function setOlderSessionsLoading(value: boolean) {
+    olderSessionsLoadingRef.current = value;
+    setOlderSessionsLoadingState(value);
+  }
+  function setHasOlderSessions(value: boolean) {
+    hasOlderSessionsRef.current = value;
+    setHasOlderSessionsState(value);
+  }
+  function setArchivedSessions(value: SetStateAction<Session[]>) {
+    const next =
+      typeof value === "function" ? value(archivedSessionsRef.current) : value;
+    archivedSessionsRef.current = next;
+    setArchivedSessionsState(next);
+  }
+  function setArchivedCount(value: SetStateAction<number>) {
+    const next =
+      typeof value === "function" ? value(archivedCountRef.current) : value;
+    archivedCountRef.current = next;
+    setArchivedCountState(next);
+  }
+  function setArchivedLoading(value: boolean) {
+    archivedLoadingRef.current = value;
+    setArchivedLoadingState(value);
+  }
+  function setHasOlderArchivedSessions(value: boolean) {
+    hasOlderArchivedSessionsRef.current = value;
+    setHasOlderArchivedSessionsState(value);
+  }
+  function setIncompleteActive(value: boolean) {
+    incompleteActiveRef.current = value;
+    setIncompleteActiveState(value);
+  }
+  function setIncompleteArchived(value: boolean) {
+    incompleteArchivedRef.current = value;
+    setIncompleteArchivedState(value);
+  }
+  const preferenceScope = `${preferenceUserId || "anonymous"}:${selectedDeviceId}:${projectResourceId || ""}`;
+  if (preferenceScopeRef.current !== preferenceScope) {
+    ++preferenceScopeGenerationRef.current;
+    preferenceScopeRef.current = preferenceScope;
+    sessionPreferenceRevisionRef.current.clear();
+    activePreferenceRevisionRef.current = undefined;
+    archivedPreferenceRevisionRef.current = undefined;
+    sessionPreferenceMutationRef.current.clear();
+    pendingPreferenceMutationRef.current.clear();
+    pendingPreferenceRevisionRef.current = undefined;
+    ++preferenceReplayTokenRef.current;
+    preferenceReplayRunningRef.current = false;
+    preferenceReplayRunningTokenRef.current = 0;
+    preferenceReplayHighWaterRef.current.clear();
+    if (preferenceReplayTimerRef.current !== undefined) clearTimeout(preferenceReplayTimerRef.current);
+    preferenceReplayTimerRef.current = undefined;
+    setPreferencePendingSessionIds(new Set());
+    ++olderSessionsRequestIdRef.current;
+    ++archivedRequestIdRef.current;
+    ++sessionCatalogGenerationRef.current;
+    sessionLoadPendingRef.current = false;
+    sessionRevalidationPendingRef.current = false;
+    activeNextCursorRef.current = "";
+    archivedNextCursorRef.current = "";
+    archivedIdentityRef.current = "";
+    archivedSessionsRef.current = [];
+    archivedCountRef.current = 0;
+    olderSessionsLoadingRef.current = false;
+    archivedLoadingRef.current = false;
+    hasOlderSessionsRef.current = false;
+    hasOlderArchivedSessionsRef.current = false;
+    setSessionsRefreshing(false);
+    setOlderSessionsLoading(false);
+    setArchivedLoading(false);
+    setArchivedSessions([]);
+    setArchivedCount(0);
+    setHasOlderSessions(false);
+    setHasOlderArchivedSessions(false);
+    setIncompleteActive(false);
+    setIncompleteArchived(false);
+    setError("");
+  }
+  useEffect(() => {
+    mountedRef.current = true;
+    requestAbortRef.current = new AbortController();
+    return () => {
+      mountedRef.current = false;
+      requestAbortRef.current?.abort();
+      requestAbortRef.current = null;
+      ++preferenceScopeGenerationRef.current;
+      ++preferenceReplayTokenRef.current;
+      preferenceReplayRunningRef.current = false;
+      preferenceReplayRunningTokenRef.current = 0;
+      if (preferenceReplayTimerRef.current !== undefined)
+        clearTimeout(preferenceReplayTimerRef.current);
+      preferenceReplayTimerRef.current = undefined;
+      pendingPreferenceRevisionRef.current = undefined;
+      ++sessionLoadRequestIdRef.current;
+      ++sessionRevalidationRequestIdRef.current;
+      ++olderSessionsRequestIdRef.current;
+      ++archivedRequestIdRef.current;
+      ++messageRequestIdRef.current;
+      ++olderMessagesRequestIdRef.current;
+      ++projectsRequestIdRef.current;
+      ++modelLimitsRequestIdRef.current;
+      ++todoRequestIdRef.current;
+      sessionLoadPendingRef.current = false;
+      sessionRevalidationPendingRef.current = false;
+    };
+  }, []);
+  function isCurrentPreferenceScope(scope: string, generation: number) {
+    return (
+      mountedRef.current &&
+      scope === preferenceScopeRef.current &&
+      generation === preferenceScopeGenerationRef.current
+    );
+  }
+  function requestSignal(external?: AbortSignal): AbortSignal | undefined {
+    if (external) return external;
+    if (!requestAbortRef.current) requestAbortRef.current = new AbortController();
+    return requestAbortRef.current.signal;
+  }
+  function commitSynchronizedPreferenceRevision(
+    deviceId: string,
+    projectId: string,
+    preferenceRevisionKey: string,
+  ) {
+    const active = activePreferenceRevisionRef.current;
+    const archived = archivedPreferenceRevisionRef.current;
+    if (active === undefined) return;
+    if (archivedExpandedRef.current) {
+      if (archived === undefined) return;
+      if (BigInt(archived) < BigInt(active)) return;
+    }
+    const previousCommitted =
+      sessionPreferenceRevisionRef.current.get(preferenceRevisionKey);
+    const committed =
+      previousCommitted && BigInt(active) < BigInt(previousCommitted)
+        ? previousCommitted
+        : active;
+    sessionPreferenceRevisionRef.current.set(preferenceRevisionKey, committed);
+  }
+  function queuePreferenceRevision(
+    deviceId: string,
+    projectId: string,
+    revision: string,
+  ) {
+    const scope = preferenceScopeRef.current;
+    const generation = preferenceScopeGenerationRef.current;
+    const current = pendingPreferenceRevisionRef.current;
+    if (
+      current &&
+      current.scope === scope &&
+      current.generation === generation
+    ) {
+      if (BigInt(revision) <= BigInt(current.revision)) {
+        if (
+          current.activeConfirmed &&
+          preferenceReplayTimerRef.current !== undefined
+        ) {
+          clearTimeout(preferenceReplayTimerRef.current);
+          preferenceReplayTimerRef.current = undefined;
+          pendingPreferenceRevisionRef.current = {
+            scope,
+            generation,
+            deviceId,
+            projectId,
+            revision: current.revision,
+            attempts: 0,
+            activeConfirmed: false,
+          };
+        }
+        return;
+      }
+      preferenceReplayHighWaterRef.current.set(scope, revision);
+      ++preferenceReplayTokenRef.current;
+      if (preferenceReplayTimerRef.current !== undefined) {
+        clearTimeout(preferenceReplayTimerRef.current);
+        preferenceReplayTimerRef.current = undefined;
+      }
+      pendingPreferenceRevisionRef.current = {
+        scope,
+        generation,
+        deviceId,
+        projectId,
+        revision,
+        attempts: 0,
+        activeConfirmed: false,
+      };
+      return;
+    }
+    const highWater = preferenceReplayHighWaterRef.current.get(scope);
+    if (highWater !== undefined && BigInt(revision) <= BigInt(highWater))
+      return;
+    preferenceReplayHighWaterRef.current.set(scope, revision);
+    ++preferenceReplayTokenRef.current;
+    if (preferenceReplayTimerRef.current !== undefined) {
+      clearTimeout(preferenceReplayTimerRef.current);
+      preferenceReplayTimerRef.current = undefined;
+    }
+    pendingPreferenceRevisionRef.current = {
+      scope,
+      generation,
+      deviceId,
+      projectId,
+      revision,
+      attempts: 0,
+      activeConfirmed: false,
+    };
+  }
+  function clearPendingPreferenceRevisionForScope(
+    scope: string,
+    generation: number,
+  ) {
+    const current = pendingPreferenceRevisionRef.current;
+    if (
+      current &&
+      current.scope === scope &&
+      current.generation === generation
+    ) {
+      pendingPreferenceRevisionRef.current = undefined;
+      if (preferenceReplayRunningTokenRef.current !== 0) {
+        preferenceReplayRunningRef.current = false;
+        preferenceReplayRunningTokenRef.current = 0;
+      }
+      if (preferenceReplayTimerRef.current !== undefined) {
+        clearTimeout(preferenceReplayTimerRef.current);
+        preferenceReplayTimerRef.current = undefined;
+      }
+    }
+  }
+  async function replayPendingPreferenceRevision() {
+    if (!mountedRef.current || preferenceReplayRunningRef.current) return;
+    if (preferenceReplayTimerRef.current !== undefined) return;
+    const pending = pendingPreferenceRevisionRef.current;
+    if (
+      !pending ||
+      !isCurrentPreferenceScope(pending.scope, pending.generation) ||
+      sessionLoadPendingRef.current
+    )
+      return;
+    const scope = pending.scope;
+    const generation = pending.generation;
+    const attempt = pending.attempts + 1;
+    const runningToken = ++preferenceReplayTokenRef.current;
+    preferenceReplayRunningTokenRef.current = runningToken;
+    pendingPreferenceRevisionRef.current = { ...pending, attempts: attempt };
+    preferenceReplayRunningRef.current = true;
+    try {
+      await refreshSessionPreferences(pending.deviceId, pending.projectId, pending.revision, true);
+      if (!isCurrentPreferenceScope(scope, generation) || runningToken !== preferenceReplayTokenRef.current) return;
+      const revisionKey = `${preferenceScope}:${pending.deviceId}:${pending.projectId}`;
+      const committed = BigInt(sessionPreferenceRevisionRef.current.get(revisionKey) || "0");
+      if (BigInt(pending.revision) <= committed) {
+        clearPendingPreferenceRevisionForScope(scope, generation);
+      } else {
+        schedulePreferenceReplayRetry(scope, generation, attempt);
+      }
+    } catch {
+      if (!isCurrentPreferenceScope(scope, generation) || runningToken !== preferenceReplayTokenRef.current) return;
+      schedulePreferenceReplayRetry(scope, generation, attempt);
+    } finally {
+      if (preferenceReplayRunningTokenRef.current === runningToken) {
+        preferenceReplayRunningRef.current = false;
+        preferenceReplayRunningTokenRef.current = 0;
+        const current = pendingPreferenceRevisionRef.current;
+        if (
+          current &&
+          isCurrentPreferenceScope(current.scope, current.generation) &&
+          !preferenceReplayTimerRef.current
+        )
+          queueMicrotask(() => preferenceReplayRef.current());
+      }
+    }
+  }
+  function schedulePreferenceReplayRetry(
+    scope: string,
+    generation: number,
+    attempt: number,
+  ) {
+    if (preferenceReplayTimerRef.current !== undefined) return;
+    const delay = Math.min(
+      PREFERENCE_REPLAY_MAX_DELAY_MS,
+      PREFERENCE_REPLAY_BASE_DELAY_MS * 2 ** (attempt - 1),
+    );
+    preferenceReplayTimerRef.current = setTimeout(() => {
+      preferenceReplayTimerRef.current = undefined;
+      preferenceReplayRef.current();
+    }, delay);
+  }
+  preferenceReplayRef.current = () => { void replayPendingPreferenceRevision(); };
   const projectsRequestIdRef = useRef(0);
   const modelLimitsRequestIdRef = useRef(0);
   const todoRequestIdRef = useRef(0);
@@ -178,11 +543,14 @@ export function useProjectSessions({
     ++olderSessionsRequestIdRef.current;
     setOlderSessionsLoading(false);
   };
-  function recordCatalogRevision(catalog: { preferenceRevision: number }, deviceId?: string, projectId?: string, requestUserId = currentUserIdRef.current) {
-    if (!deviceId || !projectId || !requestUserId || requestUserId !== currentUserIdRef.current || !Number.isFinite(catalog.preferenceRevision)) return;
-    const key = `${requestUserId}:${deviceId}:${projectId}`;
-    const current = sessionPreferenceRevisionRef.current.get(key) || 0;
-    if (catalog.preferenceRevision > current) sessionPreferenceRevisionRef.current.set(key, catalog.preferenceRevision);
+  function recordCatalogRevision(catalog: { preferenceRevision: number | string }, deviceId?: string, projectId?: string, requestUserId = currentUserIdRef.current) {
+    if (!deviceId || !projectId || !requestUserId || requestUserId !== currentUserIdRef.current) return;
+    const revision = normalizePreferenceRevision(catalog.preferenceRevision);
+    if (revision === undefined) return;
+    const key = `${preferenceScopeRef.current}:${deviceId}:${projectId}`;
+    const current = sessionPreferenceRevisionRef.current.get(key);
+    if (current === undefined || BigInt(revision) > BigInt(current))
+      sessionPreferenceRevisionRef.current.set(key, revision);
   }
   const olderMessagesAvailableBySessionId = useWebStore(
     (state) => state.olderMessagesAvailableBySessionId,
@@ -211,7 +579,9 @@ export function useProjectSessions({
   ) {
     if (!deviceId) return;
     const generation = ++projectsRequestIdRef.current;
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
+    const requestPreferenceScope = preferenceScopeRef.current;
+    const requestScopeGeneration = preferenceScopeGenerationRef.current;
     if (signal?.aborted) return;
     const cachedProjects = options.force
       ? []
@@ -231,7 +601,8 @@ export function useProjectSessions({
         { method: "GET", path: "/project" },
         { signal },
       );
-      if (generation !== projectsRequestIdRef.current) return;
+      if (generation !== projectsRequestIdRef.current || !mountedRef.current)
+        return;
       const nextProjects = sortProjectsByActivity(normalizeProjects(projects));
       setDeviceProjects(deviceId, nextProjects);
       void logFrontend("info", "frontend projects loaded", {
@@ -249,7 +620,7 @@ export function useProjectSessions({
       });
       if (options.throwOnError) throw err;
     } finally {
-      if (generation === projectsRequestIdRef.current) {
+      if (generation === projectsRequestIdRef.current && mountedRef.current) {
         setProjectsRefreshing(false);
       }
     }
@@ -283,11 +654,20 @@ export function useProjectSessions({
       setHasOlderArchivedSessions(false);
       archivedNextCursorRef.current = "";
     }
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
     const activateSession = options.activateSession !== false;
     if (signal?.aborted) return;
     const generation = ++sessionLoadRequestIdRef.current;
     sessionLoadPendingRef.current = true;
+    const requestPreferenceScope = requestProjectResourceId
+      ? preferenceScopeRef.current
+      : undefined;
+    const requestScopeGeneration = requestProjectResourceId
+      ? preferenceScopeGenerationRef.current
+      : undefined;
+    const requestPreferenceUserId = requestProjectResourceId
+      ? undefined
+      : { value: preferenceUserId };
     ++sessionRevalidationRequestIdRef.current;
     sessionRevalidationPendingRef.current = false;
     ++olderSessionsRequestIdRef.current;
@@ -312,9 +692,11 @@ export function useProjectSessions({
     if (pathOverride !== undefined) setProjectPath(requestDirectory);
     const key = projectKey(requestDeviceId, requestDirectory);
     const store = useWebStore.getState();
-    const cachedSessions = options.force
+    const cachedSessions = (options.force || options.skipCacheRestore)
       ? []
-      : safeSessions(store.sessionsByProjectKey[key]);
+      : safeSessions(store.sessionsByProjectKey[key]).filter((session) =>
+          !projectResourceId || sessionResources.some((resource) => resource.deviceId === requestDeviceId && resource.id === session.id),
+        );
     const cachedSelectedSessionId =
       store.selectedSessionIdByProjectKey[key] || "";
     const cachedHasOlderSessions =
@@ -355,9 +737,12 @@ export function useProjectSessions({
                 generation,
                 requestDeviceId,
                 requestDirectory,
-              cachedSessionId,
-              signal,
-              requestProjectIdentity,
+                cachedSessionId,
+                signal,
+                requestProjectIdentity,
+                requestPreferenceScope,
+                requestScopeGeneration,
+                requestPreferenceUserId,
               ) ||
               messageGeneration !== messageRequestIdRef.current
             )
@@ -382,7 +767,7 @@ export function useProjectSessions({
         requestDirectory,
         selectedSessionID: cachedSessionId,
       });
-    } else {
+    } else if (!options.skipCacheRestore) {
       setActiveProjectPath(requestDirectory);
       setSessions([]);
       if (!projectResourceId || !selectedSessionId) {
@@ -391,7 +776,7 @@ export function useProjectSessions({
       }
       setHasOlderSessions(false);
     }
-    if (cachedSessions.length === 0) setBusyAction("loadSessions");
+    if (cachedSessions.length === 0 && !options.skipCacheRestore) setBusyAction("loadSessions");
     setSessionsRefreshing(true);
     setError("");
     void logFrontend("info", "frontend project sessions refresh started", {
@@ -432,6 +817,9 @@ export function useProjectSessions({
           undefined,
           signal,
           requestProjectIdentity,
+          requestPreferenceScope,
+          requestScopeGeneration,
+          requestPreferenceUserId,
         ) ||
         currentUserIdRef.current !== normalizedCurrentUserId ||
         (catalog &&
@@ -442,6 +830,21 @@ export function useProjectSessions({
       const nextSessions = catalog
         ? normalizeCatalogSessions(catalog.items)
         : normalizeSessions(data);
+      let catalogRevision: string | undefined;
+      if (catalog) {
+        catalogRevision = normalizePreferenceRevision(catalog.preferenceRevision);
+        activePreferenceRevisionRef.current = catalogRevision;
+        if (archivedExpandedRef.current && catalogRevision) {
+          await loadArchivedSessions({
+            reset: true,
+            throwOnError: true,
+            onSuccess: (revision) => {
+              archivedPreferenceRevisionRef.current = revision;
+            },
+          });
+          if (!isCurrentSessionLoad(generation, requestDeviceId, requestDirectory, undefined, signal, requestProjectIdentity, requestPreferenceScope, requestScopeGeneration)) return;
+        }
+      }
       void logFrontend("info", "frontend project sessions loaded", {
         deviceID: requestDeviceId,
         requestDirectory,
@@ -482,6 +885,9 @@ export function useProjectSessions({
           undefined,
           undefined,
           requestProjectIdentity,
+          requestPreferenceScope,
+          requestScopeGeneration,
+          requestPreferenceUserId,
         )
       )
         return;
@@ -491,7 +897,16 @@ export function useProjectSessions({
         ++sessionCatalogGenerationRef.current;
         invalidateActivePagination();
       }
+      if (catalogRevision) {
+        const preferenceRevisionKey = `${preferenceScope}:${requestDeviceId}:${requestProjectResourceId}`;
+        commitSynchronizedPreferenceRevision(
+          requestDeviceId,
+          requestProjectResourceId || "",
+          preferenceRevisionKey,
+        );
+      }
       setHasOlderSessions(hasOlder);
+      setIncompleteActive(false);
       setSessionStatus("unknown");
       if (activateSession) {
         if (firstSessionId !== currentState.selectedSessionId) {
@@ -533,10 +948,22 @@ export function useProjectSessions({
         return;
       }
       if (generation !== sessionLoadRequestIdRef.current) return;
+      if (!mountedRef.current) return;
+      if (
+        requestPreferenceScope !== undefined &&
+        !isCurrentPreferenceScope(requestPreferenceScope, requestScopeGeneration ?? -1)
+      )
+        return;
       if (options.throwOnError) throw err;
+      if (err instanceof IncompleteCatalogError) setIncompleteActive(true);
       setError(errorMessage(err));
     } finally {
-      if (generation === sessionLoadRequestIdRef.current) {
+      if (
+        mountedRef.current &&
+        generation === sessionLoadRequestIdRef.current &&
+        (requestPreferenceScope === undefined ||
+          isCurrentPreferenceScope(requestPreferenceScope, requestScopeGeneration ?? -1))
+      ) {
         sessionLoadPendingRef.current = false;
         if (!sessionRevalidationPendingRef.current)
           setSessionsRefreshing(false);
@@ -558,6 +985,7 @@ export function useProjectSessions({
         } else if (pendingPreference) {
           pendingPreferenceRefreshRef.current = null;
         }
+        queueMicrotask(() => void replayPendingPreferenceRevision());
       }
     }
   }
@@ -568,15 +996,19 @@ export function useProjectSessions({
       deviceId?: string;
       preserveSessionId?: string;
       signal?: AbortSignal;
-      onSuccess?: () => void;
+      onSuccess?: (revision: string | undefined) => void;
       recordRevision?: boolean;
+      throwOnError?: boolean;
     } = {},
   ) {
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId || !requestDirectory) return;
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
+    const requestPreferenceScope = preferenceScopeRef.current;
+    const requestScopeGeneration = preferenceScopeGenerationRef.current;
     if (signal?.aborted) return;
     if (sessionLoadPendingRef.current) return;
+    sessionRevalidationPendingRef.current = true;
     if (projectResourceId) {
       const generation = ++sessionRevalidationRequestIdRef.current;
       const requestProjectResourceId = projectResourceId;
@@ -587,22 +1019,28 @@ export function useProjectSessions({
           requestDeviceId,
           "active",
           undefined,
-          { signal },
+          { signal, throwOnError: true },
         );
-        if (!isCurrentCatalogRequest(
-          generation,
-          requestDeviceId,
-          requestDirectory,
-          requestProjectResourceId,
-          signal,
-          normalizedCurrentUserId,
-        ))
+        if (
+          !isCurrentCatalogRequest(
+            generation,
+            requestDeviceId,
+            requestDirectory,
+            requestProjectResourceId,
+            signal,
+            requestPreferenceScope,
+            requestScopeGeneration,
+            normalizedCurrentUserId,
+          )
+        )
           return;
         const sessions = normalizeCatalogSessions(catalog.items);
         activeNextCursorRef.current = catalog.nextCursor || "";
         if (typeof catalog.archivedCount === "number")
           setArchivedCount(catalog.archivedCount);
         setSessions(sessions);
+        ++olderSessionsRequestIdRef.current;
+        setOlderSessionsLoading(false);
         ++sessionCatalogGenerationRef.current;
         invalidateActivePagination();
         setHasOlderSessions(Boolean(catalog.nextCursor));
@@ -612,6 +1050,17 @@ export function useProjectSessions({
           options.preserveSessionId || useWebStore.getState().selectedSessionId,
           Boolean(catalog.nextCursor),
         );
+        const catalogRevision = normalizePreferenceRevision(catalog.preferenceRevision);
+        activePreferenceRevisionRef.current = catalogRevision;
+        if (catalogRevision) {
+          const preferenceRevisionKey = `${preferenceScopeRef.current}:${requestDeviceId}:${requestProjectResourceId}`;
+          commitSynchronizedPreferenceRevision(
+            requestDeviceId,
+            requestProjectResourceId,
+            preferenceRevisionKey,
+          );
+        }
+        setIncompleteActive(false);
         if (options.recordRevision !== false && isCatalogRevisionNewer(catalog, requestDeviceId, requestProjectResourceId, normalizedCurrentUserId)) {
           let counterpartRefreshed = !archivedExpanded;
           if (archivedExpanded)
@@ -625,7 +1074,7 @@ export function useProjectSessions({
           if (counterpartRefreshed && isCurrentCatalogIdentity(requestDeviceId, requestProjectResourceId, normalizedCurrentUserId))
             recordCatalogRevision(catalog, requestDeviceId, requestProjectResourceId, normalizedCurrentUserId);
         }
-        options.onSuccess?.();
+        options.onSuccess?.(catalogRevision);
       } catch (err) {
         if (!isAbortError(err) && !signal?.aborted)
           void logFrontend(
@@ -635,15 +1084,20 @@ export function useProjectSessions({
               error: errorMessage(err),
             },
           );
+        if (err instanceof IncompleteCatalogError) setIncompleteActive(true);
+        if (options.throwOnError) throw err;
       } finally {
-        if (generation === sessionRevalidationRequestIdRef.current)
+        if (
+          generation === sessionRevalidationRequestIdRef.current &&
+          mountedRef.current
+        )
           setSessionsRefreshing(false);
       }
       return;
     }
     const generation = ++sessionRevalidationRequestIdRef.current;
-    sessionRevalidationPendingRef.current = true;
     const key = projectKey(requestDeviceId, requestDirectory);
+    const requestPreferenceUserId = { value: preferenceUserIdRef.current };
     void logFrontend("info", "frontend project sessions refresh started", {
       deviceID: requestDeviceId,
       requestID: generation,
@@ -670,6 +1124,7 @@ export function useProjectSessions({
           requestDeviceId,
           requestDirectory,
           signal,
+          requestPreferenceUserId,
         )
       )
         return;
@@ -699,6 +1154,7 @@ export function useProjectSessions({
           requestDeviceId,
           requestDirectory,
           signal,
+          requestPreferenceUserId,
         )
       )
         return;
@@ -712,8 +1168,10 @@ export function useProjectSessions({
       )
         return;
       setSessions(nextSessions);
+      ++olderSessionsRequestIdRef.current;
+      setOlderSessionsLoading(false);
       setHasOlderSessions(hasOlder);
-      options.onSuccess?.();
+      options.onSuccess?.(undefined);
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) {
         void logFrontend("info", "frontend project sessions refresh aborted", {
@@ -734,11 +1192,16 @@ export function useProjectSessions({
           error: errorMessage(err),
         },
       );
-    } finally {
-      if (generation === sessionRevalidationRequestIdRef.current) {
-        sessionRevalidationPendingRef.current = false;
-        if (!sessionLoadPendingRef.current) setSessionsRefreshing(false);
-      }
+      if (options.throwOnError) throw err;
+      } finally {
+        if (
+          generation === sessionRevalidationRequestIdRef.current &&
+          mountedRef.current
+        ) {
+          sessionRevalidationPendingRef.current = false;
+          if (!sessionLoadPendingRef.current) setSessionsRefreshing(false);
+          void replayPendingPreferenceRevision();
+        }
     }
   }
 
@@ -754,12 +1217,25 @@ export function useProjectSessions({
       !requestDeviceId ||
       !requestDirectory ||
       (!projectResourceId && !beforeSessionId) ||
-      olderSessionsLoading ||
-      !hasOlderSessions
+      olderSessionsLoadingRef.current ||
+      incompleteActiveRef.current ||
+      !hasOlderSessionsRef.current
     )
       return;
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
+    const requestPreferenceScope = preferenceScopeRef.current;
+    const requestScopeGeneration = preferenceScopeGenerationRef.current;
     if (signal?.aborted) return;
+    const snapshot: SessionPaginationSnapshot = {
+      activeCursor: activeNextCursorRef.current,
+      archivedCursor: archivedNextCursorRef.current,
+      hasOlderActive: hasOlderSessionsRef.current,
+      hasOlderArchived: hasOlderArchivedSessionsRef.current,
+      activeLoading: olderSessionsLoadingRef.current,
+      archivedLoading: archivedLoadingRef.current,
+      activeRequestId: olderSessionsRequestIdRef.current,
+      archivedRequestId: archivedRequestIdRef.current,
+    };
     const generation = ++olderSessionsRequestIdRef.current;
     const query = new URLSearchParams({
       directory: requestDirectory,
@@ -774,8 +1250,8 @@ export function useProjectSessions({
         currentSessions.slice(-3).map((session) => session.id),
       ),
       deviceID: requestDeviceId,
-      hasOlderSessions,
-      olderSessionsLoading,
+      hasOlderSessions: snapshot.hasOlderActive,
+      olderSessionsLoading: snapshot.activeLoading,
       query,
       requestDirectory,
       beforeSessionID: beforeSessionId,
@@ -784,12 +1260,13 @@ export function useProjectSessions({
     setOlderSessionsLoading(true);
     setError("");
     try {
+      const cursorSnapshot = snapshot.activeCursor;
       const catalog = projectResourceId
         ? await listProjectSessionCatalog(
             projectResourceId,
             requestDeviceId,
             "active",
-            activeNextCursorRef.current,
+            cursorSnapshot,
             { signal },
           )
         : undefined;
@@ -812,6 +1289,8 @@ export function useProjectSessions({
           requestDirectory,
           signal,
           projectResourceId,
+          requestPreferenceScope,
+          requestScopeGeneration,
           normalizedCurrentUserId,
         )
       )
@@ -871,24 +1350,31 @@ export function useProjectSessions({
           ? Boolean(catalog.nextCursor)
           : olderSessions.length >= SESSION_PAGE_LIMIT,
       );
+      setIncompleteActive(false);
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return;
       if (generation !== olderSessionsRequestIdRef.current) return;
+      if (!mountedRef.current) return;
       if (
         projectResourceId &&
         err instanceof RequestError &&
         err.status === 409
       ) {
         activeNextCursorRef.current = "";
+        setHasOlderSessions(false);
         await loadSessions(requestDirectory, {
           deviceId: requestDeviceId,
           signal,
+          skipCacheRestore: true,
         });
         return;
       }
+      if (err instanceof IncompleteCatalogError) setIncompleteActive(true);
+      activeNextCursorRef.current = snapshot.activeCursor;
+      setHasOlderSessions(snapshot.hasOlderActive);
       setError(errorMessage(err));
     } finally {
-      if (generation === olderSessionsRequestIdRef.current) {
+      if (generation === olderSessionsRequestIdRef.current && mountedRef.current) {
         setOlderSessionsLoading(false);
       }
     }
@@ -897,24 +1383,43 @@ export function useProjectSessions({
   async function toggleArchived() {
     if (!projectResourceId) return;
     const nextExpanded = !archivedExpanded;
+    archivedExpandedRef.current = nextExpanded;
     setArchivedExpanded(nextExpanded);
-    if (nextExpanded && archivedSessions.length === 0)
-      await loadArchivedSessions();
+    if (!nextExpanded) return;
+    const activeRevision = activePreferenceRevisionRef.current;
+    const archivedRevision = archivedPreferenceRevisionRef.current;
+    const archivedLagsActive =
+      activeRevision !== undefined &&
+      (archivedRevision === undefined ||
+        BigInt(archivedRevision) < BigInt(activeRevision));
+    if (archivedSessionsRef.current.length === 0 || archivedLagsActive)
+      await loadArchivedSessions({ reset: true });
   }
 
   async function loadArchivedSessions(
-    options: { more?: boolean; reset?: boolean; onSuccess?: () => void; recordRevision?: boolean } = {},
+    options: {
+      more?: boolean;
+      reset?: boolean;
+      onSuccess?: (revision: string | undefined) => void;
+      recordRevision?: boolean;
+      throwOnError?: boolean;
+    } = {},
   ) {
     if (
       !projectResourceId ||
-      (archivedLoading && !options.reset) ||
-      (options.more && !hasOlderArchivedSessions)
+      (archivedLoadingRef.current && !options.reset) ||
+      (options.more && incompleteArchivedRef.current) ||
+      (options.more && !hasOlderArchivedSessionsRef.current)
     )
       return;
     const generation = ++archivedRequestIdRef.current;
+    const scope = preferenceScopeRef.current;
+    const scopeGeneration = preferenceScopeGenerationRef.current;
     const requestDeviceId = selectedDeviceId;
     const requestDirectory = activeDirectory || projectPathInput.trim();
     const requestProjectResourceId = projectResourceId;
+    const signal = requestSignal(undefined);
+    if (signal?.aborted) return;
     setArchivedLoading(true);
     try {
       const catalog = await listProjectSessionCatalog(
@@ -922,39 +1427,88 @@ export function useProjectSessions({
         requestDeviceId,
         "archived",
         options.more ? archivedNextCursorRef.current : undefined,
+        { signal, throwOnError: options.throwOnError },
       );
-      if (!isCurrentArchivedRequest(
-        generation,
-        requestDeviceId,
-        requestDirectory,
-        requestProjectResourceId,
-        normalizedCurrentUserId,
-      ))
+      if (
+        !isCurrentPreferenceScope(scope, scopeGeneration) ||
+        !isCurrentArchivedRequest(
+          generation,
+          requestDeviceId,
+          requestDirectory,
+          requestProjectResourceId,
+          scope,
+          scopeGeneration,
+          normalizedCurrentUserId,
+        )
+      )
         return;
       const next = normalizeCatalogSessions(catalog.items);
+      const catalogPreferenceRevision = normalizePreferenceRevision(
+        catalog.preferenceRevision,
+      );
+      archivedPreferenceRevisionRef.current = catalogPreferenceRevision;
+      if (catalogPreferenceRevision) {
+        const preferenceRevisionKey = `${scope}:${requestDeviceId}:${requestProjectResourceId}`;
+        commitSynchronizedPreferenceRevision(
+          requestDeviceId,
+          requestProjectResourceId,
+          preferenceRevisionKey,
+        );
+      }
+      if (archivedExpandedRef.current) {
+        const activeRevision = activePreferenceRevisionRef.current;
+        const archivedRevision = catalogPreferenceRevision;
+        if (
+          activeRevision !== undefined &&
+          archivedRevision !== undefined &&
+          BigInt(archivedRevision) < BigInt(activeRevision)
+        ) {
+          const preferenceRevisionKey = `${scope}:${requestDeviceId}:${requestProjectResourceId}`;
+          const previousCommitted =
+            sessionPreferenceRevisionRef.current.get(preferenceRevisionKey);
+          if (
+            previousCommitted === undefined ||
+            BigInt(archivedRevision) < BigInt(previousCommitted)
+          ) {
+            sessionPreferenceRevisionRef.current.set(
+              preferenceRevisionKey,
+              archivedRevision,
+            );
+          }
+          queuePreferenceRevision(
+            requestDeviceId,
+            requestProjectResourceId,
+            activeRevision,
+          );
+          void replayPendingPreferenceRevision();
+        }
+      }
       archivedNextCursorRef.current = catalog.nextCursor || "";
       if (typeof catalog.archivedCount === "number")
         setArchivedCount(catalog.archivedCount);
       setHasOlderArchivedSessions(Boolean(catalog.nextCursor));
-       setArchivedSessions((current) =>
-         options.more ? appendUniqueSessions(current, next) : next,
-       );
-       ++sessionCatalogGenerationRef.current;
-       options.onSuccess?.();
+      setIncompleteArchived(false);
+      setArchivedSessions((current) =>
+        options.more ? appendUniqueSessions(current, next) : next,
+      );
+      ++sessionCatalogGenerationRef.current;
+      options.onSuccess?.(catalogPreferenceRevision);
       if (options.recordRevision !== false && isCatalogRevisionNewer(catalog, requestDeviceId, requestProjectResourceId, normalizedCurrentUserId)) {
-        let activeRefreshed = false;
-        await revalidateSessions(requestDirectory, {
+        const pendingArchived = catalog;
+        const pendingDeviceId = requestDeviceId;
+        const pendingProjectId = requestProjectResourceId;
+        void revalidateSessions(requestDirectory, {
           deviceId: requestDeviceId,
           recordRevision: false,
           onSuccess: () => {
-            activeRefreshed = true;
+            if (isCurrentCatalogIdentity(pendingDeviceId, pendingProjectId, normalizedCurrentUserId))
+              recordCatalogRevision(pendingArchived, pendingDeviceId, pendingProjectId, normalizedCurrentUserId);
           },
         });
-        if (activeRefreshed && isCurrentCatalogIdentity(requestDeviceId, requestProjectResourceId, normalizedCurrentUserId))
-          recordCatalogRevision(catalog, requestDeviceId, requestProjectResourceId, normalizedCurrentUserId);
       }
     } catch (err) {
       if (
+        isCurrentPreferenceScope(scope, scopeGeneration) &&
         generation === archivedRequestIdRef.current &&
         err instanceof RequestError &&
         err.status === 409 &&
@@ -965,44 +1519,141 @@ export function useProjectSessions({
         await loadArchivedSessions({ reset: true });
         return;
       }
-      if (generation === archivedRequestIdRef.current) setError(errorMessage(err));
+      if (
+        isCurrentPreferenceScope(scope, scopeGeneration) &&
+        generation === archivedRequestIdRef.current &&
+        err instanceof IncompleteCatalogError
+      )
+        setIncompleteArchived(true);
+      if (isCurrentPreferenceScope(scope, scopeGeneration) && generation === archivedRequestIdRef.current) setError(errorMessage(err));
+      if (options.throwOnError) throw err;
     } finally {
-      if (generation === archivedRequestIdRef.current) setArchivedLoading(false);
+      if (isCurrentPreferenceScope(scope, scopeGeneration) && generation === archivedRequestIdRef.current) setArchivedLoading(false);
     }
+  }
+
+  function rollbackSingleSessionPreference(
+    sessionId: string,
+    previousSession: Session,
+    priorSection: "active" | "archived",
+    priorActiveIndex: number,
+    priorArchivedIndex: number,
+    snapshot: SessionCatalogSnapshot,
+    archivedCountDelta: number,
+  ) {
+    const existedBefore = priorSection === "archived"
+      ? priorArchivedIndex >= 0
+      : priorActiveIndex >= 0;
+    setSessions((items) => {
+      const withoutSession = items.filter((item) => item.id !== sessionId);
+      if (!existedBefore || priorSection !== "active") return withoutSession;
+      return sortSessionsByServerOrder(
+        insertAtIndex(withoutSession, previousSession, priorActiveIndex),
+      );
+    });
+    setArchivedSessions((items) => {
+      const withoutSession = items.filter((item) => item.id !== sessionId);
+      if (!existedBefore || priorSection !== "archived") return withoutSession;
+      return insertAtIndex(withoutSession, previousSession, priorArchivedIndex);
+    });
+    if (snapshot.pagination.hasOlderActive && !hasOlderSessionsRef.current) {
+      activeNextCursorRef.current = snapshot.pagination.activeCursor;
+      setHasOlderSessions(true);
+    }
+    if (snapshot.pagination.hasOlderArchived && !hasOlderArchivedSessionsRef.current) {
+      archivedNextCursorRef.current = snapshot.pagination.archivedCursor;
+      setHasOlderArchivedSessions(true);
+    }
+    if (archivedCountDelta !== 0)
+      setArchivedCount((count) => Math.max(0, count - archivedCountDelta));
   }
 
   async function setSessionPreference(
     session: Session,
     state: SessionPreference,
   ) {
-    if (!projectResourceId || preferencePendingSessionIds.has(session.id))
-      return;
-    const mutationKey = `${selectedDeviceId}:${projectResourceId}:${session.id}`;
+    if (!projectResourceId) return;
+    const mutationKey = `${preferenceScope}:${session.id}`;
+    if (pendingPreferenceMutationRef.current.has(mutationKey)) return;
+    pendingPreferenceMutationRef.current.add(mutationKey);
+    const capturedPreferenceScope = preferenceScopeRef.current;
+    const capturedScopeGeneration = preferenceScopeGenerationRef.current;
+    const scopeIsCurrent = () =>
+      isCurrentPreferenceScope(capturedPreferenceScope, capturedScopeGeneration);
     const mutationGeneration =
       (sessionPreferenceMutationRef.current.get(mutationKey) || 0) + 1;
     sessionPreferenceMutationRef.current.set(mutationKey, mutationGeneration);
     const catalogGeneration = sessionCatalogGenerationRef.current;
     const projectIdentity = projectResourceIdentityRef.current;
-    const activeBefore = useWebStore.getState().sessions;
-    const archivedBefore = archivedSessions;
-    const archivedCountBefore = archivedCount;
-    const previous = activeBefore.find((item) => item.id === session.id) || archivedBefore.find((item) => item.id === session.id) || session;
+    const snapshot: SessionCatalogSnapshot = {
+      activeSessions: useWebStore.getState().sessions.slice(),
+      archivedSessions: archivedSessionsRef.current.slice(),
+      archivedCount: archivedCountRef.current,
+      pagination: {
+        activeCursor: activeNextCursorRef.current,
+        archivedCursor: archivedNextCursorRef.current,
+        hasOlderActive: hasOlderSessionsRef.current,
+        hasOlderArchived: hasOlderArchivedSessionsRef.current,
+        activeLoading: olderSessionsLoadingRef.current,
+        archivedLoading: archivedLoadingRef.current,
+        activeRequestId: olderSessionsRequestIdRef.current,
+        archivedRequestId: archivedRequestIdRef.current,
+      },
+    };
+    ++olderSessionsRequestIdRef.current;
+    ++archivedRequestIdRef.current;
+    activeNextCursorRef.current = "";
+    archivedNextCursorRef.current = "";
+    setHasOlderSessions(false);
+    setHasOlderArchivedSessions(false);
+    setOlderSessionsLoading(false);
+    setArchivedLoading(false);
+    const previous =
+      snapshot.activeSessions.find((item) => item.id === session.id) ||
+      snapshot.archivedSessions.find((item) => item.id === session.id) ||
+      session;
     const wasArchived = previous.preferenceState === "archived";
+    const priorSection: "active" | "archived" =
+      snapshot.archivedSessions.some((item) => item.id === session.id) &&
+      !snapshot.activeSessions.some((item) => item.id === session.id)
+        ? "archived"
+        : "active";
+    const priorActiveIndex = snapshot.activeSessions.findIndex(
+      (item) => item.id === session.id,
+    );
+    const priorArchivedIndex = snapshot.archivedSessions.findIndex(
+      (item) => item.id === session.id,
+    );
     const nextSession = { ...previous, preferenceState: state };
     const archivedCountDelta =
-      state === "archived" && !wasArchived ? 1 : wasArchived ? -1 : 0;
+      wasArchived && state !== "archived"
+        ? -1
+        : state === "archived" && !wasArchived
+          ? 1
+          : 0;
     setPreferencePendingSessionIds((current) =>
       new Set(current).add(session.id),
     );
     if (state === "archived") {
       setSessions((items) => items.filter((item) => item.id !== session.id));
       if (!wasArchived) setArchivedCount((count) => count + 1);
-      if (archivedExpanded) setArchivedSessions((items) => insertSessionByActivity(items.filter((item) => item.id !== session.id), nextSession));
+      if (archivedExpanded)
+        setArchivedSessions((items) =>
+          insertSessionByActivity(
+            items.filter((item) => item.id !== session.id),
+            nextSession,
+          ),
+        );
     } else if (state === "starred") {
-      setSessions((items) => [
-        nextSession,
-        ...items.filter((item) => item.id !== session.id),
-      ]);
+      setSessions((items) =>
+        sortSessionsByServerOrder(
+          items.some((item) => item.id === session.id)
+            ? items.map((item) =>
+                item.id === session.id ? nextSession : item,
+              )
+            : [...items.filter((item) => item.id !== session.id), nextSession],
+        ),
+      );
       setArchivedSessions((items) =>
         items.filter((item) => item.id !== session.id),
       );
@@ -1011,70 +1662,104 @@ export function useProjectSessions({
       setArchivedSessions((items) =>
         items.filter((item) => item.id !== session.id),
       );
-      setSessions((items) => {
-        const withoutSession = items.filter((item) => item.id !== session.id);
-        return wasArchived ? insertSessionByActivity(withoutSession, nextSession) : [...withoutSession, nextSession];
-      });
+      setSessions((items) =>
+        sortSessionsByServerOrder([
+          ...items.filter((item) => item.id !== session.id),
+          nextSession,
+        ]),
+      );
       if (wasArchived) setArchivedCount((count) => Math.max(0, count - 1));
     }
     try {
+      let mutationRevision: string | undefined;
       try {
-        await updateSessionPreference(session.id, selectedDeviceId, state);
-      } catch (err) {
-        const canRollback =
-          projectIdentity === projectResourceIdentityRef.current &&
-          catalogGeneration === sessionCatalogGenerationRef.current &&
-          mutationGeneration === sessionPreferenceMutationRef.current.get(mutationKey);
-        if (canRollback) {
-          setSessions((items) =>
-            state === "archived"
-              ? previous.preferenceState === "archived" || items.some((item) => item.id === session.id)
-                ? items
-                : insertSessionByActivity(items, previous)
-              : items.map((item) =>
-                  item.id === session.id && item.preferenceState === state
-                    ? previous
-                    : item,
-                ),
+        const updateResult = await updateSessionPreference(
+          session.id,
+          selectedDeviceId,
+          state,
+          { signal: requestSignal(undefined) },
+        );
+        if (!scopeIsCurrent()) return;
+        mutationRevision = normalizePreferenceRevision(updateResult.revision);
+        try {
+          await onSessionPreferenceCommitted?.();
+          if (!scopeIsCurrent()) return;
+        } catch (err) {
+          void logFrontend(
+            "warn",
+            "session preference resource refresh failed",
+            { error: errorMessage(err) },
           );
-          setArchivedSessions((items) => {
-            if (state === "archived")
-              return items.map((item) =>
-                item.id === session.id && item.preferenceState === state
-                  ? previous
-                  : item,
-              );
-            return wasArchived && !items.some((item) => item.id === session.id)
-              ? insertSessionByActivity(items, previous)
-              : items.filter(
-                  (item) =>
-                    item.id !== session.id || item.preferenceState !== state,
-                );
-          });
-          if (archivedCountDelta)
-            setArchivedCount((count) =>
-              count === archivedCountBefore + archivedCountDelta
-                ? archivedCountBefore
-                : count,
-            );
         }
+      } catch (err) {
+        const isLatestMutationForSession =
+          mutationGeneration ===
+          sessionPreferenceMutationRef.current.get(mutationKey);
+        const scopeAndProjectStillCurrent =
+          scopeIsCurrent() &&
+          projectIdentity === projectResourceIdentityRef.current;
+        const catalogUnchanged =
+          catalogGeneration === sessionCatalogGenerationRef.current;
+        if (scopeAndProjectStillCurrent && isLatestMutationForSession) {
+          if (catalogUnchanged) {
+            rollbackSingleSessionPreference(
+              session.id,
+              previous,
+              priorSection,
+              priorActiveIndex,
+              priorArchivedIndex,
+              snapshot,
+              archivedCountDelta,
+            );
+          } else {
+            void loadSessions(undefined, {
+              deviceId: selectedDeviceId,
+              activateSession: true,
+              skipCacheRestore: true,
+            }).catch((refreshErr) => {
+              void logFrontend(
+                "warn",
+                "session preference authoritative refresh failed",
+                { error: errorMessage(refreshErr), sessionID: session.id },
+              );
+            });
+            if (archivedExpandedRef.current)
+              void loadArchivedSessions({ reset: true }).catch((refreshErr) => {
+                void logFrontend(
+                  "warn",
+                  "session preference archived refresh failed",
+                  { error: errorMessage(refreshErr), sessionID: session.id },
+                );
+              });
+          }
+        }
+        if (!scopeIsCurrent()) return;
         setError(errorMessage(err));
         return;
       }
       try {
+        if (!scopeIsCurrent()) return;
         await loadSessions(undefined, {
           deviceId: selectedDeviceId,
           activateSession: true,
+          skipCacheRestore: true,
           throwOnError: true,
         });
-        if (archivedExpanded) await loadArchivedSessions();
+        if (!scopeIsCurrent()) return;
+        if (archivedExpandedRef.current) await loadArchivedSessions({ throwOnError: true });
       } catch (err) {
         void logFrontend("warn", "session preference catalog refresh failed", {
           error: errorMessage(err),
           sessionID: session.id,
         });
+        if (scopeIsCurrent() && mutationRevision !== undefined) {
+          queuePreferenceRevision(selectedDeviceId, projectResourceId || "", mutationRevision);
+          void replayPendingPreferenceRevision();
+        }
       }
     } finally {
+      pendingPreferenceMutationRef.current.delete(mutationKey);
+      if (!scopeIsCurrent()) return;
       setPreferencePendingSessionIds((current) => {
         const next = new Set(current);
         next.delete(session.id);
@@ -1086,17 +1771,22 @@ export function useProjectSessions({
   async function refreshSessionPreferences(
     deviceId: string,
     projectId: string,
-    revision: number,
+    revision: PreferenceRevision,
+    fromReplay = false,
   ) {
+    const normalizedRevision = normalizePreferenceRevision(revision);
     if (
       !projectResourceId ||
       deviceId !== selectedDeviceId ||
       projectId !== projectResourceId ||
-      !Number.isFinite(revision)
+      normalizedRevision === undefined
     )
       return;
-    const revisionKey = `${normalizedCurrentUserId}:${deviceId}:${projectId}`;
-    if (revision <= (sessionPreferenceRevisionRef.current.get(revisionKey) || 0))
+    const revisionKey = `${preferenceScope}:${deviceId}:${projectId}`;
+    if (
+      BigInt(normalizedRevision) <=
+      BigInt(sessionPreferenceRevisionRef.current.get(revisionKey) || "0")
+    )
       return;
     const directory = activeDirectory || projectPathInput.trim();
     if (!directory) return;
@@ -1107,49 +1797,105 @@ export function useProjectSessions({
         pending.userId !== normalizedCurrentUserId ||
         pending.deviceId !== deviceId ||
         pending.projectId !== projectId ||
-        revision > pending.revision
+        BigInt(normalizedRevision) > BigInt(String(pending.revision))
       )
         pendingPreferenceRefreshRef.current = {
           userId: normalizedCurrentUserId,
           deviceId,
           projectId,
-          revision,
+          revision: Number(normalizedRevision),
         };
       return;
     }
-    let activeRefreshed = false;
-    await revalidateSessions(directory, {
-      deviceId,
-      recordRevision: false,
-      onSuccess: () => {
-        activeRefreshed = true;
-      },
-    });
-    if (
-      deviceId !== useWebStore.getState().selectedDeviceId ||
-      currentUserIdRef.current !== normalizedCurrentUserId ||
-      projectId !== projectResourceId ||
-      projectResourceIdentityRef.current !== `${deviceId}:${projectId}`
-    )
+    let activeRevision: string | undefined;
+    let archivedRevision: string | undefined;
+    const capturedPreferenceScope = preferenceScopeRef.current;
+    const capturedScopeGeneration = preferenceScopeGenerationRef.current;
+    const scopeIsCurrent = () =>
+      isCurrentPreferenceScope(capturedPreferenceScope, capturedScopeGeneration);
+    queuePreferenceRevision(deviceId, projectId, normalizedRevision);
+    if (!fromReplay) {
+      void replayPendingPreferenceRevision();
       return;
-    let archivedRefreshed = !archivedExpanded;
-    if (archivedExpanded)
-      await loadArchivedSessions({
-        reset: true,
+    }
+    try {
+      await revalidateSessions(directory, {
+        deviceId,
         recordRevision: false,
-        onSuccess: () => {
-          archivedRefreshed = true;
+        throwOnError: true,
+        onSuccess: (revision) => {
+          activeRevision = revision;
         },
       });
-    if (
-      deviceId === useWebStore.getState().selectedDeviceId &&
-      currentUserIdRef.current === normalizedCurrentUserId &&
-      projectId === projectResourceId &&
-      activeRefreshed &&
-      archivedRefreshed &&
-      revision > (sessionPreferenceRevisionRef.current.get(revisionKey) || 0)
-    )
-      sessionPreferenceRevisionRef.current.set(revisionKey, Math.max(revision, sessionPreferenceRevisionRef.current.get(revisionKey) || 0));
+      if (activeRevision !== undefined) {
+        const current = pendingPreferenceRevisionRef.current;
+        if (
+          current &&
+          current.scope === capturedPreferenceScope &&
+          current.generation === capturedScopeGeneration &&
+          BigInt(current.revision) >= BigInt(normalizedRevision)
+        )
+          pendingPreferenceRevisionRef.current = {
+            ...current,
+            activeConfirmed: true,
+          };
+      }
+      if (
+        !scopeIsCurrent() ||
+        deviceId !== useWebStore.getState().selectedDeviceId ||
+        projectId !== projectResourceId ||
+        projectResourceIdentityRef.current !== `${deviceId}:${projectId}`
+      )
+        return;
+      if (archivedExpandedRef.current) {
+        await loadArchivedSessions({
+          reset: true,
+          recordRevision: false,
+          throwOnError: true,
+          onSuccess: (revision) => {
+            archivedRevision = revision;
+          },
+        });
+      }
+      if (
+        !scopeIsCurrent() ||
+        deviceId !== useWebStore.getState().selectedDeviceId ||
+        projectId !== projectResourceId ||
+        projectResourceIdentityRef.current !== `${deviceId}:${projectId}` ||
+        activeRevision === undefined ||
+        (archivedExpandedRef.current && archivedRevision === undefined)
+      )
+        return;
+      if (
+        BigInt(activeRevision) < BigInt(normalizedRevision) ||
+        (archivedExpandedRef.current && BigInt(archivedRevision as string) < BigInt(normalizedRevision))
+      )
+        return;
+      const previousCommitted = sessionPreferenceRevisionRef.current.get(
+        revisionKey,
+      );
+      const committedRevision =
+        previousCommitted && BigInt(activeRevision) < BigInt(previousCommitted)
+          ? previousCommitted
+          : activeRevision;
+      sessionPreferenceRevisionRef.current.set(revisionKey, committedRevision);
+      const currentPending = pendingPreferenceRevisionRef.current;
+      if (
+        currentPending &&
+        currentPending.scope === capturedPreferenceScope &&
+        currentPending.generation === capturedScopeGeneration &&
+        BigInt(currentPending.revision) <= BigInt(normalizedRevision)
+      ) {
+        clearPendingPreferenceRevisionForScope(
+          capturedPreferenceScope,
+          capturedScopeGeneration,
+        );
+      }
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (!scopeIsCurrent()) return;
+      throw err;
+    }
   }
   refreshSessionPreferencesRef.current = refreshSessionPreferences;
 
@@ -1160,7 +1906,7 @@ export function useProjectSessions({
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId || !requestDirectory) return;
     const generation = ++modelLimitsRequestIdRef.current;
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
     if (signal?.aborted) return;
     void logFrontend("info", "model limits refresh started", {
       deviceID: requestDeviceId,
@@ -1178,6 +1924,7 @@ export function useProjectSessions({
         { signal },
       );
       if (generation !== modelLimitsRequestIdRef.current) return;
+      if (!mountedRef.current) return;
       const currentState = useWebStore.getState();
       if (
         !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
@@ -1244,12 +1991,12 @@ export function useProjectSessions({
         key,
       )
     ) {
-      const runtimeMessages = safeMessages(
-        latestState.messagesBySessionKey[key],
-      );
       return {
         baseline: diskMessages,
-        messages: mergeMessageDelta(runtimeMessages, diskMessages),
+        messages: mergeMessageDelta(
+          safeMessages(latestState.messagesBySessionKey[key]),
+          diskMessages,
+        ),
       };
     }
     return { baseline: diskMessages, messages: diskMessages };
@@ -1277,7 +2024,7 @@ export function useProjectSessions({
     const requestDirectory =
       options.requestDirectory || activeDirectory || projectPathInput.trim();
     const generation = ++messageRequestIdRef.current;
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
     if (signal?.aborted) return;
     void logFrontend("info", "frontend session messages load started", {
       activeProjectPath: useWebStore.getState().activeProjectPath,
@@ -1485,8 +2232,9 @@ export function useProjectSessions({
         requestDirectory,
         sessionID: sessionId,
       });
-       if (options.scrollToEnd !== false) scrollMessagesToEnd();
-       if (options.realtimeSnapshot) return realtimeSnapshotBoundary(result.headers);
+      if (options.scrollToEnd !== false) scrollMessagesToEnd();
+      if (options.realtimeSnapshot)
+        return realtimeSnapshotBoundary(result.headers);
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return;
       if (generation !== messageRequestIdRef.current) return;
@@ -1498,7 +2246,7 @@ export function useProjectSessions({
       });
       if (!isSilent) setError(errorMessage(err));
     } finally {
-      if (generation === messageRequestIdRef.current) {
+      if (generation === messageRequestIdRef.current && mountedRef.current) {
         setMessagesRefreshing(false);
         setMessagesLoading(false);
         if (shouldShowMessageLoading) setBusyAction(null);
@@ -1535,7 +2283,7 @@ export function useProjectSessions({
       !hasOlderMessages
     )
       return;
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
     if (signal?.aborted) return;
     const generation = ++olderMessagesRequestIdRef.current;
     setOlderMessagesLoading(true);
@@ -1576,6 +2324,7 @@ export function useProjectSessions({
       const currentState = useWebStore.getState();
       if (
         generation !== olderMessagesRequestIdRef.current ||
+        !mountedRef.current ||
         signal?.aborted ||
         !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
         !identityMatches(currentState.selectedSessionId, sessionId)
@@ -1625,7 +2374,10 @@ export function useProjectSessions({
       if (generation !== olderMessagesRequestIdRef.current) return;
       setError(errorMessage(err));
     } finally {
-      if (generation === olderMessagesRequestIdRef.current) {
+      if (
+        generation === olderMessagesRequestIdRef.current &&
+        mountedRef.current
+      ) {
         setOlderMessagesLoading(false);
       }
     }
@@ -1643,7 +2395,7 @@ export function useProjectSessions({
     if (!requestDeviceId || !sessionId) return;
     const requestDirectory =
       options.requestDirectory || activeDirectory || projectPathInput.trim();
-    const signal = options.signal;
+    const signal = requestSignal(options.signal);
     if (signal?.aborted) return;
     const generation = ++todoRequestIdRef.current;
     try {
@@ -1659,6 +2411,7 @@ export function useProjectSessions({
       const currentState = useWebStore.getState();
       if (
         generation !== todoRequestIdRef.current ||
+        !mountedRef.current ||
         signal?.aborted ||
         !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
         !identityMatches(currentState.activeProjectPath, requestDirectory) ||
@@ -1692,6 +2445,9 @@ export function useProjectSessions({
     archivedExpanded,
     archivedLoading,
     hasOlderArchivedSessions,
+    incompleteActive,
+    incompleteArchived,
+    activePreferenceRevision: activePreferenceRevisionRef.current,
     loadMoreArchivedSessions: () => loadArchivedSessions({ more: true }),
     toggleArchived,
     setSessionPreference,
@@ -1714,15 +2470,21 @@ export function useProjectSessions({
     sessionId?: string,
     signal?: AbortSignal,
     projectIdentity = "",
+    scope?: string,
+    scopeGeneration?: number,
+    requestPreferenceUserId?: { value: string | undefined },
   ) {
     const state = useWebStore.getState();
     return (
       generation === sessionLoadRequestIdRef.current &&
+      mountedRef.current &&
       !signal?.aborted &&
       identityMatches(state.selectedDeviceId, deviceId) &&
       (!sessionId || identityMatches(state.selectedSessionId, sessionId)) &&
       (!directory || identityMatches(state.activeProjectPath, directory)) &&
-      (!projectIdentity || projectResourceIdentityRef.current === projectIdentity)
+      (!projectIdentity || projectResourceIdentityRef.current === projectIdentity) &&
+      (scope === undefined || isCurrentPreferenceScope(scope, scopeGeneration ?? -1)) &&
+      (requestPreferenceUserId === undefined || preferenceUserIdRef.current === requestPreferenceUserId.value)
     );
   }
 
@@ -1731,14 +2493,17 @@ export function useProjectSessions({
     deviceId: string,
     directory: string,
     signal?: AbortSignal,
+    requestPreferenceUserId?: { value: string | undefined },
   ) {
     const state = useWebStore.getState();
     return (
       generation === sessionRevalidationRequestIdRef.current &&
+      mountedRef.current &&
       !sessionLoadPendingRef.current &&
       !signal?.aborted &&
       identityMatches(state.selectedDeviceId, deviceId) &&
-      identityMatches(state.activeProjectPath, directory)
+      identityMatches(state.activeProjectPath, directory) &&
+      (requestPreferenceUserId === undefined || preferenceUserIdRef.current === requestPreferenceUserId.value)
     );
   }
 
@@ -1748,10 +2513,15 @@ export function useProjectSessions({
     directory: string,
     projectId: string,
     signal?: AbortSignal,
+    scope = preferenceScopeRef.current,
+    scopeGeneration = preferenceScopeGenerationRef.current,
     requestUserId = "",
   ) {
     return (
       generation === sessionRevalidationRequestIdRef.current &&
+      mountedRef.current &&
+      scope === preferenceScopeRef.current &&
+      scopeGeneration === preferenceScopeGenerationRef.current &&
       !signal?.aborted &&
       (!requestUserId || currentUserIdRef.current === requestUserId) &&
       identityMatches(useWebStore.getState().selectedDeviceId, deviceId) &&
@@ -1765,10 +2535,15 @@ export function useProjectSessions({
     deviceId: string,
     directory: string,
     projectId: string,
+    scope = preferenceScopeRef.current,
+    scopeGeneration = preferenceScopeGenerationRef.current,
     requestUserId = "",
   ) {
     return (
       generation === archivedRequestIdRef.current &&
+      mountedRef.current &&
+      scope === preferenceScopeRef.current &&
+      scopeGeneration === preferenceScopeGenerationRef.current &&
       (!requestUserId || currentUserIdRef.current === requestUserId) &&
       identityMatches(useWebStore.getState().selectedDeviceId, deviceId) &&
       identityMatches(useWebStore.getState().activeProjectPath, directory) &&
@@ -1789,14 +2564,17 @@ export function useProjectSessions({
   }
 
   function isCatalogRevisionNewer(
-    catalog: { preferenceRevision: number },
+    catalog: { preferenceRevision: number | string },
     deviceId: string,
     projectId: string,
     requestUserId: string,
   ) {
     if (!isCurrentCatalogIdentity(deviceId, projectId, requestUserId)) return false;
-    const key = `${requestUserId}:${deviceId}:${projectId}`;
-    return catalog.preferenceRevision > (sessionPreferenceRevisionRef.current.get(key) || 0);
+    const revision = normalizePreferenceRevision(catalog.preferenceRevision);
+    if (revision === undefined) return false;
+    const key = `${preferenceScopeRef.current}:${deviceId}:${projectId}`;
+    const previous = sessionPreferenceRevisionRef.current.get(key);
+    return previous === undefined || BigInt(revision) > BigInt(previous);
   }
 
   function isCurrentMessageRequest(
@@ -1808,6 +2586,7 @@ export function useProjectSessions({
   ) {
     return (
       generation === messageRequestIdRef.current &&
+      mountedRef.current &&
       !signal?.aborted &&
       identityMatches(useWebStore.getState().selectedDeviceId, deviceId) &&
       identityMatches(useWebStore.getState().selectedSessionId, sessionId) &&
@@ -1821,11 +2600,16 @@ export function useProjectSessions({
     directory: string,
     signal?: AbortSignal,
     projectId?: string,
+    scope = preferenceScopeRef.current,
+    scopeGeneration = preferenceScopeGenerationRef.current,
     requestUserId = "",
   ) {
     const state = useWebStore.getState();
     return (
       generation === olderSessionsRequestIdRef.current &&
+      mountedRef.current &&
+      scope === preferenceScopeRef.current &&
+      scopeGeneration === preferenceScopeGenerationRef.current &&
       !signal?.aborted &&
       (!requestUserId || currentUserIdRef.current === requestUserId) &&
       identityMatches(state.selectedDeviceId, deviceId) &&
@@ -1870,8 +2654,27 @@ function insertSessionByActivity(sessions: Session[], session: Session) {
   return [...sessions, session].sort(
     (left, right) =>
       (right.lastActivityTime || 0) - (left.lastActivityTime || 0) ||
-      left.id.localeCompare(right.id),
+      right.id.localeCompare(left.id),
   );
+}
+
+function sortSessionsByServerOrder(sessions: Session[]) {
+  return [...sessions].sort((left, right) => {
+    const leftStarred = left.preferenceState === "starred";
+    const rightStarred = right.preferenceState === "starred";
+    if (leftStarred !== rightStarred) return leftStarred ? -1 : 1;
+    return (
+      (right.lastActivityTime || 0) - (left.lastActivityTime || 0) ||
+      right.id.localeCompare(left.id)
+    );
+  });
+}
+
+function insertAtIndex<T>(items: T[], value: T, index: number) {
+  if (index < 0 || index >= items.length) return [...items, value];
+  const next = items.slice();
+  next.splice(index, 0, value);
+  return next;
 }
 
 function projectKey(deviceId: string, projectPath: string) {

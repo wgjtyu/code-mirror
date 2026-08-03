@@ -16,6 +16,7 @@ const SessionTodosPage = lazy(() => import("./SessionTodosPage").then((module) =
 const ToolDetailPage = lazy(() => import("./ToolDetailPage").then((module) => ({ default: module.ToolDetailPage })));
 const SubAgentPage = lazy(() => import("./SubAgentPage").then((module) => ({ default: module.SubAgentPage })));
 const ProjectListPage = lazy(() => import("./ProjectListPage").then((module) => ({ default: module.ProjectListPage })));
+const RecentDeviceSessionsPage = lazy(() => import("./RecentDeviceSessionsPage").then((module) => ({ default: module.RecentDeviceSessionsPage })));
 const SessionListPage = lazy(() => import("./SessionListPage").then((module) => ({ default: module.SessionListPage })));
 const ChatPage = lazy(() => import("./ChatPage").then((module) => ({ default: module.ChatPage })));
 
@@ -76,6 +77,7 @@ export function Root() {
               <Route path="shares" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SharesPage /></Suspense>} />
               <Route path="notifications" element={<Suspense fallback={<RouteLoader label="Loading..." />}><NotificationsPage /></Suspense>} />
               <Route path="devices/:deviceId/projects" element={<Suspense fallback={<RouteLoader label="Loading projects..." />}><ProjectListPage /></Suspense>} />
+              <Route path="devices/:deviceId/recent" element={<Suspense fallback={<RouteLoader label="Loading recent sessions..." />}><RecentDeviceSessionsPage /></Suspense>} />
               <Route path="devices/:deviceId/projects/:projectId/sessions" element={<Suspense fallback={<RouteLoader label="Loading sessions..." />}><SessionListPage /></Suspense>} />
               <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId" element={<Suspense fallback={<RouteLoader label="Loading messages..." />}><ChatPage /></Suspense>} />
               <Route path="devices/:deviceId/projects/:projectId/sessions/:sessionId/todos" element={<Suspense fallback={<RouteLoader label="Loading..." />}><SessionTodosPage /></Suspense>} />

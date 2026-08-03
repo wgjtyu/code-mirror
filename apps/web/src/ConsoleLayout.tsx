@@ -5,6 +5,7 @@ import { ChatPanel } from "./ChatPanel";
 import { MobileDeviceList } from "./MobileDeviceList";
 import { ProjectPanel } from "./ProjectPanel";
 import { SessionList } from "./SessionList";
+import { RecentDeviceSessionsPanel } from "./RecentDeviceSessionsPanel";
 import { AppRoute, parseRoute } from "./routes";
 import { isStandaloneRoute } from "./standaloneRoutes";
 
@@ -17,6 +18,7 @@ export type ConsoleLayoutProps = {
   sessionListProps: ComponentProps<typeof SessionList>;
   desktopSessionTitle: string;
   children?: ReactNode;
+  recentDeviceSessionsProps: ComponentProps<typeof RecentDeviceSessionsPanel>;
 };
 
 export function ConsoleLayout({
@@ -27,6 +29,7 @@ export function ConsoleLayout({
   sessionListProps,
   desktopSessionTitle,
   children,
+  recentDeviceSessionsProps,
 }: ConsoleLayoutProps) {
   const location = useLocation();
   const isStandalone = isStandaloneRoute(location.pathname);
@@ -47,10 +50,10 @@ export function ConsoleLayout({
           <Box className="console-grid">
             <Box component="nav" aria-label="Workspace navigation" className="workspace-navigator">
               {desktopPane === "devices" && <MobileDeviceList {...mobileDeviceListProps} showShareAction title="Device" />}
-              {desktopPane === "projects" && <ProjectPanel {...desktopProjectPanelProps} />}
+              {(desktopPane === "projects" || desktopPane === "recent") && <ProjectPanel {...desktopProjectPanelProps} />}
               {desktopPane === "sessions" && <SessionList {...sessionListProps} title={desktopSessionTitle} />}
             </Box>
-            <ChatPanel {...chatPanelProps} />
+            {desktopPane === "recent" || desktopPane === "projects" ? <RecentDeviceSessionsPanel {...recentDeviceSessionsProps} /> : <ChatPanel {...chatPanelProps} />}
           </Box>
         )}
       </Container>
@@ -58,7 +61,8 @@ export function ConsoleLayout({
   );
 }
 
-export function desktopWorkspacePane(route: AppRoute | null): "devices" | "projects" | "sessions" {
+export function desktopWorkspacePane(route: AppRoute | null): "devices" | "projects" | "sessions" | "recent" {
+  if (route?.name === "recentSessions") return "recent";
   if (route?.name === "projects") return "projects";
   if (route?.name === "sessions" || route?.name === "chat") return "sessions";
   return "devices";

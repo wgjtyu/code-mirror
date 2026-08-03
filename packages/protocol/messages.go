@@ -15,6 +15,10 @@ const (
 	TunnelReadLimit                     = 64 << 20
 	MaxSerializedEnvelope               = 60 << 20
 	MaxResponseBody                     = 48 << 20
+	// MaxSessionCatalogBodyBytes bounds one catalog body. Agent output and Cloud
+	// input share this limit so Cloud never rejects a catalog the Agent built;
+	// it is deliberately below the general 48 MiB response limit.
+	MaxSessionCatalogBodyBytes = 8 << 20
 )
 
 type Envelope struct {
@@ -33,5 +37,6 @@ type Envelope struct {
 	OK             bool              `json:"ok,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	// TimeoutMS is a cloud-stamped relative budget. Older peers ignore it.
-	TimeoutMS int64 `json:"timeoutMs,omitempty"`
+	TimeoutMS   int64 `json:"timeoutMs,omitempty"`
+	CloudOrigin bool  `json:"cloudOrigin,omitempty"`
 }

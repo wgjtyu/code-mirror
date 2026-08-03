@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,7 +26,7 @@ func TestComposeProjectSessionCardsOrdersStatesAndFilters(t *testing.T) {
 {"id":"ses_old_star","title":"Old star","updatedAt":"2026-01-01T00:00:00Z"},
 {"id":"ses_archived","title":"Archived","updatedAt":"2026-01-01T00:00:00Z"},
 {"id":"ses_hidden","title":"Hidden","updatedAt":"2026-01-01T00:00:00Z"}
-]`))
+]`), true)
 	for _, update := range []struct{ id, state string }{{"ses_old_star", sessionPreferenceStarred}, {"ses_archived", sessionPreferenceArchived}} {
 		session, err := server.resources.sessionByID(update.id)
 		if err != nil {
@@ -41,6 +42,7 @@ func TestComposeProjectSessionCardsOrdersStatesAndFilters(t *testing.T) {
 	}
 	cards := []protocol.SessionCatalogCard{
 		{ID: "ses_new", LastActivityTime: 400},
+		{ID: "ses_malformed_child", ParentID: "ses_new", LastActivityTime: 1000},
 		{ID: "ses_old_star", LastActivityTime: 1},
 		{ID: "ses_archived", LastActivityTime: 900},
 		{ID: "ses_tie_a", LastActivityTime: 100},
@@ -101,7 +103,7 @@ func TestCachedSessionCatalogCardsPreserveDerivedActivity(t *testing.T) {
 {"id":"ses_seen","seenAt":"2026-01-01T00:00:00Z","lastActivityTime":1767225600000},
 {"id":"ses_created","createdAt":"2026-02-01T00:00:00Z","lastActivityTime":1769904000000},
 {"id":"ses_time","lastActivityTime":1772323200000}
-]`))
+]`), true)
 	for _, id := range []string{"ses_seen", "ses_created", "ses_time"} {
 		session, err := server.resources.sessionByID(id)
 		if err != nil || session.LastActivityTime == 0 {
@@ -123,6 +125,53 @@ func TestCachedSessionCatalogCardsPreserveDerivedActivity(t *testing.T) {
 	if len(items) != 3 || items[0].ID != "ses_time" || items[0].LastActivityTime != 1772323200000 || items[1].ID != "ses_created" || items[2].ID != "ses_seen" {
 		t.Fatalf("cached activity ordering = %#v", items)
 	}
+}
+
+func TestComposeProjectSessionCardsExcludesStaleChildAndUnknownPreferences(t *testing.T) {
+	server, cookie, user, device, project := seedSessionCatalogProject(t)
+	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_root","title":"Root"}]`), true)
+	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_child","title":"Child","parentId":"ses_root"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_unknown","title":"Unknown"}]`))
+	now := "2026-01-01T00:00:00Z"
+	for _, stale := range []struct{ id, state string }{
+		{id: "ses_root", state: sessionPreferenceStarred},
+		{id: "ses_child", state: sessionPreferenceArchived},
+		{id: "ses_unknown", state: sessionPreferenceArchived},
+	} {
+		if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			user.ID, device.ID, stale.id, project.ID, stale.state, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := server.resources.db.Exec(`INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES (?, ?, ?, 1, ?)`, user.ID, device.ID, project.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	preferences, err := server.resources.listSessionPreferences(user.ID, device.ID, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preferences.Preferences) != 3 {
+		t.Fatalf("seeded preferences = %#v", preferences)
+	}
+
+	active, archivedCount := server.composeProjectSessionCards(user, project, nil, preferences.Preferences, "active")
+	if len(active) != 1 || active[0].ID != "ses_root" || !active[0].Cached || archivedCount != 0 {
+		t.Fatalf("stale preference fallback resurrected nonroot sessions: %#v, archived %d", active, archivedCount)
+	}
+	archived, _ := server.composeProjectSessionCards(user, project, nil, preferences.Preferences, "archived")
+	if len(archived) != 0 {
+		t.Fatalf("stale archived preference resurrected nonroot sessions: %#v", archived)
+	}
+
+	cards := []protocol.SessionCatalogCard{
+		{ID: "ses_root", Title: "Root", LastActivityTime: 10},
+		{ID: "ses_child", Title: "Child", ParentID: "ses_root", LastActivityTime: 20},
+	}
+	native, nativeArchived := server.composeProjectSessionCards(user, project, cards, preferences.Preferences, "active")
+	if len(native) != 1 || native[0].ID != "ses_root" || nativeArchived != 0 {
+		t.Fatalf("nonroot native catalog cards were not excluded: %#v, archived %d", native, nativeArchived)
+	}
+	_ = cookie
 }
 
 func TestSessionCatalogVisibilityRevisionInvalidatesCursorForGrantChanges(t *testing.T) {
@@ -161,8 +210,12 @@ func TestSessionOnlyCatalogMetadataExcludesPrivateCards(t *testing.T) {
 	if len(visibleFirst) != 1 || visibleFirst[0].ID != "ses_shared" {
 		t.Fatalf("session-only viewer received %#v", visibleFirst)
 	}
-	if !sessionCatalogCursorStale(&sessionCatalogCursor{CatalogRevision: "full_first"}, "full_second", 0, "") {
-		t.Fatal("cursor remained valid after the internal catalog changed")
+	if sessionCatalogCursorStale(&sessionCatalogCursor{CatalogRevision: sessionCatalogPublicRevision(visibleFirst)}, sessionCatalogPublicRevision(visibleSecond), 0, "") {
+		t.Fatal("cursor became stale after a hidden catalog change")
+	}
+	visibleChanged := server.visibleSessionCatalog(viewer, []protocol.SessionCatalogCard{{ID: "ses_shared", Title: "Changed"}, {ID: "ses_private", Title: "Private"}})
+	if !sessionCatalogCursorStale(&sessionCatalogCursor{CatalogRevision: sessionCatalogPublicRevision(visibleFirst)}, sessionCatalogPublicRevision(visibleChanged), 0, "") {
+		t.Fatal("cursor remained valid after a visible catalog change")
 	}
 }
 
@@ -170,14 +223,19 @@ func TestDecodeSessionCatalogRejectsMalformedAndOversizedBodies(t *testing.T) {
 	if _, err := decodeSessionCatalog([]byte(`{"sessions":`)); err == nil {
 		t.Fatal("malformed catalog was accepted")
 	}
-	if _, err := decodeSessionCatalog(bytes.Repeat([]byte("x"), maxSessionCatalogBodyBytes+1)); err == nil {
+	if _, err := decodeSessionCatalog(bytes.Repeat([]byte("x"), int(protocol.MaxSessionCatalogBodyBytes)+1)); err == nil {
 		t.Fatal("oversized catalog was accepted")
 	}
 }
 
-func TestDecodeSessionCatalogRejectsDuplicateIDs(t *testing.T) {
-	if _, err := decodeSessionCatalog([]byte(`{"revision":"same","sessions":[{"id":"ses_duplicate"},{"id":"ses_duplicate"}]}`)); err == nil {
-		t.Fatal("duplicate catalog IDs were accepted")
+func TestDecodeSessionCatalogRejectsConflictingDuplicateIDs(t *testing.T) {
+	_, err := decodeSessionCatalog([]byte(`{"sessions":[{"id":"ses_same","title":"child","parentID":"ses_root"},{"id":"ses_same","title":"root"}]}`))
+	if !errors.Is(err, errInvalidSessionCatalog) {
+		t.Fatalf("error = %v", err)
+	}
+	catalog, err := decodeSessionCatalog([]byte(`{"sessions":[{"id":"ses_same","title":"same"},{"id":"ses_same","title":"same"}]}`))
+	if err != nil || len(catalog.Sessions) != 1 {
+		t.Fatalf("identical duplicate result = %#v, %v", catalog, err)
 	}
 }
 
@@ -192,6 +250,109 @@ func TestSessionCatalogRevisionUsesCanonicalCardsNotAgentRevision(t *testing.T) 
 	}
 	if sessionCatalogPublicRevision(first.Sessions) == sessionCatalogPublicRevision(second.Sessions) {
 		t.Fatal("changed canonical cards reused the same internal revision")
+	}
+}
+
+func TestDecodeSessionCatalogAgentOutputBoundaryCompatibility(t *testing.T) {
+	if protocol.MaxSessionCatalogBodyBytes >= protocol.MaxResponseBody {
+		t.Fatalf("catalog limit %d must stay below the general response limit %d", protocol.MaxSessionCatalogBodyBytes, protocol.MaxResponseBody)
+	}
+	title := strings.Repeat("t", 25000)
+	card := protocol.SessionCatalogCard{ID: "ses_0000", Title: title, LastActivityTime: 2_000_000_000_000, LastActivityAt: "2033-05-18T03:33:20Z"}
+	encoded, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardSize := int64(len(encoded))
+	probe := protocol.SessionCatalog{Sessions: []protocol.SessionCatalogCard{card}}
+	probeBody, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	static := int64(len(probeBody)) - cardSize
+	maxCount := int((int64(protocol.MaxSessionCatalogBodyBytes) - static + 1) / (cardSize + 1))
+	cards := make([]protocol.SessionCatalogCard, maxCount+1)
+	for i := range cards {
+		cards[i] = card
+		cards[i].ID = fmt.Sprintf("ses_%04d", i)
+	}
+	above := protocol.SessionCatalog{Sessions: cards}
+	aboveBody, err := json.Marshal(above)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(aboveBody) <= int(protocol.MaxSessionCatalogBodyBytes) {
+		t.Fatalf("boundary body %d must exceed the shared limit %d", len(aboveBody), protocol.MaxSessionCatalogBodyBytes)
+	}
+	if _, err := decodeSessionCatalog(aboveBody); !errors.Is(err, errInvalidSessionCatalog) {
+		t.Fatalf("oversized agent-shaped catalog error = %v", err)
+	}
+	below := protocol.SessionCatalog{Sessions: cards[:maxCount]}
+	belowBody, err := json.Marshal(below)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(belowBody) > int(protocol.MaxSessionCatalogBodyBytes) {
+		t.Fatalf("below body %d exceeds the shared limit %d", len(belowBody), protocol.MaxSessionCatalogBodyBytes)
+	}
+	decoded, err := decodeSessionCatalog(belowBody)
+	if err != nil || len(decoded.Sessions) != maxCount {
+		t.Fatalf("below-boundary catalog = %#v, %v", decoded, err)
+	}
+}
+
+func TestMarshalSessionCatalogBodyTrimsToSharedLimit(t *testing.T) {
+	title := strings.Repeat("t", 25000)
+	card := protocol.SessionCatalogCard{ID: "ses_0000", Title: title, LastActivityTime: 2_000_000_000_000, LastActivityAt: "2033-05-18T03:33:20Z"}
+	encoded, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardSize := int64(len(encoded))
+	probe := protocol.SessionCatalog{Sessions: []protocol.SessionCatalogCard{card}}
+	probeBody, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	static := int64(len(probeBody)) - cardSize
+	maxCount := int((int64(protocol.MaxSessionCatalogBodyBytes) - static + 1) / (cardSize + 1))
+	cards := make([]protocol.SessionCatalogCard, maxCount+2)
+	for i := range cards {
+		cards[i] = card
+		cards[i].ID = fmt.Sprintf("ses_%04d", i)
+	}
+	body := marshalSessionCatalogBody(protocol.SessionCatalog{Sessions: cards})
+	if len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
+		t.Fatalf("trimmed body %d exceeds shared limit %d", len(body), protocol.MaxSessionCatalogBodyBytes)
+	}
+	decoded, err := decodeSessionCatalog(body)
+	if err != nil {
+		t.Fatalf("trimmed body did not decode: %v", err)
+	}
+	if !decoded.Truncated || len(decoded.Sessions) >= len(cards) || len(decoded.Sessions) == 0 {
+		t.Fatalf("trimmed catalog truncated=%t sessions=%d, want a truncated safe prefix", decoded.Truncated, len(decoded.Sessions))
+	}
+}
+
+func TestLegacySessionCatalogKeepsRawPageCardCountForPaging(t *testing.T) {
+	cards := make([]protocol.SessionCatalogCard, 100)
+	for i := range cards {
+		cards[i] = protocol.SessionCatalogCard{ID: "ses_child_" + strconv.Itoa(i), ParentID: "ses_root"}
+	}
+	body, err := json.Marshal(cards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, rawCount, rawIDs, err := legacySessionCatalog(body)
+	if err != nil || rawCount != 100 || len(page.Sessions) != 0 {
+		t.Fatalf("child-only page = %#v, raw count %d, %v", page, rawCount, err)
+	}
+	if len(rawIDs) != 100 || rawIDs[0] != "ses_child_0" {
+		t.Fatalf("unexpected raw page IDs: %#v", rawIDs)
+	}
+	root, rawCount, _, err := legacySessionCatalog([]byte(`[{"id":"ses_later_root"}]`))
+	if err != nil || rawCount != 1 || len(root.Sessions) != 1 || root.Sessions[0].ID != "ses_later_root" {
+		t.Fatalf("later root page = %#v, raw count %d, %v", root, rawCount, err)
 	}
 }
 
@@ -237,7 +398,7 @@ func TestProjectSessionsHandlerUsesPreferenceBlindCatalogRequest(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Items) != 1 || body.Truncated || body.CatalogRevision == "rev_1" || body.ArchivedCount == nil || *body.ArchivedCount != 0 {
+	if len(body.Items) != 1 || !body.Truncated || body.CatalogRevision == "rev_1" || body.ArchivedCount == nil || *body.ArchivedCount != 0 {
 		t.Fatalf("unexpected response %#v", body)
 	}
 	seen := <-requestSeen
@@ -268,7 +429,9 @@ func TestProjectSessionsHandlerAutoUnarchivesActiveCatalogCards(t *testing.T) {
 	defer testServer.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(testServer.URL, "http")+"/agent/connect?deviceId="+url.QueryEscape(device.ID), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + device.Token}}})
+	address := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(device.ID)
+	headers := http.Header{"Authorization": []string{"Bearer " + device.Token}}
+	conn, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: headers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,6 +507,60 @@ func TestProjectSessionsHandlerAutoUnarchivesActiveCatalogCards(t *testing.T) {
 	}
 }
 
+func TestProjectSessionsHandlerTruthfullyPropagatesTruncatedCatalogWithoutCursor(t *testing.T) {
+	server, cookie, user, device, project := seedSessionCatalogProject(t)
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	address := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(device.ID)
+	headers := http.Header{"Authorization": []string{"Bearer " + device.Token}}
+	conn, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: headers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+	requestSeen := make(chan protocol.Envelope, 1)
+	go func() {
+		var request protocol.Envelope
+		if err := wsjson.Read(ctx, conn, &request); err == nil {
+			requestSeen <- request
+			cards := []protocol.SessionCatalogCard{
+				{ID: "ses_visible", Title: "Visible", LastActivityTime: 2},
+				{ID: "ses_more", Title: "More", LastActivityTime: 1},
+			}
+			body, _ := json.Marshal(protocol.SessionCatalog{Revision: "rev_trunc", Truncated: true, Sessions: cards})
+			_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body})
+		}
+	}()
+	request, _ := http.NewRequest(http.MethodGet, testServer.URL+"/api/resources/projects/"+project.ID+"/sessions?deviceId="+device.ID, nil)
+	request.AddCookie(cookie)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("unexpected status %d", response.StatusCode)
+	}
+	var body projectSessionsResponse
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Truncated {
+		t.Fatalf("truncated flag was not propagated truthfully: %#v", body)
+	}
+	if body.NextCursor != "" {
+		t.Fatalf("cloud fabricated a cursor for a truncated catalog with nothing left to page: %#v", body)
+	}
+	if len(body.Items) != 2 || body.CatalogRevision == "rev_trunc" {
+		t.Fatalf("unexpected response %#v", body)
+	}
+	_ = user
+	<-requestSeen
+}
+
 func TestProjectSessionsHandlerFallsBackToLegacyCatalogForUnsupportedRoute(t *testing.T) {
 	server, cookie, _, device, project := seedSessionCatalogProject(t)
 	testServer := httptest.NewServer(server.Handler())
@@ -365,7 +582,7 @@ func TestProjectSessionsHandlerFallsBackToLegacyCatalogForUnsupportedRoute(t *te
 		}
 		requests <- first
 		// Predecessor Agents route this unknown path through their allowlist.
-		_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: first.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusForbidden, Error: "path not allowed"})
+		_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: first.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"})
 		var legacy protocol.Envelope
 		if wsjson.Read(ctx, conn, &legacy) != nil {
 			return
@@ -384,7 +601,7 @@ func TestProjectSessionsHandlerFallsBackToLegacyCatalogForUnsupportedRoute(t *te
 		t.Fatalf("status %d", response.StatusCode)
 	}
 	first, second := <-requests, <-requests
-	if first.Path != "/cm/session-catalog" || second.Method != http.MethodGet || second.Path != "/session" || second.ProjectPath != project.Directory || second.Query != "directory="+url.QueryEscape(project.Directory)+"&roots=true&limit=1000" || len(second.Body) != 0 {
+	if first.Path != "/cm/session-catalog" || second.Method != http.MethodGet || second.Path != "/session" || second.ProjectPath != project.Directory || second.Query != "directory="+url.QueryEscape(project.Directory)+"&roots=true&limit=100&offset=0" || len(second.Body) != 0 {
 		t.Fatalf("unexpected fallback requests %#v %#v", first, second)
 	}
 	var body projectSessionsResponse
@@ -401,6 +618,7 @@ func TestSessionCatalogFallbackSupported(t *testing.T) {
 	}{
 		{name: "not found", response: protocol.Envelope{Status: http.StatusNotFound}, want: true},
 		{name: "predecessor allowlist rejection", response: protocol.Envelope{Status: http.StatusForbidden, Error: "path not allowed"}, want: true},
+		{name: "predecessor request rejection", response: protocol.Envelope{Status: http.StatusForbidden, Error: "opencode request is not allowed"}, want: true},
 		{name: "generic forbidden", response: protocol.Envelope{Status: http.StatusForbidden, Error: "forbidden"}},
 		{name: "successful response", response: protocol.Envelope{OK: true, Status: http.StatusNotFound}},
 	} {

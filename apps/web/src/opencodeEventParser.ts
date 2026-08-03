@@ -45,7 +45,7 @@ export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | 
   const type = stringPartValue(payload.type) || stringPartValue(wrapper.event);
   const properties = isObject(payload.properties) ? payload.properties : payload;
   const sessionID = eventSessionID(properties);
-	const event: OpencodeEvent = { type, sessionID, deviceId: stringPartValue(payload.deviceId) || stringPartValue(context.deviceId), action: stringPartValue(payload.action), projectID: wrapperProjectID || stringPartValue(context.projectId) || stringPartValue(context.projectID), projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
+  const event: OpencodeEvent = { type, cloudOrigin: wrapper.cloudOrigin === true, sessionID, deviceId: stringPartValue(payload.deviceId) || stringPartValue(context.deviceId), action: stringPartValue(payload.action), projectID: wrapperProjectID || stringPartValue(context.projectId) || stringPartValue(context.projectID), projectPath: wrapperProjectPath || stringPartValue(context.projectPath) };
 
   if (type === "session.idle") return { ...event, completed: true, status: "idle" };
   if (type === "session.status") {
@@ -110,7 +110,7 @@ export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | 
       ...event,
       deviceId: stringPartValue(payload.deviceId),
       projectID: stringPartValue(payload.projectId) || event.projectID,
-      preferenceRevision: optionalNumberValue(payload.revision),
+      preferenceRevision: normalizePreferenceRevision(payload.revision),
     };
   }
   return event;
@@ -141,9 +141,12 @@ export function normalizePermissionList(value: unknown, deviceId: string, projec
 
 export function normalizeSession(value: Record<string, unknown>): Session {
   const model = isObject(value.model) ? value.model : undefined;
+  const parentKeys = ["parentID", "parentId", "parent_id"];
+  const parentKey = parentKeys.find((key) => key in value);
+  const parentID = parentKey ? stringPartValue(value[parentKey]) : undefined;
   const session = {
     id: stringValue(value.id, ""),
-    parentID: stringPartValue(value.parentID) || stringPartValue(value.parentId) || stringPartValue(value.parent_id),
+    ...(parentKey ? { parentID } : {}),
     title: typeof value.title === "string" ? value.title : undefined,
     directory: stringPartValue(value.directory),
     projectID: stringPartValue(value.projectID) || stringPartValue(value.projectId),
@@ -396,4 +399,11 @@ function numberValue(value: unknown): number {
 
 function optionalNumberValue(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function normalizePreferenceRevision(value: unknown): string | undefined {
+  if (typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value)) return value;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+    return String(value);
+  return undefined;
 }

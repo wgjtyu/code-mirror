@@ -34,19 +34,39 @@ type sessionPreferenceEventHub struct {
 	register   chan sessionPreferenceEventSubscriber
 	unregister chan string
 	publish    chan sessionPreferenceEvent
+	// pendingPublish retains, per recipient key, the highest revision that
+	// could not be enqueued because publish was full. Only the highest
+	// revision per key survives, and the queue drains as capacity returns.
+	pendingMu sync.Mutex
+	pending   map[sessionPreferenceKey]sessionPreferenceEvent
 }
+
+// sessionPreferenceCoalesceFlushInterval bounds how long a slow subscriber's
+// highest revision stays coalesced after its channel regains capacity.
+const sessionPreferenceCoalesceFlushInterval = 50 * time.Millisecond
 
 type sessionPreferenceEvent struct {
 	TargetUserID string `json:"-"`
 	DeviceID     string `json:"deviceId"`
 	ProjectID    string `json:"projectId"`
-	Revision     int64  `json:"revision"`
+	Revision     int64  `json:"revision,string"`
+}
+
+// sessionPreferenceKey identifies the recipient and preference scope whose
+// latest revision must eventually reach the browser. Coalescing by this key
+// lets lower or duplicate revisions be discarded without ever losing the
+// highest committed revision for that recipient device/project.
+type sessionPreferenceKey struct {
+	UserID    string
+	DeviceID  string
+	ProjectID string
 }
 
 type sessionPreferenceEventSubscriber struct {
-	id     string
-	userID string
-	ch     chan sessionPreferenceEvent
+	id        string
+	userID    string
+	ch        chan sessionPreferenceEvent
+	coalesced map[sessionPreferenceKey]sessionPreferenceEvent
 }
 
 type grantEvent struct {
@@ -119,6 +139,7 @@ func newSessionPreferenceEventHub() *sessionPreferenceEventHub {
 		register:   make(chan sessionPreferenceEventSubscriber),
 		unregister: make(chan string),
 		publish:    make(chan sessionPreferenceEvent, 128),
+		pending:    map[sessionPreferenceKey]sessionPreferenceEvent{},
 	}
 	go hub.run()
 	return hub
@@ -371,27 +392,30 @@ func (h *grantEventHub) send(event grantEvent) {
 }
 
 func (h *sessionPreferenceEventHub) run() {
-	subscribers := map[string]sessionPreferenceEventSubscriber{}
+	subscribers := map[string]*sessionPreferenceEventSubscriber{}
+	flushTicker := time.NewTicker(sessionPreferenceCoalesceFlushInterval)
+	defer flushTicker.Stop()
 	for {
 		select {
 		case subscriber := <-h.register:
-			subscribers[subscriber.id] = subscriber
+			entry := subscriber
+			subscribers[entry.id] = &entry
 		case id := <-h.unregister:
 			if subscriber, ok := subscribers[id]; ok {
 				delete(subscribers, id)
 				close(subscriber.ch)
 			}
 		case event := <-h.publish:
+			h.drainPending()
 			for _, subscriber := range subscribers {
-				if subscriber.userID != event.TargetUserID {
-					continue
-				}
-				select {
-				case subscriber.ch <- event:
-				default:
-					zap.L().Warn("session preference event hub dropped event", zap.String("targetUserID", event.TargetUserID), zap.String("projectID", event.ProjectID))
+				if subscriber.userID == event.TargetUserID {
+					subscriber.coalesce(event)
 				}
 			}
+			h.flushSubscribers(subscribers)
+		case <-flushTicker.C:
+			h.drainPending()
+			h.flushSubscribers(subscribers)
 		}
 	}
 }
@@ -404,7 +428,7 @@ func (h *sessionPreferenceEventHub) subscribe(userID string) (chan sessionPrefer
 		id = "prefsub_" + id[:16]
 	}
 	ch := make(chan sessionPreferenceEvent, 16)
-	h.register <- sessionPreferenceEventSubscriber{id: id, userID: userID, ch: ch}
+	h.register <- sessionPreferenceEventSubscriber{id: id, userID: userID, ch: ch, coalesced: map[sessionPreferenceKey]sessionPreferenceEvent{}}
 	return ch, func() { h.unregister <- id }
 }
 
@@ -412,10 +436,57 @@ func (h *sessionPreferenceEventHub) send(event sessionPreferenceEvent) {
 	if event.TargetUserID == "" || event.DeviceID == "" || event.ProjectID == "" || event.Revision < 1 {
 		return
 	}
-	select {
-	case h.publish <- event:
-	default:
-		zap.L().Warn("session preference event hub publish queue full", zap.String("targetUserID", event.TargetUserID), zap.String("projectID", event.ProjectID))
+	key := sessionPreferenceKey{UserID: event.TargetUserID, DeviceID: event.DeviceID, ProjectID: event.ProjectID}
+	h.pendingMu.Lock()
+	defer h.pendingMu.Unlock()
+	if pending, ok := h.pending[key]; ok && pending.Revision >= event.Revision {
+		return
+	}
+	h.pending[key] = event
+	h.enqueuePendingLocked()
+}
+
+// enqueuePendingLocked moves coalesced pending revisions into publish while it
+// has capacity. It must only be called with pendingMu held.
+func (h *sessionPreferenceEventHub) enqueuePendingLocked() {
+	for key, event := range h.pending {
+		select {
+		case h.publish <- event:
+			delete(h.pending, key)
+		default:
+			return
+		}
+	}
+}
+
+func (h *sessionPreferenceEventHub) drainPending() {
+	h.pendingMu.Lock()
+	h.enqueuePendingLocked()
+	h.pendingMu.Unlock()
+}
+
+func (h *sessionPreferenceEventHub) flushSubscribers(subscribers map[string]*sessionPreferenceEventSubscriber) {
+	for _, subscriber := range subscribers {
+		subscriber.flushCoalesced()
+	}
+}
+
+func (s *sessionPreferenceEventSubscriber) coalesce(event sessionPreferenceEvent) {
+	key := sessionPreferenceKey{UserID: event.TargetUserID, DeviceID: event.DeviceID, ProjectID: event.ProjectID}
+	if pending, ok := s.coalesced[key]; ok && pending.Revision >= event.Revision {
+		return
+	}
+	s.coalesced[key] = event
+}
+
+func (s *sessionPreferenceEventSubscriber) flushCoalesced() {
+	for key, event := range s.coalesced {
+		select {
+		case s.ch <- event:
+			delete(s.coalesced, key)
+		default:
+			return
+		}
 	}
 }
 
@@ -520,7 +591,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			}
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 			eventsSent++
-			writeOpencodeSSE(w, "resource_grants_changed", "", "", grantEvent)
+			writeCloudOpencodeSSE(w, "resource_grants_changed", "", "", grantEvent)
 			flusher.Flush()
 		case preferenceEvent, ok := <-preferenceEvents:
 			if !ok {
@@ -531,7 +602,7 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 				continue
 			}
 			eventsSent++
-			writeOpencodeSSE(w, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent)
+			writeCloudOpencodeSSE(w, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent)
 			flusher.Flush()
 		case event, ok := <-events:
 			if !ok {
@@ -684,7 +755,7 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 			}
 			scope = s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 			eventsSent++
-			if err := writeOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", grantEvent); err != nil {
+			if err := writeCloudOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", grantEvent); err != nil {
 				return
 			}
 		case preferenceEvent, ok := <-preferenceEvents:
@@ -696,7 +767,7 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 				continue
 			}
 			eventsSent++
-			if err := writeOpencodeWS(r.Context(), conn, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent); err != nil {
+			if err := writeCloudOpencodeWS(r.Context(), conn, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent); err != nil {
 				return
 			}
 		case event, ok := <-events:
@@ -797,10 +868,7 @@ func (s *Server) handleDeviceControlEventsWS(w http.ResponseWriter, r *http.Requ
 				grantEvents = nil
 				continue
 			}
-			if event.DeviceID != deviceID {
-				continue
-			}
-			if err := writeOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", event); err != nil {
+			if err := writeCloudOpencodeWS(r.Context(), conn, "resource_grants_changed", "", "", event); err != nil {
 				return
 			}
 		case event, ok := <-preferenceEvents:
@@ -811,7 +879,7 @@ func (s *Server) handleDeviceControlEventsWS(w http.ResponseWriter, r *http.Requ
 			if event.DeviceID != deviceID {
 				continue
 			}
-			if err := writeOpencodeWS(r.Context(), conn, "session_preferences_changed", event.ProjectID, "", event); err != nil {
+			if err := writeCloudOpencodeWS(r.Context(), conn, "session_preferences_changed", event.ProjectID, "", event); err != nil {
 				return
 			}
 		}
@@ -1016,6 +1084,13 @@ func writeOpencodeSSE(w http.ResponseWriter, name string, projectID string, proj
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 }
 
+func writeCloudOpencodeSSE(w http.ResponseWriter, name, projectID, projectPath string, body any) {
+	frame := opencodeEventPayload(name, projectID, projectPath, body)
+	frame["cloudOrigin"] = true
+	payload := mustJSON(frame)
+	_, _ = fmt.Fprintf(w, "event: opencode\ndata: %s\n\n", payload)
+}
+
 func writeOpencodeWS(ctx context.Context, conn *websocket.Conn, name string, projectID string, projectPath string, body any, cursor ...*opencodeEventCursorValue) error {
 	payload, err := json.Marshal(opencodeEventPayload(name, projectID, projectPath, body, cursor...))
 	if err != nil {
@@ -1033,7 +1108,35 @@ func writeOpencodeWS(ctx context.Context, conn *websocket.Conn, name string, pro
 	return conn.Write(ctx, websocket.MessageBinary, buffer.Bytes())
 }
 
+func writeCloudOpencodeWS(ctx context.Context, conn *websocket.Conn, name, projectID, projectPath string, body any) error {
+	frame := opencodeEventPayload(name, projectID, projectPath, body)
+	frame["cloudOrigin"] = true
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	var buffer bytes.Buffer
+	writer := gzip.NewWriter(&buffer)
+	if _, err := writer.Write(payload); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	return conn.Write(ctx, websocket.MessageBinary, buffer.Bytes())
+}
+
 func opencodeEventPayload(name, projectID, projectPath string, body any, cursor ...*opencodeEventCursorValue) map[string]any {
+	if object, ok := body.(map[string]any); ok {
+		cleanBody := make(map[string]any, len(object))
+		for key, value := range object {
+			if key != "cloudOrigin" {
+				cleanBody[key] = value
+			}
+		}
+		body = cleanBody
+	}
 	payload := map[string]any{"event": name, "projectId": projectID, "projectPath": projectPath, "body": body}
 	if len(cursor) == 1 && cursor[0] != nil {
 		payload["epoch"] = cursor[0].Epoch

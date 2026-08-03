@@ -16,7 +16,7 @@ type UseRealtimeEventStreamOptions = {
   sseAuthCheckInFlightRef: MutableRefObject<boolean>;
   subAgentMessageListenersRef: MutableRefObject<Map<string, Set<SubAgentMessageListener>>>;
   setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
-  applyOpencodeEvent: (event: OpencodeEvent) => void;
+  applyOpencodeEvent: (event: OpencodeEvent) => boolean;
   scheduleIdleMessageRefresh: (event: OpencodeEvent) => void;
   scrollMessagesToEndIfNearBottom: () => void;
   notifyTaskCompleted: (sessionID: string) => void;
@@ -28,7 +28,7 @@ type UseRealtimeEventStreamOptions = {
   refreshDevices: (options: { silent?: boolean }) => Promise<void>;
   refreshProjects: () => Promise<void>;
   refreshActiveProjectSessions: (deviceId: string, directory: string) => Promise<void>;
-  refreshSessionPreferences: (deviceId: string, projectId: string, revision: number) => Promise<void>;
+  refreshSessionPreferences: (deviceId: string, projectId: string, revision: string | number) => Promise<void>;
   refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
@@ -171,6 +171,7 @@ export function useRealtimeEventStream({
     let highestSequence = 0;
     let relaySnapshotInFlight = false;
     let latestRelaySnapshotGeneration = 0;
+    const trustedDeviceId = selectedDeviceId;
     let sessionRefreshInFlight: Promise<void> | undefined;
     let sessionRefreshQueued = false;
     let sessionRefreshTimer: number | undefined;
@@ -222,7 +223,22 @@ export function useRealtimeEventStream({
       }, reason === "message.part.updated" ? 100 : 0);
     };
     const refreshSessionsAfterReconnect = () => {
-      scheduleActiveProjectCatalogRefresh("reconnect");
+      const activeDirectory = activeDirectoryRef.current;
+      if (!activeDirectory || sessionRefreshInFlight) return;
+      const refresh = Promise.resolve()
+        .then(() => refreshActiveProjectSessionsRef.current(selectedDeviceId, activeDirectory))
+        .catch((err) => {
+          void logFrontend("warn", "active project catalog activity refresh failed", {
+            deviceId: selectedDeviceId,
+            directory: activeDirectory,
+            reason: "reconnect",
+            message: errorMessage(err),
+          });
+        })
+        .finally(() => {
+          if (sessionRefreshInFlight === refresh) sessionRefreshInFlight = undefined;
+        });
+      sessionRefreshInFlight = refresh;
     };
     const handleStreamOpen = () => {
       touchEventStream();
@@ -257,9 +273,12 @@ export function useRealtimeEventStream({
         highestSequence = cursor.sequence;
       }
       const eventDeviceId = opencodeEvent.deviceId;
-      if (earlySessionID) markPendingSessionActivity(earlySessionID);
+      const isControl = opencodeEvent.type === "resource_grants_changed" || opencodeEvent.type === "session_preferences_changed";
+      const isCloudControl = opencodeEvent.cloudOrigin === true && isControl;
+      if (isControl && !isCloudControl) return;
+      if (!isCloudControl && eventDeviceId && eventDeviceId !== trustedDeviceId) return;
+      if (!isCloudControl) opencodeEvent.deviceId = trustedDeviceId;
       opencodeEvent.deviceId ||= selectedDeviceId;
-      if (opencodeEvent.sessionID && opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         setEventState("reconnecting");
         void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceId, event: opencodeEvent.type });
@@ -270,11 +289,12 @@ export function useRealtimeEventStream({
         scheduleActiveProjectCatalogRefresh(opencodeEvent.type, opencodeEvent);
       }
       if (opencodeEvent.type === "session_preferences_changed") {
-        const deviceId = eventDeviceId || selectedDeviceId;
+        const deviceId = eventDeviceId || trustedDeviceId;
         const projectId = opencodeEvent.projectID || "";
         const revision = opencodeEvent.preferenceRevision;
-        if (deviceId !== selectedDeviceId || !projectId || revision === undefined) return;
-        void refreshSessionPreferencesRef.current(deviceId, projectId, revision);
+         if (deviceId !== selectedDeviceId) return;
+         void refreshSessionResourcesRef.current();
+         if (projectId && revision !== undefined) void refreshSessionPreferencesRef.current(deviceId, projectId, revision);
         return;
       }
       if (opencodeEvent.type === "resource_grants_changed") {
@@ -296,7 +316,15 @@ export function useRealtimeEventStream({
         }
         return;
       }
-      applyOpencodeEvent(opencodeEvent);
+      const applied = applyOpencodeEvent(opencodeEvent);
+      if (applied === true && opencodeEvent.sessionID && [
+        "message.updated", "message.removed", "message.part.updated", "message.part.removed",
+        "session.updated", "session.status", "session.idle",
+      ].includes(opencodeEvent.type)) {
+        if (earlySessionID) markPendingSessionActivity(earlySessionID);
+        if (opencodeEvent.sessionID !== earlySessionID) markPendingSessionActivity(opencodeEvent.sessionID);
+        useWebStore.getState().markObservedSessionActivity(trustedDeviceId, opencodeEvent.sessionID, Date.now());
+      }
       scheduleIdleMessageRefresh(opencodeEvent);
       dispatchSubAgentMessageEvent(subAgentMessageListenersRef.current, selectedDeviceId, opencodeEvent);
       if (opencodeEvent.completed) {
@@ -389,6 +417,12 @@ export function useRealtimeEventStream({
       const nextSource = new EventSource(opencodeEventsURL(selectedDeviceId), { withCredentials: true });
       const generation = ++relayGeneration;
       source = nextSource;
+      // Native EventSource auto-reconnect reuses the same source object: a
+      // "connected" frame from the already-active source is only a genuine
+      // reconnect (and must take the normal stream-open/reconnect path) when
+      // the previous connection errored first. A duplicate connected frame
+      // without an intervening error must never double-refresh the connection.
+      let reconnectPending = false;
       const isCurrentSource = () => source === nextSource && (activeSource === "relay" || handoff !== undefined);
        nextSource.onopen = () => {
          if (!isCurrentSource()) return;
@@ -397,6 +431,7 @@ export function useRealtimeEventStream({
        };
       nextSource.onerror = () => {
         if (!isCurrentSource()) return;
+        reconnectPending = true;
         setEventState("reconnecting");
         if (sseAuthCheckInFlightRef.current) return;
         sseAuthCheckInFlightRef.current = true;
@@ -410,7 +445,23 @@ export function useRealtimeEventStream({
         if (!isCurrentSource()) return;
         touchEventStream();
         if (isConnectedControlFrame(event.data)) {
-          if (handoff === "toRelay") void completeRelayHandoff(generation);
+          if (handoff === "toRelay") {
+            reconnectPending = false;
+            void completeRelayHandoff(generation);
+            return;
+          }
+          // An authenticated/provenanced "connected" frame from the current
+          // active source without a manual handoff means the browser
+          // re-established this EventSource on its own. Reconcile a fresh
+          // snapshot/event-sequence boundary first so any message missed while
+          // disconnected is recovered before the stream goes live; the live
+          // transition then drives the reconnect refresh and Recent discovery
+          // acceleration.
+          if (activeSource === "relay" && reconnectPending) {
+            reconnectPending = false;
+            beginRelayReconcile();
+            void completeRelayHandoff(generation);
+          }
           return;
         }
         if (handoff && !isControlFrame(event.data)) {
@@ -451,6 +502,16 @@ export function useRealtimeEventStream({
       currentSource.onerror = null;
       currentSource.close();
     };
+    // Every relay re-entry (manual WebSocket fallback, native EventSource
+    // reconnect, or watchdog replacement) must reconcile a fresh snapshot
+    // boundary before the stream goes live again. Establish the shared
+    // handoff state and clear any predecessor buffer so the next "connected"
+    // frame flows through completeRelayHandoff.
+    const beginRelayReconcile = () => {
+      handoff = "toRelay";
+      directBuffer = [];
+      directBufferBytes = 0;
+    };
     const startSSEFallback = () => {
       if (fallbackStarted || cancelled) return;
       fallbackStarted = true;
@@ -462,9 +523,7 @@ export function useRealtimeEventStream({
       }
       // WebSocket-to-SSE has an unsubscribed interval. Treat the SSE stream as
       // a fresh candidate instead of continuing with its first frame.
-      handoff = "toRelay";
-      directBuffer = [];
-      directBufferBytes = 0;
+      beginRelayReconcile();
       void logFrontend("warn", "opencode events websocket fallback to sse", { deviceId: selectedDeviceId });
       startSSE();
     };
@@ -584,7 +643,10 @@ export function useRealtimeEventStream({
         if (handoff === "toRelay" && snapshotGeneration === relayGeneration && snapshotGeneration === latestRelaySnapshotGeneration) {
           retireWebSocket();
           retireSSE();
-          handoff = undefined;
+          fallbackStarted = false;
+          // Re-arm the relay handoff so the restarted source reconciles its own
+          // snapshot boundary instead of being stranded in "reconnecting".
+          beginRelayReconcile();
           window.setTimeout(() => startRelay(), 200);
         }
       } finally {
@@ -600,9 +662,7 @@ export function useRealtimeEventStream({
         return;
       }
       if (handoff === "toRelay") return;
-      handoff = "toRelay";
-      directBuffer = [];
-      directBufferBytes = 0;
+      beginRelayReconcile();
       void completeRelayHandoff();
     };
     const directCleanup = subscribeDirectEventStream(selectedDeviceId, {
@@ -713,6 +773,9 @@ export function useRealtimeEventStream({
       if (source) {
         source.close();
         source = undefined;
+        // The replacement source must reconcile a fresh boundary: its
+        // "connected" frame completes the handoff and transitions live.
+        beginRelayReconcile();
       }
       startSSE();
     }, 10_000);

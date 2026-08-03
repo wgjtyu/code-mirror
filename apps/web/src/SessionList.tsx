@@ -37,11 +37,13 @@ export function SessionList({
   devicePendingPermissions,
   devicePendingQuestions,
   hasOlderSessions = false,
+  incompleteActive = false,
   archivedCount = 0,
   archivedSessions = [],
   archivedExpanded = false,
   archivedLoading = false,
   hasOlderArchivedSessions = false,
+  incompleteArchived = false,
   idleSessionIds,
   canCreateSession = false,
   createSessionBusy = false,
@@ -71,11 +73,13 @@ export function SessionList({
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
   hasOlderSessions?: boolean;
+  incompleteActive?: boolean;
   archivedCount?: number;
   archivedSessions?: Session[];
   archivedExpanded?: boolean;
   archivedLoading?: boolean;
   hasOlderArchivedSessions?: boolean;
+  incompleteArchived?: boolean;
   idleSessionIds?: Set<string>;
   canCreateSession?: boolean;
   createSessionBusy?: boolean;
@@ -120,6 +124,7 @@ export function SessionList({
       !loading &&
       !olderSessionsLoading &&
       hasOlderSessions &&
+      !incompleteActive &&
       sessions.length > 0;
     const requestLoadMore = () => {
       loadMoreRequestedRef.current = true;
@@ -136,6 +141,7 @@ export function SessionList({
               sessionViewportDebug(viewport, {
                 activeDirectory,
                 hasOlderSessions,
+                incompleteActive,
                 loading,
                 olderSessionsLoading,
                 sessionCount: sessions.length,
@@ -154,6 +160,7 @@ export function SessionList({
         loading ||
         olderSessionsLoading ||
         !hasOlderSessions ||
+        incompleteActive ||
         sessions.length === 0
       )
         return;
@@ -178,6 +185,7 @@ export function SessionList({
   }, [
     activeDirectory,
     hasOlderSessions,
+    incompleteActive,
     loading,
     olderSessionsLoading,
     onLoadMoreSessions,
@@ -200,6 +208,7 @@ export function SessionList({
               sessions.slice(0, 3).map((session) => session.id),
             ),
             hasOlderSessions,
+            incompleteActive,
             lastSessionIDs: compactIDs(
               sessions.slice(-3).map((session) => session.id),
             ),
@@ -217,7 +226,7 @@ export function SessionList({
       olderSessionsLoading,
       sessionCount: sessions.length,
     };
-  }, [activeDirectory, hasOlderSessions, olderSessionsLoading, sessions]);
+  }, [activeDirectory, hasOlderSessions, incompleteActive, olderSessionsLoading, sessions]);
 
   useEffect(() => {
     if (!olderSessionsLoading) loadMoreRequestedRef.current = false;
@@ -511,15 +520,17 @@ export function SessionList({
                 </Card>
               ))}
               {archivedLoading && <Loader size="xs" />}
-              {hasOlderArchivedSessions && !archivedLoading && (
-                <Button
-                  variant="subtle"
-                  size="xs"
-                  onClick={onLoadMoreArchivedSessions}
-                >
-                  Load more archived sessions
-                </Button>
-              )}
+              {hasOlderArchivedSessions &&
+                !archivedLoading &&
+                !incompleteArchived && (
+                  <Button
+                    variant="subtle"
+                    size="xs"
+                    onClick={onLoadMoreArchivedSessions}
+                  >
+                    Load more archived sessions
+                  </Button>
+                )}
             </Stack>
           )}
           {!loading && olderSessionsLoading && (

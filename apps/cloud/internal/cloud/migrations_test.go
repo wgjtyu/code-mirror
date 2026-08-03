@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 14 {
-		t.Fatalf("expected 14 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 16 {
+		t.Fatalf("expected 16 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,65 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 14 {
-		t.Fatalf("expected 14 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 16 {
+		t.Fatalf("expected 16 applied migrations after rerun, got %d", count)
+	}
+}
+
+func TestSessionPreferenceOrphanRepairMigration(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[:15]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES ('user', 'missing', 'session', 'project', 'starred', 'now', 'now'); INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES ('user', 'missing', 'project', 1, 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[15:]); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"session_preferences", "session_preference_revisions"} {
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("orphan rows remain in %s: %d, %v", table, count, err)
+		}
+	}
+}
+
+func TestSessionParentColumnMigrationLeavesLegacyRowsUnknown(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[:14]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO opencode_sessions (id, device_id, owner_user_id, seen_at) VALUES ('pre_015', 'device', 'user', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[14:15]); err != nil {
+		t.Fatal(err)
+	}
+	var parent sql.NullString
+	if err := db.QueryRow(`SELECT parent_id FROM opencode_sessions WHERE id = 'pre_015'`).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if parent.Valid {
+		t.Fatalf("migration 015 promoted a legacy row to root: %#v", parent)
+	}
+	store := newResourceStore(db, "test")
+	row, err := store.sessionByID("pre_015")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.ParentState != "unknown" {
+		t.Fatalf("legacy row parent state = %q, want unknown", row.ParentState)
 	}
 }
 
@@ -57,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 14 {
-		t.Fatalf("expected 14 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 16 {
+		t.Fatalf("expected 16 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)

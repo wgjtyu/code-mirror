@@ -23,6 +23,7 @@ import { SubAgentPage } from "./SubAgentPage";
 import { ProjectListPage } from "./ProjectListPage";
 import { SessionListPage } from "./SessionListPage";
 import { ChatPage } from "./ChatPage";
+import { RecentDeviceSessionsPage } from "./RecentDeviceSessionsPage";
 import { InboxInteractionPage } from "./InboxInteractionPage";
 
 export function renderApp(initialRoute: InitialEntry = "/") {
@@ -62,6 +63,7 @@ export function renderAppWithHistory(initialEntries: InitialEntry[]) {
                 path="devices/:deviceId/projects"
                 element={<ProjectListPage />}
               />
+              <Route path="devices/:deviceId/recent" element={<RecentDeviceSessionsPage />} />
               <Route
                 path="devices/:deviceId/projects/:projectId/sessions"
                 element={<SessionListPage />}
@@ -124,6 +126,7 @@ export function mockFetch(
     delay?: Promise<void>;
     body: unknown;
     headers?: Record<string, string>;
+    section?: "active" | "archived";
   }>,
   options: { matchByPath?: boolean } = {},
 ) {
@@ -163,23 +166,15 @@ export function mockFetch(
       const catalogProjectId = catalogPath
         ? decodeURIComponent(path.split("/")[4] || "")
         : "";
-      const hasCatalogResource =
-        latestProjectResources.some((project: any) => project.id === catalogProjectId) ||
-        trackedProjects.some((project) => project.id === catalogProjectId);
-      const nextIndex = catalogPath
-        ? queue.findIndex(
-            (response) =>
-              response.path === path ||
-              (hasCatalogResource && response.requestBodyPath === "/session"),
-          )
-        : options.matchByPath
-          ? queue.findIndex(
-              (response) =>
-                response.path === path &&
-                (!response.requestBodyPath ||
-                  response.requestBodyPath === bodyPath),
-            )
-          : 0;
+      const catalogSection = catalogPath
+        ? new URL(String(input), "http://localhost").searchParams.get("section") || ""
+        : "";
+       const nextIndex = queue.findIndex(
+         (response) =>
+           response.path === path &&
+           (!response.requestBodyPath || response.requestBodyPath === bodyPath) &&
+           (!catalogPath || !response.section || response.section === catalogSection),
+       );
       const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
 
       if (path === "/api/resources/projects") {
@@ -210,6 +205,12 @@ export function mockFetch(
       }
 
       if (path === "/api/resources/sessions") {
+        if (next?.status && next.status >= 400) {
+          return new Response(JSON.stringify(next.body || {}), {
+            status: next.status,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         if (next) latestSessionResources = (next.body as any)?.sessions || [];
         const explicitSessions = latestSessionResources;
         const existingIds = new Set(explicitSessions.map((s: any) => s.id));
@@ -233,13 +234,26 @@ export function mockFetch(
       }
 
       if (catalogPath) {
-        const sessionResponse = next;
+        const explicitCatalog = next && isCatalogBody(next.body)
+          ? (next.body as Record<string, unknown>)
+          : undefined;
+        const sessionResponse = next && !explicitCatalog
+          ? next
+          : queue.find(
+              (response) => response.path.includes("/opencode") && response.requestBodyPath === "/session",
+            );
         const projectId = catalogProjectId;
-        const responseSessions = (sessionResponse?.body as any)?.body;
-        const sessions = Array.isArray(responseSessions)
+        const responseSessions = explicitCatalog
+          ? (explicitCatalog.items as unknown[] | undefined)
+          : (sessionResponse?.body as any)?.body;
+        const sessions = (Array.isArray(responseSessions)
           ? responseSessions
-          : catalogSessionsByProjectId.get(projectId) || [];
-        if (Array.isArray(responseSessions)) catalogSessionsByProjectId.set(projectId, responseSessions);
+          : catalogSessionsByProjectId.get(projectId) || latestSessionResources).map((session: any) =>
+            session.parentState || session.parentID || session.parentId || session.parent_id
+              ? session
+              : { ...session, parentState: "root" },
+          );
+        if (Array.isArray(responseSessions) && !explicitCatalog) catalogSessionsByProjectId.set(projectId, responseSessions);
         const deviceId =
           new URL(String(input), "http://localhost").searchParams.get(
             "deviceId",
@@ -261,12 +275,32 @@ export function mockFetch(
             });
           }
         }
+        if (explicitCatalog) {
+          return new Response(
+            JSON.stringify({
+              items: sessions,
+              nextCursor: explicitCatalog.nextCursor || "",
+              catalogRevision: explicitCatalog.catalogRevision || "catalog_test",
+              preferenceRevision: explicitCatalog.preferenceRevision ?? 1,
+              archivedCount: explicitCatalog.archivedCount,
+              truncated: explicitCatalog.truncated ?? false,
+            }),
+            {
+              status: next?.status || 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        const activeItems = catalogSection === "archived" ? [] : sessions;
+        const archivedCount = Array.isArray(sessions)
+          ? sessions.filter((s: any) => s.preferenceState === "archived").length
+          : 0;
         return new Response(
           JSON.stringify({
-            items: sessions,
+            items: activeItems,
             catalogRevision: "catalog_test",
             preferenceRevision: 1,
-            archivedCount: 0,
+            archivedCount: catalogSection === "active" ? archivedCount : undefined,
             truncated: false,
           }),
           {
@@ -605,6 +639,16 @@ async function honorSignal(
   });
 }
 
+function isCatalogBody(body: unknown): body is Record<string, unknown> {
+  return Boolean(
+    body &&
+      typeof body === "object" &&
+      !Array.isArray(body) &&
+      "items" in body &&
+      !("ok" in body),
+  );
+}
+
 function requestBodyPath(init?: RequestInit) {
   if (!init?.body || typeof init.body !== "string") return "";
   try {
@@ -635,6 +679,7 @@ export function user(username: string, role: string, email?: string) {
 export function resetStore() {
   useWebStore.setState({
     devices: [],
+    devicesLoaded: false,
     selectedDeviceId: "",
     projectPath: "",
     activeProjectPath: "",
@@ -676,5 +721,6 @@ export function resetStore() {
     pendingPermissions: [],
     pendingQuestions: [],
     inboxHistory: [],
+    createdSessionIds: {},
   });
 }

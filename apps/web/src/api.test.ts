@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AbortError,
+  IncompleteCatalogError,
   MESSAGE_BLOB_CHUNK_BYTES,
   OpencodeError,
   RequestError,
@@ -8,6 +9,7 @@ import {
   deleteDevice,
   fetchMessageBlobChunk,
   isAbortError,
+  isIncompleteCatalog,
   isMessageBlobDescriptor,
   listProjectSessionCatalog,
   listResourceProjects,
@@ -316,6 +318,79 @@ describe("session preferences api", () => {
       { status: 200, headers: { "Content-Type": "application/json" } },
     )));
     await expect(updateSessionPreference("ses_1", "dev_1", "archived")).resolves.toMatchObject({ revision: 7 });
+  });
+
+  it("accepts a wire string preference revision and a legacy number revision", async () => {
+    for (const revision of ["17", 17]) {
+      const fetchMock = vi.fn(
+        async (_input: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(
+            JSON.stringify({
+              preference: { state: "starred" },
+              revision,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await updateSessionPreference("ses_1", "dev_1", "starred");
+      expect(result.revision).toBe(revision);
+      expect(typeof result.revision === "string" || typeof result.revision === "number").toBe(true);
+    }
+  });
+
+  it("rejects a truncated catalog without a cursor as incomplete", async () => {
+    const fetchMock = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Response(
+          JSON.stringify({
+            items: [{ id: "ses_1" }],
+            catalogRevision: "c1",
+            preferenceRevision: 1,
+            archivedCount: 0,
+            truncated: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      listProjectSessionCatalog("proj 1", "dev_1", "active", undefined),
+    ).rejects.toBeInstanceOf(IncompleteCatalogError);
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      "/api/resources/projects/proj%201/sessions?deviceId=dev_1&section=active&limit=30",
+    );
+  });
+
+  it("allows a truncated catalog that still carries a cursor", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            items: [{ id: "ses_1" }],
+            nextCursor: "cursor-2",
+            catalogRevision: "c1",
+            preferenceRevision: 1,
+            archivedCount: 0,
+            truncated: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+    await expect(
+      listProjectSessionCatalog("proj 1", "dev_1", "active", "cursor-1"),
+    ).resolves.toMatchObject({ nextCursor: "cursor-2", truncated: true });
+  });
+
+  it("recognizes only a truncated catalog without a cursor as incomplete", () => {
+    expect(
+      isIncompleteCatalog({ truncated: true, nextCursor: "cursor-2" }),
+    ).toBe(false);
+    expect(isIncompleteCatalog({ truncated: false })).toBe(false);
+    expect(isIncompleteCatalog({ truncated: true })).toBe(true);
+    expect(isIncompleteCatalog({ truncated: true, nextCursor: "" })).toBe(true);
   });
 });
 

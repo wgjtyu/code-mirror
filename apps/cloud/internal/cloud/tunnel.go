@@ -27,9 +27,9 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	tunnel := newAgentTunnel(conn)
 
-	s.deviceLifecycleMu.Lock()
+	unlock := s.deviceLocks.lock(deviceID)
 	if !s.devices.authenticate(deviceID, token) {
-		s.deviceLifecycleMu.Unlock()
+		unlock()
 		_ = conn.Close(websocket.StatusPolicyViolation, "device token is invalid")
 		return
 	}
@@ -45,25 +45,26 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	s.tunnels.install(deviceID, tunnel)
 	s.devices.setOnline(deviceID, true)
-	s.deviceLifecycleMu.Unlock()
+	unlock()
 	s.closeActiveDirectLeases(leases)
 	defer func() {
 		tunnel.closePending(ErrTunnelClosed)
-		s.deviceLifecycleMu.Lock()
+		unlock := s.deviceLocks.lock(deviceID)
 		var leases []*directLease
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
 			leases = s.directLeases.removeDevice(deviceID)
 			s.eventBridges.removeDevice(deviceID)
 			s.devices.setOnline(deviceID, false)
 		}
-		s.deviceLifecycleMu.Unlock()
+		unlock()
 		s.closeActiveDirectLeases(leases)
 	}()
 
 	s.serveAgentTunnel(r.Context(), deviceID, tunnel)
 }
 
-// disconnectDeviceLocked must run under deviceLifecycleMu after persistence succeeds.
+// disconnectDeviceLocked must run under the device's lifecycle lock (and the
+// server-wide deviceLifecycleMu) after persistence succeeds.
 func (s *Server) disconnectDeviceLocked(deviceID string) []*directLease {
 	tunnel := s.tunnels.take(deviceID)
 	leases := s.directLeases.removeDevice(deviceID)

@@ -205,6 +205,80 @@ describe("MobileSessionList", () => {
     expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
   });
 
+  it("blocks the sentinel after one automatic attempt when the catalog is terminally incomplete", () => {
+    const onLoadMoreSessions = vi.fn();
+    const { rerender } = render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
+      </MantineProvider>,
+    );
+
+    intersectionObservers[0].trigger(true);
+    expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          incompleteActive
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
+      </MantineProvider>,
+    );
+
+    const observersAfterBlock = intersectionObservers.length;
+    intersectionObservers[observersAfterBlock - 1].trigger(true);
+    intersectionObservers[observersAfterBlock - 1].trigger(true);
+    expect(onLoadMoreSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not request more sessions while the active catalog is incomplete", () => {
+    const onLoadMoreSessions = vi.fn();
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          hasOlderSessions
+          incompleteActive
+          onLoadMoreSessions={onLoadMoreSessions}
+        />
+      </MantineProvider>,
+    );
+
+    intersectionObservers[0].trigger(true);
+
+    expect(onLoadMoreSessions).not.toHaveBeenCalled();
+  });
+
+  it("hides the archived load-more action while the archived catalog is incomplete", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          archivedExpanded
+          hasOlderArchivedSessions
+          incompleteArchived
+          archivedSessions={[
+            {
+              id: "ses_archived",
+              title: "Archived",
+              preferenceState: "archived",
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Load more archived sessions" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("does not load more sessions while already loading", () => {
     const onLoadMoreSessions = vi.fn();
     render(

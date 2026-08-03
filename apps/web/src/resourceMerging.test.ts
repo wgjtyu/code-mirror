@@ -217,8 +217,9 @@ describe("mergeSessionResources", () => {
     });
 
     expect(mergeSessionResources([session], [matchingResource, resourceOnly], "dev_1", "project_1")).toMatchObject([
-      { id: "existing", lastActivityTime: Date.parse("2026-02-04T00:00:00Z") },
-      { id: "shared", lastActivityTime: Date.parse("2026-02-03T00:00:00Z") },
+      { id: "existing" },
+      { id: "shared" },
     ]);
+    expect(mergeSessionResources([session], [matchingResource, resourceOnly], "dev_1", "project_1").some((item) => item.lastActivityTime)).toBe(false);
   });
 });

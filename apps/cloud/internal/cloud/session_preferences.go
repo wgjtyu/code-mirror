@@ -33,12 +33,12 @@ type sessionPreference struct {
 
 type sessionPreferencesResponse struct {
 	Preferences []sessionPreference `json:"preferences"`
-	Revision    int64               `json:"revision"`
+	Revision    int64               `json:"revision,string"`
 }
 
 type updateSessionPreferenceResponse struct {
 	Preference *sessionPreference `json:"preference"`
-	Revision   int64              `json:"revision"`
+	Revision   int64              `json:"revision,string"`
 }
 
 func validSessionPreferenceState(state string) bool {
@@ -240,7 +240,7 @@ func (s *Server) handleUpdateSessionPreference(w http.ResponseWriter, r *http.Re
 		return
 	}
 	session, err := s.resources.sessionByID(r.PathValue("id"))
-	if err != nil || session.DeviceID != request.DeviceID || session.ProjectID == "" || !s.canAccessSession(user, session.ID, resourceRoleViewer) {
+	if err != nil || session.DeviceID != request.DeviceID || session.ProjectID == "" || session.ParentState != "root" || !s.canAccessSession(user, session.ID, resourceRoleViewer) {
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return
 	}

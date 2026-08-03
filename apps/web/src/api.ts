@@ -51,7 +51,7 @@ export type ProjectSessionCatalog = {
   >;
   nextCursor?: string;
   catalogRevision: string;
-  preferenceRevision: number;
+  preferenceRevision: string | number;
   archivedCount?: number;
   truncated: boolean;
 };
@@ -216,6 +216,11 @@ export type SessionResource = {
   lastActivityTime?: number;
   updatedAt?: string;
   seenAt: string;
+  parentID?: string;
+  parentId?: string;
+  parent_id?: string;
+  parentState?: "root" | "child" | "unknown";
+  preferenceState?: "normal" | "starred" | "archived";
 };
 
 export type MessageBundle = {
@@ -401,6 +406,31 @@ export class RequestError extends Error {
   }
 }
 
+export class IncompleteCatalogError extends Error {
+  constructor(message = "session catalog is truncated without a cursor") {
+    super(message);
+    this.name = "IncompleteCatalogError";
+  }
+}
+
+// A definitive resource resolution failure. The server reports both genuinely
+// missing resources and resources the user may not access as 404; a 403 is
+// treated as equally definitive. Network failures, aborts, and agent-side
+// errors are NOT definitive and must not trigger destructive local cleanup.
+export function isNotFoundOrForbiddenError(error: unknown): boolean {
+  return (
+    error instanceof RequestError &&
+    (error.status === 404 || error.status === 403)
+  );
+}
+
+export function isIncompleteCatalog(catalog: {
+  truncated: boolean;
+  nextCursor?: string;
+}): boolean {
+  return catalog.truncated === true && !catalog.nextCursor;
+}
+
 type OpencodeEnvelope<T> = {
   ok: boolean;
   status: number;
@@ -420,6 +450,7 @@ type RequestOptions = RequestInit & {
 
 export type RequestSignalOptions = {
   signal?: AbortSignal;
+  throwOnError?: boolean;
 };
 
 export class AbortError extends Error {
@@ -672,8 +703,8 @@ export async function listResourceProjects(options: RequestSignalOptions = {}) {
   });
 }
 
-export async function listResourceSessions() {
-  return request<{ sessions: SessionResource[] }>("/api/resources/sessions");
+export async function listResourceSessions(options: RequestSignalOptions = {}) {
+  return request<{ sessions: SessionResource[] }>("/api/resources/sessions", { signal: options.signal });
 }
 
 export async function resolveProject(
@@ -715,10 +746,16 @@ export async function listProjectSessionCatalog(
 ) {
   const query = new URLSearchParams({ deviceId, section, limit: "30" });
   if (cursor) query.set("cursor", cursor);
-  return request<ProjectSessionCatalog>(
+  const catalog = await request<ProjectSessionCatalog>(
     `/api/resources/projects/${encodeURIComponent(projectId)}/sessions?${query.toString()}`,
     { signal: options.signal },
   );
+  if (isIncompleteCatalog(catalog)) {
+    throw new IncompleteCatalogError(
+      "session catalog is truncated and cannot be paged further",
+    );
+  }
+  return catalog;
 }
 
 export async function updateSessionPreference(
@@ -729,7 +766,7 @@ export async function updateSessionPreference(
 ) {
   return request<{
     preference: { state: SessionPreference } | null;
-    revision: number;
+    revision: string | number;
   }>(`/api/resources/sessions/${encodeURIComponent(sessionId)}/preference`, {
     method: "PUT",
     body: JSON.stringify({ deviceId, state }),

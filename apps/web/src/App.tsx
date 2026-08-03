@@ -100,6 +100,8 @@ import {
   isTrustedReturnTo,
   inboxInteractionPath,
   inboxPath,
+  recentSessionsPath,
+  trustedRecentReturnToForChat,
 } from "./routes";
 import { useRouteHydration } from "./useRouteHydration";
 import { ConsoleLayout } from "./ConsoleLayout";
@@ -173,6 +175,8 @@ export function App() {
     recordInboxPermissionResponse,
     recordInboxQuestionResponse,
     purgeDeviceData,
+    purgeSessionData,
+    purgeProjectSessions,
     resetWorkspaceState,
     selectedDeviceId,
     selectedModelBySessionId,
@@ -292,7 +296,6 @@ export function App() {
     () => undefined,
   );
   const sessionActivityVersionRef = useRef(new Map<string, number>());
-  const devicesLoadedRef = useRef(false);
   const manualProjectOpenRef = useRef<{
     controller: AbortController;
     deviceId: string;
@@ -429,6 +432,7 @@ export function App() {
       .filter((project) => project.deviceId === selectedDeviceId && project.id)
       .map((project) => project.directory),
   );
+  const refreshSessionResourcesRef = useRef<() => Promise<void>>(async () => {});
   const {
     archivedCount,
     archivedExpanded,
@@ -437,6 +441,8 @@ export function App() {
     hasOlderArchivedSessions,
     hasOlderMessages,
     hasOlderSessions,
+    incompleteActive,
+    incompleteArchived,
     loadMessages,
     loadMoreArchivedSessions,
     loadMoreSessions,
@@ -469,13 +475,18 @@ export function App() {
     setSessionStatus,
     refreshPendingPermissions,
     currentUserId: currentUser?.id || "",
+    preferenceUserId: currentUser?.id,
+    sessionResources: sessionResourcesRef.current,
+    onSessionPreferenceCommitted: () => refreshSessionResourcesRef.current(),
   });
   const {
     clearDeviceWorkspaceState,
+    devicesLoaded,
     devicesRefreshing,
     mySharedProjects,
     mySharedSessions,
     projectResources,
+    discoverRecentDeviceSessions,
     refreshDevices,
     refreshMyShares,
     refreshProjectResources,
@@ -494,6 +505,99 @@ export function App() {
     setSessionStatusDetailValue,
     refreshProjects,
   });
+  refreshSessionResourcesRef.current = refreshSessionResources;
+
+  const recentDiscoveryRef = useRef<string>("");
+  const recentDiscoveryPassRef = useRef(0);
+  const recentActivationRef = useRef({ identity: "", key: 0, controller: null as AbortController | null });
+  const previousEventStateRef = useRef(eventState);
+  const discoverRecentDeviceSessionsRef = useRef(discoverRecentDeviceSessions);
+  discoverRecentDeviceSessionsRef.current = discoverRecentDeviceSessions;
+  const recentDiscoveryKeyFor = (deviceId: string) => {
+    const ids = projectResources
+      .filter((project) => project.deviceId === deviceId)
+      .map((project) => project.id)
+      .sort();
+    return ids.length > 0 ? `${deviceId}:${ids.join(",")}` : "";
+  };
+  // The activation marker only represents a fully successful activation: it is
+  // set when a discovery pass completes every project and cleared on any
+  // incomplete/failed pass so a later project change or reconnect re-runs it.
+  // The pass id ensures a stale pass can never override a newer pass's result.
+  const handleRecentDiscoverySettled = (pass: number, identity: string, key: string, complete: boolean) => {
+    const active = recentActivationRef.current;
+    if (active.identity !== identity || active.controller?.signal.aborted) return;
+    if (pass !== recentDiscoveryPassRef.current) return;
+    if (complete) recentDiscoveryRef.current = key;
+    else if (recentDiscoveryRef.current === key) recentDiscoveryRef.current = "";
+  };
+  useEffect(() => {
+    const recentRoute = currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute : null;
+    const deviceId = recentRoute?.deviceId || "";
+    const identity = `${recentRoute?.name || ""}:${deviceId}`;
+    if (recentActivationRef.current.identity === identity && !recentActivationRef.current.controller?.signal.aborted) return;
+    recentActivationRef.current.controller?.abort();
+    recentDiscoveryRef.current = "";
+    recentDiscoveryPassRef.current = 0;
+    recentActivationRef.current = {
+      identity,
+      key: recentActivationRef.current.key + 1,
+      controller: deviceId ? new AbortController() : null,
+    };
+    if (!deviceId) {
+      recentDiscoveryRef.current = "";
+      return;
+    }
+    return () => {
+      if (recentActivationRef.current.identity === identity) recentActivationRef.current.controller?.abort();
+    };
+  }, [currentRoute?.name, currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute?.deviceId : ""]);
+  useEffect(() => {
+    const recentRoute = currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute : null;
+    const deviceId = recentRoute?.deviceId || "";
+    const identity = `${recentRoute?.name || ""}:${deviceId}`;
+    if (!deviceId || !recentActivationRef.current.controller) return;
+    const key = recentDiscoveryKeyFor(deviceId);
+    if (!key) return;
+    if (recentDiscoveryRef.current === key) return;
+    const pass = ++recentDiscoveryPassRef.current;
+    recentDiscoveryRef.current = key;
+    void discoverRecentDeviceSessionsRef.current(deviceId, {
+      signal: recentActivationRef.current.controller.signal,
+      activationKey: String(recentActivationRef.current.key),
+    }).then((complete) => {
+      handleRecentDiscoverySettled(pass, identity, key, complete);
+    });
+  }, [currentRoute?.name, currentRoute && (currentRoute.name === "recentSessions" || currentRoute.name === "projects" ? currentRoute.deviceId : ""), projectResources]);
+  useEffect(() => {
+    const recentRoute = currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute : null;
+    const deviceId = recentRoute?.deviceId || "";
+    const identity = `${recentRoute?.name || ""}:${deviceId}`;
+    // Only a genuine Agent/event reconnect transition (a live event-stream that
+    // just came back) refetches completed projects once. A metadata refresh or
+    // any other change while the stream stays live must keep deduping.
+    const previousEventState = previousEventStateRef.current;
+    previousEventStateRef.current = eventState;
+    if (previousEventState === "live" || eventState !== "live" || !deviceId)
+      return;
+    const controller = recentActivationRef.current.controller;
+    if (!controller || controller.signal.aborted) return;
+    const key = recentDiscoveryKeyFor(deviceId);
+    if (!key) return;
+    // A device/agent reconnect immediately retries any pending project
+    // discovery and refetches each completed project once so sessions created
+    // during the disconnect are discovered. In-flight requests remain
+    // single-flighted by the hook, so this is safe to fire on every reconnect.
+    const pass = ++recentDiscoveryPassRef.current;
+    void discoverRecentDeviceSessionsRef.current(deviceId, {
+      signal: controller.signal,
+      activationKey: String(recentActivationRef.current.key),
+      accelerate: true,
+      reconnect: true,
+    }).then((complete) => {
+      handleRecentDiscoverySettled(pass, identity, key, complete);
+    });
+  }, [eventState, currentRoute?.name, currentRoute && (currentRoute.name === "recentSessions" || currentRoute.name === "projects" ? currentRoute.deviceId : ""), projectResources]);
   const deviceLifecycle = useDeviceLifecycleActions({
     addNotificationHistory,
     navigateHome: () => navigate("/", { replace: true }),
@@ -504,16 +608,12 @@ export function App() {
     refreshSessionResources,
   });
 
-  useEffect(() => {
-    if (devices.length > 0) {
-      devicesLoadedRef.current = true;
-    }
-  }, [devices.length]);
-
   useRouteHydration({
     devices,
-    devicesLoaded: devicesLoadedRef.current,
+    currentUserId: currentUser?.id || "",
+    devicesLoaded,
     isMobileConsole: Boolean(isMobileConsole),
+    resourcesReady: accessResourcesReady,
     projectResources,
     sessionResources,
     activeDirectory,
@@ -540,6 +640,8 @@ export function App() {
     bindSelectedSession,
     setError,
     clearDeviceWorkspaceState,
+    purgeSessionData,
+    purgeProjectSessions,
   });
 
   const {
@@ -1279,6 +1381,8 @@ export function App() {
     handleVisibleSessionKeysChange,
     hasOlderMessages,
     hasOlderSessions,
+    incompleteActive,
+    incompleteArchived,
     archivedCount,
     archivedSessions,
     archivedExpanded,
@@ -1335,7 +1439,7 @@ export function App() {
     registerSubAgentMessageListener,
     restartCurrentServe,
     scrollMessagesToEnd,
-    selectDevice: openProjectList,
+    selectDevice: (deviceId: string) => navigate(recentSessionsPath(deviceId)),
     selectedDevice: derived.selectedDevice,
     selectedDeviceId,
     selectedContextUsage: derived.selectedContextUsage,
@@ -1358,6 +1462,8 @@ export function App() {
     sharedDeviceIds: derived.sharedDeviceIds,
     visibleProjects: derived.visibleProjects,
     visibleSessions: derived.visibleSessions,
+    sessionResources,
+    projectResources,
   });
   const {
     changePasswordModalProps,
@@ -1479,6 +1585,9 @@ export function App() {
     } else {
       onMobileBackHandler = () => navigate("/");
     }
+  } else if (currentRoute?.name === "chat") {
+    const returnTo = trustedRecentReturnToForChat(currentRoute, (location.state as { returnTo?: unknown } | null)?.returnTo);
+    onMobileBackHandler = () => navigate(returnTo || routeToPath(backRoute as AppRoute));
   } else if (backRoute) {
     onMobileBackHandler = () => navigate(routeToPath(backRoute as AppRoute));
   }
@@ -1598,7 +1707,7 @@ export function App() {
   return (
     <ConsoleProvider value={consoleContextValue}>
       <MobileOverlayProvider isMobile={Boolean(isMobileConsole)}>
-        <AppShell header={{ height: 72 }} className="page-shell console-shell">
+        <AppShell header={{ height: isMobileConsole && (currentRoute?.name === "recentSessions" || currentRoute?.name === "projects") ? 116 : 72 }} className="page-shell console-shell">
           <ChangePasswordModal {...changePasswordModalProps} />
           <SettingsModal {...settingsModalProps} />
           <DeviceRegisterModal {...deviceRegisterModalProps} />

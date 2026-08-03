@@ -92,6 +92,9 @@ func (m *DirectManager) Handle(ctx context.Context, request protocol.Envelope) (
 }
 
 func (m *DirectManager) handleOffer(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if !request.CloudOrigin {
+		return directError(http.StatusForbidden, "trusted Cloud origin required"), nil
+	}
 	if len(request.Body) == 0 || len(request.Body) > maxDirectOfferBody {
 		return directError(http.StatusBadRequest, "invalid direct offer"), nil
 	}

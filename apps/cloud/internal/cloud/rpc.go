@@ -252,6 +252,8 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid rpc request")
 		return
 	}
+	// Client/operator RPC payloads are never trusted to claim Cloud provenance.
+	request.CloudOrigin = false
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()

@@ -98,9 +98,12 @@ describe("App auth interactions", () => {
     mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
-    ]);
+      { path: "/api/resources/projects", body: { projects: [{ id: "proj_1", deviceId: "dev_1", ownerUserId: "usr_alice", directory: "/workspace/code-mirror", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/projects/proj_1", body: { id: "proj_1", deviceId: "dev_1", ownerUserId: "usr_alice", accessRole: "owner", directory: "/workspace/code-mirror", createdAt: "", updatedAt: "" } },
+      { path: "/api/resources/projects/proj_1/sessions", body: { body: [{ id: "ses_1", title: "Session", directory: "/workspace/code-mirror" }] } },
+    ], { matchByPath: true });
 
-    renderApp("/devices/dev_1/projects");
+    renderApp("/devices/dev_1/projects/proj_1/sessions");
 
     await screen.findByText("alice");
     await userEvent.keyboard("h");
@@ -109,12 +112,14 @@ describe("App auth interactions", () => {
     expect(composer).toHaveFocus();
     expect(composer).toHaveValue("h");
 
-    const projectPath = screen.getByLabelText("Project path");
-    await userEvent.click(projectPath);
+    const editable = document.createElement("input");
+    document.body.appendChild(editable);
+    await userEvent.click(editable);
     await userEvent.keyboard("x");
-    expect(projectPath).toHaveFocus();
-    expect(projectPath).toHaveValue("x");
+    expect(editable).toHaveFocus();
+    expect(editable).toHaveValue("x");
     expect(composer).toHaveValue("h");
+    editable.remove();
 
     await userEvent.click(document.body);
     await userEvent.keyboard("{Control>}j{/Control}");
@@ -250,7 +255,7 @@ describe("App auth interactions", () => {
     renderApp();
 
     await screen.findByText("Remote opencode control plane");
-    await userEvent.click(screen.getByRole("radio", { name: "Create account" }));
+	await userEvent.click(await screen.findByRole("radio", { name: "Create account" }));
     await userEvent.type(screen.getByLabelText("Username"), "alice");
     await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
     await userEvent.type(screen.getByLabelText("Password"), "password123");
@@ -345,6 +350,32 @@ describe("App auth interactions", () => {
         selectedSessionId: "",
         messages: [],
         promptAgent: "plan",
+      });
+    });
+  });
+
+  it("resets device readiness on logout so a later login re-fetches the device list", async () => {
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/auth/logout", body: { ok: true } },
+      { path: "/api/auth/registration-config", body: { enabled: false, requireInvite: false } },
+    ]);
+
+    renderApp();
+
+    await screen.findByText("alice");
+    await waitFor(() => expect(useWebStore.getState().devicesLoaded).toBe(true));
+
+    await openUserMenu("alice");
+    await userEvent.click(await screen.findByText("Logout"));
+
+    await screen.findByText("Remote opencode control plane");
+    await waitFor(() => {
+      expect(useWebStore.getState()).toMatchObject({
+        devicesLoaded: false,
+        devices: [],
+        selectedDeviceId: "",
       });
     });
   });

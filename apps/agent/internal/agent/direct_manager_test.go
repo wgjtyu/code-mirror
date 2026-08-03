@@ -77,10 +77,27 @@ func TestDirectOfferScopeAndExpiry(t *testing.T) {
 		{FullDevice: true, ReadOnly: true, ExpiresAt: time.Now().Add(protocol.MaxDirectLeaseDuration + time.Minute)},
 	} {
 		body, _ := json.Marshal(protocol.DirectOfferRequest{DeviceID: "device", LeaseID: "lease", Scope: scope, OfferSDP: "v=0"})
-		response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body})
+		response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body, CloudOrigin: true})
 		if err != nil || response.Status != http.StatusBadRequest {
 			t.Fatalf("invalid scope accepted: %#v %v", response, err)
 		}
+	}
+}
+
+func TestDirectOfferRequiresTrustedCloudOrigin(t *testing.T) {
+	manager := NewDirectManager("device", nil)
+	body, err := json.Marshal(protocol.DirectOfferRequest{
+		DeviceID: "device",
+		LeaseID:  "untrusted",
+		Scope:    protocol.DirectAccessScope{FullDevice: true, ReadOnly: true, ExpiresAt: time.Now().Add(time.Minute)},
+		OfferSDP: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=sctp-port:5000\r\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body})
+	if err != nil || response.Status != http.StatusForbidden || len(manager.peers) != 0 {
+		t.Fatalf("untrusted direct offer = %#v, %v", response, err)
 	}
 }
 
@@ -98,7 +115,7 @@ func TestDirectOfferPeerCapIncludesPendingAndActivePeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body})
+	response, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body, CloudOrigin: true})
 	if err != nil || response.Status != http.StatusConflict {
 		t.Fatalf("peer cap did not include pending and active peers: %#v %v", response, err)
 	}
@@ -182,7 +199,7 @@ func TestDirectManagerLocalPionEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answerEnvelope, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: offerBody})
+	answerEnvelope, err := manager.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: offerBody, CloudOrigin: true})
 	if err != nil || answerEnvelope.Status != http.StatusOK {
 		t.Fatalf("handle offer: %#v %v", answerEnvelope, err)
 	}

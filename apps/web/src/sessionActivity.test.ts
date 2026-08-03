@@ -25,8 +25,8 @@ describe("sessionActivityTime", () => {
     })).toBe(Date.parse("2026-02-06T00:00:00Z"));
   });
 
-  it("falls back through valid timestamps in precedence order", () => {
-    expect(sessionActivityTime({ updatedAt: "invalid", seenAt: "2026-02-05T00:00:00Z" })).toBe(Date.parse("2026-02-05T00:00:00Z"));
+  it("falls back through activity timestamps and ignores observation time", () => {
+    expect(sessionActivityTime({ updatedAt: "invalid", seenAt: "2026-02-05T00:00:00Z" })).toBeUndefined();
     expect(sessionActivityTime({ time: { updated: 1_770_000_000, created: 1_760_000_000 } })).toBe(1_770_000_000_000);
     expect(sessionActivityTime({ time: 1_770_000_000 })).toBe(1_770_000_000_000);
   });

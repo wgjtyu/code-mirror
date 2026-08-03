@@ -5,9 +5,21 @@ const DB_NAME = "code-mirror-web-state";
 const STORE_NAME = "kv";
 const SESSION_MESSAGES_STORE_NAME = "sessionMessages";
 const DELETED_DEVICES_STORE_NAME = "deletedDevices";
+const DELETED_SESSIONS_STORE_NAME = "deletedSessions";
 export const SESSION_MESSAGES_UPDATED_AT_INDEX = "updatedAt";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 let pendingStateWrites: Promise<void> = Promise.resolve();
+const deviceStateGenerations = new Map<string, number>();
+const sessionStateGenerations = new Map<string, number>();
+const DEVICE_PURGE_CHANNEL = "code-mirror-device-state-purge";
+let purgeChannel: BroadcastChannel | undefined;
+
+export type IndexedDbPurgeSignal =
+  | { scope: "device"; deviceId: string }
+  | { scope: "session"; deviceId: string; sessionId: string }
+  | { scope: "global" };
+type IndexedDbPurgeSubscriber = (signal: IndexedDbPurgeSignal) => void;
+const purgeSubscribers = new Set<IndexedDbPurgeSubscriber>();
 
 type DeviceTombstone = { createdAt: number };
 
@@ -15,17 +27,44 @@ export function createIndexedDbStorage(): StateStorage {
   return {
     getItem: async (name) => {
       if (!hasIndexedDB()) return localStorage.getItem(name);
+      const generations = snapshotDeviceStateGenerations();
+      const sessionGenerations = snapshotSessionStateGenerations();
+      const hasChanged = () =>
+        hasDeviceStateGenerationChanged(generations) ||
+        hasSessionStateGenerationChanged(sessionGenerations);
       try {
         const storedValue = await idbGet(name);
-        if (storedValue !== null) return storedValue;
+        if (hasChanged()) return null;
+        if (storedValue !== null) return hasChanged() ? null : storedValue;
         const legacyValue = localStorage.getItem(name);
         if (legacyValue !== null) {
-          await idbSet(name, legacyValue);
+          const sanitizedValue = sanitizePersistedState(
+            legacyValue,
+            purgedDeviceIds(),
+            purgedSessionKeys(),
+          );
+          await idbSet(name, sanitizedValue);
+          if (hasChanged()) return null;
           localStorage.removeItem(name);
         }
-        return legacyValue;
+        if (hasChanged()) return null;
+        return legacyValue === null
+          ? null
+          : sanitizePersistedState(
+              legacyValue,
+              purgedDeviceIds(),
+              purgedSessionKeys(),
+            );
       } catch {
-        return localStorage.getItem(name);
+        if (hasChanged()) return null;
+        const legacyValue = localStorage.getItem(name);
+        return legacyValue === null
+          ? null
+          : sanitizePersistedState(
+              legacyValue,
+              purgedDeviceIds(),
+              purgedSessionKeys(),
+            );
       }
     },
     setItem: async (name, value) => {
@@ -59,7 +98,11 @@ export async function purgeIndexedDbDeviceState(
   deviceId: string,
   tombstoneCreatedAt: number,
 ): Promise<void> {
-  if (!deviceId || !isTimestamp(tombstoneCreatedAt) || !hasIndexedDB()) return;
+  if (!deviceId || !isTimestamp(tombstoneCreatedAt)) return;
+  markDeviceStatePurged(deviceId);
+  const legacyValue = localStorage.getItem("code-mirror-web-state-v1");
+  if (legacyValue !== null) localStorage.setItem("code-mirror-web-state-v1", sanitizePersistedState(legacyValue, [deviceId]));
+  if (!hasIndexedDB()) return;
   await enqueueDestructiveStateWrite(async () => {
     const db = await openCodeMirrorDB();
     await new Promise<void>((resolve, reject) => {
@@ -97,36 +140,302 @@ export async function purgeIndexedDbDeviceState(
   });
 }
 
-// A device returned by an authoritative list is accessible again. Removing the
-// shared tombstone also permits its message cache writer to resume.
-export async function restoreIndexedDbDeviceState(
+// A session lost authorization. Writes a session tombstone and sanitizes the
+// persisted whole-store state so an older pending write or stale persist can
+// never resurrect the session, while leaving every other session untouched.
+export async function purgeIndexedDbSessionState(
   deviceId: string,
-  authoritativeListStartedAt: number,
+  sessionId: string,
+  tombstoneCreatedAt: number,
 ): Promise<void> {
-  if (!deviceId || !isTimestamp(authoritativeListStartedAt) || !hasIndexedDB())
-    return;
+  const key = sessionStateKey(deviceId, sessionId);
+  if (!key || !isTimestamp(tombstoneCreatedAt)) return;
+  markSessionStatePurged(deviceId, sessionId);
+  // Sanitize the legacy whole-store snapshot synchronously so the purge also
+  // holds when IndexedDB is unavailable or fails, exactly like device purge:
+  // remove this session's messages/drafts/todos/models/indexes while preserving
+  // every unrelated session so a later hydration cannot resurrect it.
+  const legacyValue = localStorage.getItem("code-mirror-web-state-v1");
+  if (legacyValue !== null)
+    localStorage.setItem(
+      "code-mirror-web-state-v1",
+      sanitizePersistedState(legacyValue, [], [key]),
+    );
+  if (!hasIndexedDB()) return;
   await enqueueDestructiveStateWrite(async () => {
     const db = await openCodeMirrorDB();
     await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(
+        [STORE_NAME, DELETED_SESSIONS_STORE_NAME],
+        "readwrite",
+      );
+      const kv = transaction.objectStore(STORE_NAME);
+      transaction
+        .objectStore(DELETED_SESSIONS_STORE_NAME)
+        .put({ createdAt: tombstoneCreatedAt }, key);
+      const request = kv.get("code-mirror-web-state-v1");
+      request.onsuccess = () => {
+        if (typeof request.result === "string")
+          kv.put(
+            sanitizePersistedState(request.result, [], [key]),
+            "code-mirror-web-state-v1",
+          );
+      };
+      request.onerror = () =>
+        reject(request.error || new Error("IndexedDB state read failed"));
+      transaction.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      transaction.onerror = () => {
+        db.close();
+        reject(transaction.error || new Error("IndexedDB state purge failed"));
+      };
+      transaction.onabort = () => {
+        db.close();
+        reject(transaction.error || new Error("IndexedDB state purge aborted"));
+      };
+    });
+  });
+}
+
+// A session returned by an authoritative resource list is accessible again.
+// Removing its tombstone permits its message cache writer to resume. Returns
+// whether the authoritative response that started at T is allowed to remove
+// the tombstone: false means a newer tombstone must keep the session filtered.
+export async function restoreIndexedDbSessionState(
+  deviceId: string,
+  sessionId: string,
+  authoritativeListStartedAt: number,
+): Promise<boolean> {
+  const key = sessionStateKey(deviceId, sessionId);
+  if (!key || !isTimestamp(authoritativeListStartedAt)) return true;
+  if (!hasIndexedDB()) return true;
+  return enqueueDestructiveStateWrite(async () => {
+    const db = await openCodeMirrorDB();
+    return new Promise<boolean>((resolve, reject) => {
+      const transaction = db.transaction(
+        DELETED_SESSIONS_STORE_NAME,
+        "readwrite",
+      );
+      const store = transaction.objectStore(DELETED_SESSIONS_STORE_NAME);
+      const tombstone = store.get(key);
+      let eligible = true;
+      tombstone.onsuccess = () => {
+        if (tombstone.result === undefined) {
+          // No tombstone: nothing to remove, the response may show the session.
+          eligible = true;
+        } else if (isDeviceTombstone(tombstone.result)) {
+          eligible =
+            authoritativeListStartedAt > tombstone.result.createdAt;
+          if (eligible) store.delete(key);
+        } else {
+          // Legacy and malformed tombstones fail closed: not liftable.
+          eligible = false;
+        }
+      };
+      tombstone.onerror = () =>
+        reject(tombstone.error || new Error("IndexedDB tombstone read failed"));
+      transaction.oncomplete = () => {
+        db.close();
+        resolve(eligible);
+      };
+      transaction.onerror = () => {
+        db.close();
+        reject(
+          transaction.error || new Error("IndexedDB state restore failed"),
+        );
+      };
+      transaction.onabort = () => {
+        db.close();
+        reject(
+          transaction.error || new Error("IndexedDB state restore aborted"),
+        );
+      };
+    });
+  });
+}
+
+export function getIndexedDbSessionTombstoneKeys(): Promise<string[]> {
+  if (!hasIndexedDB()) return Promise.resolve([]);
+  return withCodeMirrorStore<string[]>(
+    DELETED_SESSIONS_STORE_NAME,
+    "readonly",
+    (store) => store.getAllKeys() as unknown as IDBRequest<string[]>,
+  ).then((keys) => (Array.isArray(keys) ? keys.map(String) : []));
+}
+
+export function subscribeToIndexedDbPurgeSignals(
+  subscriber: IndexedDbPurgeSubscriber,
+): () => void {
+  purgeSubscribers.add(subscriber);
+  ensurePurgeListener();
+  return () => purgeSubscribers.delete(subscriber);
+}
+
+export function publishIndexedDbPurgeSignal(signal: IndexedDbPurgeSignal): void {
+  notifyPurgeSubscribers(signal);
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      purgeChannel ??= new BroadcastChannel(DEVICE_PURGE_CHANNEL);
+      purgeChannel.postMessage(signal);
+    }
+  } catch {
+    // Durable cleanup remains authoritative when signaling is unavailable.
+  }
+}
+
+function markDeviceStatePurged(deviceId: string): void {
+  deviceStateGenerations.set(
+    deviceId,
+    (deviceStateGenerations.get(deviceId) || 0) + 1,
+  );
+  const message = { scope: "device", deviceId } as const;
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      purgeChannel ??= new BroadcastChannel(DEVICE_PURGE_CHANNEL);
+      purgeChannel.postMessage(message);
+    }
+  } catch {
+    // IndexedDB tombstones remain the durable cross-tab guard.
+  }
+}
+
+function markSessionStatePurged(deviceId: string, sessionId: string): void {
+  const key = sessionStateKey(deviceId, sessionId);
+  if (!key) return;
+  sessionStateGenerations.set(
+    key,
+    (sessionStateGenerations.get(key) || 0) + 1,
+  );
+}
+
+function ensurePurgeListener(): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    purgeChannel ??= new BroadcastChannel(DEVICE_PURGE_CHANNEL);
+    purgeChannel.onmessage = (event) => {
+      const signal = event.data as Partial<IndexedDbPurgeSignal> | undefined;
+      if (signal?.scope === "global") {
+        notifyPurgeSubscribers({ scope: "global" });
+      } else if (
+        signal?.scope === "device" &&
+        typeof signal.deviceId === "string" &&
+        signal.deviceId
+      ) {
+        const deviceId = signal.deviceId;
+        deviceStateGenerations.set(
+          deviceId,
+          (deviceStateGenerations.get(deviceId) || 0) + 1,
+        );
+        notifyPurgeSubscribers({ scope: "device", deviceId });
+      } else if (
+        signal?.scope === "session" &&
+        typeof signal.deviceId === "string" &&
+        signal.deviceId &&
+        typeof signal.sessionId === "string" &&
+        signal.sessionId
+      ) {
+        const key = sessionStateKey(signal.deviceId, signal.sessionId);
+        if (key) {
+          sessionStateGenerations.set(
+            key,
+            (sessionStateGenerations.get(key) || 0) + 1,
+          );
+        }
+        notifyPurgeSubscribers({
+          scope: "session",
+          deviceId: signal.deviceId,
+          sessionId: signal.sessionId,
+        });
+      }
+    };
+  } catch {
+    // Some test environments expose an incomplete BroadcastChannel.
+  }
+}
+
+function notifyPurgeSubscribers(signal: IndexedDbPurgeSignal): void {
+  for (const subscriber of purgeSubscribers) subscriber(signal);
+}
+
+function snapshotDeviceStateGenerations(): Map<string, number> {
+  ensurePurgeListener();
+  return new Map(deviceStateGenerations);
+}
+
+function hasDeviceStateGenerationChanged(snapshot: Map<string, number>): boolean {
+  for (const [deviceId, generation] of deviceStateGenerations) {
+    if (generation !== snapshot.get(deviceId)) return true;
+  }
+  return false;
+}
+
+function snapshotSessionStateGenerations(): Map<string, number> {
+  ensurePurgeListener();
+  return new Map(sessionStateGenerations);
+}
+
+function hasSessionStateGenerationChanged(
+  snapshot: Map<string, number>,
+): boolean {
+  for (const [sessionKey, generation] of sessionStateGenerations) {
+    if (generation !== snapshot.get(sessionKey)) return true;
+  }
+  return false;
+}
+
+function purgedDeviceIds(): string[] {
+  return [...deviceStateGenerations.keys()];
+}
+
+function purgedSessionKeys(): string[] {
+  return [...sessionStateGenerations.keys()];
+}
+
+function sessionStateKey(deviceId: string, sessionId: string): string {
+  if (!deviceId || !sessionId) return "";
+  return `${deviceId}:${sessionId}`;
+}
+
+// A device returned by an authoritative list is accessible again. Removing the
+// shared tombstone also permits its message cache writer to resume. Returns
+// whether the authoritative response that started at T is allowed to remove
+// the tombstone: false means a newer tombstone must keep the device filtered.
+export async function restoreIndexedDbDeviceState(
+  deviceId: string,
+  authoritativeListStartedAt: number,
+): Promise<boolean> {
+  if (!deviceId || !isTimestamp(authoritativeListStartedAt)) return true;
+  if (!hasIndexedDB()) return true;
+  return enqueueDestructiveStateWrite(async () => {
+    const db = await openCodeMirrorDB();
+    return new Promise<boolean>((resolve, reject) => {
       const transaction = db.transaction(
         DELETED_DEVICES_STORE_NAME,
         "readwrite",
       );
       const store = transaction.objectStore(DELETED_DEVICES_STORE_NAME);
       const tombstone = store.get(deviceId);
+      let eligible = true;
       tombstone.onsuccess = () => {
-        // Legacy and malformed tombstones fail closed.
-        if (
-          isDeviceTombstone(tombstone.result) &&
-          authoritativeListStartedAt > tombstone.result.createdAt
-        )
-          store.delete(deviceId);
+        if (tombstone.result === undefined) {
+          // No tombstone: nothing to remove, the response may show the device.
+          eligible = true;
+        } else if (isDeviceTombstone(tombstone.result)) {
+          eligible =
+            authoritativeListStartedAt > tombstone.result.createdAt;
+          if (eligible) store.delete(deviceId);
+        } else {
+          // Legacy and malformed tombstones fail closed: not liftable.
+          eligible = false;
+        }
       };
       tombstone.onerror = () =>
         reject(tombstone.error || new Error("IndexedDB tombstone read failed"));
       transaction.oncomplete = () => {
         db.close();
-        resolve();
+        resolve(eligible);
       };
       transaction.onerror = () => {
         db.close();
@@ -150,11 +459,9 @@ function enqueueStateWrite(write: () => Promise<void>): Promise<void> {
   return next;
 }
 
-function enqueueDestructiveStateWrite(
-  write: () => Promise<void>,
-): Promise<void> {
+function enqueueDestructiveStateWrite<T>(write: () => Promise<T>): Promise<T> {
   const result = pendingStateWrites.then(write);
-  pendingStateWrites = result.catch(() => undefined);
+  pendingStateWrites = result.then(() => undefined).catch(() => undefined);
   return result;
 }
 
@@ -201,6 +508,9 @@ export function openCodeMirrorDB() {
       }
       if (!db.objectStoreNames.contains(DELETED_DEVICES_STORE_NAME)) {
         db.createObjectStore(DELETED_DEVICES_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(DELETED_SESSIONS_STORE_NAME)) {
+        db.createObjectStore(DELETED_SESSIONS_STORE_NAME);
       }
       if (oldVersion > 0 && oldVersion < 4) {
         (event.target as IDBOpenDBRequest).transaction
@@ -255,12 +565,15 @@ async function idbGet(name: string) {
   const db = await openCodeMirrorDB();
   return new Promise<string | null>((resolve, reject) => {
     const transaction = db.transaction(
-      [STORE_NAME, DELETED_DEVICES_STORE_NAME],
+      [STORE_NAME, DELETED_DEVICES_STORE_NAME, DELETED_SESSIONS_STORE_NAME],
       "readonly",
     );
     const request = transaction.objectStore(STORE_NAME).get(name);
     const deleted = transaction
       .objectStore(DELETED_DEVICES_STORE_NAME)
+      .getAllKeys();
+    const deletedSessions = transaction
+      .objectStore(DELETED_SESSIONS_STORE_NAME)
       .getAllKeys();
     request.onerror = () =>
       reject(request.error || new Error("IndexedDB state read failed"));
@@ -268,7 +581,11 @@ async function idbGet(name: string) {
       db.close();
       resolve(
         typeof request.result === "string"
-          ? sanitizePersistedState(request.result, deleted.result.map(String))
+          ? sanitizePersistedState(
+              request.result,
+              deleted.result.map(String),
+              deletedSessions.result.map(String),
+            )
           : null,
       );
     };
@@ -283,18 +600,42 @@ async function idbSet(name: string, value: string) {
   const db = await openCodeMirrorDB();
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction(
-      [STORE_NAME, DELETED_DEVICES_STORE_NAME],
+      [STORE_NAME, DELETED_DEVICES_STORE_NAME, DELETED_SESSIONS_STORE_NAME],
       "readwrite",
     );
     const deleted = transaction
       .objectStore(DELETED_DEVICES_STORE_NAME)
       .getAllKeys();
-    deleted.onsuccess = () =>
-      transaction
-        .objectStore(STORE_NAME)
-        .put(sanitizePersistedState(value, deleted.result.map(String)), name);
+    const deletedSessions = transaction
+      .objectStore(DELETED_SESSIONS_STORE_NAME)
+      .getAllKeys();
     deleted.onerror = () =>
       reject(deleted.error || new Error("IndexedDB tombstone read failed"));
+    deletedSessions.onerror = () =>
+      reject(
+        deletedSessions.error || new Error("IndexedDB session tombstone read failed"),
+      );
+    const writeSanitized = () =>
+      transaction
+        .objectStore(STORE_NAME)
+        .put(
+          sanitizePersistedState(
+            value,
+            deleted.result.map(String),
+            deletedSessions.result.map(String),
+          ),
+          name,
+        );
+    if (deleted.readyState === "done" && deletedSessions.readyState === "done") {
+      writeSanitized();
+    } else {
+      deleted.onsuccess = () => {
+        if (deletedSessions.readyState === "done") writeSanitized();
+      };
+      deletedSessions.onsuccess = () => {
+        if (deleted.readyState === "done") writeSanitized();
+      };
+    }
     transaction.oncomplete = () => {
       db.close();
       resolve();
@@ -318,6 +659,7 @@ function idbDelete(name: string) {
 
 export const SESSION_MESSAGES_STORE = SESSION_MESSAGES_STORE_NAME;
 export const DELETED_DEVICES_STORE = DELETED_DEVICES_STORE_NAME;
+export const DELETED_SESSIONS_STORE = DELETED_SESSIONS_STORE_NAME;
 
 function isTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;

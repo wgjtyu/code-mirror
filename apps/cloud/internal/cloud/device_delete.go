@@ -53,6 +53,8 @@ WHERE (resource_type = ? AND resource_id = ?)
 		args  []any
 	}{
 		{`DELETE FROM resource_grants WHERE (resource_type = 'device' AND resource_id = ?) OR (resource_type = 'project' AND resource_id IN (SELECT id FROM opencode_projects WHERE device_id = ?)) OR (resource_type = 'session' AND resource_id IN (SELECT id FROM opencode_sessions WHERE device_id = ?))`, []any{deviceID, deviceID, deviceID}},
+		{"DELETE FROM session_preferences WHERE device_id = ?", []any{deviceID}},
+		{"DELETE FROM session_preference_revisions WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM opencode_sessions WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM opencode_projects WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM devices WHERE id = ?", []any{deviceID}},

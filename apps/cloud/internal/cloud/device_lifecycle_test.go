@@ -203,6 +203,9 @@ func TestDeleteDevicePublishesGrantSnapshotsAndPreventsOrphans(t *testing.T) {
 		}
 	}
 	server.resources.upsertSessions(target.OwnerUserID, target.ID, "/workspace/app", []byte(`[{"id":"ses_target","directory":"/workspace/app"}]`))
+	if _, err := server.devices.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES ('owner', ?, 'ses_target', ?, 'starred', 'now', 'now'); INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES ('owner', ?, ?, 1, 'now')`, target.ID, targetProject, target.ID, targetProject); err != nil {
+		t.Fatal(err)
+	}
 	for _, resource := range []struct{ kind, id string }{{resourceTypeDevice, target.ID}, {resourceTypeProject, targetProject}, {resourceTypeSession, "ses_target"}} {
 		if _, err := server.resources.createGrant(createShareRequest{ResourceType: resource.kind, ResourceID: resource.id, UserID: member.ID, Role: resourceRoleViewer}, target.OwnerUserID); err != nil {
 			t.Fatal(err)
@@ -241,6 +244,12 @@ func TestDeleteDevicePublishesGrantSnapshotsAndPreventsOrphans(t *testing.T) {
 	var grants int
 	if err := server.devices.db.QueryRow("SELECT COUNT(*) FROM resource_grants").Scan(&grants); err != nil || grants != 0 {
 		t.Fatalf("orphan grants remain: %d, %v", grants, err)
+	}
+	for _, table := range []string{"session_preferences", "session_preference_revisions"} {
+		var count int
+		if err := server.devices.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE device_id = ?", target.ID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("deleted device preference rows remain in %s: %d, %v", table, count, err)
+		}
 	}
 }
 
@@ -405,7 +414,7 @@ func TestTunnelAdmissionReauthenticatesAfterUpgrade(t *testing.T) {
 		conn *websocket.Conn
 		err  error
 	}
-	server.deviceLifecycleMu.Lock()
+	unlock := server.deviceLocks.lock(device.ID)
 	dialed := make(chan dialResult, 1)
 	go func() {
 		conn, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: headers})
@@ -413,14 +422,14 @@ func TestTunnelAdmissionReauthenticatesAfterUpgrade(t *testing.T) {
 	}()
 	result := <-dialed
 	if result.err != nil {
-		server.deviceLifecycleMu.Unlock()
+		unlock()
 		t.Fatal(result.err)
 	}
 	if _, _, err := server.devices.rotate(User{Role: "admin"}, device.ID); err != nil {
-		server.deviceLifecycleMu.Unlock()
+		unlock()
 		t.Fatal(err)
 	}
-	server.deviceLifecycleMu.Unlock()
+	unlock()
 	var message protocol.Envelope
 	if err := wsjson.Read(ctx, result.conn, &message); err == nil {
 		t.Fatal("post-upgrade old-token tunnel remained open")

@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+)
+
+const (
+	// sessionMetadataBatchSize bounds the rows written per multi-row upsert
+	// statement. Each row binds sessionUpsertColumns parameters, so one batch
+	// uses 5000 placeholders, comfortably below SQLite's default
+	// SQLITE_MAX_VARIABLE_NUMBER of 32766 while keeping batches small.
+	sessionMetadataBatchSize = 500
+	// maxSQLInPlaceholders bounds the number of ids bound to a single
+	// "WHERE id IN (...)" statement for the same reason.
+	maxSQLInPlaceholders = 500
+	sessionUpsertColumns = 10
 )
 
 const (
@@ -71,6 +84,26 @@ type sessionResource struct {
 	UpdatedAt         string    `json:"updatedAt,omitempty"`
 	LastActivityTime  int64     `json:"lastActivityTime,omitempty"`
 	SeenAt            time.Time `json:"seenAt"`
+	PreferenceState   string    `json:"preferenceState"`
+	ParentID          *string   `json:"parentID,omitempty"`
+	ParentState       string    `json:"parentState"`
+}
+
+func (s *resourceStore) sessionPreferencesForUser(userID string) (map[string]string, error) {
+	preferences := map[string]string{}
+	rows, err := s.db.Query(`SELECT device_id, session_id, state FROM session_preferences WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var deviceID, sessionID, state string
+		if err := rows.Scan(&deviceID, &sessionID, &state); err != nil {
+			return nil, err
+		}
+		preferences[deviceID+":"+sessionID] = state
+	}
+	return preferences, rows.Err()
 }
 
 func newResourceStore(db *sql.DB, hmacSecret string) *resourceStore {
@@ -433,7 +466,7 @@ func (s *resourceStore) listSessions() ([]sessionResource, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
 ORDER BY s.seen_at DESC, s.title, s.id`)
@@ -445,10 +478,11 @@ ORDER BY s.seen_at DESC, s.title, s.id`)
 	for rows.Next() {
 		var session sessionResource
 		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID); err != nil {
 			return nil, err
 		}
 		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+		session.ParentState = parentState(session.ParentID)
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
@@ -459,7 +493,7 @@ func (s *resourceStore) listOwnedSharedSessions(ownerUserID string) ([]sessionRe
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
 WHERE s.owner_user_id = ?
@@ -473,11 +507,12 @@ ORDER BY s.seen_at DESC, s.title, s.id`, ownerUserID, resourceTypeSession)
 	for rows.Next() {
 		var session sessionResource
 		var seenAtText string
-		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText); err != nil {
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID); err != nil {
 			return nil, err
 		}
 		session.AccessRole = "owner"
 		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+		session.ParentState = parentState(session.ParentID)
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
@@ -528,12 +563,168 @@ func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
 	var session sessionResource
 	var seenAtText string
 	err := s.db.QueryRow(`
-SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
-WHERE s.id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText)
+	WHERE s.id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID)
 	session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+	session.ParentState = parentState(session.ParentID)
 	return session, err
+}
+
+// sessionsByIDs fetches many sessions in chunked "WHERE id IN (...)" lookups so
+// per-session authorization avoids one query per card.
+func (s *resourceStore) sessionsByIDs(ctx context.Context, ids []string) (map[string]sessionResource, error) {
+	sessions := make(map[string]sessionResource, len(ids))
+	if s == nil || s.db == nil {
+		return sessions, nil
+	}
+	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
+		query := `SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_project_id, ''), s.owner_user_id, COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.updated_at, ''), s.last_activity_time, s.seen_at, s.parent_id
+FROM opencode_sessions s
+LEFT JOIN opencode_projects p ON p.id = s.project_id
+WHERE s.id IN (` + sqlPlaceholders(len(chunk)) + `)`
+		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var session sessionResource
+			var seenAtText string
+			if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+			session.ParentState = parentState(session.ParentID)
+			sessions[session.ID] = session
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return sessions, nil
+}
+
+// projectsByIDs fetches many projects in chunked "WHERE id IN (...)" lookups.
+func (s *resourceStore) projectsByIDs(ctx context.Context, ids []string) (map[string]projectResource, error) {
+	projects := make(map[string]projectResource, len(ids))
+	if s == nil || s.db == nil {
+		return projects, nil
+	}
+	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
+		query := `SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+FROM opencode_projects p
+LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+WHERE p.id IN (` + sqlPlaceholders(len(chunk)) + `)
+GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`
+		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var project projectResource
+			if err := scanProjectResource(rows, &project); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			projects[project.ID] = project
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return projects, nil
+}
+
+// grantRolesForUser fetches the caller's grants for many resources of one type
+// in chunked "WHERE resource_id IN (...)" lookups.
+func (s *resourceStore) grantRolesForUser(ctx context.Context, resourceType string, userID string, resourceIDs []string) (map[string]string, error) {
+	roles := make(map[string]string, len(resourceIDs))
+	if s == nil || s.db == nil || userID == "" {
+		return roles, nil
+	}
+	for _, chunk := range chunkStrings(uniqueStrings(resourceIDs), maxSQLInPlaceholders) {
+		query := `SELECT resource_id, role FROM resource_grants WHERE resource_type = ? AND user_id = ? AND resource_id IN (` + sqlPlaceholders(len(chunk)) + `)`
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, resourceType, userID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, role string
+			if err := rows.Scan(&id, &role); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if role == resourceRoleViewer || role == resourceRoleOperator {
+				roles[id] = role
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return roles, nil
+}
+
+func sqlStringArgs(values []string) []any {
+	args := make([]any, len(values))
+	for i, value := range values {
+		args[i] = value
+	}
+	return args
+}
+
+func sqlPlaceholders(count int) string {
+	if count <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	unique := make([]string, 0, len(values))
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		unique = append(unique, value)
+	}
+	return unique
+}
+
+func chunkStrings(values []string, size int) [][]string {
+	if size <= 0 {
+		size = 1
+	}
+	chunks := make([][]string, 0, (len(values)+size-1)/size)
+	for start := 0; start < len(values); start += size {
+		end := min(start+size, len(values))
+		chunks = append(chunks, values[start:end])
+	}
+	return chunks
 }
 
 func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body json.RawMessage) {
@@ -549,6 +740,11 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
 	for _, project := range projects {
 		directory := cleanDirectory(project.Worktree)
 		if directory == "" {
@@ -556,7 +752,7 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 		}
 		id := s.projectMetadataID(deviceID, directory)
 		title := filepath.Base(directory)
-		_, _ = s.db.Exec(`
+		if _, err := tx.Exec(`
 INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id, directory) DO UPDATE SET
@@ -565,11 +761,17 @@ ON CONFLICT(device_id, directory) DO UPDATE SET
   title = excluded.title,
   vcs = excluded.vcs,
   updated_at = excluded.updated_at`,
-			id, deviceID, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now)
+			id, deviceID, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
+			return
+		}
 	}
+	_ = tx.Commit()
 }
 
-func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fallbackDirectory string, body json.RawMessage) {
+// upsertSessions keeps omitted parent fields sparse unless the caller has a complete
+// session response, where omission means an explicit root. It is a thin wrapper
+// over upsertSessionBatch for callers that already hold an encoded body.
+func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fallbackDirectory string, body json.RawMessage, completeResponse ...bool) {
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
 		return
 	}
@@ -581,7 +783,19 @@ func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fall
 		}
 		sessions = []sessionMetadata{session}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	parentKnown := len(completeResponse) > 0 && completeResponse[0]
+	_ = s.upsertSessionBatch(context.Background(), ownerUserID, deviceID, fallbackDirectory, sessions, parentKnown)
+}
+
+// upsertSessionBatch persists session metadata in a single bounded transaction
+// using multi-row upsert statements of at most sessionMetadataBatchSize rows
+// each. The whole batch is committed atomically and aborts promptly when ctx is
+// canceled, so a dropped request stops working between batches.
+func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID string, deviceID string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool) error {
+	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(sessions) == 0 {
+		return nil
+	}
+	rows := make([]sessionUpsertRow, 0, len(sessions))
 	for _, session := range sessions {
 		if session.ID == "" {
 			continue
@@ -594,28 +808,103 @@ func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fall
 		if directory != "" {
 			projectID = s.projectMetadataID(deviceID, directory)
 		}
-		_, _ = s.db.Exec(`
-INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, last_activity_time, seen_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		parentID := session.parent()
+		if parentID == nil && parentKnown {
+			root := ""
+			parentID = &root
+		}
+		rows = append(rows, sessionUpsertRow{
+			id: session.ID, deviceID: deviceID, projectID: projectID, ownerUserID: ownerUserID,
+			directory: directory, title: session.Title, updatedAt: session.UpdatedAt,
+			lastActivityTime: session.LastActivityTime, parentID: parentID,
+		})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for start := 0; start < len(rows); start += sessionMetadataBatchSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(start+sessionMetadataBatchSize, len(rows))
+		if err := execSessionUpsert(ctx, tx, rows[start:end], now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+type sessionUpsertRow struct {
+	id               string
+	deviceID         string
+	projectID        string
+	ownerUserID      string
+	directory        string
+	title            string
+	updatedAt        string
+	lastActivityTime int64
+	parentID         *string
+}
+
+func execSessionUpsert(ctx context.Context, tx *sql.Tx, rows []sessionUpsertRow, now string) error {
+	values := make([]string, len(rows))
+	for i := range rows {
+		values[i] = "(?,?,?,?,?,?,?,?,?,?)"
+	}
+	query := `INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, last_activity_time, seen_at, parent_id)
+VALUES ` + strings.Join(values, ", ") + `
 ON CONFLICT(id) DO UPDATE SET
   device_id = excluded.device_id,
   project_id = excluded.project_id,
   owner_user_id = excluded.owner_user_id,
   directory = excluded.directory,
-   title = excluded.title,
-   updated_at = excluded.updated_at,
-	last_activity_time = CASE WHEN excluded.last_activity_time = 0 THEN opencode_sessions.last_activity_time ELSE excluded.last_activity_time END,
-   seen_at = excluded.seen_at`,
-			session.ID, deviceID, nullString(projectID), ownerUserID, nullString(directory), nullString(session.Title), nullString(session.UpdatedAt), session.LastActivityTime, now)
+  title = excluded.title,
+  updated_at = excluded.updated_at,
+  last_activity_time = CASE WHEN excluded.last_activity_time = 0 THEN opencode_sessions.last_activity_time ELSE excluded.last_activity_time END,
+  seen_at = excluded.seen_at,
+  parent_id = CASE WHEN excluded.parent_id IS NULL THEN opencode_sessions.parent_id ELSE excluded.parent_id END`
+	args := make([]any, 0, len(rows)*sessionUpsertColumns)
+	for _, row := range rows {
+		args = append(args, row.id, row.deviceID, nullString(row.projectID), row.ownerUserID, nullString(row.directory), nullString(row.title), nullString(row.updatedAt), row.lastActivityTime, now, row.parentID)
 	}
+	_, err := tx.ExecContext(ctx, query, args...)
+	return err
 }
 
 type sessionMetadata struct {
-	ID               string `json:"id"`
-	Title            string `json:"title"`
-	Directory        string `json:"directory"`
-	UpdatedAt        string `json:"updatedAt"`
-	LastActivityTime int64  `json:"lastActivityTime"`
+	ID               string  `json:"id"`
+	Title            string  `json:"title"`
+	Directory        string  `json:"directory"`
+	UpdatedAt        string  `json:"updatedAt"`
+	LastActivityTime int64   `json:"lastActivityTime"`
+	ParentID         *string `json:"parentID"`
+	ParentId         *string `json:"parentId"`
+	ParentRaw        *string `json:"parent_id"`
+}
+
+func (m sessionMetadata) parent() *string {
+	if m.ParentID != nil {
+		return m.ParentID
+	}
+	if m.ParentId != nil {
+		return m.ParentId
+	}
+	return m.ParentRaw
+}
+func parentState(parent *string) string {
+	if parent == nil {
+		return "unknown"
+	}
+	if *parent == "" {
+		return "root"
+	}
+	return "child"
 }
 
 func (s *resourceStore) projectMetadataID(deviceID string, directory string) string {

@@ -367,16 +367,18 @@ describe("useRealtimeEventStream frame queue", () => {
 		await act(async () => { await Promise.resolve(); });
     eventSources[0].dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({
       event: "session_preferences_changed",
+      cloudOrigin: true,
       projectId: "proj_current",
       body: { type: "session_preferences_changed", deviceId: "device-old", projectId: "proj_current", revision: 2 },
     }) }));
     eventSources[0].dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({
       event: "session_preferences_changed",
+      cloudOrigin: true,
       projectId: "proj_current",
       body: { type: "session_preferences_changed", deviceId: "device-new", projectId: "proj_current", revision: 3 },
     }) }));
 
-    await waitFor(() => expect(refreshSessionPreferences).toHaveBeenCalledWith("device-old", "proj_current", 2));
+    await waitFor(() => expect(refreshSessionPreferences).toHaveBeenCalledWith("device-old", "proj_current", "2"));
     expect(refreshSessionPreferences).toHaveBeenCalledTimes(1);
     result.unmount();
   });
@@ -455,6 +457,122 @@ describe("useRealtimeEventStream frame queue", () => {
 		await act(async () => { await Promise.resolve(); });
     act(() => source.onopen?.(new Event("open")));
     expect(refreshActiveProjectSessions).not.toHaveBeenCalled();
+    result.unmount();
+  });
+
+  it("treats a same-source connected frame after an error as a native EventSource reconnect and refreshes once", async () => {
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result, setEventState } = setupHook();
+    const source = eventSources[0];
+    activeDirectoryRef.current = "/workspace/code-mirror";
+
+    // Initial connection: the relay handoff opens the stream (live) but skips
+    // the reopen session refresh.
+    connectRelay(source);
+    await act(async () => { await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).not.toHaveBeenCalled();
+
+    // The browser reconnects the same EventSource: an error first, then a fresh
+    // authenticated "connected" frame on the current active source without any
+    // manual handoff.
+    act(() => source.onerror?.(new Event("error")));
+    connectRelay(source);
+    await waitFor(() =>
+      expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1),
+    );
+    expect(setEventState).toHaveBeenCalledWith("reconnecting");
+    expect(setEventState).toHaveBeenCalledWith("live");
+
+    // A duplicate connected frame without an intervening error must not
+    // double-refresh the connection.
+    connectRelay(source);
+    await act(async () => { await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1);
+    result.unmount();
+  });
+
+  it("recovers missed messages from a fresh snapshot before a native reconnect goes live", async () => {
+    vi.mocked(parseOpencodeEvent).mockImplementation((data) => Promise.resolve({ type: JSON.parse(data).body.type }));
+    const { applyOpencodeEvent, eventSources, refreshSelectedSessionSnapshot, result, setEventState } = setupHook();
+    const source = eventSources[0];
+    connectRelay(source);
+    await act(async () => { await Promise.resolve(); });
+    expect(setEventState).toHaveBeenCalledWith("live");
+    setEventState.mockClear();
+
+    // The reconnect must wait on a fresh snapshot boundary, never go live
+    // straight from the "connected" frame.
+    const snapshot = deferred<typeof snapshotBoundary>();
+    refreshSelectedSessionSnapshot.mockImplementationOnce(() => snapshot.promise);
+    act(() => source.onerror?.(new Event("error")));
+    expect(setEventState).toHaveBeenCalledWith("reconnecting");
+    connectRelay(source);
+    // A message arriving between the reconnect and the snapshot boundary is
+    // buffered, not applied, until the boundary establishes the sequence floor.
+    source.dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({ event: "message", epoch: "abcdefghijklmnop", sequence: 7, body: { type: "recovered" } }) }));
+    await act(async () => { await Promise.resolve(); });
+    expect(applyOpencodeEvent).not.toHaveBeenCalled();
+    expect(setEventState).not.toHaveBeenCalledWith("live");
+
+    // The fresh boundary (sequence 6) recovers the state missed while
+    // disconnected; buffered message 7 is replayed and the stream goes live.
+    await act(async () => snapshot.resolve({ epoch: "abcdefghijklmnop", sequence: 6 }));
+    await waitFor(() => expect(applyOpencodeEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "recovered" })));
+    expect(setEventState).toHaveBeenCalledWith("live");
+    result.unmount();
+  });
+
+  it("watchdog replacement source completes handoff and accelerates once", async () => {
+    vi.useFakeTimers();
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, refreshSelectedSessionSnapshot, result, setEventState } = setupHook();
+    activeDirectoryRef.current = "/workspace/code-mirror";
+    const first = eventSources[0];
+    connectRelay(first);
+    await act(async () => { await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).not.toHaveBeenCalled();
+
+    // The watchdog retires the stale source and starts a replacement as a
+    // fresh relay candidate that must reconcile before going live.
+    const snapshot = deferred<typeof snapshotBoundary>();
+    refreshSelectedSessionSnapshot.mockImplementationOnce(() => snapshot.promise);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(first.readyState).toBe(2);
+    expect(eventSources).toHaveLength(2);
+    expect(setEventState).toHaveBeenCalledWith("reconnecting");
+    setEventState.mockClear();
+
+    const replacement = eventSources[1];
+    connectRelay(replacement);
+    await act(async () => { await Promise.resolve(); });
+    expect(setEventState).not.toHaveBeenCalledWith("live");
+    expect(refreshActiveProjectSessions).not.toHaveBeenCalled();
+
+    await act(async () => snapshot.resolve(snapshotBoundary));
+    expect(setEventState).toHaveBeenCalledWith("live");
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1);
+    result.unmount();
+  });
+
+  it("ignores a stale old source connected frame after the watchdog replaced it", async () => {
+    vi.useFakeTimers();
+    const { activeDirectoryRef, eventSources, refreshActiveProjectSessions, result } = setupHook();
+    activeDirectoryRef.current = "/workspace/code-mirror";
+    const first = eventSources[0];
+    connectRelay(first);
+    await act(async () => { await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(eventSources).toHaveLength(2);
+    const replacement = eventSources[1];
+    connectRelay(replacement);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1);
+
+    // A stale connected frame from the retired source must not re-trigger the
+    // handoff or accelerate again.
+    connectRelay(first);
+    await act(async () => { await Promise.resolve(); });
+    expect(refreshActiveProjectSessions).toHaveBeenCalledTimes(1);
     result.unmount();
   });
 

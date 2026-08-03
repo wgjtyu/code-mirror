@@ -101,7 +101,7 @@ describe("App pending interactions", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_dev_1_Usersaliceworkapp", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/Users/alice/work/app", createdAt: "", updatedAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
     ], { matchByPath: true });
 

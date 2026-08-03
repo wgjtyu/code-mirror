@@ -1,5 +1,6 @@
 export type DeviceListRoute = { name: "devices" };
 export type ProjectListRoute = { name: "projects"; deviceId: string };
+export type RecentSessionsRoute = { name: "recentSessions"; deviceId: string };
 export type SessionListRoute = { name: "sessions"; deviceId: string; projectId: string };
 export type ChatRoute = { name: "chat"; deviceId: string; projectId: string; sessionId: string };
 export type TodosRoute = { name: "todos"; deviceId: string; projectId: string; sessionId: string };
@@ -14,6 +15,7 @@ export type AdminRoute = { name: "admin" };
 export type WorkspaceRoute =
   | DeviceListRoute
   | ProjectListRoute
+  | RecentSessionsRoute
   | SessionListRoute
   | ChatRoute
   | TodosRoute
@@ -26,6 +28,9 @@ export const deviceListPath = "/";
 
 export function projectListPath(deviceId: string): string {
   return `/devices/${encodeURIComponent(deviceId)}/projects`;
+}
+export function recentSessionsPath(deviceId: string): string {
+  return `/devices/${encodeURIComponent(deviceId)}/recent`;
 }
 
 export function sessionListPath(deviceId: string, projectId: string): string {
@@ -109,6 +114,7 @@ export function parseRoute(pathname: string): AppRoute | null {
     if (rest === "projects" || rest === "projects/") {
       return { name: "projects", deviceId };
     }
+    if (rest === "recent" || rest === "recent/") return { name: "recentSessions", deviceId };
 
     const projectsMatch = rest.match(/^projects\/([^/]+)(?:\/(.*))?$/);
     if (projectsMatch) {
@@ -162,6 +168,8 @@ export function routeToPath(route: AppRoute): string {
       return deviceListPath;
     case "projects":
       return projectListPath(route.deviceId);
+    case "recentSessions":
+      return recentSessionsPath(route.deviceId);
     case "sessions":
       return sessionListPath(route.deviceId, route.projectId);
     case "chat":
@@ -191,6 +199,8 @@ export function parentRoute(route: WorkspaceRoute): AppRoute {
       return { name: "devices" };
     case "projects":
       return { name: "devices" };
+    case "recentSessions":
+      return { name: "devices" };
     case "sessions":
       return { name: "projects", deviceId: route.deviceId };
     case "chat":
@@ -208,6 +218,9 @@ export function mobileBackRoute(route: AppRoute, deviceCount?: number): AppRoute
     case "admin":
       return null;
     case "projects":
+      if (deviceCount === 1) return null;
+      return { name: "devices" };
+    case "recentSessions":
       if (deviceCount === 1) return null;
       return { name: "devices" };
     case "sessions":
@@ -232,6 +245,8 @@ export function routeTitle(route: AppRoute, deviceName?: string, projectName?: s
       return "Code Mirror";
     case "projects":
       return deviceName || "Projects";
+    case "recentSessions":
+      return deviceName || "Recent sessions";
     case "sessions":
       if (deviceName && projectName) return `${deviceName} / ${projectName}`;
       return projectName || deviceName || "Sessions";
@@ -269,6 +284,13 @@ export function isTrustedReturnTo(returnTo: unknown): returnTo is string {
   if (!returnTo.startsWith("/") || returnTo.startsWith("//")) return false;
   const pathOnly = returnTo.split(/[?#]/, 1)[0];
   return parseRoute(pathOnly) !== null;
+}
+
+export function trustedRecentReturnToForChat(route: ChatRoute, returnTo: unknown): string | null {
+  if (typeof returnTo !== "string" || !returnTo.startsWith("/") || returnTo.startsWith("//")) return null;
+  const path = returnTo.split(/[?#]/, 1)[0];
+  const parsed = parseRoute(path);
+  return parsed?.name === "recentSessions" && parsed.deviceId === route.deviceId ? returnTo : null;
 }
 
 export function projectDirectoryName(directory: string): string {

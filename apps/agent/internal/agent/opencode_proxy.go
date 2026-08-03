@@ -25,12 +25,19 @@ const (
 	maxPagedUpstreamScan      = 128 << 20
 	maxMessageSourceScan      = 4 << 30
 	maxDecodedMessage         = 8 << 20
-	sessionUpstreamScanLimit  = 1000
+	sessionUpstreamScanLimit  = 1000 // message pagination safety window
 	sharedRehydrateTimeout    = 85 * time.Second
 	rehydrateCompletionMargin = 5 * time.Second
 )
 
 var errPagedScanLimit = errors.New("paged upstream scan limit exceeded")
+var errInvalidSessionCatalog = errors.New("invalid session catalog")
+var errSessionCatalogBodyLimit = errors.New("session catalog body limit exceeded")
+
+// sessionCatalogBodyOverhead conservatively reserves room for the catalog JSON
+// envelope (key names, array separators, revision string, truncation flag) and
+// a safety margin on top of the incremental card bytes.
+const sessionCatalogBodyOverhead = 512
 
 type pagedLimitReader struct {
 	r         io.Reader
@@ -183,45 +190,100 @@ func (p *OpencodeProxy) handleSessionCatalog(ctx context.Context, request protoc
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid project directory"}, nil
 	}
 	values.Set("roots", "true")
-	values.Set("limit", strconv.Itoa(sessionUpstreamScanLimit))
-	targetURL, err := joinURL(baseURL, "/session", values.Encode())
-	if err != nil {
-		return protocol.Envelope{}, err
-	}
 	client := p.HTTPClient
 	if client == nil {
 		client = http.DefaultClient
 	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return protocol.Envelope{}, err
-	}
-	response, err := client.Do(httpRequest)
-	if err != nil {
-		if p.Manager != nil {
-			p.Manager.MarkRuntimeError(request.ProjectPath, err)
+	const pageSize = 100
+	cards := make([]protocol.SessionCatalogCard, 0)
+	seenIDs := map[string]bool{}
+	seenRawIDs := map[string]bool{}
+	var scanBytes int64
+	var outputBytes int64
+	cardCount := 0
+	boundary := false
+	for offset := 0; ; offset += pageSize {
+		pageValues := url.Values{}
+		for key, list := range values {
+			pageValues[key] = append([]string(nil), list...)
 		}
-		return protocol.Envelope{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		envelope, _, err := readLimitedResponse(response)
-		return envelope, err
-	}
-	rawSessions, boundary, err := readBoundedCatalogSessionArray(&pagedLimitReader{r: response.Body, remaining: maxPagedUpstreamScan})
-	if err != nil {
-		if errors.Is(err, errPagedScanLimit) {
-			return oversizedPagedEnvelope(nil), nil
-		}
-		return protocol.Envelope{}, err
-	}
-	cards := make([]protocol.SessionCatalogCard, 0, len(rawSessions))
-	for _, raw := range filterMainSessions(rawSessions) {
-		card, err := sessionCatalogCard(raw)
+		pageValues.Set("limit", strconv.Itoa(pageSize))
+		pageValues.Set("offset", strconv.Itoa(offset))
+		targetURL, err := joinURL(baseURL, "/session", pageValues.Encode())
 		if err != nil {
 			return protocol.Envelope{}, err
 		}
-		cards = append(cards, card)
+		httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			return protocol.Envelope{}, err
+		}
+		response, err := client.Do(httpRequest)
+		if err != nil {
+			if p.Manager != nil {
+				p.Manager.MarkRuntimeError(request.ProjectPath, err)
+			}
+			return protocol.Envelope{}, err
+		}
+		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			envelope, _, readErr := readLimitedResponse(response)
+			response.Body.Close()
+			return envelope, readErr
+		}
+		pageIDs := make([]string, 0, pageSize)
+		newRawIDs := 0
+		page, readErr := readCatalogSessionArray(response.Body, &scanBytes, func(raw json.RawMessage) error {
+			id := sessionID(raw)
+			pageIDs = append(pageIDs, id)
+			if id != "" && !seenRawIDs[id] {
+				seenRawIDs[id] = true
+				newRawIDs++
+			}
+			if id == "" {
+				return errInvalidSessionCatalog
+			}
+			if isSubAgentSession(raw) {
+				return nil
+			}
+			if seenIDs[id] {
+				return nil
+			}
+			seenIDs[id] = true
+			card, err := sessionCatalogCard(raw)
+			if err != nil {
+				return err
+			}
+			encoded, err := json.Marshal(card)
+			if err != nil {
+				return err
+			}
+			separator := int64(0)
+			if cardCount > 0 {
+				separator = 1
+			}
+			if outputBytes+int64(len(encoded))+separator > int64(protocol.MaxSessionCatalogBodyBytes)-sessionCatalogBodyOverhead {
+				boundary = true
+				return errSessionCatalogBodyLimit
+			}
+			outputBytes += int64(len(encoded)) + separator
+			cardCount++
+			cards = append(cards, card)
+			return nil
+		})
+		response.Body.Close()
+		if readErr != nil {
+			if errors.Is(readErr, errPagedScanLimit) || errors.Is(readErr, errSessionCatalogBodyLimit) {
+				boundary = true
+				break
+			}
+			return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: errInvalidSessionCatalog.Error()}, nil
+		}
+		if len(page) > pageSize || (len(page) == pageSize && newRawIDs == 0) {
+			boundary = true
+			break
+		}
+		if len(page) < pageSize {
+			break
+		}
 	}
 	sort.SliceStable(cards, func(i, j int) bool {
 		if cards[i].LastActivityTime != cards[j].LastActivityTime {
@@ -235,8 +297,17 @@ func (p *OpencodeProxy) handleSessionCatalog(ctx context.Context, request protoc
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
-	if len(body) > protocol.MaxResponseBody {
-		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "session catalog exceeds the tunnel safety limit"}, nil
+	if len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
+		for len(cards) > 0 && len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
+			cards = cards[:len(cards)-1]
+			boundary = true
+			catalog = protocol.SessionCatalog{Sessions: cards, Truncated: boundary}
+			catalog.Revision = sessionCatalogRevision(cards)
+			body, err = json.Marshal(catalog)
+			if err != nil {
+				return protocol.Envelope{}, err
+			}
+		}
 	}
 	if p.Manager != nil {
 		remember, err := json.Marshal(cards)
@@ -248,38 +319,52 @@ func (p *OpencodeProxy) handleSessionCatalog(ctx context.Context, request protoc
 	if boundary {
 		headers = map[string]string{"X-Catalog-Truncated": "true"}
 	}
-	return protocol.Envelope{OK: true, Status: response.StatusCode, Body: body, Headers: headers}, nil
+	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body, Headers: headers}, nil
 }
 
-func readBoundedCatalogSessionArray(reader io.Reader) ([]json.RawMessage, bool, error) {
-	decoder := json.NewDecoder(reader)
+func readCatalogSessionArray(reader io.Reader, used *int64, consume func(json.RawMessage) error) ([]json.RawMessage, error) {
+	start := *used
+	limited := &pagedLimitReader{r: reader, remaining: maxPagedUpstreamScan - start}
+	defer func() { *used += maxPagedUpstreamScan - start - limited.remaining }()
+	decoder := json.NewDecoder(limited)
 	opening, err := decoder.Token()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if opening != json.Delim('[') {
-		return nil, false, fmt.Errorf("invalid session response")
+		return nil, fmt.Errorf("invalid session response")
 	}
-	sessions := make([]json.RawMessage, 0, sessionUpstreamScanLimit)
-	for len(sessions) < sessionUpstreamScanLimit && decoder.More() {
+	sessions := make([]json.RawMessage, 0)
+	for decoder.More() {
 		var session json.RawMessage
 		if err := decoder.Decode(&session); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		sessions = append(sessions, session)
-	}
-	boundary := len(sessions) == sessionUpstreamScanLimit
-	if decoder.More() {
-		return sessions, true, nil
+		if err := consume(session); err != nil {
+			return nil, err
+		}
 	}
 	closing, err := decoder.Token()
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if closing != json.Delim(']') {
-		return nil, false, fmt.Errorf("invalid session response")
+		return nil, fmt.Errorf("invalid session response")
 	}
-	return sessions, boundary, nil
+	return sessions, nil
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func sessionCatalogCard(raw json.RawMessage) (protocol.SessionCatalogCard, error) {
@@ -1998,7 +2083,7 @@ func sessionActivityTime(session json.RawMessage) int64 {
 	if err := json.Unmarshal(session, &value); err != nil {
 		return 0
 	}
-	if activityTime := activityTimeFromValue(value["updatedAt"], value["seenAt"], value["createdAt"]); activityTime > 0 {
+	if activityTime := activityTimeFromValue(value["updatedAt"], value["createdAt"]); activityTime > 0 {
 		return activityTime
 	}
 	if timeValue, ok := value["time"].(map[string]any); ok {

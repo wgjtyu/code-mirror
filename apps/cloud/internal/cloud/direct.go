@@ -247,7 +247,7 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := json.Marshal(request)
 	ctx, cancel := context.WithTimeout(r.Context(), directSignalingTimeout)
-	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body})
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body, CloudOrigin: true})
 	cancel()
 	if err != nil {
 		s.discardDirectLease(lease)

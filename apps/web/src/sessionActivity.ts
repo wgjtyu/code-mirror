@@ -7,14 +7,22 @@ export function normalizeTimestamp(value: unknown) {
   return Number.isFinite(new Date(milliseconds).getTime()) ? milliseconds : undefined;
 }
 
-export function sessionActivityTime(value: { updatedAt?: unknown; seenAt?: unknown; createdAt?: unknown; time?: unknown }) {
+export function sessionActivityTime(value: { updatedAt?: unknown; createdAt?: unknown; seenAt?: unknown; time?: unknown }) {
   const time: SessionTime | undefined = isObject(value.time) ? value.time : undefined;
   return normalizeTimestamp(value.updatedAt)
-    ?? normalizeTimestamp(value.seenAt)
     ?? normalizeTimestamp(value.createdAt)
     ?? normalizeTimestamp(time?.updated)
     ?? normalizeTimestamp(time?.created)
     ?? normalizeTimestamp(typeof value.time === "number" ? value.time : undefined);
+}
+
+export function sessionActivityTimeWithoutSeenAt(value: { updatedAt?: unknown; createdAt?: unknown; time?: unknown }) {
+  return normalizeTimestamp(value.updatedAt)
+    ?? normalizeTimestamp(value.createdAt)
+    ?? normalizeTimestamp(
+      isObject(value.time) ? value.time.updated : value.time,
+    )
+    ?? normalizeTimestamp(isObject(value.time) ? value.time.created : undefined);
 }
 
 export function normalizeSessionTime(value: unknown) {

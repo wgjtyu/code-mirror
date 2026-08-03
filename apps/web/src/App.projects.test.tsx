@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mockFetch, renderApp, requestPath, resetStore, user } from "./App.testUtils";
+import { dispatchRelayConnected, mockFetch, renderApp, requestPath, resetStore, user } from "./App.testUtils";
 import { useWebStore } from "./store";
 
 const desktopProjectRoute = "/devices/dev_1/projects";
@@ -109,7 +109,8 @@ describe("App project interactions", () => {
 
     renderApp();
 
-    expect(await screen.findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(await screen.findByText("Recent sessions")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Projects" }));
     expect(screen.queryByRole("heading", { name: "Devices" })).not.toBeInTheDocument();
     expect(screen.queryByText("Remote work console")).not.toBeInTheDocument();
   });
@@ -134,7 +135,8 @@ describe("App project interactions", () => {
 
     renderApp();
 
-    expect(await screen.findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(await screen.findByText("Recent sessions")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Projects" }));
     await userEvent.click(await screen.findByText("code-mirror"));
     expect(await screen.findByRole("heading", { name: "Mac" })).toBeInTheDocument();
     expect(await screen.findByText("Project session")).toBeInTheDocument();
@@ -147,7 +149,7 @@ describe("App project interactions", () => {
     expect(screen.queryByText("Loaded first session")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByRole("heading", { name: "Project" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Projects" })).toBeInTheDocument();
     expect(screen.queryByText("Project session")).not.toBeInTheDocument();
   });
 
@@ -664,6 +666,75 @@ describe("App project interactions", () => {
     resolveSessions?.();
     await waitFor(() => expect(screen.getAllByText("Fresh session").length).toBeGreaterThan(0));
     expect(fetchMock.mock.calls.some(([, init]) => String(init?.body || "").includes('"path":"/session/ses_fresh/message"'))).toBe(false);
+  });
+
+  it("accelerates pending recent discovery immediately when the agent reconnects", async () => {
+    const eventSources: Array<EventTarget & { readyState: number }> = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(url: string | URL) {
+        super();
+        if (String(url).endsWith("/opencode/events")) eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    vi.useFakeTimers();
+
+    const catalogPath = "/api/resources/projects/projmeta_dev_1_recent/sessions";
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "projmeta_dev_1_recent", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/workspace/recent", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: catalogPath, status: 503, body: { error: { message: "offline" } } },
+    ], { matchByPath: true });
+
+    renderApp("/devices/dev_1/recent");
+
+    for (let i = 0; i < 100 && !screen.queryByText("Recent sessions"); i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(screen.getByText("Recent sessions")).toBeInTheDocument();
+
+    const catalogCalls = () =>
+      fetchMock.mock.calls.filter(([input]) => requestPath(input) === catalogPath).length;
+
+    // The first discovery attempt is offline; a retry is pending on backoff.
+    for (let i = 0; i < 100 && catalogCalls() === 0; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(catalogCalls()).toBe(1);
+
+    // Reconnect: dispatch the relay "connected" frame without advancing the
+    // 150ms backoff timer, so only the acceleration can produce a retry now.
+    act(() => {
+      dispatchRelayConnected(eventSources[0]);
+    });
+    for (let i = 0; i < 100 && catalogCalls() < 2; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(catalogCalls()).toBe(2);
+
+    // The accelerated retry succeeds; no hot-loop retries follow.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(catalogCalls()).toBe(2);
+
+    vi.useRealTimers();
   });
 });
 

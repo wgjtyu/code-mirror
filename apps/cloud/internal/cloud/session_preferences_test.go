@@ -185,6 +185,34 @@ func TestReconcileArchivedSessionPreferencesIgnoresFutureActivity(t *testing.T) 
 	}
 }
 
+func TestListResourceSessionsIncludesPersonalPreferenceState(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	_, device, projectID, sessionID := seedPreferenceSession(t, server, adminCookie)
+	viewer := createUser(t, server, adminCookie, `{"username":"resource-viewer","password":"password123","role":"member"}`)
+	viewerCookie := loginWithCredentials(t, server, "resource-viewer", "password123", http.StatusOK)
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, viewer.ID, resourceRoleViewer)
+
+	sessions := listResourceSessionsForTest(t, server, adminCookie)
+	if len(sessions) != 1 || sessions[0].ID != sessionID || sessions[0].PreferenceState != sessionPreferenceNormal {
+		t.Fatalf("default session preference = %#v", sessions)
+	}
+	putSessionPreference(t, server, adminCookie, sessionID, device.ID, sessionPreferenceStarred, http.StatusOK)
+	sessions = listResourceSessionsForTest(t, server, adminCookie)
+	if len(sessions) != 1 || sessions[0].PreferenceState != sessionPreferenceStarred {
+		t.Fatalf("admin session preference = %#v", sessions)
+	}
+	putSessionPreference(t, server, viewerCookie, sessionID, device.ID, sessionPreferenceArchived, http.StatusOK)
+	sessions = listResourceSessionsForTest(t, server, viewerCookie)
+	if len(sessions) != 1 || sessions[0].PreferenceState != sessionPreferenceArchived {
+		t.Fatalf("viewer session preference = %#v", sessions)
+	}
+	sessions = listResourceSessionsForTest(t, server, adminCookie)
+	if len(sessions) != 1 || sessions[0].PreferenceState != sessionPreferenceStarred {
+		t.Fatalf("preference leaked between users = %#v", sessions)
+	}
+}
+
 func TestSessionPreferenceUpdateNotifiesOnlyTheAuthenticatedUser(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)
@@ -227,6 +255,77 @@ func TestSessionPreferencesPersistAcrossServerRestart(t *testing.T) {
 	preferences := listSessionPreferences(t, secondServer, secondCookie, projectID, device.ID, http.StatusOK)
 	if len(preferences.Preferences) != 1 || preferences.Preferences[0].SessionID != sessionID || preferences.Preferences[0].State != sessionPreferenceStarred || preferences.Revision != 1 {
 		t.Fatalf("expected persisted preference, got %#v", preferences)
+	}
+}
+
+func TestSessionPreferenceRequiresKnownRootSession(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTest(t, server, adminCookie, "preference-root-device").Device
+	projectDirectory := "/workspace/preferences"
+	projectID := projectMetadataIDWithSecret(device.ID, projectDirectory, "code-mirror-default-resource-secret")
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_root","title":"Root","directory":"/workspace/preferences"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_child","title":"Child","directory":"/workspace/preferences","parentId":"ses_root"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodPost, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`{"id":"ses_unknown","title":"Unknown","directory":"/workspace/preferences"}`)})
+
+	for _, test := range []struct {
+		id, state string
+	}{
+		{id: "ses_root", state: "root"},
+		{id: "ses_child", state: "child"},
+		{id: "ses_unknown", state: "unknown"},
+	} {
+		session, err := server.resources.sessionByID(test.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if session.ParentState != test.state {
+			t.Fatalf("session %s parent state = %q, want %q", test.id, session.ParentState, test.state)
+		}
+	}
+
+	preferenceEvents, release := server.preferenceEvents.subscribe(admin.ID)
+	defer release()
+	putSessionPreference(t, server, adminCookie, "ses_child", device.ID, sessionPreferenceStarred, http.StatusNotFound)
+	putSessionPreference(t, server, adminCookie, "ses_unknown", device.ID, sessionPreferenceArchived, http.StatusNotFound)
+	select {
+	case event := <-preferenceEvents:
+		t.Fatalf("rejected preference sent an event: %#v", event)
+	case <-time.After(50 * time.Millisecond):
+	}
+	var count int
+	for _, sessionID := range []string{"ses_child", "ses_unknown"} {
+		if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM session_preferences WHERE user_id = ? AND device_id = ? AND session_id = ?`, admin.ID, device.ID, sessionID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("rejected preference for %s persisted %d rows", sessionID, count)
+		}
+	}
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM session_preference_revisions WHERE user_id = ? AND device_id = ? AND project_id = ?`, admin.ID, device.ID, projectID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("rejected preference mutated the revision ledger: %d rows", count)
+	}
+
+	if response := putSessionPreference(t, server, adminCookie, "ses_root", device.ID, sessionPreferenceStarred, http.StatusOK); response.Revision != 1 || response.Preference == nil || response.Preference.SessionID != "ses_root" || response.Preference.State != sessionPreferenceStarred {
+		t.Fatalf("root preference update = %#v", response)
+	}
+	select {
+	case event := <-preferenceEvents:
+		if event.DeviceID != device.ID || event.ProjectID != projectID || event.Revision != 1 {
+			t.Fatalf("unexpected root preference event %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected root preference event")
+	}
+	select {
+	case event := <-preferenceEvents:
+		t.Fatalf("unexpected extra preference event: %#v", event)
+	case <-time.After(20 * time.Millisecond):
 	}
 }
 

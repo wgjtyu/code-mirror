@@ -127,6 +127,11 @@ export function useSessionCommands({
       });
       const nextSession = normalizeCreatedSession(data, requestDirectory);
       if (!nextSession.id) throw new Error("created session response missing id");
+      // This tab created the session and is waiting for the authoritative
+      // resource list to acknowledge it. A definitive 404/403 while it
+      // propagates must not purge it; a persisted selection never gets this
+      // mark, so a now-revoked deep link still purges/tombstones/broadcasts.
+      useWebStore.getState().markCreatedSession(selectedDeviceId, nextSession.id);
       rememberSessionProjects([nextSession], requestDirectory);
       const nextSessions = [nextSession, ...sessions.filter((session) => session.id !== nextSession.id)];
       setSessions(nextSessions);

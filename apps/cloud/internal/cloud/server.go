@@ -18,6 +18,50 @@ var BuildTime = "unknown"
 
 type currentUserContextKey struct{}
 
+// deviceLockRegistry hands out an independent mutex per device, with reference
+// counting so entries are removed when the last locker finishes.
+//
+// Lock ordering: a caller that needs both a device lock and the server-wide
+// deviceLifecycleMu must acquire the device lock first and release it last.
+// Single-device paths (tunnel admission, metadata persistence) hold only the
+// device lock, so a large catalog write for one device never serializes other
+// devices' lifecycle operations behind a server-wide lock.
+type deviceLockRegistry struct {
+	mu    sync.Mutex
+	locks map[string]*deviceLockEntry
+}
+
+type deviceLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+func newDeviceLockRegistry() *deviceLockRegistry {
+	return &deviceLockRegistry{locks: make(map[string]*deviceLockEntry)}
+}
+
+// lock acquires the per-device lock and returns a release function.
+func (r *deviceLockRegistry) lock(deviceID string) func() {
+	r.mu.Lock()
+	entry := r.locks[deviceID]
+	if entry == nil {
+		entry = &deviceLockEntry{}
+		r.locks[deviceID] = entry
+	}
+	entry.refs++
+	r.mu.Unlock()
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		r.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(r.locks, deviceID)
+		}
+		r.mu.Unlock()
+	}
+}
+
 type Server struct {
 	config             Config
 	auth               *authStore
@@ -35,6 +79,7 @@ type Server struct {
 	directLeases       *directLeaseRegistry
 	directCloseQueue   chan directCloseJob
 	deviceLifecycleMu  sync.Mutex
+	deviceLocks        *deviceLockRegistry
 	mux                *http.ServeMux
 	startupErr         error
 }
@@ -75,6 +120,7 @@ func NewServer(config Config) *Server {
 		eventBridges:       newDeviceEventBridges(),
 		directLeases:       newDirectLeaseRegistry(),
 		directCloseQueue:   make(chan directCloseJob, directGlobalLeaseCap),
+		deviceLocks:        newDeviceLockRegistry(),
 		mux:                http.NewServeMux(),
 		startupErr:         startupErr,
 	}
@@ -582,11 +628,20 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "sessions_list_failed", err.Error())
 		return
 	}
+	preferences, err := s.resources.sessionPreferencesForUser(user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "session_preferences_list_failed", err.Error())
+		return
+	}
 	visible := make([]sessionResource, 0, len(sessions))
 	visibleSessionIDs := make([]string, 0, len(sessions))
 	visibleProjectIDs := make([]string, 0, len(sessions))
 	visibleRoles := make([]string, 0, len(sessions))
 	for _, session := range sessions {
+		session.PreferenceState = preferences[session.DeviceID+":"+session.ID]
+		if session.PreferenceState == "" {
+			session.PreferenceState = sessionPreferenceNormal
+		}
 		session.AccessRole = s.sessionAccessRole(user, session)
 		if session.AccessRole != "" {
 			visible = append(visible, session)
@@ -991,15 +1046,17 @@ func (s *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlockDevice := s.deviceLocks.lock(id)
 	s.deviceLifecycleMu.Lock()
 	err := s.devices.revoke(user, id)
 	if err == nil {
 		// Keep the old tunnel current until its direct peers acknowledge closure.
-		// The lifecycle lock prevents a replacement tunnel being affected.
+		// The lifecycle locks prevent a replacement tunnel being affected.
 		s.closeActiveDirectLeases(s.directLeases.removeDevice(id))
 		s.disconnectDeviceLocked(id)
 	}
 	s.deviceLifecycleMu.Unlock()
+	unlockDevice()
 	if errors.Is(err, ErrDeviceNotFound) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
@@ -1019,6 +1076,7 @@ func (s *Server) handleRotateDeviceCredentials(w http.ResponseWriter, r *http.Re
 		return
 	}
 	id := r.PathValue("id")
+	unlockDevice := s.deviceLocks.lock(id)
 	s.deviceLifecycleMu.Lock()
 	device, token, err := s.devices.rotate(user, id)
 	if err == nil {
@@ -1026,6 +1084,7 @@ func (s *Server) handleRotateDeviceCredentials(w http.ResponseWriter, r *http.Re
 		s.disconnectDeviceLocked(id)
 	}
 	s.deviceLifecycleMu.Unlock()
+	unlockDevice()
 	if errors.Is(err, ErrDeviceNotFound) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
@@ -1046,6 +1105,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	unlockDevice := s.deviceLocks.lock(id)
 	s.deviceLifecycleMu.Lock()
 	grants, err := s.devices.delete(user, id)
 	if err == nil {
@@ -1053,6 +1113,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.disconnectDeviceLocked(id)
 	}
 	s.deviceLifecycleMu.Unlock()
+	unlockDevice()
 	if errors.Is(err, ErrDeviceNotFound) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return

@@ -17,11 +17,19 @@ describe("acceptsSessionPreferenceRevision", () => {
     expect(acceptsSessionPreferenceRevision(revisions, "dev_2", "proj_1", 1)).toBe(true);
     expect(acceptsSessionPreferenceRevision(revisions, "dev_1", "proj_2", 1)).toBe(true);
   });
+
+  it("compares revisions above the JavaScript safe integer range exactly", () => {
+    const revisions = new Map<string, string | number>();
+    expect(acceptsSessionPreferenceRevision(revisions, "dev", "proj", "9007199254740993")).toBe(true);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev", "proj", "9007199254740992")).toBe(false);
+    expect(acceptsSessionPreferenceRevision(revisions, "dev", "proj", 9007199254740992)).toBe(false);
+  });
 });
 import { useWebStore } from "./store";
 
 afterEach(() => {
   cancelPendingMessageCacheAutoPrune();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -257,7 +265,7 @@ describe("useProjectSessions cache handling", () => {
     vi.stubGlobal("fetch", fetchMock);
     useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
     const { result, rerender } = renderHook(
-      ({ userId }) => catalogHook("proj_current", userId),
+      ({ userId }) => catalogHook("proj_current", vi.fn(), [], userId),
       { initialProps: { userId: "user_old" } },
     );
 
@@ -388,7 +396,7 @@ describe("useProjectSessions cache handling", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
-    const { result, rerender } = renderHook(({ userId }) => catalogHook("proj_current", userId), { initialProps: { userId: "user_1" } });
+    const { result, rerender } = renderHook(({ userId }) => catalogHook("proj_current", vi.fn(), [], userId), { initialProps: { userId: "user_1" } });
     let loading!: Promise<void>;
     await act(async () => { loading = result.current.loadSessions(); });
     rerender({ userId: "user_2" });
@@ -416,7 +424,7 @@ describe("useProjectSessions cache handling", () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }));
     useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
-    const { result, rerender } = renderHook(({ userId }) => catalogHook("proj_current", userId), { initialProps: { userId: "user_1" } });
+    const { result, rerender } = renderHook(({ userId }) => catalogHook("proj_current", vi.fn(), [], userId), { initialProps: { userId: "user_1" } });
     let loading!: Promise<void>;
     await act(async () => { loading = result.current.toggleArchived(); });
     rerender({ userId: "user_2" });
@@ -427,7 +435,7 @@ describe("useProjectSessions cache handling", () => {
     expect(calls).toEqual(["archived"]);
   });
 
-  it("replays a revision after its refresh fails, then rejects the committed duplicate", async () => {
+  it("replays a revision through its scheduled retry after the refresh fails, then rejects the committed duplicate", async () => {
     let attempts = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("/api/resources/projects/proj_current/sessions")) {
@@ -441,11 +449,21 @@ describe("useProjectSessions cache handling", () => {
     const { result } = renderHook(() => catalogHook());
 
     await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
-    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
-    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    expect(attempts).toBe(1);
 
-    expect(attempts).toBe(2);
+    // Duplicate revision events coalesce into the pending replay instead of
+    // firing extra attempts: only the scheduled retry drives the next request.
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    expect(attempts).toBe(1);
+
+    await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2), { timeout: 10000 });
     expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_fresh"]);
+
+    const settled = attempts;
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(attempts).toBe(settled);
   });
 
   it("ignores an out-of-order catalog refresh response", async () => {
@@ -946,8 +964,9 @@ describe("useProjectSessions cache handling", () => {
     let releaseRead!: () => void;
     const readDelay = new Promise<void>((resolve) => { releaseRead = resolve; });
     read.mockImplementation(async (cacheKey) => {
+      const reading = originalRead(cacheKey);
       await readDelay;
-      return originalRead(cacheKey);
+      return reading;
     });
 
     let resolveMessages!: () => void;
@@ -997,8 +1016,9 @@ describe("useProjectSessions cache handling", () => {
     let releaseRead!: () => void;
     const readDelay = new Promise<void>((resolve) => { releaseRead = resolve; });
     read.mockImplementation(async (cacheKey) => {
+      const reading = originalRead(cacheKey);
       await readDelay;
-      return originalRead(cacheKey);
+      return reading;
     });
 
     let resolveMessages!: () => void;
@@ -1288,7 +1308,7 @@ function projectSessionsHook(selectedSessionId = "", setError = vi.fn(), setMess
   });
 }
 
-function catalogHook(projectResourceId = "proj_current", currentUserId = "user_1") {
+function catalogHook(projectResourceId = "proj_current", setError = vi.fn(), sessionResources: { id: string; deviceId: string }[] = [], currentUserId = "user_1") {
   return useProjectSessions({
     activeProjectPath: "/workspace/code-mirror",
     projectPath: "/workspace/code-mirror",
@@ -1298,11 +1318,12 @@ function catalogHook(projectResourceId = "proj_current", currentUserId = "user_1
     selectedSessionId: "",
     projectResourceId,
     setBusyAction: vi.fn(),
-    setError: vi.fn(),
+    setError,
     setMessagesLoading: vi.fn(),
     setSessionStatus: vi.fn(),
     refreshPendingPermissions: vi.fn(),
     currentUserId,
+    sessionResources,
   });
 }
 
@@ -1315,4 +1336,2271 @@ function catalogResponse(items: unknown[]) {
 
 function nonEmptyErrors(setError: ReturnType<typeof vi.fn>) {
   return setError.mock.calls.filter(([message]) => message);
+}
+
+describe("session preference catalog snapshot and replay", () => {
+  it("restores active and archived lists, cursors, hasMore, and loading when the mutation fails", async () => {
+    let rejectMutation!: (reason?: unknown) => void;
+    const pending = new Promise<void>((resolve, reject) => {
+      rejectMutation = reject;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference")) {
+        await pending;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const originalSessions = [
+      { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 },
+      { id: "ses_two", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 90 },
+    ];
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: originalSessions,
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": originalSessions },
+      hasOlderSessionsByProjectKey: { "dev_1:/workspace/code-mirror": true },
+    });
+    const setError = vi.fn();
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError,
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+
+    let mutation!: Promise<void>;
+    await act(async () => {
+      mutation = result.current.setSessionPreference(session, "starred");
+    });
+    const optimistic = useWebStore.getState().sessions;
+    expect(optimistic.find((s) => s.id === "ses_one")?.preferenceState).toBe("starred");
+    expect(result.current.archivedSessions).toEqual([]);
+    expect(result.current.archivedCount).toBe(0);
+
+    await act(async () => {
+      rejectMutation(new Error("boom"));
+      await mutation.catch(() => undefined);
+    });
+
+    const restored = useWebStore.getState().sessions;
+    expect(restored.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:normal", "ses_two:normal"]);
+    expect(result.current.archivedSessions).toEqual([]);
+    expect(result.current.archivedCount).toBe(0);
+    expect(result.current.hasOlderSessions).toBe(false);
+    expect(result.current.hasOlderArchivedSessions).toBe(false);
+    expect(result.current.olderSessionsLoading).toBe(false);
+    expect(result.current.archivedLoading).toBe(false);
+    expect(nonEmptyErrors(setError)).toHaveLength(1);
+  });
+
+  it("restores a populated pagination snapshot when a load more fails before the next page", async () => {
+    let resolveLoadMore!: (response: Response) => void;
+    let loadMoreStarted = false;
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `ses_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active") && !url.includes("cursor=")) {
+        return new Response(JSON.stringify({ items: initialSessions, nextCursor: "more-1", preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("cursor=more-1")) {
+        loadMoreStarted = true;
+        return new Promise<Response>((resolve) => { resolveLoadMore = resolve; });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: initialSessions,
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": initialSessions },
+      hasOlderSessionsByProjectKey: { "dev_1:/workspace/code-mirror": true },
+    });
+    const setError = vi.fn();
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError,
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+
+    let loadMore: Promise<void>;
+    await act(async () => {
+      loadMore = result.current.loadMoreSessions();
+    });
+    await vi.waitFor(() => expect(loadMoreStarted).toBe(true));
+    expect(result.current.olderSessionsLoading).toBe(true);
+
+    await act(async () => {
+      resolveLoadMore(new Response(JSON.stringify({ error: "boom" }), { status: 500 }));
+      await loadMore!;
+    });
+
+    expect(result.current.olderSessionsLoading).toBe(false);
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+    expect(useWebStore.getState().sessions[0]?.id).toBe("ses_00");
+    expect(nonEmptyErrors(setError)).toHaveLength(1);
+  });
+
+  it("commits the queued revision only when both active and archived responses report at least R", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions")) {
+        const callCount = fetchMock.mock.calls.filter(([u]) => String(u).includes("/api/resources/projects/proj_current/sessions")).length;
+        const preferenceRevision = callCount <= 2 ? 1 : 2;
+        const body = JSON.stringify({ items: [], preferenceRevision, archivedCount: 0 });
+        return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.toggleArchived(); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+
+    await vi.waitFor(() => {
+      const urls = fetchMock.mock.calls.map(([input]) => String(input));
+      const catalogUrls = urls.filter((url) => url.includes("/api/resources/projects/proj_current/sessions"));
+      const activeCalls = catalogUrls.filter((url) => url.includes("section=active"));
+      const archivedCalls = catalogUrls.filter((url) => url.includes("section=archived"));
+      expect(activeCalls.length).toBeGreaterThanOrEqual(2);
+      expect(archivedCalls.length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 10000 });
+  });
+
+  it("exhausts replay at the maximum attempts and then resets on a newer revision", { timeout: 20000 }, async () => {
+    let attempts = 0;
+    let activeAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        attempts++;
+        activeAttempts++;
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 0, archivedCount: 0 }), { status: 500 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await vi.waitFor(() => expect(activeAttempts).toBe(5), { timeout: 15000 });
+    const exhaustedAttempts = activeAttempts;
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        attempts++;
+        activeAttempts++;
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 2, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+    await vi.waitFor(() => expect(activeAttempts).toBeGreaterThan(exhaustedAttempts), { timeout: 15000 });
+  });
+
+  it("invalidates active and pagination request IDs and guards catch/finally paths when the scope changes", async () => {
+    let resolveMore!: (response: Response) => void;
+    let moreStarted = false;
+    const morePending = new Promise<Response>((resolve) => { moreStarted = true; resolveMore = resolve; });
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `init_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active") && !url.includes("cursor=")) {
+        return new Response(JSON.stringify({ items: initialSessions, nextCursor: "more-1", preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("cursor=more-1")) {
+        return morePending;
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: initialSessions,
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": initialSessions },
+      hasOlderSessionsByProjectKey: { "dev_1:/workspace/code-mirror": true },
+    });
+    const { result, rerender } = renderHook(({ projectId }) => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: projectId,
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }), { initialProps: { projectId: "proj_current" } });
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+
+    await act(async () => {
+      rerender({ projectId: "proj_other" });
+    });
+
+    let loadMore: Promise<void>;
+    await act(async () => {
+      loadMore = result.current.loadMoreSessions();
+    });
+    await vi.waitFor(() => expect(moreStarted).toBe(true));
+
+    await act(async () => {
+      resolveMore(new Response(JSON.stringify({ items: [], nextCursor: "" }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      await loadMore!;
+    });
+    expect(result.current.olderSessionsLoading).toBe(false);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+    expect(result.current.sessionsRefreshing).toBe(false);
+  });
+
+  it("does not clear pending revision R when active reports R but archived reports R-1", async () => {
+    let activeCalls = 0;
+    let archivedCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeCalls++;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_a", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        archivedCalls++;
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.toggleArchived(); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+
+    await vi.waitFor(() => expect(activeCalls).toBeGreaterThanOrEqual(2), { timeout: 10000 });
+
+    const catalogUrls = fetchMock.mock.calls.map(([input]) => String(input));
+    const activeCatalogUrls = catalogUrls.filter((url) => url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active"));
+    expect(activeCatalogUrls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("keeps pending R alive while active=R but archived=R-1, then clears it once archived reaches R", { timeout: 40000 }, async () => {
+    let archivedRevision = 1;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_a", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: archivedRevision, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.toggleArchived(); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+
+    const activeCatalogCount = () =>
+      fetchMock.mock.calls.filter(([input]) => {
+        const url = String(input);
+        return url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active");
+      }).length;
+
+    await vi.waitFor(() => expect(activeCatalogCount()).toBeGreaterThanOrEqual(2), { timeout: 10000 });
+
+    const beforeRedundant = activeCatalogCount();
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+    await vi.waitFor(() => expect(activeCatalogCount()).toBeGreaterThan(beforeRedundant), { timeout: 10000 });
+
+    archivedRevision = 2;
+    await vi.waitFor(() => expect(activeCatalogCount()).toBeGreaterThan(beforeRedundant + 1), { timeout: 15000 });
+
+    let stable = false;
+    let lastCount = activeCatalogCount();
+    for (let i = 0; i < 6 && !stable; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const next = activeCatalogCount();
+      stable = next === lastCount;
+      lastCount = next;
+    }
+    expect(stable).toBe(true);
+
+    const settled = activeCatalogCount();
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(activeCatalogCount()).toBe(settled);
+  });
+
+  it("does not apply a catalog-backed session response after a user switch on the same device and project", async () => {
+    let resolveFirst!: () => void;
+    const firstPending = new Promise<void>((resolve) => { resolveFirst = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        await firstPending;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_user_a", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, rerender } = renderHook(({ userId }) => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+      preferenceUserId: userId,
+    }), { initialProps: { userId: "user_a" } });
+
+    let firstLoad: Promise<void>;
+    await act(async () => { firstLoad = result.current.loadSessions(); });
+    rerender({ userId: "user_b" });
+    await act(async () => { resolveFirst(); await firstLoad!; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual([]);
+  });
+
+  it("retains a non-catalog session response when hydration resolves projectResourceId after the response", async () => {
+    let resolveSessions!: () => void;
+    const sessionsPending = new Promise<void>((resolve) => { resolveSessions = resolve; });
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: sessionsPending,
+        body: { ok: true, status: 200, body: [{ id: "ses_dir", title: "Dir session", directory: "/workspace/code-mirror" }] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, rerender } = renderHook(({ resourceId }) => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: resourceId,
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }), { initialProps: { resourceId: undefined as string | undefined } });
+
+    let load: Promise<void>;
+    await act(async () => { load = result.current.loadSessions(); });
+    rerender({ resourceId: "proj_resolved" });
+    await act(async () => { resolveSessions(); await load!; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_dir"]);
+  });
+
+  it("releases only its own running ownership and schedules the newer pending revision when an older replay completes", { timeout: 20000 }, async () => {
+    let resolveFirst!: (response: Response) => void;
+    const firstPending = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    let activeCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeCalls++;
+        if (activeCalls === 1) return firstPending;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_r2", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    expect(activeCalls).toBe(1);
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+
+    await act(async () => {
+      resolveFirst(new Response(
+        JSON.stringify({ items: [{ id: "ses_r1", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 0 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ));
+    });
+
+    await vi.waitFor(() => expect(activeCalls).toBeGreaterThanOrEqual(2), { timeout: 10000 });
+    await vi.waitFor(() => expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_r2"]), { timeout: 10000 });
+  });
+
+  it("re-fetches toward the active committed revision when archives expand and lag behind it", { timeout: 20000 }, async () => {
+    let activeRevision = 2;
+    let archivedRevision = 1;
+    let activeCalls = 0;
+    let archivedCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeCalls++;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_a", directory: "/workspace/code-mirror" }], preferenceRevision: activeRevision, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        archivedCalls++;
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: archivedRevision, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+
+    let stable = false;
+    let lastActive = activeCalls;
+    for (let i = 0; i < 8 && !stable; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const next = activeCalls;
+      stable = next === lastActive;
+      lastActive = next;
+    }
+    expect(stable).toBe(true);
+    const collapsedActiveCalls = activeCalls;
+
+    await act(async () => { await result.current.toggleArchived(); });
+    await vi.waitFor(() => expect(archivedCalls).toBeGreaterThanOrEqual(1), { timeout: 10000 });
+
+    archivedRevision = 2;
+    await vi.waitFor(() => expect(activeCalls).toBeGreaterThan(collapsedActiveCalls), { timeout: 15000 });
+
+    let settled = false;
+    let last = activeCalls;
+    for (let i = 0; i < 8 && !settled; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const next = activeCalls;
+      settled = next === last;
+      last = next;
+    }
+    expect(settled).toBe(true);
+  });
+
+  it("does not restore invalidated request IDs or loading=true when a preference mutation rolls back", async () => {
+    let rejectMutation!: (reason?: unknown) => void;
+    const pending = new Promise<void>((_resolve, reject) => { rejectMutation = reject; });
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `ses_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_00/preference")) {
+        await pending;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response(JSON.stringify({ items: initialSessions, nextCursor: "more-1", preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+
+    const session = { id: "ses_00", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    let mutation!: Promise<void>;
+    await act(async () => {
+      mutation = result.current.setSessionPreference(session, "starred");
+    });
+    expect(result.current.olderSessionsLoading).toBe(false);
+
+    await act(async () => {
+      rejectMutation(new Error("boom"));
+      await mutation.catch(() => undefined);
+    });
+
+    expect(result.current.olderSessionsLoading).toBe(false);
+    expect(result.current.archivedLoading).toBe(false);
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(
+      initialSessions.map((s) => `${s.id}:normal`),
+    );
+  });
+
+  it("ignores a non-catalog session response captured under a different preferenceUserId on the same device and directory", async () => {
+    let resolveSessions!: () => void;
+    const sessionsPending = new Promise<void>((resolve) => { resolveSessions = resolve; });
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: sessionsPending,
+        body: { ok: true, status: 200, body: [{ id: "ses_user_a", title: "A", directory: "/workspace/code-mirror" }] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, rerender } = renderHook(({ userId }) => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+      preferenceUserId: userId,
+    }), { initialProps: { userId: "user_a" as string | undefined } });
+
+    let load: Promise<void>;
+    await act(async () => { load = result.current.loadSessions(); });
+    rerender({ userId: "user_b" });
+    await act(async () => { resolveSessions(); await load!; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual([]);
+  });
+
+  it("records an exhausted revision high-water mark and only a strictly newer revision starts another batch", { timeout: 30000 }, async () => {
+    let activeAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeAttempts++;
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 0, archivedCount: 0 }), { status: 500 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await vi.waitFor(() => expect(activeAttempts).toBe(5), { timeout: 15000 });
+    const exhausted = activeAttempts;
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(activeAttempts).toBe(exhausted);
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeAttempts++;
+        return new Response(JSON.stringify({ items: [{ id: "ses_r2", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+    await vi.waitFor(() => expect(activeAttempts).toBeGreaterThan(exhausted), { timeout: 15000 });
+    await vi.waitFor(() => expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_r2"]), { timeout: 10000 });
+  });
+});
+
+describe("preference replay backoff with fake timers", () => {
+  function failingThenRecoveringCatalogHook(successAfter: number) {
+    let activeAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeAttempts++;
+        if (activeAttempts <= successAfter) {
+          return new Response("unavailable", { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_recovered", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const hook = renderHook(() => catalogHook());
+    return {
+      activeAttempts: () => activeAttempts,
+      fetchMock,
+      hook,
+    };
+  }
+
+  it("keeps replaying past five failures and commits once the catalog recovers", async () => {
+    vi.useFakeTimers();
+    const { activeAttempts, hook } = failingThenRecoveringCatalogHook(6);
+    const { result } = hook;
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 2); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(activeAttempts()).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(activeAttempts()).toBe(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(activeAttempts()).toBe(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(activeAttempts()).toBe(5);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(activeAttempts()).toBe(6);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3200); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts()).toBe(7);
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_recovered"]);
+  });
+
+  it("does not hot-loop: failures are spaced by capped exponential backoff", async () => {
+    vi.useFakeTimers();
+    const { activeAttempts, hook } = failingThenRecoveringCatalogHook(Number.MAX_SAFE_INTEGER);
+    const { result } = hook;
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts()).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(99); });
+    expect(activeAttempts()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(activeAttempts()).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+    expect(activeAttempts()).toBe(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(activeAttempts()).toBe(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(399); });
+    expect(activeAttempts()).toBe(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(activeAttempts()).toBe(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
+    expect(activeAttempts()).toBe(4);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(activeAttempts()).toBe(5);
+  });
+
+  it("a newer revision resets the backoff and replays immediately", async () => {
+    vi.useFakeTimers();
+    let activeAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeAttempts++;
+        if (activeAttempts < 3) {
+          return new Response("unavailable", { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_r3", directory: "/workspace/code-mirror" }], preferenceRevision: 3, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts).toBe(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(activeAttempts).toBe(2);
+
+    // A newer revision arriving while backed off clears the pending timer and
+    // replays immediately instead of waiting out the exponential backoff.
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 3); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts).toBe(3);
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_r3"]);
+  });
+
+  it("stops replaying on scope change and ignores revisions for other devices", async () => {
+    vi.useFakeTimers();
+    let activeAttempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeAttempts++;
+        return new Response("unavailable", { status: 500 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, rerender } = renderHook(({ projectId }) => catalogHook(projectId), { initialProps: { projectId: "proj_current" } });
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await result.current.refreshSessionPreferences("dev_9", "proj_current", 1); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts).toBe(1);
+
+    rerender({ projectId: "proj_other" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(activeAttempts).toBe(1);
+  });
+
+  it("stops replaying after unmount and does not issue further requests", async () => {
+    vi.useFakeTimers();
+    const { activeAttempts, hook } = failingThenRecoveringCatalogHook(Number.MAX_SAFE_INTEGER);
+    const { result } = hook;
+
+    await act(async () => { await result.current.refreshSessionPreferences("dev_1", "proj_current", 1); });
+    await act(async () => { await Promise.resolve(); });
+    expect(activeAttempts()).toBe(1);
+
+    hook.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(activeAttempts()).toBe(1);
+  });
+});
+
+describe("useProjectSessions archive expansion, mutation revalidation, user guards, and unmount", () => {
+  it("reloads archives when an expanded archive panel collapses before the active refresh resolves", async () => {
+    let resolveActive!: () => void;
+    const activePending = new Promise<void>((resolve) => { resolveActive = resolve; });
+    let activeCalls = 0;
+    let archivedCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeCalls++;
+        if (activeCalls === 1) await activePending;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_a", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        archivedCalls++;
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.toggleArchived(); });
+    expect(result.current.archivedExpanded).toBe(true);
+
+    await act(async () => {
+      void result.current.refreshSessionPreferences("dev_1", "proj_current", 2);
+    });
+    await act(async () => {
+      result.current.toggleArchived();
+    });
+    expect(result.current.archivedExpanded).toBe(false);
+
+    await act(async () => { resolveActive(); });
+    await vi.waitFor(() => expect(activeCalls).toBeGreaterThanOrEqual(1), { timeout: 5000 });
+
+    const archivedAfterCollapse = archivedCalls;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(archivedAfterCollapse).toBe(archivedCalls);
+  });
+
+  it("does not fetch archives or block the active apply when the archive panel collapses during a session load", async () => {
+    let resolveActive!: () => void;
+    const activePending = new Promise<void>((resolve) => { resolveActive = resolve; });
+    let activeCalls = 0;
+    let archivedCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeCalls++;
+        if (activeCalls === 2) await activePending;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_active", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        archivedCalls++;
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.archivedExpanded).toBe(false);
+
+    await act(async () => { await result.current.toggleArchived(); });
+    expect(result.current.archivedExpanded).toBe(true);
+    const archivedCallsAfterExpand = archivedCalls;
+
+    let load!: Promise<void>;
+    await act(async () => { load = result.current.loadSessions(); });
+    await act(async () => { result.current.toggleArchived(); });
+    expect(result.current.archivedExpanded).toBe(false);
+
+    await act(async () => { resolveActive(); await load; });
+
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_active"]);
+    expect(archivedCalls).toBe(archivedCallsAfterExpand);
+  });
+
+  it("does not restore a stale project cache over a committed optimistic preference during revalidation", async () => {
+    let resolveCatalog!: () => void;
+    const catalogPending = new Promise<void>((resolve) => { resolveCatalog = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference")) {
+        return new Response(JSON.stringify({ revision: 2 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        await catalogPending;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_two", directory: "/workspace/code-mirror" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    const staleCache = [{ id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const }];
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [session],
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": staleCache },
+      selectedSessionIdByProjectKey: { "dev_1:/workspace/code-mirror": "ses_one" },
+      selectedSessionId: "ses_one",
+    });
+    const { result } = renderHook(() => catalogHook());
+
+    let mutation!: Promise<void>;
+    await act(async () => { mutation = result.current.setSessionPreference(session, "starred"); });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:starred"]);
+
+    await act(async () => { resolveCatalog(); await mutation; });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_two:normal"]);
+    const calls = fetchMock.mock.calls as unknown as Array<[unknown, RequestInit | undefined]>;
+    const cacheRestoreLogs = calls.some(([, init]) =>
+      String(init?.body || "").includes("frontend project sessions cache restored"),
+    );
+    expect(cacheRestoreLogs).toBe(false);
+  });
+
+  it("keeps committed optimistic state and queues a replay retry when post-mutation revalidation fails", async () => {
+    let attempts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference")) {
+        return new Response(JSON.stringify({ revision: 2 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        attempts++;
+        if (attempts === 1) return new Response("unavailable", { status: 500 });
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "starred" }], preferenceRevision: 2, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror", sessions: [session] });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.setSessionPreference(session, "starred"); });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:starred"]);
+
+    await vi.waitFor(() => expect(attempts).toBeGreaterThanOrEqual(2), { timeout: 15000 });
+    await vi.waitFor(() => expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:starred"]), { timeout: 10000 });
+  });
+
+  it("ignores a non-catalog loadSessions response captured under an undefined user after the user becomes defined", async () => {
+    let resolveSessions!: () => void;
+    const sessionsPending = new Promise<void>((resolve) => { resolveSessions = resolve; });
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: sessionsPending,
+        body: { ok: true, status: 200, body: [{ id: "ses_anon", title: "Anon", directory: "/workspace/code-mirror" }] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, rerender } = renderHook(({ userId }) => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+      preferenceUserId: userId,
+    }), { initialProps: { userId: undefined as string | undefined } });
+
+    let load: Promise<void>;
+    await act(async () => { load = result.current.loadSessions(); });
+    rerender({ userId: "user_signed_in" });
+    await act(async () => { resolveSessions(); await load!; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual([]);
+  });
+
+  it("ignores a non-catalog revalidateSessions response captured under one user after the user changes", async () => {
+    let resolveSessions!: () => void;
+    const sessionsPending = new Promise<void>((resolve) => { resolveSessions = resolve; });
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: sessionsPending,
+        body: { ok: true, status: 200, body: [{ id: "ses_user_a", title: "A", directory: "/workspace/code-mirror" }] },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, rerender } = renderHook(({ userId }) => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+      preferenceUserId: userId,
+    }), { initialProps: { userId: "user_a" as string | undefined } });
+
+    let revalidation: Promise<void>;
+    await act(async () => { revalidation = result.current.revalidateSessions("/workspace/code-mirror"); });
+    rerender({ userId: "user_b" });
+    await act(async () => { resolveSessions(); await revalidation!; });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual([]);
+  });
+
+  it("does not mutate the store or call loadSessions after unmount during pagination 409 retry", async () => {
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `ses_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    let resolveFirst!: () => void;
+    const firstPending = new Promise<void>((resolve) => { resolveFirst = resolve; });
+    let paginationCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        if (url.includes("cursor=more-1")) {
+          paginationCalls++;
+          await firstPending;
+          return new Response(JSON.stringify({ error: "stale cursor" }), { status: 409 });
+        }
+        return new Response(
+          JSON.stringify({ items: initialSessions, nextCursor: "more-1", preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, unmount } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+
+    const sessionsBeforeUnmount = useWebStore.getState().sessions.slice();
+    let more!: Promise<void>;
+    await act(async () => {
+      more = result.current.loadMoreSessions();
+    });
+    expect(result.current.olderSessionsLoading).toBe(true);
+    unmount();
+    await act(async () => { resolveFirst(); await more.catch(() => undefined); });
+
+    expect(useWebStore.getState().sessions).toEqual(sessionsBeforeUnmount);
+    expect(paginationCalls).toBe(1);
+    const activeCatalogLoads = fetchMock.mock.calls.filter(([input]) => {
+      const url = String(input);
+      return url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active");
+    }).length;
+    expect(activeCatalogLoads).toBe(2);
+  });
+
+  it("reloads archived sessions when expanding and the archived revision lags behind active", async () => {
+    let activeRevision = 1;
+    let archivedRevision = 1;
+    let activeCalls = 0;
+    let archivedCalls = 0;
+    const archivedItems = (revision: number) =>
+      revision >= 2
+        ? [{ id: "ses_archived_v2", directory: "/workspace/code-mirror", preferenceState: "archived" as const, lastActivityTime: 50 }]
+        : [{ id: "ses_archived_v1", directory: "/workspace/code-mirror", preferenceState: "archived" as const, lastActivityTime: 40 }];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        activeCalls++;
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_active", directory: "/workspace/code-mirror" }], preferenceRevision: activeRevision, archivedCount: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        archivedCalls++;
+        return new Response(
+          JSON.stringify({ items: archivedItems(archivedRevision), preferenceRevision: archivedRevision, archivedCount: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(activePreferenceRevisionAfter(result)).toBe(1);
+
+    await act(async () => { await result.current.toggleArchived(); });
+    expect(result.current.archivedExpanded).toBe(true);
+    expect(result.current.archivedSessions.map((s) => s.id)).toEqual(["ses_archived_v1"]);
+    expect(archivedCalls).toBe(1);
+
+    await act(async () => { result.current.toggleArchived(); });
+    expect(result.current.archivedExpanded).toBe(false);
+
+    activeRevision = 2;
+    archivedRevision = 2;
+    await act(async () => { await result.current.loadSessions(); });
+    expect(activePreferenceRevisionAfter(result)).toBe(2);
+
+    const archivedCallsBeforeExpand = archivedCalls;
+    await act(async () => { await result.current.toggleArchived(); });
+    expect(result.current.archivedExpanded).toBe(true);
+    expect(archivedCalls).toBeGreaterThan(archivedCallsBeforeExpand);
+
+    await vi.waitFor(() => {
+      expect(result.current.archivedSessions.map((s) => s.id)).toEqual(["ses_archived_v2"]);
+    });
+  });
+
+  it("rolls back two concurrent failed preference mutations on different sessions without cross-contamination", async () => {
+    let resolveA!: () => void;
+    let resolveB!: () => void;
+    const pendingA = new Promise<void>((resolve) => { resolveA = resolve; });
+    const pendingB = new Promise<void>((resolve) => { resolveB = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_a/preference")) {
+        await pendingA;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/sessions/ses_b/preference")) {
+        await pendingB;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const sessions = [
+      { id: "ses_a", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 },
+      { id: "ses_b", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 90 },
+    ];
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions,
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": sessions },
+    });
+    const setError = vi.fn();
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError,
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    let mutationA!: Promise<void>;
+    let mutationB!: Promise<void>;
+    await act(async () => {
+      mutationA = result.current.setSessionPreference(sessions[0], "starred");
+    });
+    await act(async () => {
+      mutationB = result.current.setSessionPreference(sessions[1], "starred");
+    });
+
+    const optimistic = useWebStore.getState().sessions;
+    expect(optimistic.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_a:starred", "ses_b:starred"]);
+
+    await act(async () => {
+      resolveA();
+      await mutationA.catch(() => undefined);
+    });
+    const afterA = useWebStore.getState().sessions;
+    expect(afterA.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_b:starred", "ses_a:normal"]);
+
+    await act(async () => {
+      resolveB();
+      await mutationB.catch(() => undefined);
+    });
+    const afterB = useWebStore.getState().sessions;
+    expect(afterB.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_a:normal", "ses_b:normal"]);
+
+    expect(nonEmptyErrors(setError)).toHaveLength(2);
+  });
+
+  it("no-ops a second same-session mutation while the first is pending and rolls back the first failure", async () => {
+    let resolveFirst!: () => void;
+    const pendingFirst = new Promise<void>((resolve) => { resolveFirst = resolve; });
+    let preferenceCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference")) {
+        preferenceCalls++;
+        await pendingFirst;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const };
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [session],
+    });
+    const { result } = renderHook(() => catalogHook());
+
+    let firstMutation!: Promise<void>;
+    await act(async () => {
+      firstMutation = result.current.setSessionPreference(session, "starred");
+    });
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:starred"]);
+
+    await act(async () => {
+      await result.current.setSessionPreference({ ...session, preferenceState: "starred" }, "archived");
+    });
+
+    expect(preferenceCalls).toBe(1);
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:starred"]);
+
+    await act(async () => {
+      resolveFirst();
+      await firstMutation.catch(() => undefined);
+    });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:normal"]);
+  });
+
+  it("restores a collapsed-archive session to active when the archive mutation fails", async () => {
+    let rejectMutation!: (reason?: unknown) => void;
+    const pending = new Promise<void>((_resolve, reject) => { rejectMutation = reject; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_one/preference")) {
+        await pending;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const session = { id: "ses_one", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 };
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [session],
+      sessionsByProjectKey: { "dev_1:/workspace/code-mirror": [session] },
+    });
+    const { result } = renderHook(() => catalogHook());
+
+    let mutation!: Promise<void>;
+    await act(async () => {
+      mutation = result.current.setSessionPreference(session, "archived");
+    });
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(result.current.archivedSessions).toEqual([]);
+    expect(result.current.archivedCount).toBe(1);
+
+    await act(async () => {
+      rejectMutation(new Error("boom"));
+      await mutation.catch(() => undefined);
+    });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_one:normal"]);
+    expect(result.current.archivedCount).toBe(0);
+  });
+
+  it.each([
+    ["archive fails first, then unarchive", "archiveFirst" as const],
+    ["unarchive fails first, then archive", "unarchiveFirst" as const],
+  ])("adjusts archivedCount by each mutation's optimistic delta when concurrent archive/unarchive both fail (%s)", async (_label, order) => {
+    let resolveArchive!: () => void;
+    let resolveUnarchive!: () => void;
+    const archivePending = new Promise<void>((resolve) => { resolveArchive = resolve; });
+    const unarchivePending = new Promise<void>((resolve) => { resolveUnarchive = resolve; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_active/preference")) {
+        await archivePending;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/sessions/ses_archived/preference")) {
+        await unarchivePending;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions")) {
+        return new Response(JSON.stringify({ items: [{ id: "ses_active", directory: "/workspace/code-mirror", preferenceState: "normal" }], preferenceRevision: 1, archivedCount: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.archivedCount).toBe(1);
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_active"]);
+
+    const activeSession = { id: "ses_active", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 };
+    const archivedSession = { id: "ses_archived", directory: "/workspace/code-mirror", preferenceState: "archived" as const, lastActivityTime: 50 };
+
+    let archive!: Promise<void>;
+    let unarchive!: Promise<void>;
+    await act(async () => {
+      archive = result.current.setSessionPreference(activeSession, "archived");
+    });
+    await act(async () => {
+      unarchive = result.current.setSessionPreference(archivedSession, "normal");
+    });
+    expect(result.current.archivedCount).toBe(1);
+
+    await act(async () => {
+      if (order === "archiveFirst") {
+        resolveArchive();
+        await archive.catch(() => undefined);
+        resolveUnarchive();
+        await unarchive.catch(() => undefined);
+      } else {
+        resolveUnarchive();
+        await unarchive.catch(() => undefined);
+        resolveArchive();
+        await archive.catch(() => undefined);
+      }
+    });
+
+    expect(result.current.archivedCount).toBe(1);
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_active:normal"]);
+    expect(result.current.archivedSessions).toEqual([]);
+  });
+
+  it("keeps the archived count unchanged when an idempotent archive mutation fails", async () => {
+    let rejectMutation!: (reason?: unknown) => void;
+    const pending = new Promise<void>((_resolve, reject) => { rejectMutation = reject; });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_arch/preference")) {
+        await pending;
+        return new Response("failed", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const setError = vi.fn();
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/code-mirror",
+      projectPath: "/workspace/code-mirror",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "proj_current",
+      setBusyAction: vi.fn(),
+      setError,
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+    }));
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.archivedCount).toBe(1);
+
+    const archivedSession = { id: "ses_arch", directory: "/workspace/code-mirror", preferenceState: "archived" as const, lastActivityTime: 50 };
+    let mutation!: Promise<void>;
+    await act(async () => {
+      mutation = result.current.setSessionPreference(archivedSession, "archived");
+    });
+    expect(result.current.archivedCount).toBe(1);
+
+    await act(async () => {
+      rejectMutation(new Error("boom"));
+      await mutation.catch(() => undefined);
+    });
+
+    expect(result.current.archivedCount).toBe(1);
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(nonEmptyErrors(setError)).toHaveLength(1);
+  });
+
+  it("clears a stale pagination cursor and keeps load more disabled when the 409 first-page reload fails", async () => {
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `ses_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    let noCursorLoads = 0;
+    const staleMore1: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        if (url.includes("cursor=more-1")) {
+          staleMore1.push(url);
+          return new Response(JSON.stringify({ error: "stale cursor" }), { status: 409 });
+        }
+        if (url.includes("cursor=")) {
+          return new Response(JSON.stringify({ error: "unexpected cursor" }), { status: 500 });
+        }
+        noCursorLoads++;
+        if (noCursorLoads === 1) {
+          return new Response(JSON.stringify({ items: initialSessions, nextCursor: "more-1", preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response("unavailable", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+
+    await act(async () => { await result.current.loadMoreSessions(); });
+    expect(staleMore1).toHaveLength(1);
+    expect(result.current.hasOlderSessions).toBe(false);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+
+    const sessionsAfter409 = useWebStore.getState().sessions.slice();
+    await act(async () => { await result.current.loadMoreSessions(); });
+    expect(staleMore1).toHaveLength(1);
+    expect(result.current.hasOlderSessions).toBe(false);
+    expect(useWebStore.getState().sessions).toEqual(sessionsAfter409);
+  });
+
+  it("restores pagination with a fresh cursor after a successful 409 first-page reload", async () => {
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `ses_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    let noCursorLoads = 0;
+    const staleMore1: string[] = [];
+    const more2: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        if (url.includes("cursor=more-1")) {
+          staleMore1.push(url);
+          return new Response(JSON.stringify({ error: "stale cursor" }), { status: 409 });
+        }
+        if (url.includes("cursor=more-2")) {
+          more2.push(url);
+          return new Response(JSON.stringify({ items: [{ id: "ses_more_page2", directory: "/workspace/code-mirror" }], nextCursor: "", preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("cursor=")) {
+          return new Response(JSON.stringify({ error: "unexpected cursor" }), { status: 500 });
+        }
+        noCursorLoads++;
+        const items = noCursorLoads === 1 ? initialSessions : [{ id: "ses_refreshed", directory: "/workspace/code-mirror" }];
+        const nextCursor = noCursorLoads === 1 ? "more-1" : "more-2";
+        return new Response(JSON.stringify({ items, nextCursor, preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+
+    await act(async () => { await result.current.loadMoreSessions(); });
+    expect(staleMore1).toHaveLength(1);
+    expect(result.current.hasOlderSessions).toBe(true);
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_refreshed"]);
+
+    await act(async () => { await result.current.loadMoreSessions(); });
+    expect(more2).toHaveLength(1);
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_refreshed", "ses_more_page2"]);
+    expect(result.current.hasOlderSessions).toBe(false);
+  });
+
+  describe("incomplete catalog handling", () => {
+    it("preserves cached sessions, surfaces an error, and blocks auto-load when the initial catalog is truncated without a cursor", async () => {
+      const setError = vi.fn();
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+          return new Response(JSON.stringify({ items: [{ id: "ses_incomplete", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 0, truncated: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+          return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const cachedSessions = [{ id: "ses_cached", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 200 }];
+      useWebStore.setState({
+        selectedDeviceId: "dev_1",
+        activeProjectPath: "/workspace/code-mirror",
+        sessions: cachedSessions,
+        sessionsByProjectKey: { "dev_1:/workspace/code-mirror": cachedSessions },
+        hasOlderSessionsByProjectKey: { "dev_1:/workspace/code-mirror": true },
+      });
+      const { result } = renderHook(() => catalogHook("proj_current", setError, [{ id: "ses_cached", deviceId: "dev_1" }]));
+      await act(async () => { await result.current.loadSessions(); });
+      expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_cached"]);
+      expect(result.current.hasOlderSessions).toBe(true);
+      expect(result.current.incompleteActive).toBe(true);
+      expect(nonEmptyErrors(setError).length).toBeGreaterThan(0);
+      const catalogRequests = () =>
+        fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/resources/projects/proj_current/sessions") && String(input).includes("section=active")).length;
+      const requestCount = catalogRequests();
+      await act(async () => { await result.current.loadMoreSessions(); });
+      await act(async () => { await result.current.loadMoreSessions(); });
+      expect(catalogRequests()).toBe(requestCount);
+    });
+
+    it("makes one automatic pagination attempt, blocks the sentinel, and recovers after a manual full refresh", async () => {
+      const setError = vi.fn();
+      const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+        id: `ses_${index.toString().padStart(2, "0")}`,
+        directory: "/workspace/code-mirror",
+        preferenceState: "normal" as const,
+        lastActivityTime: 1000 - index,
+      }));
+      const completeSessions = Array.from({ length: 30 }, (_, index) => ({
+        id: `fresh_${index.toString().padStart(2, "0")}`,
+        directory: "/workspace/code-mirror",
+        preferenceState: "normal" as const,
+        lastActivityTime: 2000 - index,
+      }));
+      let noCursorLoads = 0;
+      let more1Calls = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+          if (url.includes("cursor=more-1")) {
+            more1Calls++;
+            if (more1Calls === 1) {
+              return new Response(JSON.stringify({ items: [{ id: "ses_more_incomplete", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 0, truncated: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+            }
+            return new Response(JSON.stringify({ items: [{ id: "ses_more_complete", directory: "/workspace/code-mirror" }], nextCursor: "", preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          noCursorLoads++;
+          const items = noCursorLoads === 1 ? initialSessions : completeSessions;
+          const nextCursor = noCursorLoads === 1 ? "more-1" : "more-1";
+          return new Response(JSON.stringify({ items, nextCursor, preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+          return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+      const { result } = renderHook(() => catalogHook("proj_current", setError));
+      await act(async () => { await result.current.loadSessions(); });
+      expect(result.current.hasOlderSessions).toBe(true);
+      expect(result.current.incompleteActive).toBe(false);
+
+      await act(async () => { await result.current.loadMoreSessions(); });
+      expect(more1Calls).toBe(1);
+      expect(result.current.hasOlderSessions).toBe(true);
+      expect(result.current.incompleteActive).toBe(true);
+      expect(useWebStore.getState().sessions).toHaveLength(30);
+      expect(useWebStore.getState().sessions.some((session) => session.id === "ses_more_incomplete")).toBe(false);
+      expect(nonEmptyErrors(setError).length).toBeGreaterThan(0);
+
+      await act(async () => { await result.current.loadMoreSessions(); });
+      await act(async () => { await result.current.loadMoreSessions(); });
+      expect(more1Calls).toBe(1);
+
+      await act(async () => { await result.current.loadSessions(); });
+      expect(result.current.incompleteActive).toBe(false);
+      expect(result.current.hasOlderSessions).toBe(true);
+      expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(completeSessions.map((session) => session.id));
+
+      await act(async () => { await result.current.loadMoreSessions(); });
+      expect(more1Calls).toBe(2);
+      expect(useWebStore.getState().sessions.some((session) => session.id === "ses_more_complete")).toBe(true);
+      expect(result.current.hasOlderSessions).toBe(false);
+      expect(result.current.incompleteActive).toBe(false);
+    });
+
+    it("keeps hasOlderArchivedSessions true and blocks archived auto-load when an archived catalog is truncated without a cursor", async () => {
+      const setError = vi.fn();
+      const archivedFirst = Array.from({ length: 30 }, (_, index) => ({
+        id: `ses_arch_${index.toString().padStart(2, "0")}`,
+        directory: "/workspace/code-mirror",
+        preferenceState: "archived" as const,
+        lastActivityTime: 100 - index,
+      }));
+      let arch1Calls = 0;
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+          return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 30 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+          if (url.includes("cursor=arch-1")) {
+            arch1Calls++;
+            if (arch1Calls === 1) {
+              return new Response(JSON.stringify({ items: [{ id: "ses_arch_incomplete", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 30, truncated: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+            }
+            return new Response(JSON.stringify({ items: [{ id: "ses_arch_complete", directory: "/workspace/code-mirror" }], nextCursor: "", preferenceRevision: 1, archivedCount: 30 }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          return new Response(JSON.stringify({ items: archivedFirst, nextCursor: "arch-1", preferenceRevision: 1, archivedCount: 30 }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+      const { result } = renderHook(() => catalogHook("proj_current", setError));
+      await act(async () => { await result.current.loadSessions(); });
+      await act(async () => { await result.current.toggleArchived(); });
+      expect(result.current.hasOlderArchivedSessions).toBe(true);
+      expect(result.current.incompleteArchived).toBe(false);
+
+      await act(async () => { await result.current.loadMoreArchivedSessions(); });
+      expect(arch1Calls).toBe(1);
+      expect(result.current.hasOlderArchivedSessions).toBe(true);
+      expect(result.current.incompleteArchived).toBe(true);
+      expect(result.current.archivedSessions).toHaveLength(30);
+      expect(result.current.archivedSessions.some((session) => session.id === "ses_arch_incomplete")).toBe(false);
+      expect(nonEmptyErrors(setError).length).toBeGreaterThan(0);
+
+      await act(async () => { await result.current.loadMoreArchivedSessions(); });
+      await act(async () => { await result.current.loadMoreArchivedSessions(); });
+      expect(arch1Calls).toBe(1);
+
+      await act(async () => { await result.current.loadSessions(); });
+      expect(result.current.incompleteArchived).toBe(false);
+
+      await act(async () => { await result.current.loadMoreArchivedSessions(); });
+      expect(arch1Calls).toBe(2);
+      expect(result.current.archivedSessions.some((session) => session.id === "ses_arch_complete")).toBe(true);
+    });
+  });
+
+  it("keeps an optimistic star ordered ahead of normal sessions when revalidation fails", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_low/preference")) {
+        return new Response(JSON.stringify({ revision: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response("unavailable", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [
+        { id: "ses_high", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 },
+        { id: "ses_low", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 90 },
+      ],
+    });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => {
+      await result.current.setSessionPreference(
+        { id: "ses_low", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 90 },
+        "starred",
+      );
+    });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_low:starred", "ses_high:normal"]);
+  });
+
+  it("places an optimistically unstarred session by activity when revalidation fails", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_star/preference")) {
+        return new Response(JSON.stringify({ revision: 2 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response("unavailable", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [
+        { id: "ses_star", directory: "/workspace/code-mirror", preferenceState: "starred" as const, lastActivityTime: 100 },
+        { id: "ses_low", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 90 },
+      ],
+    });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => {
+      await result.current.setSessionPreference(
+        { id: "ses_star", directory: "/workspace/code-mirror", preferenceState: "starred" as const, lastActivityTime: 100 },
+        "normal",
+      );
+    });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_star:normal", "ses_low:normal"]);
+  });
+
+  it("breaks equal-activity optimistic server order with descending session IDs to match Cloud", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/sessions/ses_a/preference")) {
+        return new Response(JSON.stringify({ revision: 1 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response("unavailable", { status: 500 });
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      sessions: [
+        { id: "ses_a", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 },
+        { id: "ses_b", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 },
+      ],
+    });
+    const { result } = renderHook(() => catalogHook());
+
+    await act(async () => {
+      await result.current.setSessionPreference(
+        { id: "ses_a", directory: "/workspace/code-mirror", preferenceState: "normal" as const, lastActivityTime: 100 },
+        "normal",
+      );
+    });
+
+    expect(useWebStore.getState().sessions.map((s) => `${s.id}:${s.preferenceState}`)).toEqual(["ses_b:normal", "ses_a:normal"]);
+  });
+
+  it("does not mutate shared store after unmount when a message load resolves", async () => {
+    let resolveMessages!: () => void;
+    const messagesPending = new Promise<void>((resolve) => { resolveMessages = resolve; });
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/message",
+      delay: messagesPending,
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_unmounted" }, parts: [] }] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "msg_before" }, parts: [] }],
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let load: Promise<void>;
+    await act(async () => { load = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    unmount();
+    await act(async () => { resolveMessages(); await load.catch(() => undefined); });
+
+    expect(useWebStore.getState().messages.map((m) => m.info.id)).toEqual(["msg_before"]);
+  });
+
+  it("does not mutate shared store after unmount when a todo load resolves", async () => {
+    let resolveTodos!: () => void;
+    const todosPending = new Promise<void>((resolve) => { resolveTodos = resolve; });
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/todo",
+      delay: todosPending,
+      body: { ok: true, status: 200, body: [{ id: "todo_unmounted", content: "should not apply" }] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let load: Promise<void>;
+    await act(async () => { load = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    unmount();
+    await act(async () => { resolveTodos(); await load.catch(() => undefined); });
+
+    expect(useWebStore.getState().todosBySessionKey["dev_1:ses_live"]).toBeUndefined();
+  });
+
+  it("does not mutate shared store after unmount when a model-limits refresh resolves", async () => {
+    let resolveLimits!: () => void;
+    const limitsPending = new Promise<void>((resolve) => { resolveLimits = resolve; });
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/cm/model-limits",
+      delay: limitsPending,
+      body: { ok: true, status: 200, body: { "model_unmounted": { context: 0 } } },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+      modelLimits: { "model_before": { context: 100 } },
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook());
+
+    let refresh: Promise<void>;
+    await act(async () => { refresh = result.current.refreshModelLimits("/workspace/code-mirror"); });
+    unmount();
+    await act(async () => { resolveLimits(); await refresh.catch(() => undefined); });
+
+    expect(useWebStore.getState().modelLimits).toEqual({ "model_before": { context: 100 } });
+  });
+
+  it("does not mutate shared store after unmount when an older-messages load resolves", async () => {
+    let resolveOlder!: () => void;
+    const olderPending = new Promise<void>((resolve) => { resolveOlder = resolve; });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "msg_current", createdTime: 20 }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "msg_current", createdTime: 20 }, parts: [] }] },
+      messageNextCursorBySessionKey: { "dev_1:ses_live": "older-cursor" },
+    });
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/message",
+      delay: olderPending,
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_older_unmounted", time: { created: 10 } }, parts: [] }] },
+    }], { matchByPath: true });
+    const { result, unmount } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let load: Promise<void>;
+    await act(async () => { load = result.current.loadOlderMessages("ses_live", { requestDirectory: "/workspace/code-mirror" }); });
+    unmount();
+    await act(async () => { resolveOlder(); await load.catch(() => undefined); });
+
+    expect(useWebStore.getState().messages.map((m) => m.info.id)).toEqual(["msg_current"]);
+  });
+
+  it("does not mutate shared store after unmount when a projects refresh resolves", async () => {
+    let resolveProjects!: () => void;
+    const projectsPending = new Promise<void>((resolve) => { resolveProjects = resolve; });
+    mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/project",
+      delay: projectsPending,
+      body: { ok: true, status: 200, body: [{ id: "proj_unmounted", worktree: "/workspace/unmounted" }] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      projectsByDeviceId: { dev_1: [{ id: "proj_before", worktree: "/workspace/before" }] },
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook());
+
+    let refresh: Promise<void>;
+    await act(async () => { refresh = result.current.refreshProjects("dev_1"); });
+    unmount();
+    await act(async () => { resolveProjects(); await refresh.catch(() => undefined); });
+
+    expect(useWebStore.getState().projectsByDeviceId.dev_1.map((p) => p.worktree)).toEqual(["/workspace/before"]);
+  });
+
+  it("aborts the hook-owned session load signal on unmount", async () => {
+    let resolveSessions!: () => void;
+    const sessionsPending = new Promise<void>((resolve) => { resolveSessions = resolve; });
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/session",
+        delay: sessionsPending,
+        body: { ok: true, status: 200, body: [{ id: "ses_late", directory: "/workspace/code-mirror" }] },
+      },
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/cm/model-limits",
+        body: { ok: true, status: 200, body: {} },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, unmount } = renderHook(() => projectSessionsHook());
+
+    let load!: Promise<void>;
+    await act(async () => { load = result.current.loadSessions(); });
+    const forwarded = forwardedSignal(fetchMock, "/session");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveSessions(); await load.catch(() => undefined); });
+    expect(useWebStore.getState().sessions).toEqual([]);
+  });
+
+  it("aborts the hook-owned revalidation signal on unmount", async () => {
+    let resolveRevalidation!: () => void;
+    const revalidationPending = new Promise<void>((resolve) => { resolveRevalidation = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session",
+      delay: revalidationPending,
+      body: { ok: true, status: 200, body: [{ id: "ses_reval", directory: "/workspace/code-mirror" }] },
+    }], { matchByPath: true });
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, unmount } = renderHook(() => projectSessionsHook());
+
+    let revalidate!: Promise<void>;
+    await act(async () => { revalidate = result.current.revalidateSessions("/workspace/code-mirror"); });
+    const forwarded = forwardedSignal(fetchMock, "/session");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveRevalidation(); await revalidate.catch(() => undefined); });
+    expect(useWebStore.getState().sessions).toEqual([]);
+  });
+
+  it("aborts the hook-owned deferred message load signal on unmount", async () => {
+    let resolveMessages!: () => void;
+    const messagesPending = new Promise<void>((resolve) => { resolveMessages = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/message",
+      delay: messagesPending,
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_unmounted" }, parts: [] }] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let load!: Promise<void>;
+    await act(async () => { load = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    const forwarded = forwardedSignal(fetchMock, "/session/ses_live/message");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveMessages(); await load.catch(() => undefined); });
+    expect(useWebStore.getState().messages).toEqual([]);
+  });
+
+  it("aborts the hook-owned deferred todo load signal on unmount", async () => {
+    let resolveTodos!: () => void;
+    const todosPending = new Promise<void>((resolve) => { resolveTodos = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/todo",
+      delay: todosPending,
+      body: { ok: true, status: 200, body: [{ id: "todo_unmounted", content: "should not apply" }] },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let load!: Promise<void>;
+    await act(async () => { load = result.current.loadMessages("ses_live", { requestDirectory: "/workspace/code-mirror", scrollToEnd: false }); });
+    const forwarded = forwardedSignal(fetchMock, "/session/ses_live/todo");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveTodos(); await load.catch(() => undefined); });
+    expect(useWebStore.getState().todosBySessionKey["dev_1:ses_live"]).toBeUndefined();
+  });
+
+  it("aborts the hook-owned deferred model-limits signal on unmount", async () => {
+    let resolveLimits!: () => void;
+    const limitsPending = new Promise<void>((resolve) => { resolveLimits = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/cm/model-limits",
+      delay: limitsPending,
+      body: { ok: true, status: 200, body: { "model_unmounted": { context: 0 } } },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result, unmount } = renderHook(() => projectSessionsHook());
+
+    let refresh!: Promise<void>;
+    await act(async () => { refresh = result.current.refreshModelLimits("/workspace/code-mirror"); });
+    const forwarded = forwardedSignal(fetchMock, "/cm/model-limits");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveLimits(); await refresh.catch(() => undefined); });
+    expect(useWebStore.getState().modelLimits).toEqual({});
+  });
+
+  it("aborts the hook-owned deferred projects signal on unmount", async () => {
+    let resolveProjects!: () => void;
+    const projectsPending = new Promise<void>((resolve) => { resolveProjects = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/project",
+      delay: projectsPending,
+      body: { ok: true, status: 200, body: [{ id: "proj_unmounted", worktree: "/workspace/unmounted" }] },
+    }], { matchByPath: true });
+    const { result, unmount } = renderHook(() => projectSessionsHook());
+
+    let refresh!: Promise<void>;
+    await act(async () => { refresh = result.current.refreshProjects("dev_1"); });
+    const forwarded = forwardedSignal(fetchMock, "/project");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveProjects(); await refresh.catch(() => undefined); });
+    expect(useWebStore.getState().projectsByDeviceId.dev_1).toBeUndefined();
+  });
+
+  it("aborts the hook-owned deferred older-messages signal on unmount", async () => {
+    let resolveOlder!: () => void;
+    const olderPending = new Promise<void>((resolve) => { resolveOlder = resolve; });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_live",
+      activeProjectPath: "/workspace/code-mirror",
+      messages: [{ info: { id: "msg_current", createdTime: 20 }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_live": [{ info: { id: "msg_current", createdTime: 20 }, parts: [] }] },
+      messageNextCursorBySessionKey: { "dev_1:ses_live": "older-cursor" },
+    });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/session/ses_live/message",
+      delay: olderPending,
+      body: { ok: true, status: 200, body: [{ info: { id: "msg_older_unmounted", time: { created: 10 } }, parts: [] }] },
+    }], { matchByPath: true });
+    const { result, unmount } = renderHook(() => projectSessionsHook("ses_live"));
+
+    let load!: Promise<void>;
+    await act(async () => { load = result.current.loadOlderMessages("ses_live", { requestDirectory: "/workspace/code-mirror" }); });
+    const forwarded = forwardedSignal(fetchMock, "/session/ses_live/message");
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveOlder(); await load.catch(() => undefined); });
+    expect(useWebStore.getState().messages.map((m) => m.info.id)).toEqual(["msg_current"]);
+  });
+
+  it("aborts the hook-owned deferred active pagination signal on unmount", async () => {
+    const initialSessions = Array.from({ length: 30 }, (_, index) => ({
+      id: `ses_${index.toString().padStart(2, "0")}`,
+      directory: "/workspace/code-mirror",
+      preferenceState: "normal" as const,
+      lastActivityTime: 1000 - index,
+    }));
+    let resolveMore!: () => void;
+    const morePending = new Promise<void>((resolve) => { resolveMore = resolve; });
+    let forwarded: AbortSignal | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        if (url.includes("cursor=more-1")) {
+          forwarded = init?.signal as AbortSignal | undefined;
+          await new Promise<void>((resolve, reject) => {
+            const signal = init?.signal as AbortSignal | undefined;
+            if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
+            signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+            morePending.then(resolve);
+          });
+          return new Response(
+            JSON.stringify({ items: [{ id: "ses_more", directory: "/workspace/code-mirror" }], nextCursor: "", preferenceRevision: 1, archivedCount: 0 }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ items: initialSessions, nextCursor: "more-1", preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        return new Response(
+          JSON.stringify({ items: [], preferenceRevision: 1, archivedCount: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, unmount } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(result.current.hasOlderSessions).toBe(true);
+
+    let more!: Promise<void>;
+    await act(async () => { more = result.current.loadMoreSessions(); });
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveMore(); await more.catch(() => undefined); });
+    expect(useWebStore.getState().sessions).toHaveLength(30);
+  });
+
+  it("aborts the hook-owned deferred archived sessions signal on unmount", async () => {
+    let resolveArchived!: () => void;
+    const archivedPending = new Promise<void>((resolve) => { resolveArchived = resolve; });
+    let forwarded: AbortSignal | undefined;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=active")) {
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_active", directory: "/workspace/code-mirror" }], preferenceRevision: 1, archivedCount: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/resources/projects/proj_current/sessions") && url.includes("section=archived")) {
+        forwarded = init?.signal as AbortSignal | undefined;
+        await new Promise<void>((resolve, reject) => {
+          const signal = init?.signal as AbortSignal | undefined;
+          if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
+          signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+          archivedPending.then(resolve);
+        });
+        return new Response(
+          JSON.stringify({ items: [{ id: "ses_arch", directory: "/workspace/code-mirror", preferenceState: "archived" }], preferenceRevision: 1, archivedCount: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/workspace/code-mirror" });
+    const { result, unmount } = renderHook(() => catalogHook());
+
+    await act(async () => { await result.current.loadSessions(); });
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_active"]);
+
+    let toggle!: Promise<void>;
+    await act(async () => { toggle = result.current.toggleArchived(); });
+    expect(forwarded?.aborted).toBe(false);
+    unmount();
+    expect(forwarded?.aborted).toBe(true);
+    await act(async () => { resolveArchived(); await toggle.catch(() => undefined); });
+    expect(useWebStore.getState().sessions.map((s) => s.id)).toEqual(["ses_active"]);
+  });
+});
+
+function activePreferenceRevisionAfter(result: {
+  current: { activePreferenceRevision: string | undefined };
+}) {
+  const revision = result.current.activePreferenceRevision;
+  return revision === undefined ? undefined : Number(revision);
+}
+
+function forwardedSignal(
+  fetchMock: ReturnType<typeof mockFetch>,
+  bodyPath: string,
+) {
+  const call = fetchMock.mock.calls.find(([, init]) => {
+    try {
+      return JSON.parse(String(init?.body || "{}")).path === bodyPath;
+    } catch {
+      return false;
+    }
+  });
+  return call?.[1]?.signal as AbortSignal | undefined;
 }

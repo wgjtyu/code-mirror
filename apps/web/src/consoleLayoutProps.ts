@@ -64,6 +64,8 @@ type UseConsoleLayoutPropsOptions = {
   handleVisibleSessionKeysChange: (keys: string[]) => void;
   hasOlderMessages: boolean;
   hasOlderSessions: boolean;
+  incompleteActive: boolean;
+  incompleteArchived: boolean;
   archivedCount: number;
   archivedSessions: Session[];
   archivedExpanded: boolean;
@@ -131,6 +133,8 @@ type UseConsoleLayoutPropsOptions = {
   sharedDeviceIds: Set<string>;
   visibleProjects: OpencodeProject[];
   visibleSessions: Session[];
+  sessionResources: import("./api").SessionResource[];
+  projectResources: ProjectResource[];
 };
 
 export function buildConsoleLayoutProps({
@@ -165,6 +169,8 @@ export function buildConsoleLayoutProps({
   handleVisibleSessionKeysChange,
   hasOlderMessages,
   hasOlderSessions,
+  incompleteActive,
+  incompleteArchived,
   archivedCount,
   archivedSessions,
   archivedExpanded,
@@ -229,6 +235,8 @@ export function buildConsoleLayoutProps({
   sharedDeviceIds,
   visibleProjects,
   visibleSessions,
+  sessionResources,
+  projectResources,
 }: UseConsoleLayoutPropsOptions): ConsoleLayoutProps {
   const mobileDeviceListProps = {
     devices,
@@ -294,6 +302,8 @@ export function buildConsoleLayoutProps({
       loading: busyAction === "loadSessions",
       refreshing: sessionsRefreshing && busyAction !== "loadSessions",
       hasOlderSessions,
+      incompleteActive,
+      incompleteArchived,
       archivedCount,
       archivedSessions,
       archivedExpanded,
@@ -324,6 +334,7 @@ export function buildConsoleLayoutProps({
       sessions: visibleSessions,
     },
     desktopSessionTitle,
+    recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources },
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
       attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,

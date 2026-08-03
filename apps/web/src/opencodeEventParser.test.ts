@@ -92,6 +92,12 @@ describe("opencodeEventParser", () => {
     });
   });
 
+  it("preserves parent presence semantics", () => {
+    expect(normalizeSession({ id: "missing" })).not.toHaveProperty("parentID");
+    expect(normalizeSession({ id: "root", parentID: "" })).toHaveProperty("parentID", "");
+    expect(normalizeSession({ id: "child", parentID: "parent" })).toHaveProperty("parentID", "parent");
+  });
+
   it("preserves session timestamp sources and exposes canonical activity time", () => {
     expect(normalizeSession({
       id: "s4",

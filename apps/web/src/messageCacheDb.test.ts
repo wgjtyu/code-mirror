@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, IDBObjectStore, indexedDB } from "fake-indexeddb";
-import { openCodeMirrorDB } from "./indexedDbStorage";
+import {
+  openCodeMirrorDB,
+  publishIndexedDbPurgeSignal,
+  subscribeToIndexedDbPurgeSignals,
+  type IndexedDbPurgeSignal,
+} from "./indexedDbStorage";
 import {
   cancelPendingMessageCacheAutoPrune,
   clearCachedSessionMessages,
@@ -11,6 +16,7 @@ import {
   getSessionMessageCacheStats,
   pruneCachedSessionMessages,
   restoreCachedDeviceSessionMessages,
+  restoreCachedSessionMessages,
   SESSION_MESSAGE_AUTO_PRUNE_INTERVAL_MS,
   SESSION_MESSAGE_PERSIST_DEBOUNCE_MS,
   SESSION_MESSAGES_STORE_NAME,
@@ -370,6 +376,25 @@ describe("messageCacheDb", () => {
     }
   });
 
+  it("reads pending snapshots before durable data and isolates nested parts", async () => {
+    await putRawSessionMessages("k1", [message("old")]);
+    const next = {
+      info: { id: "new", role: "assistant", createdTime: 2 },
+      parts: [{ type: "tool", state: { count: 1 } }],
+    };
+    const pending = setCachedSessionMessages("k1", [next]);
+    const read = await getCachedSessionMessages("k1");
+    expect(read.map((item) => item.info.id)).toEqual(["new"]);
+    (read[0].parts[0] as { state: { count: number } }).state.count = 99;
+    expect(
+      (await getCachedSessionMessages("k1"))[0].parts[0],
+    ).toEqual(next.parts[0]);
+    await vi.advanceTimersByTimeAsync(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+    await pending;
+  });
+
   it("does not call prune transaction.count during writes inside the per-minute debounce window", async () => {
     const countSpy = vi.spyOn(IDBObjectStore.prototype, "count");
     try {
@@ -563,6 +588,174 @@ describe("messageCacheDb", () => {
       sessionCount: 0,
       messageCount: 0,
     });
+  });
+
+  it("invalidates remote device snapshots and pending writers without affecting other devices", async () => {
+    await persist(setCachedSessionMessages("dev_remote:ready", [message("old")]));
+    const pending = setCachedSessionMessages("dev_remote:pending", [message("pending")]);
+    await persist(setCachedSessionMessages("dev_kept:ready", [message("kept")]));
+
+    publishIndexedDbPurgeSignal({ scope: "device", deviceId: "dev_remote" });
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(await getCachedSessionMessages("dev_remote:ready")).toEqual([]);
+    expect(await getCachedSessionMessages("dev_remote:pending")).toEqual([]);
+    expect((await getCachedSessionMessages("dev_kept:ready")).map((m) => m.info.id)).toEqual(["kept"]);
+  });
+
+  it("invalidates remote global snapshots and pending writers", async () => {
+    await persist(setCachedSessionMessages("dev_a:ready", [message("old_a")]));
+    await persist(setCachedSessionMessages("dev_b:ready", [message("old_b")]));
+    const pending = setCachedSessionMessages("dev_a:pending", [message("pending")]);
+
+    publishIndexedDbPurgeSignal({ scope: "global" });
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(await getCachedSessionMessages("dev_a:ready")).toEqual([]);
+    expect(await getCachedSessionMessages("dev_b:ready")).toEqual([]);
+  });
+
+  it("purges one session end-to-end while preserving other sessions and devices", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("target_old")]),
+    );
+    await persist(setCachedSessionMessages("dev_1:ses_kept", [message("kept")]));
+    await persist(
+      setCachedSessionMessages("dev_2:ses_other", [message("other_device")]),
+    );
+
+    const inFlight = getCachedSessionMessages("dev_1:ses_target");
+    const pendingWrite = setCachedSessionMessages("dev_1:ses_target", [
+      message("target_pending"),
+    ]);
+
+    await deleteCachedSessionMessages("dev_1:ses_target");
+
+    expect(await inFlight).toEqual([]);
+    await expect(pendingWrite).resolves.toBeUndefined();
+    expect(await getCachedSessionMessages("dev_1:ses_target")).toEqual([]);
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_kept")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["kept"]);
+    expect(
+      (await getCachedSessionMessages("dev_2:ses_other")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["other_device"]);
+  });
+
+  it("invalidates a session's readable snapshot and pending write without touching other sessions", async () => {
+    setCachedSessionMessages("dev_1:ses_target", [message("readable")]);
+    const pending = setCachedSessionMessages("dev_1:ses_kept", [
+      message("kept_pending"),
+    ]);
+
+    publishIndexedDbPurgeSignal({
+      scope: "session",
+      deviceId: "dev_1",
+      sessionId: "ses_target",
+    });
+
+    expect(await getCachedSessionMessages("dev_1:ses_target")).toEqual([]);
+    await vi.advanceTimersByTimeAsync(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+    await flushPendingMessageCacheWrites();
+    await expect(pending).resolves.toBeUndefined();
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_kept")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["kept_pending"]);
+  });
+
+  it("invalidates an in-flight session read that resolves after the purge signal lands", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("old")]),
+    );
+    await persist(setCachedSessionMessages("dev_1:ses_kept", [message("kept")]));
+
+    const inFlight = getCachedSessionMessages("dev_1:ses_target");
+    publishIndexedDbPurgeSignal({
+      scope: "session",
+      deviceId: "dev_1",
+      sessionId: "ses_target",
+    });
+
+    expect(await inFlight).toEqual([]);
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_kept")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["kept"]);
+  });
+
+  it("blocks a stale pending write from resurrecting a purged session", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("before")]),
+    );
+    await persist(setCachedSessionMessages("dev_1:ses_kept", [message("kept")]));
+
+    await deleteCachedSessionMessages("dev_1:ses_target");
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("resurrected")]),
+    );
+
+    expect(await getCachedSessionMessages("dev_1:ses_target")).toEqual([]);
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_kept")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["kept"]);
+  });
+
+  it("publishes the session purge signal even when IndexedDB is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    const signals: IndexedDbPurgeSignal[] = [];
+    const unsubscribe = subscribeToIndexedDbPurgeSignals((signal) => {
+      signals.push(signal);
+    });
+    try {
+      await deleteCachedSessionMessages("dev_1:ses_revoked");
+      // The durable tombstone cannot be written without IndexedDB, but the
+      // purge signal still fires so mounted same-tab and other-tab subscribers
+      // remove the session from hook-visible resources.
+      expect(signals).toEqual([
+        { scope: "session", deviceId: "dev_1", sessionId: "ses_revoked" },
+      ]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("restores a purged session only when an authoritative list reauthorizes it", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("before")]),
+    );
+    await deleteCachedSessionMessages("dev_1:ses_target", 1000);
+
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("blocked")]),
+    );
+    expect(await getCachedSessionMessages("dev_1:ses_target")).toEqual([]);
+
+    await restoreCachedSessionMessages("dev_1", "ses_target", 500);
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("still_blocked")]),
+    );
+    expect(await getCachedSessionMessages("dev_1:ses_target")).toEqual([]);
+
+    await restoreCachedSessionMessages("dev_1", "ses_target", 2000);
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("restored")]),
+    );
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_target")).map(
+        (item) => item.info.id,
+      ),
+    ).toEqual(["restored"]);
   });
 });
 

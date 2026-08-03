@@ -12,13 +12,17 @@ import {
   createIndexedDbStorage,
   flushIndexedDbStateWrites,
   purgeIndexedDbDeviceState,
+  purgeIndexedDbSessionState,
+  subscribeToIndexedDbPurgeSignals,
 } from "./indexedDbStorage";
-import { purgeDeviceState } from "./deviceStatePurge";
+import { purgeDeviceState, purgeSessionState } from "./deviceStatePurge";
 import {
   PERSISTED_SESSION_MESSAGE_LIMIT,
   SESSION_MESSAGE_CACHE_LIMIT,
   deleteCachedDeviceSessionMessages,
+  deleteCachedSessionMessages,
   restoreCachedDeviceSessionMessages,
+  restoreCachedSessionMessages,
   setCachedSessionMessages,
 } from "./messageCacheDb";
 import { canonicalMessageOrder } from "./messageReducers";
@@ -135,6 +139,7 @@ type Updater<T> = T | ((current: T) => T);
 
 type WebState = {
   devices: Device[];
+  devicesLoaded: boolean;
   selectedDeviceId: string;
   projectPath: string;
   activeProjectPath: string;
@@ -180,7 +185,14 @@ type WebState = {
   pendingQuestions: PendingQuestion[];
   inboxHistory: InboxHistoryItem[];
   deferredInboxKeys: string[];
+  observedSessionActivityByKey: Record<string, number>;
+  // Sessions this tab created locally and is still waiting for the
+  // authoritative resource list to acknowledge. Only an explicit entry here
+  // may defer a definitive 403/404 purge during the propagation window; a
+  // persisted selected session is never treated as in-flight.
+  createdSessionIds: Record<string, { deviceId: string; createdAt: number }>;
   setDevices: (value: Updater<Device[]>) => void;
+  setDevicesLoaded: (value: boolean) => void;
   setSelectedDeviceId: (value: string) => void;
   setProjectPath: (value: string) => void;
   setActiveProjectPath: (value: string) => void;
@@ -277,12 +289,23 @@ type WebState = {
   markInboxInteractionDeferred: (key: string) => void;
   reconcileDeferredInboxKeys: (activeKeys: string[]) => void;
   clearDeferredInboxKeys: () => void;
+  markObservedSessionActivity: (deviceId: string, sessionId: string, observedAt: number) => void;
+  markCreatedSession: (deviceId: string, sessionId: string) => void;
+  unmarkCreatedSession: (deviceId: string, sessionId: string) => void;
+  isCreatedSessionPropagating: (deviceId: string, sessionId: string) => boolean;
   purgeDeviceData: (deviceId: string) => Promise<void>;
+  purgeSessionData: (deviceId: string, sessionId: string) => Promise<void>;
+  purgeProjectSessions: (deviceId: string, sessionIds: string[]) => Promise<void>;
   clearDeviceData: (deviceId: string) => Promise<void>;
   restoreDeviceData: (
     deviceId: string,
     authoritativeListStartedAt: number,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
+  restoreSessionData: (
+    deviceId: string,
+    sessionId: string,
+    authoritativeListStartedAt: number,
+  ) => Promise<boolean>;
   resetWorkspaceState: () => void;
 };
 
@@ -295,11 +318,18 @@ const INBOX_HISTORY_KEEP_LIMIT = 200;
 const INBOX_HISTORY_PRUNE_LIMIT = 300;
 const DEFERRED_INBOX_KEY_LIMIT = 200;
 const PROMPT_DRAFT_LIMIT = 100;
+const OBSERVED_ACTIVITY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const OBSERVED_ACTIVITY_LIMIT = 2000;
+// A locally-created session is "propagating" only briefly: long enough for the
+// authoritative resource list to acknowledge it, short enough that a genuinely
+// revoked session is never shielded from a definitive 403/404 purge forever.
+export const CREATED_SESSION_PROPAGATION_TTL_MS = 30_000;
 
 export const useWebStore = create<WebState>()(
   persist(
     (set, get) => ({
       devices: [],
+      devicesLoaded: false,
       selectedDeviceId: "",
       projectPath: "",
       activeProjectPath: "",
@@ -341,11 +371,14 @@ export const useWebStore = create<WebState>()(
       pendingPermissions: [],
       pendingQuestions: [],
       inboxHistory: [],
-      deferredInboxKeys: [],
-      setDevices: (value) =>
+  deferredInboxKeys: [],
+  observedSessionActivityByKey: {},
+  createdSessionIds: {},
+  setDevices: (value) =>
         set((state) => ({
           devices: safeArray(applyUpdater(value, state.devices)),
         })),
+      setDevicesLoaded: (devicesLoaded) => set({ devicesLoaded }),
       setSelectedDeviceId: (selectedDeviceId) => set({ selectedDeviceId }),
       setProjectPath: (projectPath) => set({ projectPath }),
       setActiveProjectPath: (activeProjectPath) => set({ activeProjectPath }),
@@ -955,16 +988,69 @@ export const useWebStore = create<WebState>()(
           return { deferredInboxKeys: next };
         }),
       clearDeferredInboxKeys: () => set({ deferredInboxKeys: [] }),
+      markObservedSessionActivity: (deviceId, sessionId, observedAt) =>
+        set((state) => {
+          if (!deviceId || !sessionId || !Number.isFinite(observedAt)) return {};
+          const now = Date.now();
+          const next = Object.fromEntries(
+            Object.entries(state.observedSessionActivityByKey).filter(
+              ([, time]) => now - time <= OBSERVED_ACTIVITY_TTL_MS,
+            ),
+          );
+          const key = `${deviceId}:${sessionId}`;
+          next[key] = Math.max(next[key] || 0, observedAt);
+          return {
+            observedSessionActivityByKey: Object.fromEntries(
+              Object.entries(next)
+                .sort(([, left], [, right]) => left - right)
+                .slice(-OBSERVED_ACTIVITY_LIMIT),
+            ),
+          };
+        }),
+      markCreatedSession: (deviceId, sessionId) =>
+        set((state) => {
+          if (!deviceId || !sessionId) return {};
+          const now = Date.now();
+          const createdSessionIds = { ...state.createdSessionIds };
+          for (const [id, info] of Object.entries(createdSessionIds)) {
+            if (now - info.createdAt > CREATED_SESSION_PROPAGATION_TTL_MS)
+              delete createdSessionIds[id];
+          }
+          createdSessionIds[sessionId] = { deviceId, createdAt: now };
+          return { createdSessionIds };
+        }),
+      unmarkCreatedSession: (deviceId, sessionId) =>
+        set((state) => {
+          if (!sessionId) return {};
+          const current = state.createdSessionIds[sessionId];
+          if (!current || (deviceId && current.deviceId !== deviceId)) return {};
+          const createdSessionIds = { ...state.createdSessionIds };
+          delete createdSessionIds[sessionId];
+          return { createdSessionIds };
+        }),
+      isCreatedSessionPropagating: (deviceId, sessionId) => {
+        const info = get().createdSessionIds[sessionId];
+        if (!deviceId || !info || info.deviceId !== deviceId) return false;
+        return Date.now() - info.createdAt <= CREATED_SESSION_PROPAGATION_TTL_MS;
+      },
       purgeDeviceData: async (deviceId) => {
         if (!deviceId) return;
         const tombstoneCreatedAt = Date.now();
         const state = get();
+        const createdSessionIds = Object.fromEntries(
+          Object.entries(state.createdSessionIds).filter(
+            ([, info]) => info.deviceId !== deviceId,
+          ),
+        );
         set(
           purgeDeviceState(
             state as unknown as Record<string, unknown>,
             deviceId,
           ) as unknown as Partial<WebState>,
         );
+        if (Object.keys(createdSessionIds).length !== Object.keys(state.createdSessionIds).length) {
+          set({ createdSessionIds });
+        }
         const durableSessionIds =
           (await deleteCachedDeviceSessionMessages(
             deviceId,
@@ -987,6 +1073,78 @@ export const useWebStore = create<WebState>()(
         await flushIndexedDbStateWrites();
         await purgeIndexedDbDeviceState(deviceId, tombstoneCreatedAt);
       },
+      purgeSessionData: async (deviceId, sessionId) => {
+        if (!deviceId || !sessionId) return;
+        const key = `${deviceId}:${sessionId}`;
+        const tombstoneCreatedAt = Date.now();
+        const state = get();
+        set(
+          purgeSessionState(
+            state as unknown as Record<string, unknown>,
+            deviceId,
+            sessionId,
+          ) as unknown as Partial<WebState>,
+        );
+        get().unmarkCreatedSession(deviceId, sessionId);
+        // Broadcasts (deviceId, sessionId) and writes the durable session
+        // tombstone so other tabs invalidate this session and no stale write or
+        // whole-store persist can resurrect it.
+        await deleteCachedSessionMessages(key, tombstoneCreatedAt);
+        await flushIndexedDbStateWrites();
+        await purgeIndexedDbSessionState(deviceId, sessionId, tombstoneCreatedAt);
+      },
+      // A project lost authorization: strip every known session of that project
+      // on this device and write per-session tombstones/broadcasts so their
+      // local data can never resurface, while preserving every other project
+      // and device untouched.
+      purgeProjectSessions: async (deviceId, sessionIds) => {
+        const uniqueSessionIds = Array.from(
+          new Set(
+            (Array.isArray(sessionIds) ? sessionIds : []).filter(
+              (sessionId): sessionId is string =>
+                typeof sessionId === "string" && Boolean(sessionId),
+            ),
+          ),
+        );
+        if (!deviceId || uniqueSessionIds.length === 0) return;
+        const tombstoneCreatedAt = Date.now();
+        let stripped = get() as unknown as Record<string, unknown>;
+        for (const sessionId of uniqueSessionIds) {
+          stripped = purgeSessionState(stripped, deviceId, sessionId);
+        }
+        const createdSessionIds = {
+          ...(stripped.createdSessionIds as
+            | Record<string, { deviceId: string; createdAt: number }>
+            | undefined),
+        } as Record<string, { deviceId: string; createdAt: number }>;
+        for (const sessionId of uniqueSessionIds) {
+          const created = createdSessionIds[sessionId];
+          if (created && created.deviceId === deviceId)
+            delete createdSessionIds[sessionId];
+        }
+        set({
+          ...(stripped as unknown as Partial<WebState>),
+          createdSessionIds,
+        });
+        await Promise.all(
+          uniqueSessionIds.map((sessionId) =>
+            deleteCachedSessionMessages(
+              `${deviceId}:${sessionId}`,
+              tombstoneCreatedAt,
+            ),
+          ),
+        );
+        await flushIndexedDbStateWrites();
+        await Promise.all(
+          uniqueSessionIds.map((sessionId) =>
+            purgeIndexedDbSessionState(
+              deviceId,
+              sessionId,
+              tombstoneCreatedAt,
+            ),
+          ),
+        );
+      },
       clearDeviceData: async (deviceId) => {
         if (!deviceId) return;
         set(
@@ -998,14 +1156,22 @@ export const useWebStore = create<WebState>()(
         await deleteCachedDeviceSessionMessages(deviceId, false);
       },
       restoreDeviceData: async (deviceId, authoritativeListStartedAt) => {
-        await restoreCachedDeviceSessionMessages(
+        return restoreCachedDeviceSessionMessages(
           deviceId,
+          authoritativeListStartedAt,
+        );
+      },
+      restoreSessionData: async (deviceId, sessionId, authoritativeListStartedAt) => {
+        return restoreCachedSessionMessages(
+          deviceId,
+          sessionId,
           authoritativeListStartedAt,
         );
       },
       resetWorkspaceState: () =>
         set({
           devices: [],
+          devicesLoaded: false,
           selectedDeviceId: "",
           projectPath: "",
           activeProjectPath: "",
@@ -1037,6 +1203,8 @@ export const useWebStore = create<WebState>()(
           pendingQuestions: [],
           inboxHistory: [],
           deferredInboxKeys: [],
+          observedSessionActivityByKey: {},
+          createdSessionIds: {},
         }),
     }),
     {
@@ -1114,6 +1282,61 @@ export const useWebStore = create<WebState>()(
     },
   ),
 );
+
+// Cross-tab purges must invalidate mounted views as well as IndexedDB caches.
+// The subscriber only mutates local state, so a session purge signal cannot
+// loop back into another purge in this tab.
+subscribeToIndexedDbPurgeSignals((signal) => {
+  useWebStore.setState((state) => {
+    if (signal.scope === "device") {
+      const createdSessionIds = Object.fromEntries(
+        Object.entries(state.createdSessionIds).filter(
+          ([, info]) => info.deviceId !== signal.deviceId,
+        ),
+      );
+      return {
+        ...(purgeDeviceState(
+          state as unknown as Record<string, unknown>,
+          signal.deviceId,
+        ) as unknown as Partial<WebState>),
+        createdSessionIds,
+      };
+    }
+    if (signal.scope === "session") {
+      const createdSessionIds = { ...state.createdSessionIds };
+      const created = createdSessionIds[signal.sessionId];
+      if (created && created.deviceId === signal.deviceId)
+        delete createdSessionIds[signal.sessionId];
+      return {
+        ...(purgeSessionState(
+          state as unknown as Record<string, unknown>,
+          signal.deviceId,
+          signal.sessionId,
+        ) as unknown as Partial<WebState>),
+        createdSessionIds,
+      };
+    }
+    return {
+      messages: [],
+      messagesBySessionKey: {},
+      messageSyncAnchorBySessionKey: {},
+      messageNextCursorBySessionKey: {},
+      todosBySessionKey: {},
+      olderMessagesAvailableBySessionId: {},
+      selectedModelBySessionId: {},
+      promptDraftBySessionId: {},
+      promptAgentBySessionId: {},
+      pendingTaskSessionIds: [],
+      pendingTaskSessions: {},
+      recentIdleSessions: {},
+      pendingPermissions: [],
+      pendingQuestions: [],
+      inboxHistory: [],
+      deferredInboxKeys: [],
+      observedSessionActivityByKey: {},
+    };
+  });
+});
 
 function applyUpdater<T>(value: Updater<T>, current: T) {
   return typeof value === "function"

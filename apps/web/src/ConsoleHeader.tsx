@@ -1,5 +1,6 @@
 import { Link, useLocation } from "react-router";
 import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/core";
+import { recentSessionsPath, projectListPath, parseRoute } from "./routes";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
 import { CurrentUser, OpencodeProject, ProjectResource, SessionResource } from "./api";
@@ -90,6 +91,8 @@ export function ConsoleHeader({
   const location = useLocation();
   const showMobileBack = mobile && mobileBackVisible;
   const headerTitle = mobile ? mobileTitle : "Code Mirror";
+  const route = parseRoute(location.pathname);
+  const showWorkspaceTabs = mobile && (route?.name === "recentSessions" || route?.name === "projects") && "deviceId" in route;
 
   const inboxProps = {
     count: pendingInteractionCount,
@@ -127,7 +130,7 @@ export function ConsoleHeader({
 
   return (
     <AppShell.Header className="app-navbar">
-      <Box className="app-navbar-inner">
+       <Box className={showWorkspaceTabs ? "app-navbar-inner app-navbar-inner-with-tabs" : "app-navbar-inner"}>
         <Box className="navbar-brand">
           {showMobileBack && (
             <ActionIcon aria-label="Back" className="mobile-back-button" color="blue" variant="light" onClick={onMobileBack}>
@@ -136,6 +139,10 @@ export function ConsoleHeader({
           )}
           <Title order={1} className="navbar-title">{headerTitle}</Title>
         </Box>
+        {showWorkspaceTabs && <Box component="nav" aria-label="Workspace view" className="mobile-workspace-tabs">
+          <Button component={Link} aria-current={route.name === "recentSessions" ? "page" : undefined} variant={route.name === "recentSessions" ? "filled" : "light"} to={recentSessionsPath(route.deviceId)}>Recent</Button>
+          <Button component={Link} aria-current={route.name === "projects" ? "page" : undefined} variant={route.name === "projects" ? "filled" : "light"} to={projectListPath(route.deviceId)}>Projects</Button>
+        </Box>}
         {mobile ? (
           <Group gap="xs" className="topbar-actions mobile-topbar-actions">
             <Menu position="bottom-end" shadow="xl" width={280} closeOnItemClick={false} withinPortal opened={menuOpened} onChange={(value) => (value ? menuHandlers.open() : menuHandlers.close())}>

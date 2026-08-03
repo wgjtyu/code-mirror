@@ -129,6 +129,9 @@ export function purgeDeviceState<T extends StateRecord>(
       state.messageNextCursorBySessionKey,
     ),
     todosBySessionKey: removeDeviceKeys(state.todosBySessionKey),
+    observedSessionActivityByKey: removeDeviceKeys(
+      state.observedSessionActivityByKey,
+    ),
     olderMessagesAvailableBySessionId: removeSessionKeys(
       state.olderMessagesAvailableBySessionId,
     ),
@@ -168,9 +171,102 @@ export function purgeDeviceState<T extends StateRecord>(
   } as T;
 }
 
+// Removes a single session (and only that session) from a state snapshot. This
+// backs both the in-memory Zustand strip on a session purge signal and the
+// durable sanitization of whole-store persists against session tombstones.
+export function purgeSessionState<T extends StateRecord>(
+  state: T,
+  deviceId: string,
+  sessionId: string,
+): T {
+  if (!deviceId || !sessionId || !state || typeof state !== "object")
+    return state;
+  const key = `${deviceId}:${sessionId}`;
+  const prefix = `${deviceId}:`;
+  const removeKey = (value: unknown): StateRecord =>
+    Object.fromEntries(
+      Object.entries(record(value)).filter(([candidate]) => candidate !== key),
+    );
+  const removeSessionId = (value: unknown): StateRecord =>
+    Object.fromEntries(
+      Object.entries(record(value)).filter(
+        ([candidate]) => candidate !== sessionId,
+      ),
+    );
+  const removeFromSessionLists = (value: unknown): unknown => {
+    if (!Array.isArray(value)) return value;
+    return value.filter(
+      (session) => !isRecord(session) || session.id !== sessionId,
+    );
+  };
+  const selected =
+    state.selectedDeviceId === deviceId && state.selectedSessionId === sessionId;
+  return {
+    ...state,
+    ...(selected ? { messages: [], selectedSessionId: "" } : {}),
+    sessions: removeFromSessionLists(state.sessions),
+    sessionsByProjectKey: Object.fromEntries(
+      Object.entries(record(state.sessionsByProjectKey)).map(
+        ([projectKey, sessions]) => [
+          projectKey,
+          projectKey.startsWith(prefix)
+            ? removeFromSessionLists(sessions)
+            : sessions,
+        ],
+      ),
+    ),
+    selectedSessionIdByProjectKey: Object.fromEntries(
+      Object.entries(record(state.selectedSessionIdByProjectKey)).map(
+        ([projectKey, selectedSession]) => [
+          projectKey,
+          projectKey.startsWith(prefix) && selectedSession === sessionId
+            ? ""
+            : selectedSession,
+        ],
+      ),
+    ),
+    sessionProjectIndex: removeSessionId(state.sessionProjectIndex),
+    messagesBySessionKey: removeKey(state.messagesBySessionKey),
+    messageSyncAnchorBySessionKey: removeKey(
+      state.messageSyncAnchorBySessionKey,
+    ),
+    messageNextCursorBySessionKey: removeKey(
+      state.messageNextCursorBySessionKey,
+    ),
+    todosBySessionKey: removeKey(state.todosBySessionKey),
+    olderMessagesAvailableBySessionId: removeSessionId(
+      state.olderMessagesAvailableBySessionId,
+    ),
+    selectedModelBySessionId: removeSessionId(
+      state.selectedModelBySessionId,
+    ),
+    promptDraftBySessionId: removeSessionId(state.promptDraftBySessionId),
+    promptAgentBySessionId: removeSessionId(state.promptAgentBySessionId),
+    observedSessionActivityByKey: removeKey(state.observedSessionActivityByKey),
+    recentIdleSessions: removeSessionId(state.recentIdleSessions),
+    pendingTaskSessionIds: array(state.pendingTaskSessionIds).filter(
+      (id) => typeof id !== "string" || id !== sessionId,
+    ),
+    pendingTaskSessions: removeSessionId(state.pendingTaskSessions),
+    pendingPermissions: array(state.pendingPermissions).filter(
+      (item) =>
+        !isRecord(item) ||
+        item.deviceId !== deviceId ||
+        item.sessionID !== sessionId,
+    ),
+    pendingQuestions: array(state.pendingQuestions).filter(
+      (item) =>
+        !isRecord(item) ||
+        item.deviceId !== deviceId ||
+        item.sessionID !== sessionId,
+    ),
+  } as T;
+}
+
 export function sanitizePersistedState(
   value: string,
   deletedDeviceIds: Iterable<string>,
+  deletedSessionKeys?: Iterable<string>,
 ): string {
   let parsed: unknown;
   try {
@@ -182,6 +278,17 @@ export function sanitizePersistedState(
   let state = parsed.state;
   for (const deviceId of deletedDeviceIds)
     state = purgeDeviceState(state, deviceId);
+  if (deletedSessionKeys) {
+    for (const sessionKey of deletedSessionKeys) {
+      const separator = sessionKey.indexOf(":");
+      if (separator < 1) continue;
+      state = purgeSessionState(
+        state,
+        sessionKey.slice(0, separator),
+        sessionKey.slice(separator + 1),
+      );
+    }
+  }
   return JSON.stringify({ ...parsed, state });
 }
 

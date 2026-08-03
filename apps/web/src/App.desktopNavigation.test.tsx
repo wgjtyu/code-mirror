@@ -68,10 +68,6 @@ describe("desktop hierarchical workspace navigation", () => {
     expect(await within(navigator).findByRole("heading", { name: "Mac" })).toBeInTheDocument();
     expect(navigator.querySelector(".mobile-device-panel")).toBeNull();
 
-    await userEvent.click(within(navigator).getByRole("button", { name: "Back to devices" }));
-    expect(await within(navigator).findByRole("heading", { name: "Device" })).toBeInTheDocument();
-
-    await userEvent.click(within(navigator).getByRole("button", { name: /Mac/ }));
     await userEvent.click(await within(navigator).findByRole("button", { name: /app/ }));
     expect(await within(navigator).findByRole("heading", { name: "app" })).toBeInTheDocument();
     expect(await within(navigator).findByText("Build")).toBeInTheDocument();
@@ -220,7 +216,7 @@ describe("desktop manual project paths", () => {
 
     await screen.findAllByText("Build");
     expect(document.querySelector(".workspace-navigator .session-list-panel")).not.toBeNull();
-    await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(1));
+    await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(2));
   });
 
   it("primes an unknown path, refreshes its resource, and navigates to Session", async () => {
@@ -416,6 +412,7 @@ function workspaceMocks() {
     { path: "/api/resources/sessions", body: { sessions: [sessionResource] } },
     { path: "/api/resources/sessions/ses_1", body: sessionResource },
     { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+    { path: sessionPath, body: { items: [session], archivedCount: 0, preferenceRevision: 1 } },
     { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [session] } },
     { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: [{ info: { id: "msg_1", role: "assistant" }, parts: [{ id: "part_1", type: "text", text: "Loaded message" }] }] } },
   ];
@@ -431,6 +428,7 @@ function coldCanonicalMocks(messages: unknown[]) {
     { path: "/api/resources/sessions", body: { sessions: [] } },
     { path: "/api/resources/sessions/ses_1", body: sessionResource },
     { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+    { path: sessionPath, body: { items: [session], archivedCount: 0, preferenceRevision: 1 } },
     { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [session] } },
     { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_1/message", body: { ok: true, status: 200, body: messages } },
   ];

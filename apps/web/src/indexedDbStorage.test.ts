@@ -3,6 +3,8 @@ import { IDBDatabase, IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
   createIndexedDbStorage,
   purgeIndexedDbDeviceState,
+  purgeIndexedDbSessionState,
+  restoreIndexedDbSessionState,
   openCodeMirrorDB,
   SESSION_MESSAGES_STORE,
   SESSION_MESSAGES_UPDATED_AT_INDEX,
@@ -116,6 +118,190 @@ describe("createIndexedDbStorage", () => {
     await createIndexedDbStorage().removeItem("state");
 
     expect(localStorage.getItem("state")).toBeNull();
+  });
+
+  it("rejects a hydration read that began before a device purge", async () => {
+    const storage = createIndexedDbStorage();
+    const stale = JSON.stringify({
+      state: {
+        selectedDeviceId: "dev_deleted",
+        devices: [{ id: "dev_deleted" }, { id: "dev_kept" }],
+      },
+      version: 5,
+    });
+    await storage.setItem("code-mirror-web-state-v1", stale);
+
+    const read = storage.getItem("code-mirror-web-state-v1");
+    await purgeIndexedDbDeviceState("dev_deleted", Date.now() + 1);
+
+    expect(await read).toBeNull();
+  });
+
+  it("sanitizes stale Zustand writes against session tombstones while preserving other sessions", async () => {
+    const firstTab = createIndexedDbStorage();
+    const secondTab = createIndexedDbStorage();
+    const stale = JSON.stringify({
+      state: {
+        selectedDeviceId: "dev_1",
+        sessionsByProjectKey: {
+          "dev_1:/app": [{ id: "ses_revoked" }, { id: "ses_kept" }],
+        },
+        messagesBySessionKey: {
+          "dev_1:ses_revoked": [{ info: { id: "gone" }, parts: [] }],
+          "dev_1:ses_kept": [{ info: { id: "kept" }, parts: [] }],
+        },
+        promptDraftBySessionId: { ses_revoked: "gone draft", ses_kept: "kept draft" },
+        sessionProjectIndex: {
+          ses_revoked: { deviceId: "dev_1", projectPath: "/app" },
+          ses_kept: { deviceId: "dev_1", projectPath: "/app" },
+        },
+      },
+      version: 5,
+    });
+
+    await firstTab.setItem("code-mirror-web-state-v1", stale);
+    await purgeIndexedDbSessionState("dev_1", "ses_revoked", 1);
+    await secondTab.setItem("code-mirror-web-state-v1", stale);
+
+    const stored = JSON.parse(
+      (await firstTab.getItem("code-mirror-web-state-v1")) || "{}",
+    );
+    expect(stored.state.sessionsByProjectKey).toEqual({
+      "dev_1:/app": [{ id: "ses_kept" }],
+    });
+    expect(stored.state.messagesBySessionKey).toEqual({
+      "dev_1:ses_kept": [{ info: { id: "kept" }, parts: [] }],
+    });
+    expect(stored.state.promptDraftBySessionId).toEqual({
+      ses_kept: "kept draft",
+    });
+    expect(stored.state.sessionProjectIndex).toEqual({
+      ses_kept: { deviceId: "dev_1", projectPath: "/app" },
+    });
+  });
+
+  it("sanitizes legacy localStorage on a session purge when IndexedDB is unavailable, and hydration cannot restore it", async () => {
+    const stale = JSON.stringify({
+      state: {
+        selectedDeviceId: "dev_1",
+        messagesBySessionKey: {
+          "dev_1:ses_revoked": [{ info: { id: "gone" }, parts: [] }],
+          "dev_1:ses_kept": [{ info: { id: "kept" }, parts: [] }],
+        },
+        todosBySessionKey: {
+          "dev_1:ses_revoked": [{ id: "gone-todo" }],
+          "dev_1:ses_kept": [{ id: "kept-todo" }],
+        },
+        promptDraftBySessionId: {
+          ses_revoked: "gone draft",
+          ses_kept: "kept draft",
+        },
+        selectedModelBySessionId: {
+          ses_revoked: { providerID: "p", modelID: "gone" },
+          ses_kept: { providerID: "p", modelID: "kept" },
+        },
+        sessionProjectIndex: {
+          ses_revoked: { deviceId: "dev_1", projectPath: "/app" },
+          ses_kept: { deviceId: "dev_1", projectPath: "/app" },
+        },
+      },
+      version: 5,
+    });
+    localStorage.setItem("code-mirror-web-state-v1", stale);
+    Object.defineProperty(globalThis, "indexedDB", {
+      configurable: true,
+      value: undefined,
+    });
+
+    await purgeIndexedDbSessionState("dev_1", "ses_revoked", 1000);
+
+    // The legacy snapshot is sanitized in place, exactly like device purge:
+    // this session's messages/drafts/todos/models/indexes are removed while
+    // every unrelated session is preserved.
+    const stored = JSON.parse(
+      localStorage.getItem("code-mirror-web-state-v1") || "{}",
+    );
+    expect(stored.state.messagesBySessionKey).toEqual({
+      "dev_1:ses_kept": [{ info: { id: "kept" }, parts: [] }],
+    });
+    expect(stored.state.todosBySessionKey).toEqual({
+      "dev_1:ses_kept": [{ id: "kept-todo" }],
+    });
+    expect(stored.state.promptDraftBySessionId).toEqual({
+      ses_kept: "kept draft",
+    });
+    expect(stored.state.selectedModelBySessionId).toEqual({
+      ses_kept: { providerID: "p", modelID: "kept" },
+    });
+    expect(stored.state.sessionProjectIndex).toEqual({
+      ses_kept: { deviceId: "dev_1", projectPath: "/app" },
+    });
+
+    // A reload/hydration reads the sanitized snapshot, so the revoked session
+    // cannot resurface through the fallback read path.
+    const rehydrated = JSON.parse(
+      (await createIndexedDbStorage().getItem("code-mirror-web-state-v1")) ||
+        "{}",
+    );
+    expect(rehydrated.state.messagesBySessionKey).toEqual({
+      "dev_1:ses_kept": [{ info: { id: "kept" }, parts: [] }],
+    });
+    expect(rehydrated.state.promptDraftBySessionId).toEqual({
+      ses_kept: "kept draft",
+    });
+    expect(rehydrated.state.selectedModelBySessionId).toEqual({
+      ses_kept: { providerID: "p", modelID: "kept" },
+    });
+    expect(rehydrated.state.sessionProjectIndex).toEqual({
+      ses_kept: { deviceId: "dev_1", projectPath: "/app" },
+    });
+  });
+
+  it("rejects a hydration read that began before a session purge", async () => {
+    const storage = createIndexedDbStorage();
+    const stale = JSON.stringify({
+      state: {
+        promptDraftBySessionId: { ses_revoked: "gone", ses_kept: "keep" },
+      },
+      version: 5,
+    });
+    await storage.setItem("code-mirror-web-state-v1", stale);
+
+    const read = storage.getItem("code-mirror-web-state-v1");
+    await purgeIndexedDbSessionState("dev_1", "ses_revoked", Date.now() + 1);
+
+    expect(await read).toBeNull();
+  });
+
+  it("restores a session tombstone only when an authoritative list started after it", async () => {
+    const firstTab = createIndexedDbStorage();
+    const secondTab = createIndexedDbStorage();
+    const stale = JSON.stringify({
+      state: {
+        promptDraftBySessionId: { ses_revoked: "gone", ses_kept: "keep" },
+      },
+      version: 5,
+    });
+    await firstTab.setItem("code-mirror-web-state-v1", stale);
+    await purgeIndexedDbSessionState("dev_1", "ses_revoked", 1000);
+    await secondTab.setItem("code-mirror-web-state-v1", stale);
+
+    await restoreIndexedDbSessionState("dev_1", "ses_revoked", 500);
+    await secondTab.setItem("code-mirror-web-state-v1", stale);
+    let stored = JSON.parse(
+      (await firstTab.getItem("code-mirror-web-state-v1")) || "{}",
+    );
+    expect(stored.state.promptDraftBySessionId).toEqual({ ses_kept: "keep" });
+
+    await restoreIndexedDbSessionState("dev_1", "ses_revoked", 2000);
+    await secondTab.setItem("code-mirror-web-state-v1", stale);
+    stored = JSON.parse(
+      (await firstTab.getItem("code-mirror-web-state-v1")) || "{}",
+    );
+    expect(stored.state.promptDraftBySessionId).toEqual({
+      ses_revoked: "gone",
+      ses_kept: "keep",
+    });
   });
 });
 

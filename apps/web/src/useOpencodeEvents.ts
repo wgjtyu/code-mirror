@@ -17,11 +17,12 @@ export type SessionStatusDetail = {
 
 export type OpencodeEvent = {
 	type: string;
+	cloudOrigin?: boolean;
 	deviceId?: string;
 	action?: string;
 	projectID?: string;
   projectPath?: string;
-  preferenceRevision?: number;
+  preferenceRevision?: string;
   sessionID?: string;
   permissionID?: string;
   questionID?: string;
@@ -113,14 +114,14 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     };
   }, []);
 
-  function applyOpencodeEvent(event: OpencodeEvent) {
-    if (disposedRef.current) return;
+  function applyOpencodeEvent(event: OpencodeEvent): boolean {
+    if (disposedRef.current) return false;
     const storeIdentity = useWebStore.getState();
     const currentDeviceId = event.deviceId || storeIdentity.selectedDeviceId;
     const currentProjectId = options.activeOpencodeProjectIdRef.current;
     const currentProjectPath = options.activeProjectPathRef.current;
     const currentSessionId = storeIdentity.selectedSessionId;
-    if (event.deviceId && event.deviceId !== storeIdentity.selectedDeviceId) return;
+    if (event.deviceId && event.deviceId !== storeIdentity.selectedDeviceId) return false;
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
       const projectPath = options.resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath);
       const permission = {
@@ -137,13 +138,13 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       if (!alreadyPending && event.type === "permission.asked") {
         options.onInboxInteractionDiscovered?.("permission", permission);
       }
-      return;
+      return true;
     }
     if (event.type === "permission.replied" && event.permissionID) {
       const deviceId = event.permission?.deviceId || options.selectedDeviceIdRef.current;
       options.removePendingPermission(event.permissionID, deviceId);
       options.notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(event.permissionID)}`);
-      return;
+      return true;
     }
     if (event.type === "question.asked" && event.question) {
       const projectPath = options.resolvePendingProjectPath(event.question.sessionID, event.question.projectPath || event.projectPath);
@@ -158,13 +159,13 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       if (question.sessionID === currentSessionId) options.setSessionStatus("attention");
       if (!alreadyPending) options.notifyQuestionRequested(question);
       if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
-      return;
+      return true;
     }
     if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
       const deviceId = event.question?.deviceId || options.selectedDeviceIdRef.current;
       options.removePendingQuestion(event.questionID, deviceId);
       options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(event.questionID)}`);
-      return;
+      return true;
     }
     if (event.type === "session.status") {
       const projectPath = resolveEventProjectPath(event, currentDeviceId);
@@ -176,9 +177,9 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         const status = options.hasPendingInteractionForSession(event.sessionID) ? "attention" : event.status || "unknown";
         options.setSessionStatus(status);
         options.setSessionStatusDetail({ ...(event.statusDetail || { type: status }), type: status });
-        return;
+        return true;
       }
-      return;
+      return false;
     }
     if (event.type === "session.idle") {
       const projectPath = resolveEventProjectPath(event, currentDeviceId);
@@ -188,9 +189,9 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       if (event.sessionID === currentSessionId) {
         options.setSessionStatus("idle");
         options.setSessionStatusDetail({ type: "idle" });
-        return;
+        return true;
       }
-      return;
+      return false;
     }
     if (event.type === "session.updated" && event.session) {
       const session = event.session;
@@ -198,29 +199,29 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       logSessionEvent("received", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId);
       if (isSubAgentSession(session)) {
         logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "sub_agent");
-        return;
+        return false;
       }
       const project = projectForEvent(currentDeviceId, eventProjectId);
       const projectPath = project?.worktree || "";
       const sameProject = Boolean(eventProjectId && currentProjectId && eventProjectId === currentProjectId);
       if (!eventProjectId) {
         logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "project_id_missing", projectPath);
-        return;
+        return false;
       }
       if (!sameProject && !projectPath) {
         logSessionEvent("cache_skipped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "project_not_found", projectPath);
-        return;
+        return false;
       }
       logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath);
       options.rememberSessionProjects([session], projectPath);
       if (!sameProject) {
         if (options.preferenceAwareProjectPathsRef?.current.has(projectPath)) {
           const cached = useWebStore.getState().sessionsByProjectKey[`${currentDeviceId}:${projectPath}`] || [];
-          if (!cached.some((item) => item.id === session.id)) return;
+          if (!cached.some((item) => item.id === session.id)) return false;
         }
         const nextSessions = cacheProjectSession(currentDeviceId, projectPath, session, new Set());
         logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, [], nextSessions);
-        return;
+        return true;
       }
       options.setSessions((current) => {
         if (options.preferenceAwareProjectRef?.current && !current.some((item) => item.id === session.id)) {
@@ -235,13 +236,13 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         });
         return nextSessions;
       });
-      return;
+      return true;
     }
     if (event.type === "todo.updated") {
       const sessionID = event.sessionID || "";
       if (!sessionID) {
         void logFrontend("warn", "frontend todo event dropped", { reason: "session_id_missing", activeProjectPath: currentProjectPath, selectedSessionID: currentSessionId });
-        return;
+        return false;
       }
       useWebStore.getState().setSessionTodos(`${currentDeviceId}:${sessionID}`, event.todos || []);
       void logFrontend("info", sessionID === currentSessionId ? "frontend todo event applied" : "frontend todo event cached", {
@@ -250,19 +251,19 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         eventSessionID: sessionID,
         todoCount: event.todos?.length || 0,
       });
-      return;
+      return true;
     }
     if (event.type === "message.updated") {
       logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
       const sessionID = messageInfoSessionID(event, options.stringPartValue);
       if (!sessionID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_id_missing");
-        return;
+        return false;
       }
       const messageInfo = event.messageInfo;
       if (!messageInfo) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_info_missing");
-        return;
+        return false;
       }
       const messageID = options.stringPartValue(messageInfo.id);
       const lookup = messageID ? pendingMessageLookups.get(messageLookupKey(currentDeviceId, sessionID, messageID)) : undefined;
@@ -270,61 +271,61 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       if (lookup && !hasTrustedCreatedTime(existing) && !hasTrustedMessageInfoTime(messageInfo)) {
         hideIncompleteMessage(currentDeviceId, sessionID, messageID);
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "orphan_metadata_incomplete");
-        return;
+        return false;
       }
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => options.upsertMessageInfo(messages, messageInfo));
         logMessageEvent("cached", event, currentSessionId, currentProjectPath, options.stringPartValue);
-        return;
+        return true;
       }
       logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.upsertMessageInfo(current, messageInfo));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       options.scrollMessagesToEndIfNearBottom();
-      return;
+      return true;
     }
     if (event.type === "message.removed") {
       logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
       const sessionID = event.sessionID || "";
       if (!sessionID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_id_missing");
-        return;
+        return false;
       }
       if (!event.messageID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
-        return;
+        return false;
       }
       cancelPendingMessageLookup(messageLookupKey(currentDeviceId, sessionID, event.messageID));
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => messages.filter((message) => message.info.id !== event.messageID));
         logMessageEvent("cached", event, currentSessionId, currentProjectPath, options.stringPartValue);
-        return;
+        return false;
       }
       logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => current.filter((message) => message.info.id !== event.messageID));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
-      return;
+      return true;
     }
     if (event.type === "message.part.updated") {
       logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
       if (!event.part) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_missing");
-        return;
+        return false;
       }
       const part = normalizedMessagePart(event, options.stringPartValue);
       const sessionID = options.stringPartValue(part.sessionID) || event.sessionID || "";
       if (!sessionID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_id_missing");
-        return;
+        return false;
       }
       const messageID = options.stringPartValue(part.messageID);
       if (!messageID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
-        return;
+        return false;
       }
       if (!options.stringPartValue(part.id)) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_id_missing");
-        return;
+        return false;
       }
       const lookupKey = messageLookupKey(currentDeviceId, sessionID, messageID);
       const lookup = pendingMessageLookups.get(lookupKey);
@@ -333,34 +334,34 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         hideIncompleteMessage(currentDeviceId, sessionID, messageID);
         scheduleMessageLookup(event, currentDeviceId, sessionID, messageID, lookupKey);
         logMessageEvent("dropped", { ...event, part }, currentSessionId, currentProjectPath, options.stringPartValue, "orphan_message_part");
-        return;
+        return false;
       }
       if (lookup) invalidateMessageLookup(lookupKey, lookup);
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => options.upsertMessagePart(messages, part, event.delta));
         logMessageEvent("cached", { ...event, part }, currentSessionId, currentProjectPath, options.stringPartValue);
-        return;
+        return true;
       }
       logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.upsertMessagePart(current, part, event.delta));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
       options.scrollMessagesToEndIfNearBottom();
-      return;
+      return true;
     }
     if (event.type === "message.part.removed") {
       logMessageEvent("received", event, currentSessionId, currentProjectPath, options.stringPartValue);
       const sessionID = event.sessionID || "";
       if (!sessionID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "session_id_missing");
-        return;
+        return false;
       }
       if (!event.messageID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "message_id_missing");
-        return;
+        return false;
       }
       if (!event.partID) {
         logMessageEvent("dropped", event, currentSessionId, currentProjectPath, options.stringPartValue, "part_id_missing");
-        return;
+        return false;
       }
       const lookupKey = messageLookupKey(currentDeviceId, sessionID, event.messageID);
       const lookup = pendingMessageLookups.get(lookupKey);
@@ -368,12 +369,14 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       if (sessionID !== currentSessionId) {
         cacheSessionMessages(currentDeviceId, sessionID, (messages) => options.removeMessagePart(messages, event.messageID!, event.partID!));
         logMessageEvent("cached", event, currentSessionId, currentProjectPath, options.stringPartValue);
-        return;
+        return true;
       }
       logMessageEvent("applied", event, currentSessionId, currentProjectPath, options.stringPartValue);
       options.setMessages((current) => options.removeMessagePart(current, event.messageID!, event.partID!));
       cacheCurrentSessionMessages(currentDeviceId, currentSessionId);
+      return true;
     }
+    return false;
   }
 
   function targetMessage(deviceId: string, sessionID: string, messageID: string) {

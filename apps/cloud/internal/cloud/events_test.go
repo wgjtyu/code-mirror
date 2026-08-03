@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,7 +206,7 @@ func TestSessionPreferenceEventHubPublishesOnlyMinimalPayloadToTargetUser(t *tes
 		if err != nil {
 			t.Fatalf("marshal preference event: %v", err)
 		}
-		if string(body) != `{"deviceId":"dev_1","projectId":"proj_1","revision":3}` {
+		if string(body) != `{"deviceId":"dev_1","projectId":"proj_1","revision":"3"}` {
 			t.Fatalf("unexpected preference event payload: %s", body)
 		}
 	case <-time.After(time.Second):
@@ -215,6 +216,234 @@ func TestSessionPreferenceEventHubPublishesOnlyMinimalPayloadToTargetUser(t *tes
 	case event := <-otherCh:
 		t.Fatalf("expected other user not to receive preference event, got %#v", event)
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestSessionPreferenceEventHubPublishOverflowCoalescesHighestRevision(t *testing.T) {
+	hub := &sessionPreferenceEventHub{
+		publish: make(chan sessionPreferenceEvent, 4),
+		pending: map[sessionPreferenceKey]sessionPreferenceEvent{},
+	}
+	event := func(userID string, revision int64) sessionPreferenceEvent {
+		return sessionPreferenceEvent{TargetUserID: userID, DeviceID: "dev_1", ProjectID: "proj_1", Revision: revision}
+	}
+	for i := int64(1); i <= 4; i++ {
+		hub.publish <- event("usr_target", i)
+	}
+	// The publish queue is full, so a burst of revisions for the same key must
+	// coalesce into a single pending highest revision instead of being dropped.
+	hub.send(event("usr_target", 5))
+	hub.send(event("usr_target", 7))
+	hub.send(event("usr_target", 6))
+	hub.send(event("usr_target", 4))
+	// A different recipient overflows under its own key and never displaces or
+	// aliases the target's pending revision.
+	hub.send(event("usr_other", 100))
+	hub.send(event("usr_other", 99))
+
+	key := sessionPreferenceKey{UserID: "usr_target", DeviceID: "dev_1", ProjectID: "proj_1"}
+	otherKey := sessionPreferenceKey{UserID: "usr_other", DeviceID: "dev_1", ProjectID: "proj_1"}
+	hub.pendingMu.Lock()
+	pendingTarget, targetOK := hub.pending[key]
+	pendingOther, otherOK := hub.pending[otherKey]
+	hub.pendingMu.Unlock()
+	if !targetOK || pendingTarget.Revision != 7 {
+		t.Fatalf("expected coalesced target pending revision 7, got %#v (ok=%v)", pendingTarget, targetOK)
+	}
+	if !otherOK || pendingOther.Revision != 100 {
+		t.Fatalf("expected coalesced other pending revision 100, got %#v (ok=%v)", pendingOther, otherOK)
+	}
+	if len(hub.pending) != 2 {
+		t.Fatalf("expected two pending entries, got %d", len(hub.pending))
+	}
+
+	// Once capacity returns the highest revisions are enqueued after the
+	// originally queued revisions; intermediate revisions are discarded.
+	var delivered []sessionPreferenceEvent
+	for len(hub.publish) > 0 {
+		delivered = append(delivered, <-hub.publish)
+	}
+	hub.drainPending()
+	for len(hub.publish) > 0 {
+		delivered = append(delivered, <-hub.publish)
+	}
+	if len(delivered) != 6 {
+		t.Fatalf("expected 6 delivered events, got %d: %#v", len(delivered), delivered)
+	}
+	var targetHighest, otherHighest int64
+	for _, event := range delivered {
+		switch event.TargetUserID {
+		case "usr_target":
+			if event.Revision > targetHighest {
+				targetHighest = event.Revision
+			}
+		case "usr_other":
+			if event.Revision > otherHighest {
+				otherHighest = event.Revision
+			}
+		}
+	}
+	if targetHighest != 7 {
+		t.Fatalf("expected target highest revision 7 delivered, got %d (all %#v)", targetHighest, delivered)
+	}
+	if otherHighest != 100 {
+		t.Fatalf("expected other highest revision 100 delivered, got %d (all %#v)", otherHighest, delivered)
+	}
+	for _, event := range delivered[:4] {
+		if event.TargetUserID != "usr_target" || event.Revision < 1 || event.Revision > 4 {
+			t.Fatalf("unexpected originally queued event: %#v", event)
+		}
+	}
+}
+
+func TestSessionPreferenceEventHubSubscriberOverflowDeliversHighestRevision(t *testing.T) {
+	hub := newSessionPreferenceEventHub()
+	targetCh, releaseTarget := hub.subscribe("usr_target")
+	defer releaseTarget()
+
+	// The subscriber channel (capacity 16) is never drained during the burst,
+	// so the hub must coalesce per subscriber instead of dropping events. The
+	// final revision must still be delivered once capacity returns.
+	for revision := int64(1); revision <= 100; revision++ {
+		hub.send(sessionPreferenceEvent{TargetUserID: "usr_target", DeviceID: "dev_1", ProjectID: "proj_1", Revision: revision})
+	}
+	// A follow-up event flushes publish-level pending and coalesced subscriber
+	// state once the channel frees up.
+	hub.send(sessionPreferenceEvent{TargetUserID: "usr_target", DeviceID: "dev_2", ProjectID: "proj_2", Revision: 9})
+
+	key1 := sessionPreferenceKey{UserID: "usr_target", DeviceID: "dev_1", ProjectID: "proj_1"}
+	key2 := sessionPreferenceKey{UserID: "usr_target", DeviceID: "dev_2", ProjectID: "proj_2"}
+	highest := map[sessionPreferenceKey]int64{}
+	var highestEvent sessionPreferenceEvent
+	seen := func() bool {
+		select {
+		case event := <-targetCh:
+			if event.Revision >= highest[key1] && event.TargetUserID == key1.UserID && event.DeviceID == key1.DeviceID && event.ProjectID == key1.ProjectID {
+				highestEvent = event
+			}
+			key := sessionPreferenceKey{UserID: event.TargetUserID, DeviceID: event.DeviceID, ProjectID: event.ProjectID}
+			if event.Revision > highest[key] {
+				highest[key] = event.Revision
+			}
+		default:
+		}
+		return highest[key1] == 100 && highest[key2] == 9
+	}
+	waitForCondition(t, seen)
+
+	if got := highest[key1]; got != 100 {
+		t.Fatalf("expected highest revision 100 delivered to target subscriber, got %d", got)
+	}
+	if got := highest[key2]; got != 9 {
+		t.Fatalf("expected follow-up revision 9 delivered to target subscriber, got %d", got)
+	}
+	// The delivered control carries the minimal Cloud payload and never leaks
+	// the recipient identity that routing depends on.
+	body, err := json.Marshal(highestEvent)
+	if err != nil {
+		t.Fatalf("marshal preference event: %v", err)
+	}
+	if string(body) != `{"deviceId":"dev_1","projectId":"proj_1","revision":"100"}` {
+		t.Fatalf("unexpected highest revision payload: %s", body)
+	}
+}
+
+func TestSessionPreferenceEventHubOverflowIsolatesUsers(t *testing.T) {
+	hub := newSessionPreferenceEventHub()
+	targetCh, releaseTarget := hub.subscribe("usr_target")
+	defer releaseTarget()
+	otherCh, releaseOther := hub.subscribe("usr_other")
+	defer releaseOther()
+
+	for revision := int64(1); revision <= 100; revision++ {
+		hub.send(sessionPreferenceEvent{TargetUserID: "usr_target", DeviceID: "dev_1", ProjectID: "proj_1", Revision: revision})
+	}
+	hub.send(sessionPreferenceEvent{TargetUserID: "usr_other", DeviceID: "dev_2", ProjectID: "proj_2", Revision: 3})
+
+	// The target must never receive the other user's event even under overflow.
+	sawTargetHighest := false
+	waitForCondition(t, func() bool {
+		select {
+		case event := <-targetCh:
+			if event.TargetUserID == "usr_other" {
+				t.Fatalf("target received another user's preference event: %#v", event)
+			}
+			if event.DeviceID == "dev_1" && event.Revision == 100 {
+				sawTargetHighest = true
+			}
+		default:
+		}
+		return sawTargetHighest
+	})
+	select {
+	case event := <-targetCh:
+		if event.TargetUserID == "usr_other" {
+			t.Fatalf("target received another user's preference event: %#v", event)
+		}
+	case <-time.After(50 * time.Millisecond):
+	}
+	select {
+	case event := <-otherCh:
+		if event.TargetUserID != "usr_other" || event.DeviceID != "dev_2" || event.ProjectID != "proj_2" || event.Revision != 3 {
+			t.Fatalf("unexpected other-user event: %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected other user preference event")
+	}
+}
+
+func TestSessionPreferenceEventHubOverflowStressNoDeadlock(t *testing.T) {
+	hub := newSessionPreferenceEventHub()
+	targetCh, release := hub.subscribe("usr_target")
+
+	const workers = 8
+	const perWorker = 200
+	var wg sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				revision := int64(worker*perWorker + i + 1)
+				hub.send(sessionPreferenceEvent{TargetUserID: "usr_target", DeviceID: "dev_1", ProjectID: "proj_1", Revision: revision})
+			}
+		}(worker)
+	}
+
+	var highest int64
+	var highestMu sync.Mutex
+	readerDone := make(chan struct{})
+	go func() {
+		for event := range targetCh {
+			highestMu.Lock()
+			if event.Revision > highest {
+				highest = event.Revision
+			}
+			highestMu.Unlock()
+		}
+		close(readerDone)
+	}()
+
+	sendsDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(sendsDone)
+	}()
+	select {
+	case <-sendsDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("preference sends deadlocked")
+	}
+	waitForCondition(t, func() bool {
+		highestMu.Lock()
+		defer highestMu.Unlock()
+		return highest == workers*perWorker
+	})
+	release()
+	select {
+	case <-readerDone:
+	case <-time.After(time.Second):
+		t.Fatal("reader did not finish after unregister")
 	}
 }
 
@@ -246,12 +475,12 @@ func TestDeviceControlEventsWSForwardsOnlyDeviceControlEvents(t *testing.T) {
 	}
 	user := currentUser(t, server, cookie)
 	server.grantEvents.send(grantEvent{TargetUserID: user.ID, DeviceID: device.Device.ID, ResourceType: resourceTypeDevice, ResourceID: device.Device.ID, Action: "upsert"})
-	if event := readControlEvent(t, ctx, conn); event.Event != "resource_grants_changed" || event.Body.(map[string]any)["deviceId"] != device.Device.ID {
+	if event := readControlEvent(t, ctx, conn); event.Event != "resource_grants_changed" || !event.CloudOrigin || event.Body.(map[string]any)["deviceId"] != device.Device.ID {
 		t.Fatalf("grant event = %#v", event)
 	}
 	server.preferenceEvents.send(sessionPreferenceEvent{TargetUserID: user.ID, DeviceID: "other-device", ProjectID: "other", Revision: 1})
 	server.preferenceEvents.send(sessionPreferenceEvent{TargetUserID: user.ID, DeviceID: device.Device.ID, ProjectID: "project", Revision: 2})
-	if event := readControlEvent(t, ctx, conn); event.Event != "session_preferences_changed" || event.ProjectID != "project" {
+	if event := readControlEvent(t, ctx, conn); event.Event != "session_preferences_changed" || !event.CloudOrigin || event.ProjectID != "project" {
 		t.Fatalf("preference event = %#v", event)
 	}
 	if got := atomic.LoadInt32(&agentEventSubscriptions); got != 0 {
@@ -259,10 +488,54 @@ func TestDeviceControlEventsWSForwardsOnlyDeviceControlEvents(t *testing.T) {
 	}
 }
 
+func TestDeviceControlEventsWSReconcilesHighestPreferenceRevisionWithCloudProvenance(t *testing.T) {
+	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: t.TempDir() + "/cloud.db", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	cookie := login(t, server)
+	device := createDeviceForTest(t, server, cookie, "macbook")
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	conn := openControlEventsWS(t, testServer.URL, device.Device.ID, cookie)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	if event := readControlEvent(t, ctx, conn); event.Event != "connected" {
+		t.Fatalf("first event = %#v", event)
+	}
+	user := currentUser(t, server, cookie)
+
+	// Burst revisions for the same device/project. Under subscriber or publish
+	// queue pressure the hub must coalesce to the highest revision instead of
+	// dropping it, and the frame must arrive with Cloud provenance.
+	const highest = int64(1000)
+	for revision := int64(1); revision <= highest; revision++ {
+		server.preferenceEvents.send(sessionPreferenceEvent{TargetUserID: user.ID, DeviceID: device.Device.ID, ProjectID: "project", Revision: revision})
+	}
+
+	highestText := strconv.FormatInt(highest, 10)
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		event := readControlEvent(t, ctx, conn)
+		if event.Event != "session_preferences_changed" {
+			continue
+		}
+		body, ok := event.Body.(map[string]any)
+		if !ok || body["revision"] != highestText {
+			continue
+		}
+		if !event.CloudOrigin || event.ProjectID != "project" || body["deviceId"] != device.Device.ID {
+			t.Fatalf("highest revision frame missing Cloud provenance: %#v", event)
+		}
+		return
+	}
+	t.Fatalf("control stream never reconciled to highest preference revision %d", highest)
+}
+
 type controlEvent struct {
-	Event     string `json:"event"`
-	ProjectID string `json:"projectId"`
-	Body      any    `json:"body"`
+	Event       string `json:"event"`
+	CloudOrigin bool   `json:"cloudOrigin"`
+	ProjectID   string `json:"projectId"`
+	Body        any    `json:"body"`
 }
 
 func openControlEventsWS(t *testing.T, serverURL string, deviceID string, cookie *http.Cookie) *websocket.Conn {

@@ -33,7 +33,7 @@ func TestDeviceRPC(t *testing.T) {
 
 	cookie := login(t, server)
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/rpc", bytes.NewBufferString(`{"id":"caller_123","method":"GET","path":"/global/health"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/rpc", bytes.NewBufferString(`{"id":"caller_123","method":"GET","path":"/global/health","cloudOrigin":true}`))
 	request.AddCookie(cookie)
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -100,6 +100,9 @@ func runTestAgent(t *testing.T, ctx context.Context, serverURL string, deviceID 
 		}
 		if request.Type != protocol.MessageTypeRequest {
 			continue
+		}
+		if request.CloudOrigin {
+			t.Errorf("client RPC envelope retained forged CloudOrigin")
 		}
 		response := protocol.Envelope{
 			ID:     request.ID,

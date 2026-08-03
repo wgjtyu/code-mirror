@@ -118,6 +118,5 @@ function opencodeProjectTime(project: OpencodeProject) {
 
 function resourceActivityTime(resource: SessionResource) {
   return normalizeTimestamp(resource.lastActivityTime)
-    ?? normalizeTimestamp(resource.updatedAt)
-    ?? normalizeTimestamp(resource.seenAt);
+    ?? normalizeTimestamp(resource.updatedAt);
 }

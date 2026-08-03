@@ -46,6 +46,9 @@ func TestDirectOfferForwardsAuthoritativeScopeAndSTUN(t *testing.T) {
 		if err := json.Unmarshal(request.Body, &offer); err != nil {
 			t.Fatalf("decode offer: %v", err)
 		}
+		if !request.CloudOrigin {
+			t.Fatal("Cloud direct offer was not provenance stamped")
+		}
 		requests <- offer
 		body, _ := json.Marshal(protocol.DirectOfferResponse{LeaseID: offer.LeaseID, AnswerSDP: testDirectOfferSDP, ExpiresAt: offer.Scope.ExpiresAt})
 		return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}
