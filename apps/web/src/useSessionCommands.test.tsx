@@ -15,6 +15,7 @@ function baseOptions() {
   return {
     activeDirectory: "/active",
     addNotificationHistory: vi.fn(), busyAction: null, canCreateSession: true, isMobileConsole: false,
+    createNotification: vi.fn(async () => {}), deviceName: "dev name",
     loadSessions: vi.fn(async () => {}), promptWithoutSession: "", projectPathInput: "/input",
     refreshModelLimits: vi.fn(async () => {}), refreshProjectsAndResources: vi.fn(async () => {}), refreshSelectedSessionStatus: vi.fn(async () => {}),
     rememberSessionProjects: state.rememberSessionProjects, selectedDeviceId: "dev_1", selectedSessionId: "ses_1", selectedSessionViewOnly: false,
@@ -93,5 +94,71 @@ describe("useSessionCommands regenerateSessionTitle", () => {
     await request;
     expect(useWebStore.getState().sessions[0].title).toBe("Other project");
     expect(useWebStore.getState().sessionsByProjectKey["dev_1:/repo"][0].title).toBe("Updated old");
+  });
+});
+
+describe("useSessionCommands restartCurrentServe", () => {
+  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); });
+
+  it("sends a pathless restart request, notifies the device, and refreshes the current project", async () => {
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("/repo");
+    const options = { ...baseOptions(), activeDirectory: "/repo" };
+    mockedOpencode.mockResolvedValue({ serveRoot: "/repo", restarted: true } as never);
+    const { result } = renderHook(() => useSessionCommands(options));
+    await act(async () => { await result.current.restartCurrentServe(); });
+    expect(mockedOpencode).toHaveBeenCalledWith("dev_1", { method: "POST", path: "/cm/restart" });
+    expect(options.createNotification).toHaveBeenCalledWith(expect.objectContaining({
+      sourceKey: expect.stringMatching(/^restart:dev_1:/),
+      title: "opencode serve restarted",
+      message: "dev name",
+      target: { deviceId: "dev_1" },
+    }));
+    expect(options.refreshProjectsAndResources).toHaveBeenCalled();
+    expect(options.loadSessions).toHaveBeenCalledWith("/repo", { force: true });
+    expect(options.refreshModelLimits).toHaveBeenCalledWith("/repo");
+  });
+
+  it("restarts with no active project and skips project-scoped refresh", async () => {
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("");
+    const options = { ...baseOptions(), activeDirectory: "", projectPathInput: "" };
+    mockedOpencode.mockResolvedValue({ serveRoot: "/repo", restarted: true } as never);
+    const { result } = renderHook(() => useSessionCommands(options));
+    await act(async () => { await result.current.restartCurrentServe(); });
+    expect(mockedOpencode).toHaveBeenCalledWith("dev_1", { method: "POST", path: "/cm/restart" });
+    expect(options.refreshProjectsAndResources).toHaveBeenCalled();
+    expect(options.loadSessions).not.toHaveBeenCalled();
+    expect(options.refreshModelLimits).not.toHaveBeenCalled();
+  });
+
+  it("does not rebind a stale project when the device context changes during restart", async () => {
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("/repo");
+    let resolve!: (value: unknown) => void;
+    mockedOpencode.mockImplementation(() => new Promise((complete) => { resolve = complete; }) as never);
+    const options = { ...baseOptions(), activeDirectory: "/repo" };
+    const { result } = renderHook(() => useSessionCommands(options));
+    let request!: Promise<void>;
+    await act(async () => { request = result.current.restartCurrentServe(); });
+    useWebStore.getState().setSelectedDeviceId("dev_2");
+    useWebStore.getState().setActiveProjectPath("/other");
+    await act(async () => { resolve({ restarted: true }); });
+    await request;
+    expect(mockedOpencode).toHaveBeenCalledWith("dev_1", { method: "POST", path: "/cm/restart" });
+    expect(options.refreshProjectsAndResources).toHaveBeenCalled();
+    expect(options.loadSessions).not.toHaveBeenCalled();
+    expect(options.refreshModelLimits).not.toHaveBeenCalled();
+  });
+
+  it("reports failure with a pathless log entry", async () => {
+    useWebStore.getState().setSelectedDeviceId("dev_1");
+    useWebStore.getState().setActiveProjectPath("");
+    const options = { ...baseOptions(), activeDirectory: "", projectPathInput: "" };
+    mockedOpencode.mockRejectedValue(new Error("restart failed"));
+    const { result } = renderHook(() => useSessionCommands(options));
+    await act(async () => { await result.current.restartCurrentServe(); });
+    expect(options.setError).toHaveBeenCalledWith("restart failed");
+    expect(options.refreshProjectsAndResources).not.toHaveBeenCalled();
   });
 });

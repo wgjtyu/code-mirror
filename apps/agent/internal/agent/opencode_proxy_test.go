@@ -1702,6 +1702,10 @@ func TestOpencodeProxyRestartsManagedServe(t *testing.T) {
 	}
 
 	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
 	manager := NewOpencodeManager(Config{
 		OpencodePath:   os.Args[0],
 		OpencodeHost:   "127.0.0.1",
@@ -1713,7 +1717,14 @@ func TestOpencodeProxyRestartsManagedServe(t *testing.T) {
 	t.Cleanup(manager.StopAll)
 	proxy := OpencodeProxy{Manager: manager}
 
-	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/cm/restart", ProjectPath: workspace})
+	// Populate per-project runtime state across the shared serve so the
+	// restart can prove every entry clears, not only the serve-root key.
+	manager.MarkRequest(project, http.MethodPost, "/session/ses_1/message")
+	manager.MarkRuntimeError(project, fmt.Errorf("boom"))
+	manager.RememberSessions(project, json.RawMessage(`[{"id":"ses_1","directory":"`+project+`"}]`))
+	manager.RememberProjects(json.RawMessage(`[{"id":"proj_1","worktree":"` + project + `"}]`))
+
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/cm/restart"})
 	if err != nil {
 		t.Fatalf("restart handle: %v", err)
 	}
@@ -1726,6 +1737,17 @@ func TestOpencodeProxyRestartsManagedServe(t *testing.T) {
 	}
 	if result.PID == 0 || result.ServeRoot != workspace || result.BaseURL == "" {
 		t.Fatalf("unexpected restart result: %#v", result)
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if len(manager.runtime) != 0 {
+		t.Fatalf("volatile runtime state survived restart: %v", manager.runtime)
+	}
+	if len(manager.sessionProjects) != 1 || manager.sessionProjects["ses_1"] != project {
+		t.Fatalf("durable session identity mapping was lost or overwritten on restart: %v", manager.sessionProjects)
+	}
+	if len(manager.projectIDsByPath) != 1 || manager.projectIDsByPath[project] != "proj_1" {
+		t.Fatalf("durable project identity mapping was lost or overwritten on restart: %v", manager.projectIDsByPath)
 	}
 }
 

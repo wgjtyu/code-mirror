@@ -166,7 +166,7 @@ func TestRestartKillsAndStartsServeProcess(t *testing.T) {
 		t.Fatal("expected initial process")
 	}
 
-	result, err := manager.Restart(context.Background(), ".")
+	result, err := manager.Restart(context.Background())
 	if err != nil {
 		t.Fatalf("restart process: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestRestartStartsServeWhenNotRunning(t *testing.T) {
 	t.Setenv("CODE_MIRROR_HELPER_PROCESS", "1")
 	t.Cleanup(manager.StopAll)
 
-	result, err := manager.Restart(context.Background(), ".")
+	result, err := manager.Restart(context.Background())
 	if err != nil {
 		t.Fatalf("restart missing process: %v", err)
 	}

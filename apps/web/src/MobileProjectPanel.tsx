@@ -8,6 +8,7 @@ import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
 type MobileProjectPanelProps = {
+  canRestartServe: boolean;
   currentPath: string;
   idleProjectPaths?: Set<string>;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
@@ -24,6 +25,7 @@ type MobileProjectPanelProps = {
 };
 
 export function MobileProjectPanel({
+  canRestartServe,
   currentPath,
   idleProjectPaths,
   onProjectListMetricsChange,
@@ -65,7 +67,7 @@ export function MobileProjectPanel({
               size="md"
               variant="light"
               color="blue"
-              disabled={!selectedDeviceId || !currentPath.trim()}
+              disabled={!selectedDeviceId || !canRestartServe}
               loading={restartBusy}
               onClick={onRestartServe}
             >

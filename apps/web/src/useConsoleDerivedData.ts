@@ -82,6 +82,10 @@ export function useConsoleDerivedData({
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
   const activeProjectOperateRole = effectiveAccessRole(undefined, selectedProjectAccessRole, selectedDevice?.accessRole);
   const canCreateSession = Boolean(selectedDeviceId && activeDirectory && canOperate(activeProjectOperateRole));
+  // Restart is device-scoped: it is driven by the selected device's own role,
+  // not by the active project or session role. A legacy device with an
+  // undefined accessRole remains eligible.
+  const canRestartServe = Boolean(selectedDevice && canOperate(selectedDevice?.accessRole));
   const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
   const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
   const selectedSessionForContext = selectedSession && selectedPromptModel
@@ -93,6 +97,7 @@ export function useConsoleDerivedData({
   return {
     activeOpencodeProjectId,
     canCreateSession,
+    canRestartServe,
     canShareSelectedDevice,
     deviceNames,
     idleProjectTimes,

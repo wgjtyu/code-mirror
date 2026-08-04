@@ -2,7 +2,7 @@ import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
 import { CreateCloudNotification, Session, logFrontend, opencode } from "./api";
 import { BusyAction } from "./appTypes";
-import { errorMessage, normalizeCreatedSession, projectName } from "./appHelpers";
+import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
 import { parseModelKey } from "./modelUtils";
 import { SelectedModel, useWebStore } from "./store";
@@ -12,6 +12,7 @@ type UseSessionCommandsOptions = {
   createNotification?: (notification: CreateCloudNotification) => Promise<void>;
   busyAction: BusyAction | null;
   canCreateSession: boolean;
+  deviceName?: string;
   isMobileConsole: boolean;
   loadSessions: (projectPath?: string, options?: { force?: boolean; throwOnError?: boolean }) => Promise<void>;
   promptWithoutSession: string;
@@ -43,6 +44,7 @@ export function useSessionCommands({
   createNotification = async () => undefined,
   busyAction,
   canCreateSession,
+  deviceName,
   isMobileConsole,
   loadSessions,
   promptWithoutSession,
@@ -89,25 +91,28 @@ export function useSessionCommands({
   }
 
   async function restartCurrentServe() {
-    const requestDirectory = activeDirectory || projectPathInput.trim();
-    if (!selectedDeviceId || !requestDirectory || busyAction === "restartServe") return;
+    const deviceId = selectedDeviceId;
+    if (!deviceId || busyAction === "restartServe") return;
     setBusyAction("restartServe");
     setError("");
     try {
-      await opencode(selectedDeviceId, {
-        method: "POST",
-        path: "/cm/restart",
-        projectPath: requestDirectory,
-      });
-      void createNotification({ sourceKey: `restart:${selectedDeviceId}:${Date.now()}`, kind: "success", title: "opencode serve restarted", message: projectName(requestDirectory), color: "green", target: { deviceId: selectedDeviceId, projectPath: requestDirectory } });
-      await Promise.all([
-        loadSessions(requestDirectory, { force: true }),
-        refreshProjectsAndResources(),
-        refreshModelLimits(requestDirectory),
-      ]);
+      await opencode(deviceId, { method: "POST", path: "/cm/restart" });
+      void createNotification({ sourceKey: `restart:${deviceId}:${Date.now()}`, kind: "success", title: "opencode serve restarted", message: deviceName || "device", color: "green", target: { deviceId } });
+      await refreshProjectsAndResources();
+      // The serve restart is device-scoped. Only refresh the current-project
+      // sessions and model limits if the user is still viewing the same
+      // device/project; otherwise the completion must not touch navigation.
+      const requestDirectory = activeDirectory || projectPathInput.trim();
+      const store = useWebStore.getState();
+      if (requestDirectory && store.selectedDeviceId === deviceId && store.activeProjectPath === requestDirectory) {
+        await Promise.all([
+          loadSessions(requestDirectory, { force: true }),
+          refreshModelLimits(requestDirectory),
+        ]);
+      }
     } catch (err) {
       setError(errorMessage(err));
-      void logFrontend("warn", "opencode serve restart failed", { deviceID: selectedDeviceId, requestDirectory, error: errorMessage(err) });
+      void logFrontend("warn", "opencode serve restart failed", { deviceID: deviceId, error: errorMessage(err) });
     } finally {
       setBusyAction(null);
     }

@@ -7,6 +7,7 @@ import type { ProjectListMetrics } from "./ProjectList";
 
 export function ProjectPanel({
   busy,
+  canRestartServe,
   currentPath,
   onOpen,
   onBack,
@@ -26,6 +27,7 @@ export function ProjectPanel({
   title = "Project",
 }: {
   busy: boolean;
+  canRestartServe: boolean;
   currentPath: string;
   onOpen: () => void;
   onBack?: () => void;
@@ -58,7 +60,7 @@ export function ProjectPanel({
           <Title order={2} size="h4">{title}</Title>
         </Group>
         <Group gap="xs" wrap="nowrap">
-          <Button size="xs" variant="light" onClick={onRestartServe} disabled={!selectedDeviceId || !currentPath.trim()} loading={restartBusy}>Restart serve</Button>
+          <Button size="xs" variant="light" onClick={onRestartServe} disabled={!selectedDeviceId || !canRestartServe} loading={restartBusy}>Restart serve</Button>
           <Button size="xs" variant="light" onClick={onRefreshProjects}>Refresh projects</Button>
         </Group>
       </Group>

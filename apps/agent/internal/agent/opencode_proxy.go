@@ -664,16 +664,16 @@ func (p *OpencodeProxy) handleRestart(ctx context.Context, request protocol.Enve
 	if p.Manager == nil {
 		return protocol.Envelope{OK: false, Status: http.StatusServiceUnavailable, Error: "opencode manager is unavailable"}, nil
 	}
-	result, err := p.Manager.Restart(ctx, request.ProjectPath)
+	result, err := p.Manager.Restart(ctx)
 	if err != nil {
-		zap.L().Warn("opencode restart failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
+		zap.L().Warn("opencode restart failed", zap.Error(err))
 		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: err.Error()}, nil
 	}
 	body, err := json.Marshal(result)
 	if err != nil {
 		return protocol.Envelope{}, err
 	}
-	zap.L().Info("opencode restarted", zap.String("requestDirectory", request.ProjectPath), zap.String("baseURL", result.BaseURL), zap.Int("pid", result.PID))
+	zap.L().Info("opencode restarted", zap.String("serveRoot", result.ServeRoot), zap.String("baseURL", result.BaseURL), zap.Int("pid", result.PID))
 	p.pageCache().clear()
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
 }

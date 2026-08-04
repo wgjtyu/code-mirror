@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MobileProjectPanel } from "./MobileProjectPanel";
 
 const baseProps = {
+  canRestartServe: true,
   currentPath: "/workspace/app",
   onRefreshProjects: vi.fn(),
   onRestartServe: vi.fn(),
@@ -93,14 +94,44 @@ describe("MobileProjectPanel", () => {
     expect(onRestartServe).toHaveBeenCalledTimes(1);
   });
 
-  it("disables restart when no device or no current path", () => {
+  it("disables restart when no device is selected", () => {
     render(
       <MantineProvider>
-        <MobileProjectPanel {...baseProps} selectedDeviceId="" currentPath="" />
+        <MobileProjectPanel {...baseProps} selectedDeviceId="" />
       </MantineProvider>,
     );
 
     expect(screen.getByRole("button", { name: "Restart serve" })).toBeDisabled();
+  });
+
+  it("does not disable restart from an empty current path alone", () => {
+    render(
+      <MantineProvider>
+        <MobileProjectPanel {...baseProps} currentPath="" />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Restart serve" })).toBeEnabled();
+  });
+
+  it("disables restart without device-level operate capability", () => {
+    render(
+      <MantineProvider>
+        <MobileProjectPanel {...baseProps} canRestartServe={false} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Restart serve" })).toBeDisabled();
+  });
+
+  it("enables restart for owner/operator/legacy device capability", () => {
+    render(
+      <MantineProvider>
+        <MobileProjectPanel {...baseProps} currentPath="" canRestartServe />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Restart serve" })).toBeEnabled();
   });
 
   it("shows status badge for projects with active status", () => {

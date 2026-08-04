@@ -100,7 +100,16 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), opencodeRPCTimeout(request))
 	defer cancel()
 
-	response, err := tunnel.request(ctx, request)
+	// /cm/restart is device-scoped and project-independent. A legacy client
+	// may still attach a ProjectPath; clear it before forwarding so the Agent
+	// restarts its configured shared serve rather than a project-scoped one.
+	// Device-level operator authorization above remains authoritative.
+	forward := request
+	if request.Path == "/cm/restart" {
+		forward.ProjectPath = ""
+	}
+
+	response, err := tunnel.request(ctx, forward)
 	if err != nil {
 		zap.L().Error("opencode rpc failed",
 			zap.String("deviceID", deviceID),

@@ -34,6 +34,7 @@ type UseConsoleLayoutPropsOptions = {
   busyAction: BusyAction | null;
   canCreateSession: boolean;
   canManageLegacyDevices: boolean;
+  canRestartServe: boolean;
   canShareSelectedDevice: boolean;
   canonicalProjectId: string;
   canPrintMessage: (message: MessageBundle) => boolean;
@@ -143,6 +144,7 @@ export function buildConsoleLayoutProps({
   busyAction,
   canCreateSession,
   canManageLegacyDevices,
+  canRestartServe,
   canShareSelectedDevice,
   canonicalProjectId,
   canPrintMessage,
@@ -254,6 +256,7 @@ export function buildConsoleLayoutProps({
   };
   const baseProjectPanelProps = {
     busy: busyAction === "loadSessions",
+    canRestartServe,
     currentPath: projectPathInput,
     onPathChange: setProjectPath,
     onBack: onProjectBack,

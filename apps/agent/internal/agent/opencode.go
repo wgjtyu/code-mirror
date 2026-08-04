@@ -416,9 +416,19 @@ func (m *OpencodeManager) ServeEpoch(requestDirectory string) uint64 {
 	return m.serveEpochs[root]
 }
 
-func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) (OpencodeRestartResult, error) {
+// Restart is device-scoped and project-independent: it restarts the single
+// shared serve rooted at the first configured workspace root and clears all
+// volatile per-project runtime/busy/error state. Durable identity mappings
+// (session->directory and project path->ID) survive the restart. Runtime state
+// is cleared at invalidation and again after a successful start to remove any
+// writes that occurred during the lifecycle transition.
+func (m *OpencodeManager) Restart(ctx context.Context) (OpencodeRestartResult, error) {
+	serveRoot, err := m.serveRoot()
+	if err != nil {
+		return OpencodeRestartResult{}, err
+	}
 	m.lifecycleMu.Lock()
-	instance, err := m.InstanceForRequest(requestDirectory)
+	instance, err := m.InstanceForRequest(serveRoot)
 	if err != nil {
 		m.lifecycleMu.Unlock()
 		return OpencodeRestartResult{}, err
@@ -431,7 +441,9 @@ func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) 
 	delete(m.processes, instance.ServeRoot)
 	delete(m.processDone, instance.ServeRoot)
 	delete(m.restored, instance.ServeRoot)
-	delete(m.runtime, instance.ServeRoot)
+	// sessionProjects and projectIDsByPath are durable identity mappings that
+	// survive a serve restart; only volatile runtime state is cleared here.
+	m.runtime = make(map[string]opencodeRuntimeState)
 	m.mu.Unlock()
 	m.deletePersisted(instance.ServeRoot)
 
@@ -450,6 +462,14 @@ func (m *OpencodeManager) Restart(ctx context.Context, requestDirectory string) 
 	}
 
 	cmd, err = m.startInstance(ctx, instance)
+	if err == nil {
+		// Clear runtime again now that the new serve is up; any runtime writes
+		// that happened between the invalidation above and this point belong to
+		// the old serve and must not leak into the restarted one.
+		m.mu.Lock()
+		m.runtime = make(map[string]opencodeRuntimeState)
+		m.mu.Unlock()
+	}
 	m.lifecycleMu.Unlock()
 	m.notifyServeChange()
 	if err != nil {
