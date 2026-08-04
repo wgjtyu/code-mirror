@@ -9,9 +9,10 @@ stun_template_root=/tmp/code-mirror-stun-template-fixture
 stun_disable_root=/tmp/code-mirror-stun-disable-fixture
 stun_enabled_preflight_root=/tmp/code-mirror-stun-enabled-preflight-fixture
 vapid_root=/tmp/code-mirror-vapid-fixture
+vapid_inventory_root=/tmp/code-mirror-vapid-inventory-fixture
 
 cleanup() {
-  rm -rf "$fixture_root" "$check_root" "$confirmation_root" "$snapshot_guard_root" "$stun_template_root" "$stun_disable_root" "$stun_enabled_preflight_root" "$vapid_root"
+  rm -rf "$fixture_root" "$check_root" "$confirmation_root" "$snapshot_guard_root" "$stun_template_root" "$stun_disable_root" "$stun_enabled_preflight_root" "$vapid_root" "$vapid_inventory_root"
 }
 
 trap cleanup EXIT HUP INT TERM
@@ -24,6 +25,7 @@ ansible-playbook -i 'localhost,' deploy/tests/stun-template-fixture.yml
 ansible-playbook -i 'localhost,' deploy/tests/stun-disable-fixture.yml
 ansible-playbook -i 'localhost,' deploy/tests/stun-enabled-preflight-fixture.yml
 ansible-playbook -i 'localhost,' deploy/tests/vapid-env-template-fixture.yml
+ansible-playbook -i deploy/tests/inventory/vapid-precedence.ini deploy/vapid-inventory-precedence-fixture.yml
 
 if printf 'not confirmed\n' | ansible-playbook -i 'fixture-first,fixture-second,' deploy/tests/caddy-reload-confirmation-fixture.yml; then
   printf '%s\n' 'confirmation fixture unexpectedly succeeded' >&2

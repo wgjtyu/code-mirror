@@ -47,9 +47,9 @@ code_mirror_stun_server_name: "Code Mirror STUN"
 code_mirror_direct_stun_urls: "{{ ('stun:' ~ code_mirror_direct_stun_dns_name ~ ':' ~ (code_mirror_stun_listen_port | string)) if (code_mirror_stun_enabled | default(false) | bool) else '' }}"
 
 # Idle Web Push is opt-in and requires all three VAPID values together; the
-# playbook and Cloud reject a partial set. Supply the secret values in
-# inventory or Ansible Vault, never in this file. They render only into the
-# root-owned 0600 cloud.env and are never logged.
-code_mirror_vapid_public_key: ""
-code_mirror_vapid_private_key: ""
-code_mirror_vapid_subject: ""
+# playbook and Cloud reject a partial set. There are deliberately no defaults
+# here: this file is discovered as playbook group_vars/all, which outranks
+# inventory [code_mirror:vars], so explicit empty values would shadow values
+# supplied in inventory. Supply the secret values in inventory or Ansible
+# Vault, never in this file. They render only into the root-owned 0600
+# cloud.env and are never logged.

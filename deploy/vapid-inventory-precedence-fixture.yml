@@ -1,0 +1,46 @@
+---
+- name: Verify inventory [code_mirror:vars] VAPID values survive playbook group_vars/all
+  hosts: code_mirror
+  connection: local
+  gather_facts: false
+  vars:
+    fixture_root: /tmp/code-mirror-vapid-inventory-fixture
+    code_mirror_public_url: https://fixture.example.test
+    code_mirror_cloud_password: fixture-password
+    code_mirror_resource_secret: fixture-resource-secret
+  tasks:
+    - name: Assert inventory [code_mirror:vars] reach the play
+      ansible.builtin.assert:
+        that:
+          - code_mirror_vapid_public_key == "fixture-inventory-public-key"
+          - code_mirror_vapid_private_key == "fixture-inventory-private-key"
+          - code_mirror_vapid_subject == "mailto:fixture-inventory@example.test"
+
+    - name: Prepare isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+
+    - name: Render env file from inventory-provided VAPID values
+      ansible.builtin.template:
+        src: templates/code-mirror.env.j2
+        dest: "{{ fixture_root }}/cloud-inventory.env"
+        mode: "0600"
+
+    - name: Read env file rendered from inventory values
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/cloud-inventory.env"
+      register: code_mirror_vapid_inventory_env
+
+    - name: Assert inventory VAPID values render all CODE_MIRROR_VAPID_* entries
+      ansible.builtin.assert:
+        that:
+          - "'CODE_MIRROR_VAPID_PUBLIC_KEY=fixture-inventory-public-key' in (code_mirror_vapid_inventory_env.content | b64decode)"
+          - "'CODE_MIRROR_VAPID_PRIVATE_KEY=fixture-inventory-private-key' in (code_mirror_vapid_inventory_env.content | b64decode)"
+          - "'CODE_MIRROR_VAPID_SUBJECT=mailto:fixture-inventory@example.test' in (code_mirror_vapid_inventory_env.content | b64decode)"
+
+    - name: Remove isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent
