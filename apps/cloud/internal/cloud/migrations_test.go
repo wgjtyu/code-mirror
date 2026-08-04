@@ -17,16 +17,16 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "notifications", "notification_revisions", "schema_migrations"} {
+	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "notifications", "notification_revisions", "web_push_subscriptions", "prompt_watches", "prompt_watch_epochs", "push_outbox", "push_outbox_deliveries", "schema_migrations"} {
 		if !testTableExists(t, db, table) {
 			t.Fatalf("expected table %s to exist", table)
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 16 {
-		t.Fatalf("expected 16 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 19 {
+		t.Fatalf("expected 19 applied migrations, got %d", count)
 	}
-	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at"} {
+	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created"} {
 		if !testIndexExists(t, db, index) {
 			t.Fatalf("expected index %s to exist", index)
 		}
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 16 {
-		t.Fatalf("expected 16 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 19 {
+		t.Fatalf("expected 19 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 16 {
-		t.Fatalf("expected 16 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 19 {
+		t.Fatalf("expected 19 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)

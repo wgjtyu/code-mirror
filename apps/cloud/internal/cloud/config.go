@@ -32,6 +32,9 @@ type Config struct {
 	LogKey               string
 	LogLevel             string
 	DirectSTUNURLs       []string
+	VAPIDPublicKey       string
+	VAPIDPrivateKey      string
+	VAPIDSubject         string
 }
 
 const defaultResourceHMACSecret = "code-mirror-default-resource-secret-change-in-production"
@@ -74,6 +77,9 @@ func LoadConfig() Config {
 		LogKey:               os.Getenv("CODE_MIRROR_LOG_KEY"),
 		LogLevel:             getenv("CODE_MIRROR_LOG_LEVEL", "debug"),
 		DirectSTUNURLs:       getenvCSV("CODE_MIRROR_DIRECT_STUN_URLS"),
+		VAPIDPublicKey:       os.Getenv("CODE_MIRROR_VAPID_PUBLIC_KEY"),
+		VAPIDPrivateKey:      os.Getenv("CODE_MIRROR_VAPID_PRIVATE_KEY"),
+		VAPIDSubject:         os.Getenv("CODE_MIRROR_VAPID_SUBJECT"),
 	}
 }
 
@@ -89,6 +95,39 @@ func (c Config) AuthSessionTTL() time.Duration {
 		return c.SessionTTL
 	}
 	return 30 * 24 * time.Hour
+}
+
+func (c Config) SecureCookies() bool {
+	if c.Production {
+		return true
+	}
+	publicURL, err := url.Parse(c.PublicURL)
+	return err == nil && publicURL.Scheme == "https"
+}
+
+func (c Config) WebPushEnabled() bool {
+	return c.VAPIDPublicKey != "" && c.VAPIDPrivateKey != "" && c.VAPIDSubject != ""
+}
+
+// NormalizedVAPIDPublicKey returns the application server key in canonical
+// base64url form so both the browser and webpush-go see a consistent value.
+func (c Config) NormalizedVAPIDPublicKey() string {
+	canonical, err := canonicalVAPIDKey(c.VAPIDPublicKey)
+	if err != nil {
+		return c.VAPIDPublicKey
+	}
+	return canonical
+}
+
+// NormalizedVAPIDSubject returns the subscriber value in the exact form the
+// webpush-go dependency expects (https: URL or bare e-mail address). See
+// normalizeVAPIDSubject.
+func (c Config) NormalizedVAPIDSubject() string {
+	normalized, err := normalizeVAPIDSubject(c.VAPIDSubject)
+	if err != nil {
+		return c.VAPIDSubject
+	}
+	return normalized
 }
 
 func (c Config) Validate() error {
@@ -112,15 +151,27 @@ func (c Config) Validate() error {
 	if err := protocol.ValidateSTUNURLs(c.DirectSTUNURLs); err != nil {
 		return fmt.Errorf("CODE_MIRROR_DIRECT_STUN_URLS: %w", err)
 	}
-	return nil
-}
-
-func (c Config) SecureCookies() bool {
-	if c.Production {
-		return true
+	if !c.WebPushEnabled() {
+		if c.VAPIDPublicKey != "" || c.VAPIDPrivateKey != "" || c.VAPIDSubject != "" {
+			return fmt.Errorf("CODE_MIRROR_VAPID_PUBLIC_KEY, CODE_MIRROR_VAPID_PRIVATE_KEY, and CODE_MIRROR_VAPID_SUBJECT must all be set together or all left empty to disable idle Web Push")
+		}
+		return nil
 	}
-	publicURL, err := url.Parse(c.PublicURL)
-	return err == nil && publicURL.Scheme == "https"
+	publicKey, err := decodeVAPIDPublicKey(c.VAPIDPublicKey)
+	if err != nil {
+		return fmt.Errorf("CODE_MIRROR_VAPID_PUBLIC_KEY is invalid: %w", err)
+	}
+	privateKey, err := decodeVAPIDPrivateKey(c.VAPIDPrivateKey)
+	if err != nil {
+		return fmt.Errorf("CODE_MIRROR_VAPID_PRIVATE_KEY is invalid: %w", err)
+	}
+	if !vapidKeyPairMatches(publicKey, privateKey) {
+		return fmt.Errorf("CODE_MIRROR_VAPID_PUBLIC_KEY and CODE_MIRROR_VAPID_PRIVATE_KEY do not match")
+	}
+	if _, err := normalizeVAPIDSubject(c.VAPIDSubject); err != nil {
+		return fmt.Errorf("CODE_MIRROR_VAPID_SUBJECT must be a mailto: or https: URL: %w", err)
+	}
+	return nil
 }
 
 func getenv(key string, fallback string) string {

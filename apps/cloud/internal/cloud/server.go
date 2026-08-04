@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net"
@@ -63,25 +64,37 @@ func (r *deviceLockRegistry) lock(deviceID string) func() {
 }
 
 type Server struct {
-	config             Config
-	auth               *authStore
-	mailer             mailer
-	turnstile          turnstileVerifier
-	devices            *deviceStore
-	resources          *resourceStore
-	notifications      *notificationStore
-	notificationEvents *notificationHub
-	tunnels            *tunnelRegistry
-	events             *eventHub
-	grantEvents        *grantEventHub
-	preferenceEvents   *sessionPreferenceEventHub
-	eventBridges       *deviceEventBridges
-	directLeases       *directLeaseRegistry
-	directCloseQueue   chan directCloseJob
-	deviceLifecycleMu  sync.Mutex
-	deviceLocks        *deviceLockRegistry
-	mux                *http.ServeMux
-	startupErr         error
+	config                 Config
+	auth                   *authStore
+	mailer                 mailer
+	turnstile              turnstileVerifier
+	devices                *deviceStore
+	resources              *resourceStore
+	notifications          *notificationStore
+	notificationEvents     *notificationHub
+	tunnels                *tunnelRegistry
+	events                 *eventHub
+	grantEvents            *grantEventHub
+	preferenceEvents       *sessionPreferenceEventHub
+	eventBridges           *deviceEventBridges
+	directLeases           *directLeaseRegistry
+	directCloseQueue       chan directCloseJob
+	pushDB                 *sql.DB
+	promptWatchStore       *promptWatchStore
+	promptWatchCoordinator *promptWatchCoordinator
+	pushDispatcher         *pushDispatcher
+	deviceLifecycleMu      sync.Mutex
+	deviceLocks            *deviceLockRegistry
+	// deliveryLocks provides per-subscription synchronization for outbox
+	// delivery. A delivery claims its subscription for the whole send, and
+	// session/user invalidation and endpoint reassociation take the same
+	// per-subscription locks, so a logout/disable/reassociation either blocks a
+	// not-yet-started send or is ordered after an in-flight one. Unlike a single
+	// global lock, one slow endpoint delays only its own subscription's
+	// operations, never every user's revocation.
+	deliveryLocks *pushDeliveryRegistry
+	mux           *http.ServeMux
+	startupErr    error
 }
 
 func NewServer(config Config) *Server {
@@ -120,12 +133,28 @@ func NewServer(config Config) *Server {
 		eventBridges:       newDeviceEventBridges(),
 		directLeases:       newDirectLeaseRegistry(),
 		directCloseQueue:   make(chan directCloseJob, directGlobalLeaseCap),
+		pushDB:             db,
+		promptWatchStore:   newPromptWatchStore(db),
 		deviceLocks:        newDeviceLockRegistry(),
 		mux:                http.NewServeMux(),
+		deliveryLocks:      newPushDeliveryRegistry(),
 		startupErr:         startupErr,
 	}
+	server.promptWatchCoordinator = newPromptWatchCoordinator(server)
+	server.pushDispatcher = newPushDispatcher(server)
+	auth.sessionPushInvalidator = server.invalidateSessionAndPush
+	auth.userPushInvalidatorTx = server.invalidateUserPushStateTx
 	for range directCloseWorkerCount {
 		go server.runDirectCloseWorker()
+	}
+	if db != nil {
+		if err := server.discardUnconfirmedPromptWatchesOnStartup(); err != nil && startupErr == nil {
+			startupErr = err
+		}
+		server.promptWatchCoordinator.start()
+		if server.pushDispatcher != nil {
+			server.pushDispatcher.start()
+		}
 	}
 	server.routes()
 	return server
@@ -181,6 +210,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/notifications/{id}", s.requireAuth(s.handleDeleteNotification))
 	s.mux.HandleFunc("DELETE /api/notifications", s.requireAuth(s.handleClearNotifications))
 	s.mux.HandleFunc("GET /api/notifications/events", s.requireAuth(s.handleNotificationEvents))
+	s.mux.HandleFunc("GET /api/push/config", s.requireAuth(s.handleGetPushConfig))
+	s.mux.HandleFunc("PUT /api/push/subscriptions", s.requireAuth(s.handlePutPushSubscription))
+	s.mux.HandleFunc("DELETE /api/push/subscriptions", s.requireAuth(s.handleDeletePushSubscription))
 	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
 	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}/session-preferences", s.requireAuth(s.handleListSessionPreferences))
@@ -327,7 +359,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	user, _ := s.currentUser(r)
 	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		s.auth.logout(cookie.Value)
+		// The session and its push state (subscriptions, outbox rows, prompt
+		// watches) are removed together under the delivery locks. A lock
+		// discovery or store failure fails closed: the logout reports the
+		// project's normal server error and leaves the session and cookie
+		// intact so the caller can retry, rather than reporting success while
+		// push state may still be bound to a live session.
+		if !s.invalidateSessionAndPush(cookie.Value) {
+			writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not clear push state for the session")
+			return
+		}
 	}
 	s.closeActiveDirectLeases(s.directLeases.removeUser(user.ID))
 	http.SetCookie(w, &http.Cookie{
@@ -362,7 +403,18 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid password request")
 		return
 	}
-	if err := s.auth.changePassword(user.ID, request.CurrentPassword, request.NewPassword); err != nil {
+	// changePassword atomically updates the password and invalidates every user
+	// session and the push state bound to them; lock the user's subscriptions so
+	// no in-flight send can race the invalidation. A lock-discovery failure
+	// fails closed: the change is refused rather than running unlocked.
+	unlock, err := s.lockUserSubscriptions(user.ID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock push subscriptions")
+		return
+	}
+	err = s.auth.changePassword(user.ID, request.CurrentPassword, request.NewPassword)
+	unlock()
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "password_change_failed", err.Error())
 		return
 	}
@@ -914,7 +966,14 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid password request")
 		return
 	}
-	if err := s.auth.resetUserPassword(r.PathValue("id"), request.Password); err != nil {
+	unlock, err := s.lockUserSubscriptions(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock push subscriptions")
+		return
+	}
+	err = s.auth.resetUserPassword(r.PathValue("id"), request.Password)
+	unlock()
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "password_reset_failed", err.Error())
 		return
 	}
@@ -923,7 +982,13 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) {
+	unlock, err := s.lockUserSubscriptions(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock push subscriptions")
+		return
+	}
 	user, err := s.auth.setUserDisabled(r.PathValue("id"), true)
+	unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_disable_failed", err.Error())
 		return
@@ -1123,6 +1188,7 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "device_delete_failed", "could not delete device")
 		return
 	}
+	s.removeWatchesForDevice(id)
 	notified := make(map[string]struct{}, len(grants))
 	for _, grant := range grants {
 		if grant.UserID == "" {

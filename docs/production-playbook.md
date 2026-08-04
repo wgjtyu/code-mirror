@@ -86,6 +86,34 @@ The application directory and Cloud binary are root-owned mode `0755`. The servi
 
 The Cloud build script defaults to `GOOS=linux`, `GOARCH=amd64`, and `CGO_ENABLED=0` because the production VPS target is fixed to Linux amd64. The deploy playbook verifies that the local binary is an x86-64 ELF before uploading it.
 
+## Optional Idle Web Push (VAPID)
+
+Cloud can send a Web Push notification when a task started through Cloud with `prompt_async` reaches idle, reaching an installed Web app whose page is suspended or closed. It is opt-in and all-or-none: set all three of these inventory or Vault variables together, or leave all three unset to keep Web Push disabled. The playbook rejects a partial set before any deployment write, and Cloud repeats the check at startup, where it also validates that the public key is an uncompressed P-256 point, the private key is a matching 32-byte scalar, and the subject is a `mailto:` or `https:` URL.
+
+Generate a fresh key pair:
+
+```sh
+npx web-push generate-vapid-keys --json
+```
+
+Then put the values in Ansible Vault (never plain inventory or this repo):
+
+```ini
+code_mirror_vapid_public_key=<publicKey from the output>
+code_mirror_vapid_private_key=<privateKey from the output>
+code_mirror_vapid_subject=mailto:admin@code-mirror.example.com
+```
+
+Redeploy with the playbook. The values render only into the root-owned mode `0600` `/etc/code-mirror/cloud.env` as `CODE_MIRROR_VAPID_PUBLIC_KEY`, `CODE_MIRROR_VAPID_PRIVATE_KEY`, and `CODE_MIRROR_VAPID_SUBJECT`; the env-file task runs with `no_log` and the deployment summary prints only whether idle Web Push is enabled. The manual service example (`deploy/systemd/code-mirror-cloud.service.example`) shows the equivalent `Environment` lines, with `EnvironmentFile` preferred for the private key.
+
+Keep the private key in your disaster-recovery backups; without it Cloud cannot sign pushes and every send fails until the key is replaced. Rotate by generating a new pair, updating all three variables, and redeploying; the Web client detects the changed application-server key and re-subscribes automatically, and old subscriptions are discarded.
+
+Verify after deployment: enable "Push idle notifications" in the installed app's Settings, then run a Cloud task to idle while the page is closed. The push-only service worker shows the native notification; the durable in-app notification history is authoritative regardless of native display.
+
+Web Push on iOS/iPadOS requires iOS/iPadOS 16.4+, an HTTPS origin, and an installed home-screen app — a Safari tab cannot push. Add the app with Share → "Add to Home Screen", open it, then grant the notification permission by activating the "Enable push" control inside that user gesture; Safari ignores permission requests without one.
+
+Idle Web Push assumes a single Cloud process. Durable watchers, the one-per-device Agent event subscriber, and the push outbox are not distributed; do not run multiple Cloud processes behind the proxy until shared leasing, cross-process coordination, and safe outbox claiming exist (ADR-0039).
+
 ## Cloud Logs
 
 Production Cloud logs are written to:

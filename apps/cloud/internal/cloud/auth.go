@@ -31,6 +31,16 @@ type authStore struct {
 	db              *sql.DB
 	mu              sync.Mutex
 	sessions        map[string]time.Time
+	// sessionPushInvalidator is registered by the Server. It removes the
+	// session row together with its push subscriptions, outbox rows, and
+	// prompt watches while serialized against in-flight delivery.
+	sessionPushInvalidator func(token string) bool
+	// userPushInvalidatorTx is registered by the Server. It removes the push
+	// subscriptions, outbox rows, and prompt watches bound to a user's sessions
+	// within the caller's transaction, so a password change or user disable can
+	// invalidate all of them atomically with the password update. A cleanup
+	// failure rolls back the whole transaction, including the password change.
+	userPushInvalidatorTx func(tx *sql.Tx, userID string) error
 }
 
 type sessionDiagnostic struct {
@@ -210,14 +220,40 @@ func (a *authStore) valid(token string) bool {
 	return true
 }
 
-func (a *authStore) logout(token string) {
-	if a.db != nil {
-		_, _ = a.db.Exec("DELETE FROM auth_sessions WHERE token = ?", token)
-		return
+// deleteAuthSessionAndPush removes a session row and any push state bound to
+// it. When a sessionPushInvalidator is registered (the Server), the session
+// row and its push state are removed together under the server's delivery
+// lock.
+func (a *authStore) deleteAuthSessionAndPush(token string) bool {
+	if token == "" {
+		return false
 	}
-	a.mu.Lock()
-	delete(a.sessions, token)
-	a.mu.Unlock()
+	if a.sessionPushInvalidator != nil {
+		return a.sessionPushInvalidator(token)
+	}
+	return a.deleteSessionOnly(token)
+}
+
+// deleteSessionOnly removes just the session row (or the in-memory session).
+// Standalone auth stores without a registered invalidator use this directly.
+func (a *authStore) deleteSessionOnly(token string) bool {
+	if token == "" {
+		return false
+	}
+	if a.db == nil {
+		a.mu.Lock()
+		_, existed := a.sessions[token]
+		delete(a.sessions, token)
+		a.mu.Unlock()
+		return existed
+	}
+	result, err := a.db.Exec("DELETE FROM auth_sessions WHERE token = ?", token)
+	if err != nil {
+		zap.L().Warn("could not delete auth session", zap.String("sessionTokenPrefix", tokenPrefix(token)), zap.Error(err))
+		return false
+	}
+	affected, _ := result.RowsAffected()
+	return affected > 0
 }
 
 func (a *authStore) userForToken(token string) (User, bool) {
@@ -309,8 +345,17 @@ func (a *authStore) changePassword(userID string, currentPassword string, newPas
 		a.password = newPassword
 		return nil
 	}
+	// The password update and the invalidation of every session, push
+	// subscription, outbox row, and prompt watch commit in one transaction. If
+	// any cleanup step fails the password change is rolled back, so a failed
+	// invalidation can never leave a changed password behind.
+	tx, err := a.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	var currentHash string
-	if err := a.db.QueryRow("SELECT password_hash FROM users WHERE id = ?", userID).Scan(&currentHash); err != nil {
+	if err := tx.QueryRow("SELECT password_hash FROM users WHERE id = ?", userID).Scan(&currentHash); err != nil {
 		return errors.New("user not found")
 	}
 	if bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(currentPassword)) != nil {
@@ -320,8 +365,19 @@ func (a *authStore) changePassword(userID string, currentPassword string, newPas
 	if err != nil {
 		return err
 	}
-	_, err = a.db.Exec("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", hash, time.Now().UTC().Format(time.RFC3339Nano), userID)
-	return err
+	if _, err := tx.Exec("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", hash, time.Now().UTC().Format(time.RFC3339Nano), userID); err != nil {
+		return err
+	}
+	if err := a.invalidateUserPushStateTx(tx, userID); err != nil {
+		return err
+	}
+	// A password change invalidates every existing session, including the one
+	// that just performed the change, so an old cookie can never authenticate
+	// again.
+	if _, err := tx.Exec("DELETE FROM auth_sessions WHERE user_id = ?", userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (a *authStore) insertSession(token string, userID string, expiresAt time.Time) error {
@@ -354,7 +410,7 @@ WHERE auth_sessions.token = ? AND users.disabled = 0`, token).Scan(&expiresAtTex
 	}
 	expiresAt, err := time.Parse(time.RFC3339Nano, expiresAtText)
 	if err != nil || time.Now().After(expiresAt) {
-		_, _ = a.db.Exec("DELETE FROM auth_sessions WHERE token = ?", token)
+		a.deleteAuthSessionAndPush(token)
 		return false
 	}
 	return true
@@ -871,18 +927,39 @@ func (a *authStore) resetUserPassword(userID string, password string) error {
 	if len(password) < 8 {
 		return errors.New("password must be at least 8 characters")
 	}
-	if _, err := a.getUser(userID); err != nil {
-		return err
+	if a.db == nil {
+		return errors.New("user management requires database auth")
 	}
 	hash, err := hashPassword(password)
 	if err != nil {
 		return err
 	}
-	_, err = a.db.Exec("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", hash, time.Now().UTC().Format(time.RFC3339Nano), userID)
+	// The password update and the invalidation of every session, push
+	// subscription, outbox row, and prompt watch commit in one transaction. A
+	// cleanup failure rolls the password change back.
+	tx, err := a.db.Begin()
 	if err != nil {
 		return err
 	}
-	return a.deleteUserSessions(userID)
+	defer tx.Rollback()
+	result, err := tx.Exec("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", hash, time.Now().UTC().Format(time.RFC3339Nano), userID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return errors.New("user not found")
+	}
+	if err := a.invalidateUserPushStateTx(tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM auth_sessions WHERE user_id = ?", userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (a *authStore) setUserDisabled(userID string, disabled bool) (User, error) {
@@ -897,14 +974,27 @@ func (a *authStore) setUserDisabled(userID string, disabled bool) (User, error) 
 	if disabled {
 		disabledValue = 1
 	}
-	_, err = a.db.Exec("UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?", disabledValue, time.Now().UTC().Format(time.RFC3339Nano), userID)
+	// Disabling a user updates the flag and invalidates every session and its
+	// push state in one transaction, so a partial failure cannot leave a
+	// disabled user with live sessions.
+	tx, err := a.db.Begin()
 	if err != nil {
 		return User{}, err
 	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE users SET disabled = ?, updated_at = ? WHERE id = ?", disabledValue, time.Now().UTC().Format(time.RFC3339Nano), userID); err != nil {
+		return User{}, err
+	}
 	if disabled {
-		if err := a.deleteUserSessions(userID); err != nil {
+		if err := a.invalidateUserPushStateTx(tx, userID); err != nil {
 			return User{}, err
 		}
+		if _, err := tx.Exec("DELETE FROM auth_sessions WHERE user_id = ?", userID); err != nil {
+			return User{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
 	}
 	return a.getUser(userID)
 }
@@ -918,9 +1008,28 @@ func (a *authStore) isDefaultAdmin(user User) bool {
 	return user.Username == a.username
 }
 
-func (a *authStore) deleteUserSessions(userID string) error {
-	_, err := a.db.Exec("DELETE FROM auth_sessions WHERE user_id = ?", userID)
-	return err
+// invalidateUserPushStateTx removes the user's push subscriptions, outbox rows,
+// and prompt watches within the given transaction. When the Server registered a
+// userPushInvalidatorTx hook it performs the work; otherwise the standalone
+// store removes the same rows directly (the tables exist whenever database auth
+// is configured).
+func (a *authStore) invalidateUserPushStateTx(tx *sql.Tx, userID string) error {
+	if tx == nil {
+		return errors.New("transaction unavailable")
+	}
+	if a.userPushInvalidatorTx != nil {
+		return a.userPushInvalidatorTx(tx, userID)
+	}
+	for _, statement := range []string{
+		"DELETE FROM web_push_subscriptions WHERE user_id = ?",
+		"DELETE FROM push_outbox WHERE user_id = ?",
+		"DELETE FROM prompt_watches WHERE user_id = ?",
+	} {
+		if _, err := tx.Exec(statement, userID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type userScanner interface {

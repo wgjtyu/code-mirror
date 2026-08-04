@@ -161,6 +161,31 @@ func (s *notificationStore) create(userID string, request createNotificationRequ
 		return Notification{}, false, 0, err
 	}
 	defer tx.Rollback()
+	notification, created, revision, err := s.createTx(tx, userID, request)
+	if err != nil {
+		return Notification{}, false, 0, err
+	}
+	if !created {
+		if err := tx.Rollback(); err != nil {
+			return Notification{}, false, 0, err
+		}
+		current, err := s.revision(userID)
+		return notification, false, current, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Notification{}, false, 0, err
+	}
+	return notification, true, revision, nil
+}
+
+// createTx inserts (or matches an existing) notification using the caller-owned
+// transaction. Callers that need to bundle the notification with additional
+// state (for example the idle Web Push outbox) pass an open transaction here so
+// the notification, revision bump, collapse, and outbox row commit together.
+func (s *notificationStore) createTx(tx *sql.Tx, userID string, request createNotificationRequest) (Notification, bool, int64, error) {
+	if s.db == nil {
+		return Notification{}, false, 0, errors.New("notifications unavailable")
+	}
 	// Acquire the write snapshot before testing the unique key. A deferred read
 	// transaction can otherwise fail with SQLITE_BUSY_SNAPSHOT under contention.
 	revision, err := nextNotificationRevision(tx, userID)
@@ -183,15 +208,13 @@ func (s *notificationStore) create(userID string, request createNotificationRequ
 		return Notification{}, false, 0, err
 	}
 	if inserted == 0 {
-		if err := tx.Rollback(); err != nil {
-			return Notification{}, false, 0, err
+		// The caller is responsible for committing/rolling back this transaction.
+		// We must look up the existing notification in a separate transaction.
+		existing, found, lookupErr := notificationBySourceKeyDB(s.db, userID, request.SourceKey)
+		if lookupErr != nil || !found {
+			return Notification{}, false, 0, lookupErr
 		}
-		existing, found, err := notificationBySourceKeyDB(s.db, userID, request.SourceKey)
-		if err != nil || !found {
-			return Notification{}, false, 0, err
-		}
-		current, err := s.revision(userID)
-		return existing, false, current, err
+		return existing, false, existing.CreatedRevision, nil
 	}
 	if _, err := tx.Exec("DELETE FROM notifications WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?", userID, now.Add(-notificationTombstoneRetention).Format(time.RFC3339Nano)); err != nil {
 		return Notification{}, false, 0, err
@@ -202,9 +225,6 @@ func (s *notificationStore) create(userID string, request createNotificationRequ
 	if _, err := tx.Exec(`UPDATE notifications SET deleted_at = ? WHERE user_id = ? AND deleted_at IS NULL AND id IN (
 SELECT id FROM notifications WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_revision DESC LIMIT -1 OFFSET ?
 )`, now.Format(time.RFC3339Nano), userID, userID, notificationHistoryLimit); err != nil {
-		return Notification{}, false, 0, err
-	}
-	if err := tx.Commit(); err != nil {
 		return Notification{}, false, 0, err
 	}
 	return notification, true, revision, nil

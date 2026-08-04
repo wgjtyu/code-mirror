@@ -59,6 +59,9 @@
           - (code_mirror_cloud_socket | default('') | length == 0) or (code_mirror_cloud_socket | dirname == code_mirror_runtime_dir)
         fail_msg: "Set the required domain, URL, secrets, and a single-level /run/<safe-name> runtime directory; a non-empty code_mirror_cloud_socket must be directly inside code_mirror_runtime_dir."
 
+    - name: Validate optional Web Push VAPID configuration
+      ansible.builtin.include_tasks: tasks/vapid-preflight.yml
+
     - name: Validate optional direct STUN deployment
       ansible.builtin.assert:
         that:
@@ -362,6 +365,7 @@
           - "Caddy TLS certificate: {{ code_mirror_tls_cert_path }}"
           - "Data path: {{ code_mirror_data_dir }}"
           - "Direct STUN: {{ code_mirror_direct_stun_urls | default('disabled') if (code_mirror_stun_enabled | default(false) | bool) else 'disabled' }} (UDP {{ code_mirror_stun_listen_port | default(3478) }} must be opened directly; optional TCP)"
+          - "Idle Web Push (VAPID): {{ 'enabled' if ((code_mirror_vapid_public_key | default('')) | length > 0 and (code_mirror_vapid_private_key | default('')) | length > 0 and (code_mirror_vapid_subject | default('')) | length > 0) else 'disabled' }}"
 
   handlers:
     - name: reload systemd

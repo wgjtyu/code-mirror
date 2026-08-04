@@ -7,7 +7,9 @@ import {
   RequestError,
   decodeMessageBlobUtf8,
   deleteDevice,
+  deletePushSubscription,
   fetchMessageBlobChunk,
+  getPushConfig,
   isAbortError,
   isIncompleteCatalog,
   isMessageBlobDescriptor,
@@ -20,6 +22,7 @@ import {
   resolveSession,
   rotateDeviceCredentials,
   updateSessionPreference,
+  upsertPushSubscription,
   clearNotifications,
   createNotification,
   deleteNotification,
@@ -464,6 +467,48 @@ describe("notification api", () => {
 describe("opencode event urls", () => {
   it("builds the control event websocket URL", () => {
     expect(opencodeControlEventsWSURL("dev/a")).toBe(`ws://${window.location.host}/api/devices/dev/a/control/events/ws`);
+  });
+});
+
+describe("push subscription api", () => {
+  it("fetches push config, upserts, and deletes push subscriptions", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/push/config") {
+        return new Response(JSON.stringify({ enabled: true, applicationServerKey: "BPsK0SuaPQ" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (path === "/api/push/subscriptions" && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toMatchObject({
+          endpoint: "https://push.example.test/sub/1",
+          expirationTime: null,
+          keys: { p256dh: "p", auth: "a" },
+        });
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (path === "/api/push/subscriptions" && init?.method === "DELETE") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({ endpoint: "https://push.example.test/sub/1" });
+        return new Response(JSON.stringify({ deleted: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getPushConfig()).resolves.toEqual({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+    await expect(upsertPushSubscription({
+      endpoint: "https://push.example.test/sub/1",
+      expirationTime: null,
+      keys: { p256dh: "p", auth: "a" },
+    })).resolves.toEqual({ ok: true });
+    await expect(deletePushSubscription("https://push.example.test/sub/1")).resolves.toEqual({ deleted: true });
+
+    const paths = (fetchMock.mock.calls as Array<[RequestInfo, RequestInit]>).map(([path, init]) => `${String(path)} ${init?.method || "GET"}`);
+    expect(paths).toEqual([
+      "/api/push/config GET",
+      "/api/push/subscriptions PUT",
+      "/api/push/subscriptions DELETE",
+    ]);
   });
 });
 

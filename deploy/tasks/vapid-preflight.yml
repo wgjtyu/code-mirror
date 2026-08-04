@@ -1,0 +1,12 @@
+---
+- name: Reject a partial optional Web Push VAPID configuration
+  ansible.builtin.assert:
+    that:
+      - (code_mirror_vapid_public_key | default('') | length > 0) == (code_mirror_vapid_private_key | default('') | length > 0)
+      - (code_mirror_vapid_public_key | default('') | length > 0) == (code_mirror_vapid_subject | default('') | length > 0)
+    fail_msg: >-
+      Idle Web Push requires CODE_MIRROR_VAPID_PUBLIC_KEY, CODE_MIRROR_VAPID_PRIVATE_KEY, and
+      CODE_MIRROR_VAPID_SUBJECT to be supplied all together, or all left empty to keep Web Push
+      disabled. A partial set is rejected before deployment so a broken push-signing configuration
+      cannot be installed; Cloud performs the same all-or-none check and validates the key pair and
+      subject at startup.

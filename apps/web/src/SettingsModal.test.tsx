@@ -23,6 +23,8 @@ const baseProps = {
   onPrintFontSizeChange: vi.fn(),
   onPrintMarginChange: vi.fn(),
   onToastNotificationsChange: vi.fn(),
+  onWebPushSubscribe: vi.fn(),
+  onWebPushDisable: vi.fn(),
   opened: true,
   printDebugEnabled: false,
   printCustomFontFamily: "",
@@ -35,6 +37,7 @@ const baseProps = {
   storageBusy: false,
   storageStats: emptyStorageStats(),
   toastNotificationsEnabled: true,
+  webPushStatus: { state: "default" as const, reason: "permission-default" as const },
 };
 
 describe("SettingsModal", () => {
@@ -73,5 +76,80 @@ describe("SettingsModal", () => {
 
     expect(window.confirm).toHaveBeenCalledOnce();
     expect(onClearMessageCache).not.toHaveBeenCalled();
+  });
+
+  it("shows an Enable push control when web push is in the default state", async () => {
+    const onWebPushSubscribe = vi.fn();
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} onWebPushSubscribe={onWebPushSubscribe} webPushStatus={{ state: "default", reason: "permission-default" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    await userEvent.click(screen.getByRole("button", { name: "Enable push" }));
+    expect(onWebPushSubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("shows an iOS install hint when web push support requires installation", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} webPushStatus={{ state: "not-installed", reason: "ios-requires-installed" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByText(/Add to Home Screen/i)).toBeInTheDocument();
+  });
+
+  it("explains the browser settings path when web push permission is denied", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} webPushStatus={{ state: "denied", reason: "permission-denied" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByText(/browser or device settings/i)).toBeInTheDocument();
+  });
+
+  it("shows that Cloud has disabled web push when its configuration reports it", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} webPushStatus={{ state: "disabled", reason: "cloud-disabled" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByText(/Cloud has disabled Web Push/i)).toBeInTheDocument();
+  });
+
+  it("explains when the browser does not support web push", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} webPushStatus={{ state: "unsupported", reason: "browser-unsupported", message: "no-service-worker" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByText(/does not support Web Push/i)).toBeInTheDocument();
+  });
+
+  it("shows the failure message when web push setup errors", async () => {
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} webPushStatus={{ state: "error", message: "vapid key unavailable" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByText(/Push notification setup failed: vapid key unavailable/i)).toBeInTheDocument();
+  });
+
+  it("shows a subscribed state with a Disable push action", async () => {
+    const onWebPushDisable = vi.fn();
+    render(
+      <MantineProvider>
+        <SettingsModal {...baseProps} onWebPushDisable={onWebPushDisable} webPushStatus={{ state: "subscribed", subscriptionEndpoint: "https://push.example.test/sub/1" }} />
+      </MantineProvider>,
+    );
+    await userEvent.click(screen.getByRole("tab", { name: "Notifications" }));
+    expect(screen.getByText(/Push notifications enabled/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Disable push" }));
+    expect(onWebPushDisable).toHaveBeenCalledOnce();
   });
 });

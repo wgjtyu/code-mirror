@@ -1,0 +1,1203 @@
+package cloud
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+)
+
+type promptWatch struct {
+	ID                string
+	UserID            string
+	AuthSessionID     string
+	DeviceID          string
+	ProjectID         string
+	SessionID         string
+	OpencodeSessionID string
+	Confirmed         bool
+	CreatedAt         time.Time
+	ExpiresAt         time.Time
+	ConfirmedAt       *time.Time
+	CompletedAt       *time.Time
+	SourceKey         string
+}
+
+type promptWatchStore struct {
+	db *sql.DB
+}
+
+func newPromptWatchStore(db *sql.DB) *promptWatchStore {
+	return &promptWatchStore{db: db}
+}
+
+func (s *promptWatchStore) insert(watch promptWatch) error {
+	if s.db == nil {
+		return errors.New("watch store unavailable")
+	}
+	_, err := s.db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,
+		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey)
+	return err
+}
+
+func (s *promptWatchStore) confirm(watchID string) error {
+	if s.db == nil {
+		return errors.New("watch store unavailable")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.db.Exec("UPDATE prompt_watches SET confirmed = 1, confirmed_at = ? WHERE id = ? AND confirmed = 0", now, watchID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return errors.New("watch already confirmed or removed")
+	}
+	return nil
+}
+
+func (s *promptWatchStore) discardUnconfirmed() error {
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec("DELETE FROM prompt_watches WHERE confirmed = 0")
+	return err
+}
+
+func (s *promptWatchStore) deleteUnconfirmed(watchID string) error {
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec("DELETE FROM prompt_watches WHERE id = ? AND confirmed = 0", watchID)
+	return err
+}
+
+func (s *promptWatchStore) deleteUnconfirmedForUser(userID string) error {
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND confirmed = 0", userID)
+	return err
+}
+
+func (s *promptWatchStore) confirmed(deviceID string) ([]promptWatch, error) {
+	if s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? AND device_id = ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano), deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var watches []promptWatch
+	for rows.Next() {
+		watch, err := scanPromptWatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		watches = append(watches, watch)
+	}
+	return watches, rows.Err()
+}
+
+func (s *promptWatchStore) allConfirmed() ([]promptWatch, error) {
+	if s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var watches []promptWatch
+	for rows.Next() {
+		watch, err := scanPromptWatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		watches = append(watches, watch)
+	}
+	return watches, rows.Err()
+}
+
+func (s *promptWatchStore) allActive() ([]promptWatch, error) {
+	if s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var watches []promptWatch
+	for rows.Next() {
+		watch, err := scanPromptWatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		watches = append(watches, watch)
+	}
+	return watches, rows.Err()
+}
+
+func (s *promptWatchStore) hasActive(deviceID string) (bool, error) {
+	if s.db == nil {
+		return false, nil
+	}
+	var count int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM prompt_watches WHERE device_id = ? AND completed_at IS NULL AND expires_at > ?", deviceID, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&count)
+	return count > 0, err
+}
+
+func (s *promptWatchStore) complete(watchIDs []string) error {
+	if s.db == nil || len(watchIDs) == 0 {
+		return nil
+	}
+	placeholders := strings.Repeat("?,", len(watchIDs))
+	placeholders = placeholders[:len(placeholders)-1]
+	args := make([]any, 0, len(watchIDs)+1)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	args = append(args, now)
+	for _, id := range watchIDs {
+		args = append(args, id)
+	}
+	_, err := s.db.Exec("UPDATE prompt_watches SET completed_at = ? WHERE completed_at IS NULL AND id IN ("+placeholders+")", args...)
+	return err
+}
+
+func (s *promptWatchStore) findByID(watchID string) (promptWatch, bool, error) {
+	if s.db == nil {
+		return promptWatch{}, false, errors.New("watch store unavailable")
+	}
+	row := s.db.QueryRow(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE id = ?`, watchID)
+	watch, err := scanPromptWatch(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return promptWatch{}, false, nil
+	}
+	if err != nil {
+		return promptWatch{}, false, err
+	}
+	return watch, true, nil
+}
+
+func scanPromptWatch(scanner interface{ Scan(dest ...any) error }) (promptWatch, error) {
+	var watch promptWatch
+	var confirmed int
+	var createdAt, expiresAt, confirmedAt, completedAt sql.NullString
+	if err := scanner.Scan(&watch.ID, &watch.UserID, &watch.AuthSessionID, &watch.DeviceID, &watch.ProjectID, &watch.SessionID, &watch.OpencodeSessionID, &confirmed, &createdAt, &expiresAt, &confirmedAt, &completedAt, &watch.SourceKey); err != nil {
+		return promptWatch{}, err
+	}
+	watch.Confirmed = confirmed != 0
+	if createdAt.Valid && createdAt.String != "" {
+		watch.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt.String)
+	}
+	if expiresAt.Valid && expiresAt.String != "" {
+		watch.ExpiresAt, _ = time.Parse(time.RFC3339Nano, expiresAt.String)
+	}
+	if confirmedAt.Valid && confirmedAt.String != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, confirmedAt.String)
+		if err == nil {
+			watch.ConfirmedAt = &parsed
+		}
+	}
+	if completedAt.Valid && completedAt.String != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, completedAt.String)
+		if err == nil {
+			watch.CompletedAt = &parsed
+		}
+	}
+	return watch, nil
+}
+
+func (s *promptWatchStore) removeForDevice(deviceID string) error {
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec("DELETE FROM prompt_watches WHERE device_id = ?", deviceID)
+	return err
+}
+
+// cursor returns the last observed Agent event cursor for a device. It lets a
+// fresh observer know whether the resumed event stream is contiguous with the
+// pre-restart stream or started over.
+func (s *promptWatchStore) cursor(deviceID string) (string, uint64, bool, error) {
+	if s == nil || s.db == nil {
+		return "", 0, false, nil
+	}
+	var epoch string
+	var sequence int64
+	err := s.db.QueryRow("SELECT epoch, sequence FROM prompt_watch_epochs WHERE device_id = ?", deviceID).Scan(&epoch, &sequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, err
+	}
+	return epoch, uint64(sequence), true, nil
+}
+
+func (s *promptWatchStore) updateCursor(deviceID string, epoch string, sequence uint64) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.Exec(`INSERT INTO prompt_watch_epochs (device_id, epoch, sequence, updated_at) VALUES (?, ?, ?, ?)
+ON CONFLICT(device_id) DO UPDATE SET epoch = excluded.epoch, sequence = excluded.sequence, updated_at = excluded.updated_at`,
+		deviceID, epoch, sequence, now)
+	return err
+}
+
+func isSessionIdleEvent(event protocol.Envelope) (string, bool) {
+	debug := opencodeEventDebug(event)
+	if debug.EventType != "session.idle" && debug.EventType != "session.status" {
+		return "", false
+	}
+	sessionID := debug.SessionID
+	if sessionID == "" {
+		return "", false
+	}
+	if debug.EventType == "session.idle" {
+		return sessionID, true
+	}
+	if hasIdleStatus(event) {
+		return sessionID, true
+	}
+	return "", false
+}
+
+func hasIdleStatus(event protocol.Envelope) bool {
+	var body any
+	if len(event.Body) == 0 || json.Unmarshal(event.Body, &body) != nil {
+		return false
+	}
+	status := firstStringFromNested(
+		body,
+		[]string{"status"},
+		[]string{"status", "type"},
+		[]string{"properties", "status"},
+		[]string{"properties", "status", "type"},
+	)
+	return strings.EqualFold(strings.TrimSpace(status), "idle")
+}
+
+type promptWatchCoordinator struct {
+	server       *Server
+	mu           sync.Mutex
+	stop         chan struct{}
+	stopped      chan struct{}
+	reconcileNow chan string
+	observers    map[string]*promptWatchObserver
+	// recovering tracks devices whose Agent event stream lost continuity (a
+	// detected sequence gap, an epoch rotation, or a failed observer
+	// establishment). They are reconciled against authoritative session status
+	// with bounded backoff until the reconciliation actually succeeds; live
+	// events are not trusted across an unresolved gap.
+	recovering map[string]time.Time
+	// recoveryActivity tracks, per recovering device, a monotonic generation of
+	// activity (observed events and detected discontinuities) on its stream
+	// since the device entered recovery. A reconciliation captures this
+	// generation before its authoritative status read and may clear recovery
+	// only if the read succeeded and no activity arrived across that boundary.
+	// Activity that arrives during a status read is therefore never lost:
+	// either a later reconciliation's read reflects it, or it is processed live
+	// once recovery clears after that read. The generation is only ever
+	// incremented, never reset, so a repeated discontinuity cannot collide with
+	// a generation a reconciliation already captured.
+	recoveryActivity map[string]uint64
+	// recoveryBackoff is the minimum interval between reconciliation attempts
+	// for a recovering device. It is a field so tests can shorten it.
+	recoveryBackoff time.Duration
+	// cursors holds the per-device last observed Agent event cursor so a
+	// sequence gap or epoch rotation can be detected from the stream itself.
+	cursors map[string]*deviceEventCursor
+	started bool
+}
+
+type deviceEventCursor struct {
+	epoch    string
+	sequence uint64
+	// seen is reset on observer attach; the first event of a fresh epoch after
+	// an attach is a baseline, not a gap.
+	seen           bool
+	persistEpoch   string
+	persistSeq     uint64
+	persistCounter int
+}
+
+type promptWatchObserver struct {
+	tunnel  *agentTunnel
+	release func()
+}
+
+func newPromptWatchCoordinator(server *Server) *promptWatchCoordinator {
+	return &promptWatchCoordinator{
+		server:           server,
+		stop:             make(chan struct{}),
+		stopped:          make(chan struct{}),
+		reconcileNow:     make(chan string, 64),
+		observers:        make(map[string]*promptWatchObserver),
+		recovering:       make(map[string]time.Time),
+		recoveryActivity: make(map[string]uint64),
+		recoveryBackoff:  recoveryBackoff,
+		cursors:          make(map[string]*deviceEventCursor),
+	}
+}
+
+func (c *promptWatchCoordinator) start() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started {
+		return
+	}
+	c.started = true
+	go c.run()
+}
+
+func (c *promptWatchCoordinator) stopCoordinator() {
+	c.mu.Lock()
+	if !c.started {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	select {
+	case <-c.stop:
+		return
+	default:
+	}
+	close(c.stop)
+	<-c.stopped
+}
+
+func (c *promptWatchCoordinator) scheduleReconciliation(deviceID string) {
+	select {
+	case c.reconcileNow <- deviceID:
+	default:
+	}
+}
+
+func (c *promptWatchCoordinator) run() {
+	defer func() {
+		c.mu.Lock()
+		observers := c.observers
+		c.observers = make(map[string]*promptWatchObserver)
+		c.mu.Unlock()
+		for _, observer := range observers {
+			observer.release()
+		}
+		close(c.stopped)
+	}()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stop:
+			return
+		case deviceID := <-c.reconcileNow:
+			if deviceID != "" {
+				c.ensureCurrentDevice(deviceID)
+				reconciled, generation := c.reconcileDevice(deviceID, "scheduled")
+				c.resolveRecovery(deviceID, reconciled, generation)
+				c.releaseIfUnused(deviceID)
+			}
+		case <-ticker.C:
+			c.maintainObservers()
+			c.reconcileRecovering()
+		}
+	}
+}
+
+// markDiscontinuity records that a device's event stream lost continuity and
+// schedules an immediate reconciliation. The ticker retries at a bounded rate
+// until a live observer resumes. The recovery activity generation is bumped,
+// never reset: a reconciliation that captured an earlier generation while its
+// status read was in flight must not clear recovery, because the new gap may
+// hide events the snapshot did not reflect. Resetting the counter would let a
+// second discontinuity collide with the captured generation and clear recovery
+// across an unresolved gap.
+func (c *promptWatchCoordinator) markDiscontinuity(deviceID string) {
+	if c == nil || deviceID == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.recovering == nil {
+		c.recovering = make(map[string]time.Time)
+	}
+	if c.recoveryActivity == nil {
+		c.recoveryActivity = make(map[string]uint64)
+	}
+	c.recovering[deviceID] = time.Time{}
+	c.recoveryActivity[deviceID]++
+	c.mu.Unlock()
+	c.scheduleReconciliation(deviceID)
+}
+
+// resolveRecovery clears a device's recovery flag once the authoritative
+// reconciliation succeeded with no event observed across the generation
+// boundary (the gap is covered, whether or not a live observer is attached
+// again) or once the device has no watches left to reconcile. A failed
+// reconciliation keeps the device in recovery so the ticker retries it with
+// bounded backoff; merely attaching an observer no longer resolves it. The
+// generation captured before the status read is compared under the lock so an
+// event that arrived across the read boundary cannot be lost: recovery stays
+// set and the event is accounted for by another reconciliation.
+func (c *promptWatchCoordinator) resolveRecovery(deviceID string, reconciled bool, generation uint64) {
+	if c == nil || c.server == nil || deviceID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.recovering[deviceID]; !ok {
+		return
+	}
+	if reconciled && c.recoveryActivity[deviceID] == generation {
+		delete(c.recovering, deviceID)
+		return
+	}
+	if active, err := c.server.promptWatchStore.hasActive(deviceID); err == nil && !active {
+		delete(c.recovering, deviceID)
+	}
+}
+
+// reconcileRecovering retries reconciliation for devices in recovery, bounded
+// to at most one attempt per device per backoff interval. It never polls
+// healthy devices: status reads only happen for devices that detected a
+// continuity loss or could not establish an observer.
+func (c *promptWatchCoordinator) reconcileRecovering() {
+	if c == nil || c.server == nil || c.server.promptWatchStore == nil {
+		return
+	}
+	c.mu.Lock()
+	var pending []string
+	now := time.Now()
+	for deviceID, lastAttempt := range c.recovering {
+		if now.Sub(lastAttempt) < c.recoveryBackoff {
+			continue
+		}
+		c.recovering[deviceID] = now
+		pending = append(pending, deviceID)
+	}
+	c.mu.Unlock()
+	for _, deviceID := range pending {
+		c.ensureCurrentDevice(deviceID)
+		reconciled, generation := c.reconcileDevice(deviceID, "recovery")
+		c.resolveRecovery(deviceID, reconciled, generation)
+	}
+}
+
+const recoveryBackoff = 15 * time.Second
+
+// observeEvent tracks the per-device Agent event cursor. The Agent exposes an
+// epoch plus a per-fanout monotonic sequence on every event (see
+// opencodeEventCursor); an epoch rotation or a sequence jump means events were
+// lost, so the device is reconciled against authoritative session status
+// before subsequent live events are relied on. Events without a cursor cannot
+// be checked and are handled by the observer-attach reconciliation instead.
+func (c *promptWatchCoordinator) observeEvent(deviceID string, event protocol.Envelope) {
+	cursor := opencodeEventCursor(event)
+	if cursor == nil {
+		return
+	}
+	c.mu.Lock()
+	cur := c.cursors[deviceID]
+	if cur == nil {
+		cur = &deviceEventCursor{}
+		c.cursors[deviceID] = cur
+	}
+	discontinuity := false
+	if !cur.seen {
+		discontinuity = cur.epoch != "" && cur.epoch != cursor.Epoch
+		cur.epoch = cursor.Epoch
+		cur.sequence = cursor.Sequence
+		cur.seen = true
+	} else if cursor.Epoch != cur.epoch {
+		cur.epoch = cursor.Epoch
+		cur.sequence = cursor.Sequence
+		discontinuity = true
+	} else if cursor.Sequence > cur.sequence+1 {
+		cur.sequence = cursor.Sequence
+		discontinuity = true
+	} else if cursor.Sequence > cur.sequence {
+		cur.sequence = cursor.Sequence
+	}
+	_, isIdle := isSessionIdleEvent(event)
+	cur.persistCounter++
+	persist := discontinuity || isIdle || cur.persistCounter >= cursorPersistEvery ||
+		cur.persistEpoch == "" || cur.epoch != cur.persistEpoch
+	if persist {
+		cur.persistEpoch = cur.epoch
+		cur.persistSeq = cur.sequence
+		cur.persistCounter = 0
+	}
+	epoch, sequence := cur.epoch, cur.sequence
+	c.mu.Unlock()
+	if persist && c.server != nil && c.server.promptWatchStore != nil {
+		_ = c.server.promptWatchStore.updateCursor(deviceID, epoch, sequence)
+	}
+	if discontinuity {
+		c.markDiscontinuity(deviceID)
+	}
+}
+
+// cursorPersistEvery bounds durable cursor writes on busy event streams while
+// still persisting the baseline, idle events, and discontinuities.
+const cursorPersistEvery = 64
+
+// resetObserverCursor loads the durable cursor before a new observer starts
+// consuming so a fresh epoch is recognized as a discontinuity rather than a
+// silent baseline. seen is cleared so the first event of the new epoch is not
+// treated as a gap.
+func (c *promptWatchCoordinator) resetObserverCursor(deviceID string) {
+	if c == nil || c.server == nil || c.server.promptWatchStore == nil {
+		return
+	}
+	epoch, sequence, found, _ := c.server.promptWatchStore.cursor(deviceID)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.cursors[deviceID]
+	if cur == nil {
+		cur = &deviceEventCursor{}
+		c.cursors[deviceID] = cur
+	}
+	if found {
+		cur.epoch = epoch
+		cur.sequence = sequence
+		cur.persistEpoch = epoch
+		cur.persistSeq = sequence
+	} else {
+		cur.epoch = ""
+		cur.sequence = 0
+		cur.persistEpoch = ""
+		cur.persistSeq = 0
+	}
+	cur.seen = false
+	cur.persistCounter = 0
+}
+
+func (c *promptWatchCoordinator) ensureDevice(ctx context.Context, deviceID string, tunnel *agentTunnel) error {
+	if c == nil || c.server == nil || tunnel == nil {
+		return errors.New("idle watch observer unavailable")
+	}
+	c.mu.Lock()
+	existing := c.observers[deviceID]
+	if existing != nil && existing.tunnel == tunnel {
+		c.mu.Unlock()
+		return nil
+	}
+	c.mu.Unlock()
+
+	events, release, err := c.server.eventBridges.subscribe(ctx, deviceID, tunnel, c.server.events)
+	if err != nil {
+		return err
+	}
+	observer := &promptWatchObserver{tunnel: tunnel, release: release}
+	c.mu.Lock()
+	stale := c.observers[deviceID]
+	c.observers[deviceID] = observer
+	c.mu.Unlock()
+	if stale != nil {
+		stale.release()
+	}
+	go c.consumeObserver(deviceID, observer, events)
+	return nil
+}
+
+func (c *promptWatchCoordinator) consumeObserver(deviceID string, observer *promptWatchObserver, events <-chan protocol.Envelope) {
+	c.resetObserverCursor(deviceID)
+	// The attach reconciliation is authoritative; if it fails transiently (or an
+	// event arrived across its status-read boundary) the device enters recovery
+	// and is retried with bounded backoff, and live events are not trusted
+	// until it succeeds.
+	if reconciled, _ := c.reconcileDevice(deviceID, "observer-attached"); !reconciled {
+		c.markDiscontinuity(deviceID)
+	}
+	for event := range events {
+		c.server.observeIdleEvent(deviceID, event)
+	}
+	c.mu.Lock()
+	if c.observers[deviceID] == observer {
+		delete(c.observers, deviceID)
+	}
+	c.mu.Unlock()
+	// The observer's stream closed: either the last subscriber released the
+	// bridge (e.g. the final watch completed) or the bridge was torn down
+	// (tunnel replaced, restart). Only re-establish when watches remain;
+	// otherwise releasing would immediately close the new bridge and loop.
+	active, err := c.server.promptWatchStore.hasActive(deviceID)
+	if err == nil && active {
+		c.scheduleReconciliation(deviceID)
+	}
+}
+
+func (c *promptWatchCoordinator) ensureCurrentDevice(deviceID string) {
+	if c == nil || c.server == nil || c.server.tunnels == nil {
+		return
+	}
+	tunnel := c.server.tunnels.get(deviceID)
+	if tunnel == nil {
+		return
+	}
+	// The Cloud-owned Agent event subscriber exists only while the device has a
+	// live watch. Without this guard, every tunnel reconnect would establish a
+	// bridge subscription (an Agent /event request) even when nothing is being
+	// watched, leaking bridges and disturbing tunnel request ordering.
+	active, err := c.server.promptWatchStore.hasActive(deviceID)
+	if err != nil || !active {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := c.ensureDevice(ctx, deviceID, tunnel); err != nil {
+		zap.L().Warn("could not establish idle watch observer", zap.String("deviceID", deviceID), zap.Error(err))
+	}
+}
+
+func (c *promptWatchCoordinator) maintainObservers() {
+	if c == nil || c.server == nil || c.server.promptWatchStore == nil {
+		return
+	}
+	watches, err := c.server.promptWatchStore.allActive()
+	if err != nil {
+		return
+	}
+	active := make(map[string]struct{}, len(watches))
+	for _, watch := range watches {
+		active[watch.DeviceID] = struct{}{}
+		c.ensureCurrentDevice(watch.DeviceID)
+	}
+	c.mu.Lock()
+	var stale []*promptWatchObserver
+	for deviceID, observer := range c.observers {
+		if _, ok := active[deviceID]; !ok {
+			delete(c.observers, deviceID)
+			stale = append(stale, observer)
+		}
+	}
+	c.mu.Unlock()
+	for _, observer := range stale {
+		observer.release()
+	}
+}
+
+func (c *promptWatchCoordinator) releaseIfUnused(deviceID string) {
+	if c == nil || c.server == nil || c.server.promptWatchStore == nil {
+		return
+	}
+	active, err := c.server.promptWatchStore.hasActive(deviceID)
+	if err != nil || active {
+		return
+	}
+	c.mu.Lock()
+	observer := c.observers[deviceID]
+	delete(c.observers, deviceID)
+	c.mu.Unlock()
+	if observer != nil {
+		observer.release()
+	}
+}
+
+func (c *promptWatchCoordinator) reconcileAll(reason string) {
+	if c.server == nil || c.server.promptWatchStore == nil {
+		return
+	}
+	watches, err := c.server.promptWatchStore.allConfirmed()
+	if err != nil {
+		zap.L().Warn("could not list confirmed prompt watches", zap.String("reason", reason), zap.Error(err))
+		return
+	}
+	for _, watch := range watches {
+		c.reconcileWatch(watch, reason)
+	}
+}
+
+// reconcileDevice reconciles every confirmed watch for the device against
+// authoritative Agent session status. It reports whether the reconciliation
+// actually succeeded and the recovery activity generation captured before the
+// status reads. A transient status-read failure, a failed completion, or an
+// event observed across the generation boundary returns false so the caller
+// can keep the device in recovery and retry with bounded backoff; live events
+// are not trusted across an unresolved gap.
+func (c *promptWatchCoordinator) reconcileDevice(deviceID string, reason string) (bool, uint64) {
+	if c.server == nil || c.server.promptWatchStore == nil {
+		return false, c.captureRecoveryGeneration(deviceID)
+	}
+	watches, err := c.server.promptWatchStore.confirmed(deviceID)
+	if err != nil {
+		zap.L().Warn("could not list prompt watches for device", zap.String("deviceID", deviceID), zap.String("reason", reason), zap.Error(err))
+		return false, c.captureRecoveryGeneration(deviceID)
+	}
+	// Capture the recovery activity generation before the authoritative status
+	// reads. If an event arrives on the device's stream while the reads are in
+	// flight, the counter advances and the reconciliation must not resolve
+	// recovery: the event may not be reflected in the status snapshot, and it
+	// must be accounted for by another reconciliation (or processed live once
+	// recovery clears after that one).
+	generation := c.captureRecoveryGeneration(deviceID)
+	ok := true
+	for _, watch := range watches {
+		if !c.reconcileWatch(watch, reason) {
+			ok = false
+		}
+	}
+	if ok && c.recoveryActivityAdvanced(deviceID, generation) {
+		// An event arrived across the status-read boundary: the snapshot may not
+		// reflect it, so recovery stays set. The event itself already enqueued a
+		// reconciliation (markRecoveryActivity), and the ticker is the backstop,
+		// so no extra scheduling is needed here.
+		ok = false
+	}
+	return ok, generation
+}
+
+// captureRecoveryGeneration returns the device's recovery activity generation,
+// the number of events observed on its stream while it was recovering. A
+// reconciliation uses it as the boundary for its authoritative status read.
+func (c *promptWatchCoordinator) captureRecoveryGeneration(deviceID string) uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recoveryActivity[deviceID]
+}
+
+// recoveryActivityAdvanced reports whether the device's recovery activity
+// generation advanced past the captured boundary, meaning an event arrived on
+// its stream while the reconciliation was in flight.
+func (c *promptWatchCoordinator) recoveryActivityAdvanced(deviceID string, generation uint64) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, recovering := c.recovering[deviceID]
+	return recovering && c.recoveryActivity[deviceID] != generation
+}
+
+// markRecoveryActivity increments the recovery activity generation for a device
+// that is currently recovering and reports whether the event must be
+// suppressed. The increment and the recovery check happen atomically so an
+// event observed while recovering can never pass the boundary without being
+// counted: a reconciliation can only clear recovery once a status read that
+// reflects the event has succeeded.
+func (c *promptWatchCoordinator) markRecoveryActivity(deviceID string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	_, ok := c.recovering[deviceID]
+	if !ok {
+		c.mu.Unlock()
+		return false
+	}
+	c.recoveryActivity[deviceID]++
+	c.mu.Unlock()
+	// The event that kept the device in recovery must not be left to the slow
+	// ticker alone: enqueue a reconciliation so its effect is accounted for
+	// promptly (bounded by the buffered channel and the run loop).
+	c.scheduleReconciliation(deviceID)
+	return true
+}
+
+func (c *promptWatchCoordinator) reconcileWatch(watch promptWatch, reason string) bool {
+	if c.server == nil {
+		return false
+	}
+	status, ok := c.server.sessionStatusForWatch(watch)
+	if !ok {
+		return false
+	}
+	if status == "idle" || status == "completed" {
+		return c.completeConfirmedWatch(watch, reason)
+	}
+	return true
+}
+
+func (c *promptWatchCoordinator) completeConfirmedWatch(watch promptWatch, reason string) bool {
+	if c.server == nil {
+		return false
+	}
+	_, err := c.server.completeWatchAndNotify(watch, reason)
+	if err != nil {
+		zap.L().Warn("could not complete prompt watch",
+			zap.String("watchID", watch.ID),
+			zap.String("deviceID", watch.DeviceID),
+			zap.String("userID", watch.UserID),
+			zap.String("reason", reason),
+			zap.Error(err))
+		return false
+	}
+	return true
+}
+
+func (s *Server) sessionStatusForWatch(watch promptWatch) (string, bool) {
+	if s == nil || s.tunnels == nil {
+		return "", false
+	}
+	tunnel := s.tunnels.get(watch.DeviceID)
+	if tunnel == nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	response, err := tunnel.request(ctx, protocol.Envelope{
+		Method:      http.MethodGet,
+		Path:        "/session/status",
+		ProjectPath: watch.ProjectID,
+		Query:       "cmSessionIds=" + watch.OpencodeSessionID,
+	})
+	if err != nil {
+		return "", false
+	}
+	if !response.OK {
+		return "", false
+	}
+	var payload map[string]any
+	if len(response.Body) > 0 && json.Unmarshal(response.Body, &payload) == nil {
+		if entry, found := payload[watch.OpencodeSessionID]; found {
+			if status, ok := entry.(string); ok {
+				return strings.ToLower(status), true
+			}
+			if status := strings.ToLower(strings.TrimSpace(stringFromNested(entry, "type", "status"))); status != "" {
+				return status, true
+			}
+		}
+	}
+	// The status read succeeded but reported no status for the watched session
+	// (for example an empty status map). That is a definitive "not idle right
+	// now", not a transient failure: the gap is covered by the successful read
+	// even though the watch stays pending.
+	return "", true
+}
+
+func (s *Server) completeWatchAndNotify(watch promptWatch, reason string) (bool, error) {
+	if s == nil || s.pushDB == nil || s.notifications == nil {
+		return false, errors.New("push store unavailable")
+	}
+	s.deviceLifecycleMu.Lock()
+	defer s.deviceLifecycleMu.Unlock()
+	// The outbox rows enqueued below are bound to the watch's session's
+	// subscriptions; lock those subscriptions so the completion and enqueue
+	// cannot race an in-flight send or a reassociation on any of them. A
+	// lock-discovery failure fails closed: the completion is refused rather
+	// than running unlocked.
+	ids, err := s.subscriptionIDsForSession(watch.AuthSessionID)
+	if err != nil {
+		return false, err
+	}
+	unlock := s.deliveryLocks.lockMany(ids)
+	defer unlock()
+	user, err := s.lookupWatchUser(watch)
+	if err != nil {
+		return false, err
+	}
+	if user.Disabled {
+		return s.removeWatchAfterDenied(watch)
+	}
+	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + watch.SessionID, ProjectPath: watch.ProjectID}
+	if allowed, _ := s.canAccessOpencodeResource(user, watch.DeviceID, accessRequest, resourceRoleViewer); !allowed {
+		return s.removeWatchAfterDenied(watch)
+	}
+	s.notifications.mu.Lock()
+	defer s.notifications.mu.Unlock()
+	tx, err := s.pushDB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	// Revalidate the initiating session inside the same transaction as the
+	// completion, so a session invalidated (logout, expiry, revocation,
+	// password change) after the watch was created can never let a later
+	// completion notify a different identity. An invalid session removes the
+	// watch without notifying.
+	if !s.authSessionValidTx(tx, watch.UserID, watch.AuthSessionID) {
+		return s.removeWatchAfterDeniedTx(tx, watch)
+	}
+	result, err := tx.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watch.OpencodeSessionID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil || affected == 0 {
+		return false, err
+	}
+	request := createNotificationRequest{
+		SourceKey: "task:" + watch.ID,
+		Kind:      "success",
+		Title:     idleWatchNotificationTitle(watch),
+		Message:   "",
+		Color:     "green",
+		Target: &notificationTarget{
+			DeviceID:    truncateRunes(watch.DeviceID, 256),
+			ProjectPath: truncateRunes(watch.ProjectID, 1024),
+			SessionID:   truncateRunes(watch.SessionID, 256),
+		},
+	}
+	notification, created, _, err := s.notifications.createTx(tx, watch.UserID, request)
+	if err != nil {
+		return false, err
+	}
+	var outboxEntries []string
+	// The Cloud history notification is always created, but push outbox rows are
+	// only enqueued while Web Push delivery is enabled. A disabled deployment
+	// (no VAPID keys) would otherwise accumulate pending rows that can never be
+	// dispatched; retention reclaims any stale rows enqueued before the policy
+	// changed.
+	if created && s.config.WebPushEnabled() {
+		outboxEntries, err = s.enqueueOutboxTx(tx, watch, notification)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if created {
+		s.notificationEvents.publish(watch.UserID)
+	}
+	s.wakeDispatcher()
+	zap.L().Info("idle watch completed",
+		zap.String("watchID", watch.ID),
+		zap.String("deviceID", watch.DeviceID),
+		zap.String("userID", watch.UserID),
+		zap.String("reason", reason),
+		zap.Bool("notificationCreated", created),
+		zap.Int("outboxEntries", len(outboxEntries)),
+	)
+	return true, nil
+}
+
+// removeWatchAfterDeniedTx removes the matching confirmed watch within the
+// caller's transaction after a completion was denied, without notifying.
+func (s *Server) removeWatchAfterDeniedTx(tx *sql.Tx, watch promptWatch) (bool, error) {
+	if tx == nil {
+		return false, nil
+	}
+	result, err := tx.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watch.OpencodeSessionID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, tx.Commit()
+}
+
+// idleWatchNotificationTitle builds the completion notification title from the
+// watch scope, truncating to the notification title limit.
+func idleWatchNotificationTitle(watch promptWatch) string {
+	projectName := strings.Trim(strings.TrimSpace(watch.ProjectID), "/")
+	if index := strings.LastIndex(projectName, "/"); index >= 0 {
+		projectName = projectName[index+1:]
+	}
+	projectLabel := truncateRunes(projectName, 96)
+	sessionLabel := truncateRunes(watch.SessionID, 64)
+	title := "Session " + sessionLabel + " is idle"
+	if projectLabel != "" {
+		title = projectLabel + " / " + sessionLabel + " is idle"
+	}
+	return truncateRunes(title, 200)
+}
+
+// truncateRunes safely truncates a string to a rune budget without splitting
+// a multi-byte character.
+func truncateRunes(value string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes])
+}
+
+func (s *Server) lookupWatchUser(watch promptWatch) (User, error) {
+	if s == nil || s.auth == nil {
+		return User{}, errors.New("auth unavailable")
+	}
+	if watch.UserID == "" {
+		return User{}, errors.New("watch missing user id")
+	}
+	return s.auth.getUser(watch.UserID)
+}
+
+func (s *Server) removeWatchAfterDenied(watch promptWatch) (bool, error) {
+	if s == nil || s.pushDB == nil {
+		return false, nil
+	}
+	result, err := s.pushDB.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watch.OpencodeSessionID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	return affected > 0, err
+}
+
+func (s *Server) enqueueOutboxTx(tx *sql.Tx, watch promptWatch, notification Notification) ([]string, error) {
+	// Outbox items are bound to the initiating session's subscriptions so a
+	// task completion can never notify a different session's endpoints.
+	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND auth_session_token = ?`, watch.UserID, watch.AuthSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type subRow struct {
+		ID            string
+		AuthSessionID string
+		EndpointPref  string
+	}
+	var subs []subRow
+	for rows.Next() {
+		var r subRow
+		if err := rows.Scan(&r.ID, &r.AuthSessionID, &r.EndpointPref); err != nil {
+			return nil, err
+		}
+		subs = append(subs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	payload := pushPayloadFromNotification(notification)
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	topic := pushTopicFromSourceKey(notification.SourceKey)
+	ids := make([]string, 0, len(subs))
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, sub := range subs {
+		token, err := randomToken()
+		if err != nil {
+			return nil, err
+		}
+		outboxID := "pushout_" + token[:16]
+		if _, err := tx.Exec(`INSERT INTO push_outbox (id, notification_id, user_id, subscription_id, watch_id, auth_session_token, endpoint_prefix, topic, payload_json, ttl_seconds, attempt_count, next_attempt_at, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+			outboxID, notification.ID, watch.UserID, sub.ID, watch.ID, sub.AuthSessionID, sub.EndpointPref, topic, string(payloadJSON), pushOutboxTTLSeconds, now, string(pushOutboxPending), now, now); err != nil {
+			return nil, err
+		}
+		ids = append(ids, outboxID)
+	}
+	return ids, nil
+}
+
+// insertWatchValidatingSession inserts a prompt watch and revalidates the
+// initiating auth session inside the same transaction. A session invalidated
+// between the request check and this point can therefore never register a watch
+// under a dead identity: if the session is gone the watch is not inserted.
+func (s *Server) insertWatchValidatingSession(watch promptWatch) error {
+	if s == nil || s.pushDB == nil {
+		return errors.New("watch store unavailable")
+	}
+	tx, err := s.pushDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !s.authSessionValidTx(tx, watch.UserID, watch.AuthSessionID) {
+		return errors.New("auth session is no longer valid")
+	}
+	if _, err := tx.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,
+		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Server) observeIdleEvent(deviceID string, event protocol.Envelope) {
+	if s == nil || s.promptWatchCoordinator == nil || s.promptWatchStore == nil {
+		return
+	}
+	s.promptWatchCoordinator.observeEvent(deviceID, event)
+	sessionID, ok := isSessionIdleEvent(event)
+	// Mark the recovery activity atomically with the recovery check. An event
+	// observed while the device is recovering is not trusted to complete a
+	// watch, but its activity generation is bumped, so a reconciliation can
+	// only clear recovery once a status read that reflects the event has
+	// succeeded. An event that is observed after recovery cleared is processed
+	// live below.
+	if s.promptWatchCoordinator.markRecoveryActivity(deviceID) {
+		return
+	}
+	if !ok {
+		return
+	}
+	s.completeMatchingWatches(deviceID, sessionID, "event")
+}
+
+// isRecovering reports whether the device has an unresolved event-stream gap
+// and must not have watches completed from live events.
+func (c *promptWatchCoordinator) isRecovering(deviceID string) bool {
+	if c == nil || deviceID == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.recovering[deviceID]
+	return ok
+}
+
+func (s *Server) completeMatchingWatches(deviceID, sessionID, reason string) {
+	watches, err := s.promptWatchStore.confirmed(deviceID)
+	if err != nil {
+		zap.L().Warn("could not list confirmed watches", zap.String("deviceID", deviceID), zap.Error(err))
+		return
+	}
+	latestByUser := make(map[string]promptWatch)
+	for _, watch := range watches {
+		if watch.OpencodeSessionID != sessionID {
+			continue
+		}
+		if current, ok := latestByUser[watch.UserID]; !ok || watch.CreatedAt.After(current.CreatedAt) {
+			latestByUser[watch.UserID] = watch
+		}
+	}
+	for _, watch := range latestByUser {
+		s.promptWatchCoordinator.completeConfirmedWatch(watch, reason)
+	}
+	s.promptWatchCoordinator.releaseIfUnused(deviceID)
+}
+
+func (s *Server) schedulePromptWatchReconciliation(deviceID string) {
+	if s == nil || s.promptWatchCoordinator == nil {
+		return
+	}
+	s.promptWatchCoordinator.scheduleReconciliation(deviceID)
+}
+
+func (s *Server) discardUnconfirmedPromptWatchesOnStartup() error {
+	if s == nil || s.promptWatchStore == nil {
+		return nil
+	}
+	if err := s.promptWatchStore.discardUnconfirmed(); err != nil {
+		zap.L().Warn("could not discard unconfirmed prompt watches", zap.Error(err))
+		return err
+	}
+	if s.promptWatchCoordinator == nil {
+		return nil
+	}
+	s.promptWatchCoordinator.reconcileAll("startup")
+	return nil
+}
+
+func (s *Server) removeWatchesForDevice(deviceID string) {
+	if s == nil || s.promptWatchStore == nil {
+		return
+	}
+	if err := s.promptWatchStore.removeForDevice(deviceID); err != nil {
+		zap.L().Warn("could not remove prompt watches for device", zap.String("deviceID", deviceID), zap.Error(err))
+	}
+}

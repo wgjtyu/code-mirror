@@ -16,3 +16,12 @@ code_mirror_tls_key_path=/etc/caddy/certs/code-mirror-origin.key
 code_mirror_log_backend=
 code_mirror_log_project_id=0
 code_mirror_log_key=
+# Optional idle Web Push (VAPID). All three values must be set together, or
+# all left unset to disable Web Push; the playbook and Cloud reject a partial
+# set. Generate a fresh pair with:
+#   npx web-push generate-vapid-keys --json
+# Keep the private key in Ansible Vault, not in plain inventory. The values
+# are rendered only into the root-owned 0600 /etc/code-mirror/cloud.env.
+# code_mirror_vapid_public_key=replace-with-generated-vapid-public-key
+# code_mirror_vapid_private_key=replace-with-generated-vapid-private-key
+# code_mirror_vapid_subject=mailto:admin@code-mirror.example.com

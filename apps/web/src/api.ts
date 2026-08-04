@@ -566,6 +566,40 @@ export function notificationEventsURL() {
   return "/api/notifications/events";
 }
 
+export type PushConfig = {
+  enabled: boolean;
+  applicationServerKey?: string;
+};
+
+export type PushSubscriptionKeys = {
+  p256dh: string;
+  auth: string;
+};
+
+export type PushSubscriptionInput = {
+  endpoint: string;
+  expirationTime: number | null;
+  keys: PushSubscriptionKeys;
+};
+
+export function getPushConfig(options: RequestSignalOptions = {}) {
+  return request<PushConfig>("/api/push/config", { signal: options.signal });
+}
+
+export function upsertPushSubscription(payload: PushSubscriptionInput) {
+  return request<{ ok: true }>("/api/push/subscriptions", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deletePushSubscription(endpoint: string) {
+  return request<{ deleted: boolean }>("/api/push/subscriptions", {
+    method: "DELETE",
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
 export async function listAdminUsers() {
   return request<{ users: AdminUser[] }>("/api/admin/users");
 }

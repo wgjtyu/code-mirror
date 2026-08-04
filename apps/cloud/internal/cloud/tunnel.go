@@ -46,6 +46,7 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	s.tunnels.install(deviceID, tunnel)
 	s.devices.setOnline(deviceID, true)
 	unlock()
+	s.schedulePromptWatchReconciliation(deviceID)
 	s.closeActiveDirectLeases(leases)
 	defer func() {
 		tunnel.closePending(ErrTunnelClosed)

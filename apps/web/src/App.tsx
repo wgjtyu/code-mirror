@@ -37,6 +37,7 @@ import {
 import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { useCloudNotifications } from "./useCloudNotifications";
+import { useWebPush } from "./useWebPush";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
@@ -288,7 +289,14 @@ export function App() {
     clearNotificationHistory,
     markNotificationsRead,
     removeNotificationHistory,
+    refresh: refreshCloudNotifications,
   } = useCloudNotifications({ currentUser, presentRef: presentNotificationRef });
+  const webPush = useWebPush({
+    currentUserId: currentUser?.id || "",
+    onPushMessage: () => {
+      void refreshCloudNotifications();
+    },
+  });
   const sseAuthCheckInFlightRef = useRef(false);
   const preferenceAwareProjectRef = useRef(false);
   const preferenceAwareProjectPathsRef = useRef(new Set<string>());
@@ -372,7 +380,6 @@ export function App() {
     presentNotification,
     requestNotifications,
   } = useNotifications({
-    createNotification,
     notifiedPermissionIdsRef,
     notifiedQuestionIdsRef,
     openNotificationTarget: (target) =>
@@ -381,6 +388,7 @@ export function App() {
     resolveSessionTitle,
     scrollMessagesToEnd,
     sessionsRef,
+    isTaskPushActive: webPush.isSubscriptionActive,
   });
   presentNotificationRef.current = presentNotification;
 
@@ -1508,6 +1516,12 @@ export function App() {
       onPrintFontSizeChange: setPrintFontSizePt,
       onPrintMarginChange: setPrintMarginMm,
       onToastNotificationsChange: setToastNotificationsEnabled,
+      onWebPushSubscribe: () => {
+        void webPush.subscribe();
+      },
+      onWebPushDisable: () => {
+        void webPush.disable();
+      },
       opened: settingsModalOpen,
       printDebugEnabled,
       printCustomFontFamily,
@@ -1520,6 +1534,7 @@ export function App() {
       storageBusy,
       storageStats,
       toastNotificationsEnabled,
+      webPushStatus: webPush.status,
     },
     deviceRegisterModalProps: {
       busy: busyAction === "registerDevice",

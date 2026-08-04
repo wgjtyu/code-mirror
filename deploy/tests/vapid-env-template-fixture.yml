@@ -1,0 +1,90 @@
+---
+- name: Verify optional Web Push VAPID all-or-none preflight and env template
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  vars:
+    fixture_root: /tmp/code-mirror-vapid-fixture
+    code_mirror_public_url: https://fixture.example.test
+    code_mirror_cloud_password: fixture-password
+    code_mirror_resource_secret: fixture-resource-secret
+  tasks:
+    - name: Prepare isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+
+    - name: Render env file with a complete VAPID set
+      ansible.builtin.template:
+        src: ../templates/code-mirror.env.j2
+        dest: "{{ fixture_root }}/cloud-full.env"
+        mode: "0600"
+      vars:
+        code_mirror_vapid_public_key: fixture-public-key-value
+        code_mirror_vapid_private_key: fixture-private-key-value
+        code_mirror_vapid_subject: mailto:fixture@example.test
+
+    - name: Read fully configured env file
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/cloud-full.env"
+      register: code_mirror_vapid_full_env
+
+    - name: Assert complete VAPID values render into cloud.env
+      ansible.builtin.assert:
+        that:
+          - "'CODE_MIRROR_VAPID_PUBLIC_KEY=fixture-public-key-value' in (code_mirror_vapid_full_env.content | b64decode)"
+          - "'CODE_MIRROR_VAPID_PRIVATE_KEY=fixture-private-key-value' in (code_mirror_vapid_full_env.content | b64decode)"
+          - "'CODE_MIRROR_VAPID_SUBJECT=mailto:fixture@example.test' in (code_mirror_vapid_full_env.content | b64decode)"
+
+    - name: Render env file with VAPID left empty
+      ansible.builtin.template:
+        src: ../templates/code-mirror.env.j2
+        dest: "{{ fixture_root }}/cloud-empty.env"
+        mode: "0600"
+
+    - name: Read env file rendered without VAPID
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/cloud-empty.env"
+      register: code_mirror_vapid_empty_env
+
+    - name: Assert absent VAPID renders as empty env values
+      ansible.builtin.assert:
+        that:
+          - "'CODE_MIRROR_VAPID_PUBLIC_KEY=\\n' in (code_mirror_vapid_empty_env.content | b64decode)"
+          - "'CODE_MIRROR_VAPID_PRIVATE_KEY=\\n' in (code_mirror_vapid_empty_env.content | b64decode)"
+          - "'CODE_MIRROR_VAPID_SUBJECT=\\n' in (code_mirror_vapid_empty_env.content | b64decode)"
+
+    - name: Reject a partial VAPID set during preflight
+      block:
+        - ansible.builtin.include_tasks: ../tasks/vapid-preflight.yml
+          vars:
+            code_mirror_vapid_public_key: fixture-public-key-value
+            code_mirror_vapid_private_key: fixture-private-key-value
+            code_mirror_vapid_subject: ""
+        - ansible.builtin.fail:
+            msg: Preflight accepted a partial VAPID configuration.
+      rescue:
+        - ansible.builtin.set_fact:
+            code_mirror_partial_vapid_rejected: true
+
+    - name: Assert partial VAPID configuration was rejected
+      ansible.builtin.assert:
+        that: code_mirror_partial_vapid_rejected | default(false) | bool
+
+    - name: Accept a complete VAPID set during preflight
+      ansible.builtin.include_tasks: ../tasks/vapid-preflight.yml
+      vars:
+        code_mirror_vapid_public_key: fixture-public-key-value
+        code_mirror_vapid_private_key: fixture-private-key-value
+        code_mirror_vapid_subject: mailto:fixture@example.test
+
+    - name: Accept an absent VAPID configuration during preflight
+      ansible.builtin.include_tasks: ../tasks/vapid-preflight.yml
+
+    - name: Remove isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent

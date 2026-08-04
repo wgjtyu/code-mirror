@@ -1,6 +1,6 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { CreateCloudNotification, logFrontend, Session } from "./api";
+import { logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingQuestion, useWebStore } from "./store";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
@@ -13,7 +13,7 @@ export function useNotifications({
   openNotificationTarget,
   scrollMessagesToEnd,
   sessionsRef,
-  createNotification,
+  isTaskPushActive,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
@@ -22,7 +22,7 @@ export function useNotifications({
   openNotificationTarget?: (target: NotificationTarget) => void;
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
-  createNotification?: (notification: CreateCloudNotification) => Promise<void>;
+  isTaskPushActive?: () => Promise<boolean>;
 }) {
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
   const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
@@ -33,9 +33,6 @@ export function useNotifications({
   ));
   const notificationPermissionRef = useRef<BrowserNotificationPermission>(notificationPermission);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const persistNotification = createNotification || (async (notification: CreateCloudNotification) => {
-    presentNotification(notification);
-  });
 
   useEffect(() => {
     notificationPermissionRef.current = notificationPermission;
@@ -73,18 +70,9 @@ export function useNotifications({
       return;
     }
     store.removePendingTaskSession(sessionID);
-    const resolvedTitle = resolveSessionTitle(sessionID);
-    const sessionRefTitle = sessionsRef.current.find((session) => session.id === sessionID)?.title || "";
-    const fallbackTitle = `Session ${shortSessionID(sessionID)}`;
-    const title = pendingTask?.title || resolvedTitle || sessionRefTitle || fallbackTitle;
-    const titleSource = pendingTask?.title ? "pendingTask" : resolvedTitle ? "resolver" : sessionRefTitle ? "sessionsRef" : "fallback";
+    const title = pendingTask?.title || resolveSessionTitle(sessionID) || sessionsRef.current.find((session) => session.id === sessionID)?.title || `Session ${shortSessionID(sessionID)}`;
     const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
-    const notificationTitle = `${notificationSubject(context.projectName, title)} is idle`;
-    const target = notificationTarget({ sessionID, projectPath: pendingTask?.projectPath });
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
-    const notification = { sourceKey: sourceKey("task", pendingTask?.deviceId, sessionID, String(pendingTask?.createdAt || Date.now())), kind: "success" as const, title: notificationTitle, message: "", color: "green", target: { ...target, deviceId: pendingTask?.deviceId } };
-    if (!createNotification) store.addNotificationHistory(notification);
-    void persistNotification(notification);
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -97,7 +85,6 @@ export function useNotifications({
       sessionID,
       soundAlertsEnabled,
       title,
-      titleSource,
       toastNotificationsEnabled,
       visibilityState: document.visibilityState,
     });
@@ -206,14 +193,31 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     });
   }
 
-  function presentNotification(item: { title: string; message: string; color?: string; target?: NotificationTarget; kind?: string; sourceKey?: string }) {
+  type NativeTaskNotificationOptions = NotificationOptions & { tag?: string; renotify?: boolean };
+
+  function showNativeNotification(item: { title: string; message: string; target?: NotificationTarget }, options: NativeTaskNotificationOptions) {
+    const notification = new window.Notification(item.title, { body: item.message, ...options });
+    notification.onclick = () => { window.focus(); if (item.target && openNotificationTarget) openNotificationTarget(item.target); else scrollMessagesToEnd(); notification.close(); };
+  }
+
+  async function presentNotification(item: { title: string; message: string; color?: string; target?: NotificationTarget; kind?: string; sourceKey?: string; suppressNative?: boolean }) {
     const target = item.target;
     if (toastNotificationsEnabled) showToast({ title: item.title, message: item.message, color: item.color || "blue", target });
     if (item.sourceKey?.startsWith("share:") || item.sourceKey?.startsWith("restart:")) return;
     playAlertSound(item.kind === "success" ? "done" : "input");
     if (!desktopNotificationsEnabled || document.hasFocus() || notificationPermissionRef.current !== "granted" || !("Notification" in window)) return;
-    const notification = new window.Notification(item.title, { body: item.message });
-    notification.onclick = () => { window.focus(); if (target && openNotificationTarget) openNotificationTarget(target); else scrollMessagesToEnd(); notification.close(); };
+    if (item.suppressNative) return;
+    if (item.sourceKey?.startsWith("task:")) {
+      // ADR-0039: when an active push subscription exists the service worker is
+      // the sole native producer for Cloud task notifications. Query the actual
+      // PushManager state (not the async hook status) so the page does not also
+      // surface the same task during startup reconciliation.
+      const pushActive = isTaskPushActive ? await isTaskPushActive() : false;
+      if (pushActive) return;
+      showNativeNotification(item, { tag: item.sourceKey, renotify: false });
+      return;
+    }
+    showNativeNotification(item, {});
   }
 
   return {

@@ -298,5 +298,5 @@ export function useCloudNotifications({ currentUser, presentRef }: { currentUser
     });
   }, [createEpoch, createUserID, isActive, refresh]);
 
-  return { createNotification, markNotificationsRead, removeNotificationHistory, clearNotificationHistory };
+  return { createNotification, markNotificationsRead, removeNotificationHistory, clearNotificationHistory, refresh };
 }

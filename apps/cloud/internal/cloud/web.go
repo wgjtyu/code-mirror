@@ -29,6 +29,10 @@ func (s *Server) handleWeb(w http.ResponseWriter, r *http.Request) {
 	if _, err := fs.Stat(dist, path); err != nil {
 		path = "index.html"
 	}
+	if path == "sw.js" {
+		w.Header().Set("Cache-Control", "no-cache, max-age=0, must-revalidate")
+		w.Header().Set("Service-Worker-Allowed", "/")
+	}
 
 	http.ServeFileFS(w, r, dist, path)
 }

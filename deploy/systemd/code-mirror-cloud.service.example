@@ -12,6 +12,13 @@ Environment=CODE_MIRROR_PUBLIC_URL=https://code-mirror.example.com
 Environment=CODE_MIRROR_CLOUD_PASSWORD=replace-with-a-long-password
 Environment=CODE_MIRROR_RESOURCE_SECRET=replace-with-a-long-random-secret
 Environment=CODE_MIRROR_DIRECT_STUN_URLS=stun:stun.example.com:3478
+# Optional idle Web Push (VAPID). All three must be set together, or all left
+# out to disable Web Push; Cloud rejects a partial set at startup.
+# Generate a fresh pair with `npx web-push generate-vapid-keys --json`.
+# Prefer EnvironmentFile over Environment for the private key.
+# Environment=CODE_MIRROR_VAPID_PUBLIC_KEY=replace-with-generated-vapid-public-key
+# Environment=CODE_MIRROR_VAPID_PRIVATE_KEY=replace-with-generated-vapid-private-key
+# Environment=CODE_MIRROR_VAPID_SUBJECT=mailto:admin@code-mirror.example.com
 ExecStart=/usr/local/bin/code-mirror-cloud
 Restart=always
 RestartSec=5

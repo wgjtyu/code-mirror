@@ -36,12 +36,16 @@ Object.defineProperty(window, "EventSource", {
 Object.defineProperty(window, "Notification", {
   value: class MockNotification {
     static permission: NotificationPermission = "denied";
+    static instances: Array<{ title: string; options?: NotificationOptions }> = [];
     onclick: (() => void) | null = null;
-    constructor(readonly title: string, readonly options?: NotificationOptions) {}
+    constructor(readonly title: string, readonly options?: NotificationOptions) {
+      MockNotification.instances.push({ title, options });
+    }
     static requestPermission = async () => "denied" as NotificationPermission;
     close() {}
   },
   writable: true,
+  configurable: true,
 });
 
 Object.defineProperty(window, "matchMedia", {

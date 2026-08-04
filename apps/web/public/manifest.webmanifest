@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "Code Mirror",
   "short_name": "Code Mirror",
   "description": "Remote opencode control plane",

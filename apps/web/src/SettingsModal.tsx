@@ -4,6 +4,7 @@ import { PrintFontPreset, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
+import { WebPushStatus } from "./useWebPush";
 
 export function SettingsModal({
   desktopNotificationsEnabled,
@@ -24,6 +25,8 @@ export function SettingsModal({
   onPrintFontSizeChange,
   onPrintMarginChange,
   onToastNotificationsChange,
+  onWebPushSubscribe,
+  onWebPushDisable,
   opened,
   printDebugEnabled,
   printCustomFontFamily,
@@ -36,6 +39,7 @@ export function SettingsModal({
   storageBusy,
   storageStats,
   toastNotificationsEnabled,
+  webPushStatus,
 }: {
   desktopNotificationsEnabled: boolean;
   notificationPermission: BrowserNotificationPermission;
@@ -55,6 +59,8 @@ export function SettingsModal({
   onPrintFontSizeChange: (fontSizePt: number) => void;
   onPrintMarginChange: (marginMm: number) => void;
   onToastNotificationsChange: (enabled: boolean) => void;
+  onWebPushSubscribe: () => void;
+  onWebPushDisable: () => void;
   opened: boolean;
   printDebugEnabled: boolean;
   printCustomFontFamily: string;
@@ -67,6 +73,7 @@ export function SettingsModal({
   storageBusy: boolean;
   storageStats: StorageStats;
   toastNotificationsEnabled: boolean;
+  webPushStatus: WebPushStatus;
 }) {
   const { handleClose } = useMobileOverlay("settings", opened, onClose);
   return (
@@ -113,6 +120,39 @@ export function SettingsModal({
                 <Button variant="light" onClick={onRequestNotifications}>Enable browser notifications</Button>
               )}
               {notificationPermission === "granted" && <Badge color="green" variant="light">browser notifications allowed</Badge>}
+            </Stack>
+            <Stack gap="xs">
+              <Title order={3} size="h5">Push idle notifications</Title>
+              {webPushStatus.state === "subscribed" && (
+                <Group gap="xs" align="center">
+                  <Badge color="green" variant="light">Push notifications enabled</Badge>
+                  <Button variant="light" color="red" onClick={onWebPushDisable}>Disable push</Button>
+                </Group>
+              )}
+              {webPushStatus.state === "default" && (
+                <Stack gap={6}>
+                  <Text size="sm" c="dimmed">Receive a notification when a watched task reaches idle, even when this page is closed.</Text>
+                  <Button variant="light" onClick={onWebPushSubscribe}>Enable push</Button>
+                </Stack>
+              )}
+              {webPushStatus.state === "subscribing" && (
+                <Text size="sm" c="dimmed">Setting up push notifications…</Text>
+              )}
+              {webPushStatus.state === "denied" && (
+                <Text size="sm" c="dimmed">Browser notification permission is denied. Enable notifications for this site in your browser or device settings to receive push notifications.</Text>
+              )}
+              {webPushStatus.state === "not-installed" && (
+                <Text size="sm" c="dimmed">On iOS or iPadOS, push notifications require installing this app to your Home Screen. Use the Share menu and choose “Add to Home Screen”.</Text>
+              )}
+              {webPushStatus.state === "unsupported" && (
+                <Text size="sm" c="dimmed">This browser does not support Web Push notifications.</Text>
+              )}
+              {webPushStatus.state === "disabled" && (
+                <Text size="sm" c="dimmed">Push notifications are unavailable because Cloud has disabled Web Push for this deployment.</Text>
+              )}
+              {webPushStatus.state === "error" && (
+                <Text size="sm" c="red">Push notification setup failed: {webPushStatus.message || "unknown error"}</Text>
+              )}
             </Stack>
             <Stack gap="xs">
               <Title order={3} size="h5">Sound alerts</Title>

@@ -39,7 +39,7 @@ describe("useNotifications", () => {
     }
   });
 
-  it("uses pending task metadata for completion titles", () => {
+  it("clears pending task state without presenting a client-produced notification", () => {
     useWebStore.setState({ soundAlertsEnabled: false });
     useWebStore.getState().addPendingTaskSession("ses_1", { title: "Build checkout flow", projectPath: "/workspace/app" });
     const { result } = renderHook(() => useNotifications({
@@ -53,7 +53,7 @@ describe("useNotifications", () => {
 
     result.current.notifyTaskCompleted("ses_1");
 
-    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ title: "app / Build checkout flow is idle", message: "" }));
+    expect(showNotification).not.toHaveBeenCalled();
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
     expect(useWebStore.getState().pendingTaskSessions).toEqual({});
     expect(useWebStore.getState().recentIdleSessions.ses_1).toMatchObject({
@@ -61,16 +61,12 @@ describe("useNotifications", () => {
       sessionID: "ses_1",
       title: "Build checkout flow",
     });
-    expect(useWebStore.getState().notificationHistory[0]).toMatchObject({
-      title: "app / Build checkout flow is idle",
-      message: "",
-      color: "green",
-      target: { projectPath: "/workspace/app", sessionID: "ses_1" },
-    });
-    expect(useWebStore.getState().notificationUnreadCount).toBe(1);
+    // ADR-0039: Cloud is sole task-idle history producer. Local history stays empty.
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });
 
-  it("falls back to a specific session id instead of Current session", () => {
+  it("uses a specific session id for the recent-idle marker", () => {
     useWebStore.setState({ soundAlertsEnabled: false });
     useWebStore.getState().addPendingTaskSession("ses_1234567890abcdef");
     const { result } = renderHook(() => useNotifications({
@@ -84,16 +80,15 @@ describe("useNotifications", () => {
 
     result.current.notifyTaskCompleted("ses_1234567890abcdef");
 
-    expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ title: "Session ses_1234...cdef is idle", message: "" }));
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(useWebStore.getState().recentIdleSessions.ses_1234567890abcdef?.title).toBe("Session ses_1234...cdef");
   });
 
-  it("routes task completions to cloud notifications when provided", () => {
-    const createNotification = vi.fn().mockResolvedValue(undefined);
+  it("does not post or create a cloud notification for task completion (ADR-0039)", () => {
     useWebStore.getState().addPendingTaskSession("ses_1", { title: "Build checkout flow", projectPath: "/workspace/app", deviceId: "dev_1" });
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
-      createNotification,
       resolveNotificationContext: () => ({ projectName: "app" }),
       resolveSessionTitle: () => "Fallback title",
       scrollMessagesToEnd: vi.fn(),
@@ -102,24 +97,108 @@ describe("useNotifications", () => {
 
     result.current.notifyTaskCompleted("ses_1");
 
-    expect(createNotification).toHaveBeenCalledWith(expect.objectContaining({
-      sourceKey: expect.stringMatching(/^task:dev_1:ses_1:/),
-      title: "app / Build checkout flow is idle",
-      target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1" },
-    }));
-    expect(useWebStore.getState().notificationHistory).toEqual([]);
-    expect(useWebStore.getState().notificationUnreadCount).toBe(0);
+    expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
+    expect(useWebStore.getState().pendingTaskSessions).toEqual({});
+    expect(useWebStore.getState().recentIdleSessions.ses_1).toMatchObject({
+      sessionID: "ses_1",
+      title: "Build checkout flow",
+      projectPath: "/workspace/app",
+    });
+  });
+
+  it("does not double-show a task native notification when the actual PushManager has an active subscription during startup", async () => {
+    useWebStore.setState({ desktopNotificationsEnabled: true, soundAlertsEnabled: false });
+    const NotificationMock = window.Notification as unknown as { instances: Array<{ title: string; options?: NotificationOptions }>; permission: NotificationPermission };
+    const originalPermission = NotificationMock.permission;
+    NotificationMock.instances = [];
+    NotificationMock.permission = "granted";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { result } = renderHook(() => useNotifications({
+        notifiedPermissionIdsRef: { current: new Set() },
+        notifiedQuestionIdsRef: { current: new Set() },
+        resolveNotificationContext: () => ({ projectName: "app" }),
+        resolveSessionTitle: () => "Fallback title",
+        scrollMessagesToEnd: vi.fn(),
+        sessionsRef: { current: [] },
+        isTaskPushActive: async () => true,
+      }));
+
+      await result.current.presentNotification({ sourceKey: "task:watch_1", kind: "success", title: "app / Build checkout flow is idle", message: "" });
+
+      expect(NotificationMock.instances).toEqual([]);
+      expect(showNotification).toHaveBeenCalled();
+    } finally {
+      NotificationMock.permission = originalPermission;
+    }
+  });
+
+  it("shows a page-context task native notification with the stable task tag when push is not active", async () => {
+    useWebStore.setState({ desktopNotificationsEnabled: true, soundAlertsEnabled: false });
+    const NotificationMock = window.Notification as unknown as {
+      instances: Array<{ title: string; options?: NotificationOptions & { renotify?: boolean } }>;
+      permission: NotificationPermission;
+    };
+    const originalPermission = NotificationMock.permission;
+    NotificationMock.instances = [];
+    NotificationMock.permission = "granted";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { result } = renderHook(() => useNotifications({
+        notifiedPermissionIdsRef: { current: new Set() },
+        notifiedQuestionIdsRef: { current: new Set() },
+        resolveNotificationContext: () => ({ projectName: "app" }),
+        resolveSessionTitle: () => "Fallback title",
+        scrollMessagesToEnd: vi.fn(),
+        sessionsRef: { current: [] },
+        isTaskPushActive: async () => false,
+      }));
+
+      await result.current.presentNotification({ sourceKey: "task:watch_1", kind: "success", title: "app / Build checkout flow is idle", message: "" });
+
+      expect(NotificationMock.instances).toHaveLength(1);
+      expect(NotificationMock.instances[0]?.title).toContain("Build checkout flow is idle");
+      expect(NotificationMock.instances[0]?.options?.tag).toBe("task:watch_1");
+      expect(NotificationMock.instances[0]?.options?.renotify).toBe(false);
+    } finally {
+      NotificationMock.permission = originalPermission;
+    }
+  });
+
+  it("preserves non-task native notifications even when an active push subscription exists", async () => {
+    useWebStore.setState({ desktopNotificationsEnabled: true, soundAlertsEnabled: false });
+    const NotificationMock = window.Notification as unknown as { instances: Array<{ title: string; options?: NotificationOptions }>; permission: NotificationPermission };
+    const originalPermission = NotificationMock.permission;
+    NotificationMock.instances = [];
+    NotificationMock.permission = "granted";
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      const { result } = renderHook(() => useNotifications({
+        notifiedPermissionIdsRef: { current: new Set() },
+        notifiedQuestionIdsRef: { current: new Set() },
+        resolveNotificationContext: () => ({ projectName: "app" }),
+        resolveSessionTitle: () => "Fallback title",
+        scrollMessagesToEnd: vi.fn(),
+        sessionsRef: { current: [] },
+        isTaskPushActive: async () => true,
+      }));
+
+      await result.current.presentNotification({ sourceKey: "permission:dev_1:perm_1", kind: "warning", title: "opencode needs approval", message: "app: Approve deploy needs approval." });
+
+      expect(NotificationMock.instances).toHaveLength(1);
+      expect(NotificationMock.instances[0]?.options?.tag).toBeUndefined();
+    } finally {
+      NotificationMock.permission = originalPermission;
+    }
   });
 
   it("includes project and session context in permission notifications", () => {
     const openNotificationTarget = vi.fn();
-    const createNotification = vi.fn().mockResolvedValue(undefined);
     const existingNotification = { id: "n_existing", title: "Existing task notice", message: "", color: "green", createdAt: 1 };
     useWebStore.setState({ notificationHistory: [existingNotification], notificationUnreadCount: 1 });
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
-      createNotification,
       openNotificationTarget,
       resolveNotificationContext: () => ({ projectName: "app", sessionName: "Deploy session" }),
       resolveSessionTitle: () => "Deploy session",
@@ -130,7 +209,6 @@ describe("useNotifications", () => {
     result.current.notifyPermissionRequested({ id: "per_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1", title: "Approve deploy", createdAt: 1 });
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Approve deploy needs approval." }));
-    expect(createNotification).not.toHaveBeenCalled();
     const toastOptions = showNotification.mock.calls[0]?.[0] as { onClick?: () => void };
     toastOptions.onClick?.();
     expect(openNotificationTarget).toHaveBeenCalledWith({ deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", messageID: "msg_1" });
@@ -175,11 +253,9 @@ describe("useNotifications", () => {
   });
 
   it("includes project and session context in question notifications", () => {
-    const createNotification = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
-      createNotification,
       resolveNotificationContext: () => ({ projectName: "app", sessionName: "Deploy session" }),
       resolveSessionTitle: () => "Deploy session",
       scrollMessagesToEnd: vi.fn(),
@@ -197,7 +273,6 @@ describe("useNotifications", () => {
     });
 
     expect(showNotification).toHaveBeenCalledWith(expect.objectContaining({ message: "app / Deploy session: Choice needs your input." }));
-    expect(createNotification).not.toHaveBeenCalled();
     expect(useWebStore.getState().notificationHistory).toEqual([]);
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });

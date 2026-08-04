@@ -34,6 +34,52 @@ The playbook also verifies that coturn has a local UDP listener. That check cann
 
 Set `code_mirror_stun_enabled=false` to stop and disable `coturn.service` and remove its files only when both the Debian enablement file and main configuration have their exact Code Mirror managed markers. A missing, partial, or unrelated coturn installation is left untouched. DNS records and provider or host firewall rules are not changed; remove those separately if they are no longer needed.
 
+## Optional Idle Web Push (VAPID)
+
+Cloud can send Web Push notifications when a task the user started through Cloud with `prompt_async` reaches idle, so an installed Web application receives the completion even when its page is suspended or closed. The feature is opt-in and requires a VAPID key pair plus a subscriber contact. All three values must be supplied together; the playbook and Cloud both reject a partial set, so Web Push either runs with a working signing setup or stays disabled.
+
+Supply these inventory or Ansible Vault variables (documented in `deploy/hosts.ini.example`):
+
+```ini
+code_mirror_vapid_public_key=replace-with-generated-vapid-public-key
+code_mirror_vapid_private_key=replace-with-generated-vapid-private-key
+code_mirror_vapid_subject=mailto:admin@code-mirror.example.com
+```
+
+They render into the root-owned mode `0600` `/etc/code-mirror/cloud.env` as `CODE_MIRROR_VAPID_PUBLIC_KEY`, `CODE_MIRROR_VAPID_PRIVATE_KEY`, and `CODE_MIRROR_VAPID_SUBJECT`. The env-file template task runs with `no_log`; VAPID material must never be written to application logs. The deployment summary reports only whether idle Web Push is enabled or disabled, never the key values.
+
+### Generation
+
+Generate a fresh pair with the `web-push` Node package:
+
+```sh
+npx web-push generate-vapid-keys --json
+```
+
+The output contains `publicKey` and `privateKey` as base64url values. `code_mirror_vapid_subject` must be a `mailto:` address or an `https:` URL identifying the operator; the push service requires a way to contact you. Cloud validates at startup that the public key is an uncompressed P-256 point, the private key is a 32-byte scalar, the pair actually matches, and the subject parses. A misconfiguration that survives the all-or-none check therefore fails Cloud startup rather than producing unsigned pushes.
+
+### Storage, backup, and rotation
+
+Treat the VAPID private key as a credential, like the Cloud password and resource secret. Keep it in Ansible Vault or an equivalent secret store, never in `deploy/group_vars/all.yml`, plain `deploy/hosts.ini`, or commit. On the host it lives only inside the root-owned mode `0600` `cloud.env`; the service user reads it through systemd `EnvironmentFile`.
+
+Backups matter because the private key signs every push. Losing it while keeping subscriptions means the Cloud can no longer sign and every send fails until the key is replaced. Include the Vault entry or `cloud.env` in disaster-recovery backups, and restrict access the same way you restrict the Cloud password.
+
+Rotation is a new key pair plus a redeploy: update all three variables (keep the same subject or change it deliberately), rerun the playbook, and restart Cloud. Push subscriptions carry an application-server key; the Web client detects a mismatch against the new public key and automatically re-subscribes with the new key. Old subscriptions bound to the rotated key are discarded. There is no need to delete or re-add devices when rotating.
+
+### Verification
+
+After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push idle notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
+
+### iOS/iPadOS requirements
+
+Web Push on iOS and iPadOS requires a device running iOS/iPadOS 16.4 or later, a secure (HTTPS) origin, and an installed standalone Web application: Safari will not enable push or notifications for a browser tab. Add Code Mirror to the Home Screen with Share → "Add to Home Screen", then open the installed app. The web client detects a non-installed iOS Safari context and reports that push requires installation instead of attempting to subscribe.
+
+Notification permission must be granted from a user gesture: Safari only honors the permission prompt when the user explicitly activates the "Enable push" control (or otherwise triggers `Notification.requestPermission()` inside a tap/click handler). After the prompt, a same-origin visible client suppresses a duplicate native notification so history and toast converge; with no visible client the service worker shows the native notification.
+
+### Single-Cloud-process limitation
+
+Idle Web Push is designed for a single Cloud process. Cloud owns durable per-device Agent-event watchers and one per-device event subscriber, plus a durable per-subscription push outbox. Nothing in this deployment distributes that ownership: running multiple Cloud processes behind the proxy would race on watcher and outbox state. Until shared leasing/election, cross-process event and wake-up coordination, and safe outbox claiming exist, run exactly one Cloud process. See ADR-0039 for the full boundary and failure semantics.
+
 ## Initial Caddy Shape
 
 If Caddy already serves other sites, keep the main `/etc/caddy/Caddyfile` and import per-site configs:

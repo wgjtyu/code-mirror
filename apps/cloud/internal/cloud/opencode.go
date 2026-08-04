@@ -80,6 +80,23 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var activePromptWatch promptWatch
+	if promptAsyncSessionID(request.Method, request.Path) != "" {
+		sessionToken, valid := s.authSessionTokenForRequest(r)
+		if !valid {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		watchCtx, watchCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		watch, watchErr := s.beginPromptAsyncWatch(watchCtx, user, sessionToken, deviceID, request, tunnel)
+		watchCancel()
+		if watchErr != nil {
+			writeError(w, http.StatusServiceUnavailable, "idle_watch_unavailable", "could not establish idle notification watch")
+			return
+		}
+		activePromptWatch = watch
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), opencodeRPCTimeout(request))
 	defer cancel()
 
@@ -92,6 +109,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 			zap.String("projectPath", request.ProjectPath),
 			zap.Error(err),
 		)
+		s.cancelPromptAsyncWatch(activePromptWatch)
 		status, code := tunnelHTTPError(err)
 		writeError(w, status, code, err.Error())
 		return
@@ -106,6 +124,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 			zap.String("error", response.Error),
 		)
 	}
+	s.confirmPromptAsyncWatch(activePromptWatch, response)
 	if !response.OK {
 		zap.L().Warn("opencode rpc returned error",
 			zap.String("deviceID", deviceID),

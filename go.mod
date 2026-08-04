@@ -3,6 +3,7 @@ module code-mirror
 go 1.26
 
 require (
+	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/pion/webrtc/v4 v4.2.18
 	github.com/wailsapp/wails/v2 v2.12.0
 	github.com/wgjtyu/logMansion v0.0.2
@@ -19,6 +20,7 @@ require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
+	github.com/golang-jwt/jwt/v5 v5.2.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/imroc/req v0.3.0 // indirect
