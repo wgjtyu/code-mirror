@@ -4,10 +4,12 @@ import { useWebStore } from "./store";
 import { useWebPush } from "./useWebPush";
 import { urlBase64ToUint8Array } from "./webPush";
 
-const { getPushConfig, upsertPushSubscription, deletePushSubscription } = vi.hoisted(() => ({
+const { getPushConfig, upsertPushSubscription, deletePushSubscription, reportPushActivity, logFrontend } = vi.hoisted(() => ({
   getPushConfig: vi.fn(),
   upsertPushSubscription: vi.fn(),
   deletePushSubscription: vi.fn(),
+  reportPushActivity: vi.fn(),
+  logFrontend: vi.fn(),
 }));
 
 vi.mock("./api", async (importOriginal) => ({
@@ -15,6 +17,8 @@ vi.mock("./api", async (importOriginal) => ({
   getPushConfig: (...args: unknown[]) => getPushConfig(...args),
   upsertPushSubscription: (...args: unknown[]) => upsertPushSubscription(...args),
   deletePushSubscription: (...args: unknown[]) => deletePushSubscription(...args),
+  reportPushActivity: (...args: unknown[]) => reportPushActivity(...args),
+  logFrontend: (...args: unknown[]) => logFrontend(...args),
 }));
 
 afterEach(() => {
@@ -22,6 +26,8 @@ afterEach(() => {
   getPushConfig.mockReset();
   upsertPushSubscription.mockReset();
   deletePushSubscription.mockReset();
+  reportPushActivity.mockReset();
+  logFrontend.mockReset();
   useWebStore.setState({
     notificationHistory: [],
     notificationUnreadCount: 0,
@@ -65,7 +71,22 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
   afterEach(() => {
     Object.defineProperty(globalThis, "navigator", { value: originalNavigator, configurable: true, writable: true });
     Object.defineProperty(globalThis, "window", { value: originalWindow, configurable: true, writable: true });
+    setVisibility("visible");
   });
+
+  function setVisibility(state: "visible" | "hidden") {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
 
   function makeSubscription(endpoint: string, p256dh: string, auth: string, options: { applicationServerKey?: ArrayBuffer | null } = {}) {
     return {
@@ -489,5 +510,661 @@ describe("useWebPush with mocked ServiceWorker + PushManager", () => {
       keys: { p256dh: "p", auth: "a" },
     });
     expect(result.current.subscriptionEndpoint).toBe("https://push.example.test/sub/1");
+  });
+
+  describe("foreground activity acknowledgement", () => {
+    function expectAck(endpoint: string) {
+      expect(reportPushActivity).toHaveBeenCalledWith(endpoint, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    }
+
+    it("acknowledges activity with the bound endpoint after a visible mount reconcile", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("binds on a hidden mount but does not acknowledge until the page becomes visible", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+      setVisibility("hidden");
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("acknowledges on an ordinary visible pageshow without re-reconciling", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      getPushConfig.mockClear();
+      reportPushActivity.mockClear();
+
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+      expect(getPushConfig).not.toHaveBeenCalled();
+    });
+
+    it("keeps baseline reconcile on persisted pageshow and acknowledges activity", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      getPushConfig.mockClear();
+      reportPushActivity.mockClear();
+
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      await waitFor(() => expect(getPushConfig).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalled());
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("acknowledges only when the page transitions from hidden to visible", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      reportPushActivity.mockClear();
+
+      setVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("acknowledges after a valid SW message while visible", async () => {
+      const { serviceWorker } = installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+      const onPushMessage = vi.fn();
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1", onPushMessage }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      reportPushActivity.mockClear();
+      onPushMessage.mockClear();
+
+      await act(async () => {
+        (navigator.serviceWorker as any).dispatchMessage({
+          type: "code-mirror-push",
+          payload: { v: 1, notificationId: "n_1", sourceKey: "task:watch_1", title: "t", body: "", url: "/notifications" },
+        });
+      });
+      expect(onPushMessage).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("does not acknowledge a valid SW message while hidden", async () => {
+      const { serviceWorker } = installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+      const onPushMessage = vi.fn();
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1", onPushMessage }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      setVisibility("hidden");
+      reportPushActivity.mockClear();
+
+      await act(async () => {
+        (navigator.serviceWorker as any).dispatchMessage({
+          type: "code-mirror-push",
+          payload: { v: 1, notificationId: "n_1", sourceKey: "task:watch_1", title: "t", body: "", url: "/notifications" },
+        });
+      });
+      expect(onPushMessage).toHaveBeenCalledTimes(1);
+      expect(reportPushActivity).not.toHaveBeenCalled();
+    });
+
+    it("acknowledges on a visible online event", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      reportPushActivity.mockClear();
+
+      window.dispatchEvent(new Event("online"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalled());
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("retries a pending failed visible ACK on a hidden online event without self-looping", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockRejectedValueOnce(new Error("network")).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      setVisibility("hidden");
+      window.dispatchEvent(new Event("online"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("sends exactly one trailing ACK after an in-flight ACK succeeds", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      // A newer genuine activity arrives while the first ACK is still in flight.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      await act(async () => {
+        first.resolve({ ok: true });
+      });
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("sends exactly one trailing ACK after an in-flight ACK fails", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      await act(async () => {
+        first.reject(new Error("network"));
+      });
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("trails with the current bound endpoint when it changed from A to B mid-flight", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration, subscription } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+
+      // Rotate to B while the first ACK (A) is still in flight.
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+
+      await act(async () => {
+        first.resolve({ ok: true });
+      });
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
+      expectAck("https://push.example.test/sub/2");
+    });
+
+    it("does not bind or acknowledge when the mount upsert fails", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockRejectedValue(new Error("boom"));
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalled());
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      // A later visible trigger still must not acknowledge an unbound endpoint.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+    });
+
+    it("aborts and ignores in-flight activity when the account switches", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result, rerender } = renderHook(({ user }) => useWebPush({ currentUserId: user }), { initialProps: { user: "u_1" } });
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        rerender({ user: "u_2" });
+      });
+      // The new identity reconciles and binds its own endpoint.
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
+      expectAck("https://push.example.test/sub/1");
+
+      // Resolving the stale u_1 completion must not send another ACK.
+      await act(async () => {
+        first.resolve({ ok: true });
+      });
+      expect(reportPushActivity).toHaveBeenCalledTimes(2);
+    });
+
+    it("aborts and ignores in-flight activity on logout", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result, rerender } = renderHook(({ user }) => useWebPush({ currentUserId: user }), { initialProps: { user: "u_1" } });
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        rerender({ user: "" });
+      });
+      expect(result.current.status.state).toBe("default");
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        first.resolve({ ok: true });
+      });
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+    });
+
+    it("acknowledges after an explicit Enable upsert succeeds", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      reportPushActivity.mockClear();
+
+      await act(async () => {
+        await result.current.subscribe();
+      });
+      expect(result.current.status.state).toBe("subscribed");
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+    });
+
+    it("does not acknowledge the old endpoint after the browser subscription disappears", async () => {
+      const { registration } = installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      reportPushActivity.mockClear();
+
+      // The browser subscription disappears (e.g. cleared in another tab).
+      registration.pushManager.getSubscription.mockResolvedValue(null);
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(result.current.status.state).toBe("default");
+
+      // A visible trigger must not acknowledge the unbound endpoint.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+    });
+
+    it("does not acknowledge A or B when the replacement endpoint upsert fails", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      reportPushActivity.mockClear();
+
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      upsertPushSubscription.mockRejectedValue(new Error("boom"));
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+
+      // A later visible trigger must not acknowledge the failed replacement.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+    });
+
+    it("clears a retained failed ACK when disabled", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      reportPushActivity.mockRejectedValueOnce(new Error("network")).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        await result.current.disable();
+      });
+      expect(result.current.status.state).toBe("default");
+
+      // A later visible trigger must not resurrect the cleared pending ACK.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+    });
+
+    it("clears a retained failed ACK when Cloud disables push", async () => {
+      installBrowserGlobals();
+      getPushConfig.mockResolvedValueOnce({ enabled: true, applicationServerKey: "BPsK0SuaPQ" }).mockResolvedValueOnce({ enabled: false });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      reportPushActivity.mockRejectedValueOnce(new Error("network")).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("subscribed"));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(result.current.status.state).toBe("disabled");
+
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not retry a retained ACK on hidden online when nothing is bound", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      // Rotate to a replacement that fails to upsert while hidden, leaving no binding.
+      setVisibility("hidden");
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      upsertPushSubscription.mockRejectedValue(new Error("boom"));
+      await act(async () => {
+        await result.current.reconcile();
+      });
+
+      // The in-flight A ACK then fails, retaining A as pending against a null binding.
+      await act(async () => {
+        first.reject(new Error("network"));
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not retry a retained ACK on hidden online after rotating to B", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      const first = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(first.promise).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+
+      // Rotate to B while hidden; B binds but no visible event queues an ACK.
+      setVisibility("hidden");
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+
+      // The in-flight A ACK then fails, retaining A as pending against the B binding.
+      await act(async () => {
+        first.reject(new Error("network"));
+      });
+
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+    });
+
+    it("never restores or retries stale A once B replaced it and B's ACK is in flight", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      const aAck = deferred<{ ok: true }>();
+      const bAck = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(aAck.promise).mockReturnValueOnce(bAck.promise);
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+
+      // Replace A with B while A's ACK is still in flight; B's ACK starts.
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(2));
+      expectAck("https://push.example.test/sub/2");
+
+      // A rejects with a non-AbortError; it must not restore itself as pending.
+      await act(async () => {
+        aAck.reject(new Error("network"));
+      });
+      // B resolves; its trailing must not flush a stale A retry.
+      await act(async () => {
+        bAck.resolve({ ok: true });
+      });
+      expect(reportPushActivity).toHaveBeenCalledTimes(2);
+      expect(reportPushActivity.mock.calls.map(([endpoint]) => endpoint)).toEqual([
+        "https://push.example.test/sub/1",
+        "https://push.example.test/sub/2",
+      ]);
+    });
+
+    it("never restores stale A for a hidden online when the replacement B is bound but never ACKs", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      upsertPushSubscription.mockResolvedValue({ ok: true });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      const aAck = deferred<{ ok: true }>();
+      reportPushActivity.mockReturnValueOnce(aAck.promise).mockResolvedValue({ ok: true });
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/1");
+
+      // Replace A with B while hidden: B binds but no visible event queues a B ACK.
+      setVisibility("hidden");
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      await act(async () => {
+        await result.current.reconcile();
+      });
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+
+      // A rejects with a non-AbortError after the replace.
+      await act(async () => {
+        aAck.reject(new Error("network"));
+      });
+
+      // A hidden online must not retry the stale A.
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      expect(reportPushActivity).toHaveBeenCalledTimes(1);
+      expect(reportPushActivity.mock.calls.map(([endpoint]) => endpoint)).toEqual(["https://push.example.test/sub/1"]);
+    });
+
+    it("never ACKs a stale A when B replaces it mid-upsert; B binds and ACKs on its own resolution", async () => {
+      const OLD_VAPID_KEY = "AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAAbbbbccccdddd1111AAAA";
+      const NEW_VAPID_KEY = "BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBBccccdddd2222BBBB";
+      const { registration } = installBrowserGlobals({
+        subscriptionOptions: { applicationServerKey: urlBase64ToUint8Array(OLD_VAPID_KEY).buffer as ArrayBuffer },
+      });
+      const rotated = makeSubscription("https://push.example.test/sub/2", "p2", "a2");
+      registration.pushManager.subscribe.mockResolvedValue(rotated);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: OLD_VAPID_KEY });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const aUpsert = deferred<{ ok: true }>();
+      const bUpsert = deferred<{ ok: true }>();
+      upsertPushSubscription.mockReturnValueOnce(aUpsert.promise).mockReturnValueOnce(bUpsert.promise);
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      // A's mount upsert is in flight and nothing is bound yet.
+      await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalledTimes(1));
+      expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      // B replaces A while A's upsert is still pending; B's upsert stays in flight.
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: NEW_VAPID_KEY });
+      await act(async () => {
+        void result.current.reconcile();
+      });
+      await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalledTimes(2));
+      expect(upsertPushSubscription).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/2" }));
+
+      // Visible triggers while both upserts are pending must never ACK A.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      // A resolves late: the stale completion must not bind or ACK A.
+      await act(async () => {
+        aUpsert.resolve({ ok: true });
+      });
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      // B resolves: it binds and ACKs its own endpoint.
+      await act(async () => {
+        bUpsert.resolve({ ok: true });
+      });
+      await waitFor(() => expect(reportPushActivity).toHaveBeenCalledTimes(1));
+      expectAck("https://push.example.test/sub/2");
+    });
+
+    it("does not restore the binding after Disable while the explicit subscribe upsert is pending", async () => {
+      const { registration, subscription } = installBrowserGlobals();
+      // No existing browser subscription so the initial reconcile stays default.
+      registration.pushManager.getSubscription.mockResolvedValueOnce(null);
+      getPushConfig.mockResolvedValue({ enabled: true, applicationServerKey: "BPsK0SuaPQ" });
+      deletePushSubscription.mockResolvedValue({ deleted: true });
+      reportPushActivity.mockResolvedValue({ ok: true });
+
+      const upsert = deferred<{ ok: true }>();
+      upsertPushSubscription.mockReturnValueOnce(upsert.promise);
+
+      const { result } = renderHook(() => useWebPush({ currentUserId: "u_1" }));
+      await waitFor(() => expect(result.current.status.state).toBe("default"));
+
+      let subscribePromise!: Promise<void>;
+      await act(async () => {
+        subscribePromise = result.current.subscribe();
+      });
+      await waitFor(() => expect(upsertPushSubscription).toHaveBeenCalledTimes(1));
+      expect(upsertPushSubscription).toHaveBeenCalledWith(expect.objectContaining({ endpoint: "https://push.example.test/sub/1" }));
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      // Disable while the subscribe upsert is in flight clears the candidate.
+      await act(async () => {
+        await result.current.disable();
+      });
+      expect(result.current.status.state).toBe("default");
+
+      // The late subscribe completion must not bind or ACK the stale endpoint.
+      await act(async () => {
+        upsert.resolve({ ok: true });
+        await subscribePromise.catch(() => undefined);
+      });
+      expect(reportPushActivity).not.toHaveBeenCalled();
+
+      // Visible triggers after the late completion must not ACK either.
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(reportPushActivity).not.toHaveBeenCalled();
+    });
   });
 });

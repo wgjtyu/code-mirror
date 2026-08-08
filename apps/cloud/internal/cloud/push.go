@@ -32,6 +32,13 @@ const (
 	pushTopicMaxLength       = 32
 	pushIdleTopicPrefix      = "task:"
 	pushEndpointPrefixLength = 24
+	// pushSuppressionThreshold is the number of accepted deliveries (push
+	// service 2xx whose pending outbox row atomically became delivered) that a
+	// subscription may accumulate since its last foreground activity
+	// acknowledgement before future native pushes are suppressed (ADR-0040). At
+	// this count enqueue filters the subscription out and pre-send revalidation
+	// skips its pending work until activity resets the count.
+	pushSuppressionThreshold = 3
 	// pushOutboxRetention is how long terminal (delivered or permanently
 	// failed) outbox rows and their delivery history are kept before the
 	// bounded retention sweep removes them.
@@ -59,6 +66,14 @@ type pushSubscription struct {
 	ExpirationTime *int64
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	// AcceptedSinceLastActivity is the number of accepted deliveries (push
+	// service 2xx whose pending outbox row atomically became delivered) since
+	// the subscription's last foreground activity acknowledgement. It is the
+	// durable state backing the unopened-push cutoff (ADR-0040).
+	AcceptedSinceLastActivity int
+	// LastActivityAt is when the subscription's most recent activity
+	// acknowledgement was applied, or nil if none has been acknowledged.
+	LastActivityAt *time.Time
 }
 
 type pushOutboxState string
@@ -356,9 +371,12 @@ func (d *pushDispatcher) deliver(subscription pushSubscription, entry pushOutbox
 
 // loadOutboxSubscription re-reads the outbox row together with its subscription
 // while holding the delivery lock. It returns the current subscription only if
-// the outbox identity still matches (user, session, and subscription all agree)
-// and the session and subscription are still valid. Stale rows are removed so
-// they can never be picked up again.
+// the outbox identity still matches (user, session, and subscription all agree),
+// the session and subscription are still valid, and the subscription is still
+// below the unopened-push suppression threshold. Stale rows are removed so they
+// can never be picked up again, and a suppressed subscription's pending work is
+// removed so a row enqueued while the subscription was still eligible can never
+// escape suppression.
 func (s *Server) loadOutboxSubscription(entry pushOutboxEntry) (pushSubscription, bool) {
 	if s == nil || s.pushDB == nil {
 		return pushSubscription{}, false
@@ -366,14 +384,15 @@ func (s *Server) loadOutboxSubscription(entry pushOutboxEntry) (pushSubscription
 	var subscription pushSubscription
 	var expiration sql.NullInt64
 	var createdAt, updatedAt string
-	err := s.pushDB.QueryRow(`SELECT s.id, s.user_id, s.auth_session_token, s.endpoint, s.endpoint_prefix, s.p256dh_key, s.auth_key, s.expiration_time, s.created_at, s.updated_at
+	var acceptedSinceLastActivity int
+	err := s.pushDB.QueryRow(`SELECT s.id, s.user_id, s.auth_session_token, s.endpoint, s.endpoint_prefix, s.p256dh_key, s.auth_key, s.expiration_time, s.created_at, s.updated_at, s.accepted_since_last_activity
 FROM push_outbox o
 JOIN web_push_subscriptions s ON s.id = o.subscription_id AND o.user_id = s.user_id AND o.auth_session_token = s.auth_session_token
 JOIN auth_sessions a ON a.token = s.auth_session_token AND a.user_id = s.user_id
 JOIN users u ON u.id = s.user_id AND u.disabled = 0
 WHERE o.id = ? AND o.state = ? AND a.expires_at > ? AND (s.expiration_time IS NULL OR s.expiration_time > ?)`,
 		entry.ID, string(pushOutboxPending), time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().UnixMilli()).
-		Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix, &subscription.P256DHKey, &subscription.AuthKey, &expiration, &createdAt, &updatedAt)
+		Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix, &subscription.P256DHKey, &subscription.AuthKey, &expiration, &createdAt, &updatedAt, &acceptedSinceLastActivity)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// The row, its subscription, or its session was invalidated before
@@ -388,6 +407,17 @@ WHERE o.id = ? AND o.state = ? AND a.expires_at > ? AND (s.expiration_time IS NU
 	}
 	subscription.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	subscription.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+	subscription.AcceptedSinceLastActivity = acceptedSinceLastActivity
+	// Pre-send eligibility (ADR-0040): a subscription at or past the suppression
+	// threshold must never be delivered, and its pending work is removed without
+	// invoking the sender. Such rows exist only for completions enqueued while
+	// the subscription was still under the threshold (or rows that survived a
+	// race); the authoritative record is the durable notification history, which
+	// the visible client reconciles over HTTP plus SSE.
+	if subscription.AcceptedSinceLastActivity >= pushSuppressionThreshold {
+		_, _ = s.pushDB.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ?", subscription.ID, string(pushOutboxPending))
+		return pushSubscription{}, false
+	}
 	return subscription, true
 }
 
@@ -408,11 +438,9 @@ func (d *pushDispatcher) recordOutcome(entry pushOutboxEntry, status int, sendEr
 		return
 	}
 	if terminal == pushOutcomeSuccess {
-		if _, err := d.server.pushDB.Exec("UPDATE push_outbox SET state = ?, attempt_count = ?, last_status = ?, last_error = ?, updated_at = ? WHERE id = ?",
-			string(pushOutboxDelivered), attempt, nullableIntFromInt(status), message, now, entry.ID); err != nil {
-			zap.L().Warn("push dispatcher could not mark delivered", zap.String("outboxID", entry.ID), zap.Error(err))
+		if err := d.recordSuccessfulDelivery(entry, attempt, status, message); err != nil {
+			zap.L().Warn("push dispatcher could not record successful delivery", zap.String("outboxID", entry.ID), zap.Error(err))
 		}
-		d.recordDelivery(entry.ID, attempt, status, true, pushOutcomeSuccess, message)
 		return
 	}
 	if !retry || attempt >= d.maxAttempts {
@@ -430,6 +458,67 @@ func (d *pushDispatcher) recordOutcome(entry pushOutboxEntry, status int, sendEr
 		zap.L().Warn("push dispatcher could not schedule retry", zap.String("outboxID", entry.ID), zap.Error(err))
 	}
 	d.recordDelivery(entry.ID, attempt, status, false, pushOutcomeRetry, message)
+}
+
+// recordSuccessfulDelivery atomically transitions the accepted pending outbox
+// row to delivered and, only when exactly one row transitioned, records its
+// delivery history and advances the subscription's accepted-since-activity
+// count (capped at pushSuppressionThreshold). The count therefore advances in
+// the same transaction that marks the row delivered, so a retried or duplicated
+// processing of an accepted row can never count twice: the conditional
+// state transition succeeds only for the row that is still pending. When the
+// count reaches the suppression threshold, the subscription's other pending
+// rows are removed so they can never be replayed or burst-delivered; the
+// durable notification history remains authoritative. This runs under the
+// subscription's delivery lock, so a reassociation or invalidation that wins
+// the lock observes the outcome and one that loses it cannot race the count.
+func (d *pushDispatcher) recordSuccessfulDelivery(entry pushOutboxEntry, attempt int, status int, message string) error {
+	server := d.server
+	if server == nil || server.pushDB == nil {
+		return errors.New("push store unavailable")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := server.pushDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("UPDATE push_outbox SET state = ?, attempt_count = ?, last_status = ?, last_error = ?, updated_at = ? WHERE id = ? AND state = ?",
+		string(pushOutboxDelivered), attempt, nullableIntFromInt(status), message, now, entry.ID, string(pushOutboxPending))
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		// The row was already transitioned (a duplicate or retried processing of
+		// an accepted delivery) or removed; there is nothing to count.
+		return tx.Commit()
+	}
+	token, err := randomToken()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO push_outbox_deliveries (id, outbox_id, attempt, status_code, success, terminal_kind, created_at, error_message) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		"pushdlv_"+token[:16], entry.ID, attempt, nullableIntFromInt(status), boolToInt(true), string(pushOutcomeSuccess), now, message); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = MIN(accepted_since_last_activity + 1, ?), updated_at = ? WHERE id = ?`,
+		pushSuppressionThreshold, now, entry.SubscriptionID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRow("SELECT accepted_since_last_activity FROM web_push_subscriptions WHERE id = ?", entry.SubscriptionID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= pushSuppressionThreshold {
+		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ? AND id != ?", entry.SubscriptionID, string(pushOutboxPending), entry.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (d *pushDispatcher) recordDelivery(outboxID string, attempt int, status int, success bool, kind pushOutcome, message string) {
@@ -452,17 +541,25 @@ const (
 	pushOutcomeInvalidSubscription pushOutcome = "invalid_subscription"
 )
 
+// classifyPushOutcome maps a push service response to the action the
+// dispatcher must take. Any 2xx status is an accepted delivery (ADR-0040),
+// regardless of which code the push service uses; the well-known success codes
+// are just the common cases. 404/410 identify an invalid subscription and are
+// terminal without retry; 408/429 and server errors retry; other 4xx are
+// permanent failures; anything else (informational, redirects, malformed
+// statuses) retries like before.
 func classifyPushOutcome(status int, sendErr error) (pushOutcome, bool) {
 	if sendErr != nil {
 		return pushOutcomeRetry, true
 	}
 	switch status {
-	case http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent:
-		return pushOutcomeSuccess, false
 	case http.StatusNotFound, http.StatusGone:
 		return pushOutcomeInvalidSubscription, false
 	case http.StatusRequestTimeout, http.StatusTooManyRequests:
 		return pushOutcomeRetry, true
+	}
+	if status >= 200 && status < 300 {
+		return pushOutcomeSuccess, false
 	}
 	if status >= 500 {
 		return pushOutcomeRetry, true
@@ -903,6 +1000,14 @@ type pushSubscriptionDeleteRequest struct {
 	Endpoint string `json:"endpoint"`
 }
 
+// pushSubscriptionActivityRequest names the subscription the visible,
+// authenticated PWA currently has bound. It is the foreground activity
+// acknowledgement (ADR-0040): only an authenticated session that owns the
+// endpoint can reset that subscription's accepted-since-activity count.
+type pushSubscriptionActivityRequest struct {
+	Endpoint string `json:"endpoint"`
+}
+
 type pushSubscriptionResponse struct {
 	OK bool `json:"ok"`
 }
@@ -1069,6 +1174,106 @@ func (s *Server) handleDeletePushSubscription(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, pushSubscriptionDeleteResponse{Deleted: true})
 }
 
+// handlePushSubscriptionActivity acknowledges foreground activity for the
+// subscription named by the request endpoint (ADR-0040). Only the exact
+// authenticated user and auth session that own the endpoint can reset its
+// accepted-since-activity count; stale, reassociated, or other-user endpoints
+// match no owned row and are answered with the same idempotent 204. The
+// endpoint is never logged.
+func (s *Server) handlePushSubscriptionActivity(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if user.Disabled {
+		writeError(w, http.StatusForbidden, "user_disabled", "user is disabled")
+		return
+	}
+	var request pushSubscriptionActivityRequest
+	if err := readJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_push_subscription", "invalid push subscription payload")
+		return
+	}
+	endpoint := strings.TrimSpace(request.Endpoint)
+	if endpoint == "" || len(endpoint) > pushMaxEndpointLength {
+		writeError(w, http.StatusBadRequest, "invalid_push_subscription", "endpoint is required")
+		return
+	}
+	if !pushIsHTTPSEndpointStrict(endpoint) {
+		writeError(w, http.StatusBadRequest, "invalid_push_subscription", "endpoint must be an https url")
+		return
+	}
+	sessionToken, ok := s.authSessionTokenForRequest(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if err := s.acknowledgeWebPushActivity(user.ID, sessionToken, endpoint); err != nil {
+		zap.L().Error("could not acknowledge push activity",
+			zap.String("userID", user.ID),
+			zap.String("username", user.Username),
+			zap.Error(err))
+		writeError(w, http.StatusServiceUnavailable, "push_subscription_unavailable", "could not acknowledge push activity")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// acknowledgeWebPushActivity resets the accepted-since-activity count of the
+// subscription owned by exactly userID + sessionToken + endpoint and deletes
+// its pending outbox rows in the same serialized transaction. Unknown or
+// reassociated endpoints match no owned row and are a no-op: the acknowledgement
+// can never affect another user's, another session's, or another
+// subscription's state. The matching subscription is locked so the reset cannot
+// race an in-flight send or an enqueue, and the initiating auth session is
+// revalidated inside the transaction so a session invalidated between the
+// request check and this point cannot acknowledge under a dead identity.
+func (s *Server) acknowledgeWebPushActivity(userID string, sessionToken string, endpoint string) error {
+	if s == nil || s.pushDB == nil {
+		return errors.New("push store unavailable")
+	}
+	ids, err := s.subscriptionIDsForEndpointAndSession(endpoint, sessionToken)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	unlock := s.deliveryLocks.lockMany(ids)
+	defer unlock()
+	tx, err := s.pushDB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !s.authSessionValidTx(tx, userID, sessionToken) {
+		return errors.New("auth session is no longer valid")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, id := range ids {
+		// The UPDATE is scoped to the exact identity, so a reassociation that
+		// happened after lock discovery (and serialized on the same lock)
+		// matches zero rows and cannot be reset by a stale acknowledgement.
+		result, err := tx.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = 0, last_activity_at = ?, updated_at = ? WHERE id = ? AND user_id = ? AND auth_session_token = ?`,
+			now, now, id, userID, sessionToken)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			continue
+		}
+		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ? AND state = ?", id, string(pushOutboxPending)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, request pushSubscriptionRequest) error {
 	if s.pushDB == nil {
 		return errors.New("push store unavailable")
@@ -1127,9 +1332,16 @@ func (s *Server) upsertWebPushSubscription(userID string, sessionToken string, r
 	}
 	// Reassociation of an endpoint cancels the old outbox work even when the
 	// user is unchanged but the session or keys changed: the pending payloads
-	// were authorized for (and encrypted to) the previous identity only.
+	// were authorized for (and encrypted to) the previous identity only. It
+	// also restarts the accepted-since-activity counter at zero and clears the
+	// activity timestamp, because the endpoint is bound to a fresh identity. An
+	// ordinary same-identity PUT is not an activity acknowledgement (ADR-0040)
+	// and must not touch the counter.
 	if existingUserID != userID || existingSession != sessionToken || existingP256 != p256dh || existingAuth != auth {
 		if _, err := tx.Exec("DELETE FROM push_outbox WHERE subscription_id = ?", existingID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE web_push_subscriptions SET accepted_since_last_activity = 0, last_activity_at = NULL WHERE id = ?", existingID); err != nil {
 			return err
 		}
 	}
@@ -1384,7 +1596,7 @@ func (s *Server) webPushSubscriptionsForUser(userID string) ([]pushSubscription,
 	if s.pushDB == nil {
 		return nil, errors.New("push store unavailable")
 	}
-	rows, err := s.pushDB.Query(`SELECT id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, expiration_time, created_at, updated_at FROM web_push_subscriptions WHERE user_id = ? ORDER BY created_at`, userID)
+	rows, err := s.pushDB.Query(`SELECT id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, expiration_time, created_at, updated_at, accepted_since_last_activity, last_activity_at FROM web_push_subscriptions WHERE user_id = ? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1406,7 +1618,9 @@ func scanPushSubscription(scanner interface {
 	var subscription pushSubscription
 	var expiration sql.NullInt64
 	var createdAt, updatedAt string
-	if err := scanner.Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix, &subscription.P256DHKey, &subscription.AuthKey, &expiration, &createdAt, &updatedAt); err != nil {
+	var acceptedSinceLastActivity int
+	var lastActivityAt sql.NullString
+	if err := scanner.Scan(&subscription.ID, &subscription.UserID, &subscription.AuthSessionID, &subscription.Endpoint, &subscription.EndpointPrefix, &subscription.P256DHKey, &subscription.AuthKey, &expiration, &createdAt, &updatedAt, &acceptedSinceLastActivity, &lastActivityAt); err != nil {
 		return pushSubscription{}, err
 	}
 	if expiration.Valid {
@@ -1415,6 +1629,12 @@ func scanPushSubscription(scanner interface {
 	}
 	subscription.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	subscription.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+	subscription.AcceptedSinceLastActivity = acceptedSinceLastActivity
+	if lastActivityAt.Valid && lastActivityAt.String != "" {
+		if parsed, err := time.Parse(time.RFC3339Nano, lastActivityAt.String); err == nil {
+			subscription.LastActivityAt = &parsed
+		}
+	}
 	return subscription, nil
 }
 

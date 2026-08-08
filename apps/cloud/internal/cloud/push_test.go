@@ -237,29 +237,41 @@ func TestPushEndpointAndTopicHelpers(t *testing.T) {
 }
 
 func TestClassifyPushOutcome(t *testing.T) {
-	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusAccepted, http.StatusNoContent} {
-		outcome, retry := classifyPushOutcome(status, nil)
-		if outcome != pushOutcomeSuccess || retry {
-			t.Fatalf("status %d = %s retry=%v", status, outcome, retry)
-		}
+	tests := []struct {
+		name   string
+		status int
+		want   pushOutcome
+		retry  bool
+	}{
+		{"200 OK", http.StatusOK, pushOutcomeSuccess, false},
+		{"201 Created", http.StatusCreated, pushOutcomeSuccess, false},
+		{"202 Accepted", http.StatusAccepted, pushOutcomeSuccess, false},
+		{"204 No Content", http.StatusNoContent, pushOutcomeSuccess, false},
+		{"203 Non-Authoritative Information", http.StatusNonAuthoritativeInfo, pushOutcomeSuccess, false},
+		{"205 Reset Content", http.StatusResetContent, pushOutcomeSuccess, false},
+		{"206 Partial Content", http.StatusPartialContent, pushOutcomeSuccess, false},
+		{"207 Multi-Status", http.StatusMultiStatus, pushOutcomeSuccess, false},
+		{"208 Already Reported", http.StatusAlreadyReported, pushOutcomeSuccess, false},
+		{"226 IM Used", http.StatusIMUsed, pushOutcomeSuccess, false},
+		{"199 boundary below 2xx", 199, pushOutcomeRetry, true},
+		{"300 boundary at 3xx", http.StatusMultipleChoices, pushOutcomeRetry, true},
+		{"404 Not Found", http.StatusNotFound, pushOutcomeInvalidSubscription, false},
+		{"410 Gone", http.StatusGone, pushOutcomeInvalidSubscription, false},
+		{"408 Request Timeout", http.StatusRequestTimeout, pushOutcomeRetry, true},
+		{"429 Too Many Requests", http.StatusTooManyRequests, pushOutcomeRetry, true},
+		{"500 Internal Server Error", http.StatusInternalServerError, pushOutcomeRetry, true},
+		{"502 Bad Gateway", http.StatusBadGateway, pushOutcomeRetry, true},
+		{"400 Bad Request", http.StatusBadRequest, pushOutcomePermanent, false},
+		{"403 Forbidden", http.StatusForbidden, pushOutcomePermanent, false},
+		{"406 Not Acceptable", http.StatusNotAcceptable, pushOutcomePermanent, false},
 	}
-	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
-		outcome, retry := classifyPushOutcome(status, nil)
-		if outcome != pushOutcomeInvalidSubscription || retry {
-			t.Fatalf("status %d = %s retry=%v", status, outcome, retry)
-		}
-	}
-	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway} {
-		outcome, retry := classifyPushOutcome(status, nil)
-		if outcome != pushOutcomeRetry || !retry {
-			t.Fatalf("status %d = %s retry=%v", status, outcome, retry)
-		}
-	}
-	for _, status := range []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotAcceptable} {
-		outcome, retry := classifyPushOutcome(status, nil)
-		if outcome != pushOutcomePermanent || retry {
-			t.Fatalf("status %d = %s retry=%v", status, outcome, retry)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			outcome, retry := classifyPushOutcome(tc.status, nil)
+			if outcome != tc.want || retry != tc.retry {
+				t.Fatalf("status %d = %s retry=%v, want %s retry=%v", tc.status, outcome, retry, tc.want, tc.retry)
+			}
+		})
 	}
 	if outcome, _ := classifyPushOutcome(http.StatusOK, errors.New("network error")); outcome != pushOutcomeRetry {
 		t.Fatalf("send error should retry, got %s", outcome)

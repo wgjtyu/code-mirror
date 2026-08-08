@@ -600,6 +600,14 @@ export function deletePushSubscription(endpoint: string) {
   });
 }
 
+export function reportPushActivity(endpoint: string, options: RequestSignalOptions = {}) {
+  return request<{ ok: true }>("/api/push/subscriptions/activity", {
+    method: "POST",
+    body: JSON.stringify({ endpoint }),
+    signal: options.signal,
+  });
+}
+
 export async function listAdminUsers() {
   return request<{ users: AdminUser[] }>("/api/admin/users");
 }

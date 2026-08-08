@@ -213,6 +213,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/push/config", s.requireAuth(s.handleGetPushConfig))
 	s.mux.HandleFunc("PUT /api/push/subscriptions", s.requireAuth(s.handlePutPushSubscription))
 	s.mux.HandleFunc("DELETE /api/push/subscriptions", s.requireAuth(s.handleDeletePushSubscription))
+	s.mux.HandleFunc("POST /api/push/subscriptions/activity", s.requireAuth(s.handlePushSubscriptionActivity))
 	s.mux.HandleFunc("GET /api/resources/projects", s.requireAuth(s.handleListResourceProjects))
 	s.mux.HandleFunc("GET /api/resources/sessions", s.requireAuth(s.handleListResourceSessions))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}/session-preferences", s.requireAuth(s.handleListSessionPreferences))

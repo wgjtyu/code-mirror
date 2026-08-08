@@ -1048,8 +1048,16 @@ func (s *Server) removeWatchAfterDenied(watch promptWatch) (bool, error) {
 
 func (s *Server) enqueueOutboxTx(tx *sql.Tx, watch promptWatch, notification Notification) ([]string, error) {
 	// Outbox items are bound to the initiating session's subscriptions so a
-	// task completion can never notify a different session's endpoints.
-	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND auth_session_token = ?`, watch.UserID, watch.AuthSessionID)
+	// task completion can never notify a different session's endpoints. Only
+	// subscriptions still below the unopened-push suppression threshold are
+	// included: a suppressed subscription keeps its durable Cloud notification
+	// history but enqueues no new pending row (ADR-0040). The count is read
+	// inside the caller's transaction under the subscriptions' delivery locks,
+	// so an enqueue that races the third success either enqueues while still
+	// under the threshold (the row is then pre-send revalidated and possibly
+	// cleaned by activity) or observes the suppressed state here and enqueues
+	// nothing.
+	rows, err := tx.Query(`SELECT id, auth_session_token, endpoint_prefix FROM web_push_subscriptions WHERE user_id = ? AND auth_session_token = ? AND accepted_since_last_activity < ?`, watch.UserID, watch.AuthSessionID, pushSuppressionThreshold)
 	if err != nil {
 		return nil, err
 	}

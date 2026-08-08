@@ -110,6 +110,8 @@ Keep the private key in your disaster-recovery backups; without it Cloud cannot 
 
 Verify after deployment: enable "Push idle notifications" in the installed app's Settings, then run a Cloud task to idle while the page is closed. The push-only service worker shows the native notification; the durable in-app notification history is authoritative regardless of native display.
 
+After three distinct task-idle notifications accepted by the push service without later visible, authenticated app activity, that subscription's future native pushes pause; a push-service `2xx` is acceptance only, never proof of display or open. Opening or foregrounding the bound app resets only that device and resumes its pushes. Suppressed and old native pushes are never replayed; the durable in-app history stays available and reconciles via HTTP snapshot plus SSE, not WSS (ADR-0040).
+
 Web Push on iOS/iPadOS requires iOS/iPadOS 16.4+, an HTTPS origin, and an installed home-screen app — a Safari tab cannot push. Add the app with Share → "Add to Home Screen", open it, then grant the notification permission by activating the "Enable push" control inside that user gesture; Safari ignores permission requests without one.
 
 Idle Web Push assumes a single Cloud process. Durable watchers, the one-per-device Agent event subscriber, and the push outbox are not distributed; do not run multiple Cloud processes behind the proxy until shared leasing, cross-process coordination, and safe outbox claiming exist (ADR-0039).

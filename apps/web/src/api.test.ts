@@ -18,6 +18,7 @@ import {
   opencode,
   opencodeWithMeta,
   registerDevice,
+  reportPushActivity,
   resolveProject,
   resolveSession,
   rotateDeviceCredentials,
@@ -509,6 +510,19 @@ describe("push subscription api", () => {
       "/api/push/subscriptions PUT",
       "/api/push/subscriptions DELETE",
     ]);
+  });
+
+  it("posts foreground activity for an endpoint and resolves a 204", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("/api/push/subscriptions/activity");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({ endpoint: "https://push.example.test/sub/1" });
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(reportPushActivity("https://push.example.test/sub/1")).resolves.toEqual({});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 19 {
-		t.Fatalf("expected 19 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 20 {
+		t.Fatalf("expected 20 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 19 {
-		t.Fatalf("expected 19 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 20 {
+		t.Fatalf("expected 20 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 19 {
-		t.Fatalf("expected 19 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 20 {
+		t.Fatalf("expected 20 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -160,6 +160,47 @@ INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directo
 	assertOwner("opencode_sessions", "ses_dirty", "usr_owner")
 	assertOwner("opencode_sessions", "ses_clean", "usr_owner")
 	assertOwner("opencode_sessions", "ses_legacy", "usr_shared")
+}
+
+func TestPushActivityMigrationAddsDurableState(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[:19]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO web_push_subscriptions (id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, created_at, updated_at) VALUES ('pushsub_pre020', 'usr_1', 'ses_1', 'https://push.example.com/sub/pre020', 'https://push.example.com', 'p256', 'auth', 'now', 'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[19:20]); err != nil {
+		t.Fatal(err)
+	}
+	// The pre-existing row starts at zero with no activity timestamp.
+	var accepted int
+	var lastActivity sql.NullString
+	if err := db.QueryRow(`SELECT accepted_since_last_activity, last_activity_at FROM web_push_subscriptions WHERE id = 'pushsub_pre020'`).Scan(&accepted, &lastActivity); err != nil {
+		t.Fatal(err)
+	}
+	if accepted != 0 {
+		t.Fatalf("legacy row accepted count = %d, want 0", accepted)
+	}
+	if lastActivity.Valid {
+		t.Fatalf("legacy row last_activity_at = %q, want NULL", lastActivity.String)
+	}
+	// The CHECK constraint bounds the accepted-since-activity count to 0..3.
+	for _, value := range []int{-1, 4, 5} {
+		if _, err := db.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = ? WHERE id = 'pushsub_pre020'`, value); err == nil {
+			t.Fatalf("CHECK constraint accepted count %d", value)
+		}
+	}
+	for _, value := range []int{0, 1, 3} {
+		if _, err := db.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = ? WHERE id = 'pushsub_pre020'`, value); err != nil {
+			t.Fatalf("CHECK constraint rejected count %d: %v", value, err)
+		}
+	}
 }
 
 func TestCloudMigrationsRejectChecksumDrift(t *testing.T) {

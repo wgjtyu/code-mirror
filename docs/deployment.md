@@ -70,6 +70,12 @@ Rotation is a new key pair plus a redeploy: update all three variables (keep the
 
 After deployment, confirm the summary line reports idle Web Push enabled and Cloud started cleanly. In the Web UI, enable push notifications in Settings (the "Push idle notifications" panel); this requires the browser notification permission and, on iOS/iPadOS, an installed home-screen app (below). Then start a task from Cloud and let it run to idle while the page is closed or suspended. The completion should arrive as a native notification via the push-only service worker. Cloud's durable notification history remains authoritative regardless of whether any device displays a native notification.
 
+### Per-device suppression of unopened pushes
+
+Each Web Push subscription (one device or session) pauses its future native pushes after three distinct task-idle notifications have been accepted by the push service without later visible, authenticated PWA activity. A push-service `2xx` is only acceptance, never proof that the device displayed or opened the notification. Opening or foregrounding the bound PWA resets only that device's counter and resumes its future pushes; other subscriptions are unaffected.
+
+Suppressed and old native pushes are not replayed: older pending rows are discarded on activity, and a suppressed subscription creates no new pending row. The durable Cloud notification history remains available the whole time and is authoritative; the visible client reconciles it through the HTTP snapshot plus SSE invalidation stream, not over WSS. See ADR-0040 for the threshold, reset, and failure semantics.
+
 ### iOS/iPadOS requirements
 
 Web Push on iOS and iPadOS requires a device running iOS/iPadOS 16.4 or later, a secure (HTTPS) origin, and an installed standalone Web application: Safari will not enable push or notifications for a browser tab. Add Code Mirror to the Home Screen with Share → "Add to Home Screen", then open the installed app. The web client detects a non-installed iOS Safari context and reports that push requires installation instead of attempting to subscribe.

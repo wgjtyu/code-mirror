@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PushConfig, deletePushSubscription, getPushConfig, logFrontend, upsertPushSubscription } from "./api";
+import { PushConfig, deletePushSubscription, getPushConfig, logFrontend, reportPushActivity, upsertPushSubscription } from "./api";
 import {
   WEB_PUSH_MESSAGE_EVENT,
   WEB_PUSH_SERVICE_WORKER_URL,
@@ -49,6 +49,10 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+function isPageVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState === "visible";
+}
+
 async function rotateSubscriptionKey(
   registration: ServiceWorkerRegistration,
   existing: PushSubscription,
@@ -94,6 +98,96 @@ export function useWebPush({
   const messageHandlerRef = useRef<((payload: PushPayload) => void) | undefined>(onPushMessage);
   messageHandlerRef.current = onPushMessage;
 
+  // Independent foreground activity acknowledgement (ADR-0040), kept separate
+  // from the browser subscription lifecycle. A fresh epoch is entered whenever
+  // the current user changes; stale in-flight completions are ignored.
+  const epochRef = useRef(0);
+  const boundEndpointRef = useRef<string | null>(null);
+  const activityGenerationRef = useRef(0);
+  const pendingActivityRef = useRef<{ endpoint: string; generation: number } | null>(null);
+  const activityAbortRef = useRef<AbortController | null>(null);
+
+  const clearActivityBinding = useCallback(() => {
+    activityAbortRef.current?.abort();
+    activityAbortRef.current = null;
+    pendingActivityRef.current = null;
+    boundEndpointRef.current = null;
+    activityGenerationRef.current += 1;
+  }, []);
+
+  const flushActivity = useCallback(async () => {
+    if (activityAbortRef.current) return;
+    const pending = pendingActivityRef.current;
+    if (!pending) return;
+    const epoch = epochRef.current;
+    const generation = pending.generation;
+    pendingActivityRef.current = null;
+    const controller = new AbortController();
+    activityAbortRef.current = controller;
+    let failed = false;
+    try {
+      await reportPushActivity(pending.endpoint, { signal: controller.signal });
+    } catch (error) {
+      if (!isAbortError(error)) failed = true;
+    }
+    // Only the dispatch that still owns the abort controller and the current
+    // epoch may mutate activity state or schedule trailing work. A newer B ACK
+    // already in flight owns a different controller, so a late A completion
+    // returns without touching B.
+    if (epochRef.current !== epoch) return;
+    if (activityAbortRef.current !== controller) return;
+    activityAbortRef.current = null;
+    if (failed && !pendingActivityRef.current) {
+      // Restore for retry only when still the current-generation, bound
+      // request. An aborted/cleared/replaced ACK never restores.
+      if (generation === activityGenerationRef.current && pending.endpoint === boundEndpointRef.current) {
+        pendingActivityRef.current = pending;
+      }
+      return;
+    }
+    if (pendingActivityRef.current) void flushActivity();
+  }, []);
+
+  const requestActivity = useCallback(() => {
+    if (!userIdRef.current) return;
+    const endpoint = boundEndpointRef.current;
+    if (!endpoint || !isPageVisible()) return;
+    pendingActivityRef.current = { endpoint, generation: ++activityGenerationRef.current };
+    void flushActivity();
+  }, [flushActivity]);
+
+  const retryPendingActivity = useCallback(() => {
+    const pending = pendingActivityRef.current;
+    if (!pending) return;
+    if (pending.endpoint !== boundEndpointRef.current) {
+      pendingActivityRef.current = null;
+      return;
+    }
+    void flushActivity();
+  }, [flushActivity]);
+
+  // Returns a completion that binds the candidate endpoint and requests
+  // activity after its upsert resolves, but only while the upsert is still the
+  // current one: the same user identity, no clear/replacement/disable/logout in
+  // the meantime (the generation is unchanged), and no different endpoint bound.
+  const bindUpsertedEndpoint = useCallback(
+    (record: { endpoint: string }) => {
+      const identity = userIdRef.current;
+      const bindingGeneration = activityGenerationRef.current;
+      return () => {
+        if (
+          userIdRef.current === identity &&
+          activityGenerationRef.current === bindingGeneration &&
+          (boundEndpointRef.current === null || boundEndpointRef.current === record.endpoint)
+        ) {
+          boundEndpointRef.current = record.endpoint;
+          requestActivity();
+        }
+      };
+    },
+    [requestActivity],
+  );
+
   const support = useMemo(() => detectPushSupport(), []);
 
   const handlePushMessage = useCallback((event: MessageEvent) => {
@@ -105,27 +199,39 @@ export function useWebPush({
     if (!payload) return;
     const handler = messageHandlerRef.current;
     if (handler) handler(payload);
-  }, []);
+    requestActivity();
+  }, [requestActivity]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     window.addEventListener("online", handleOnline);
     window.addEventListener("pageshow", handlePageshow);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.addEventListener("message", handlePushMessage);
     }
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("pageshow", handlePageshow);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if ("serviceWorker" in navigator) {
         navigator.serviceWorker.removeEventListener("message", handlePushMessage);
       }
     };
     function handleOnline() {
       void reconcileState();
+      if (isPageVisible()) {
+        requestActivity();
+      } else {
+        retryPendingActivity();
+      }
     }
     function handlePageshow(event: PageTransitionEvent) {
       if (event.persisted) void reconcileState();
+      requestActivity();
+    }
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") requestActivity();
     }
   }, []);
 
@@ -145,6 +251,7 @@ export function useWebPush({
           setSubscription(null);
           setSubscriptionEndpoint(undefined);
         }
+        clearActivityBinding();
         return;
       }
       const result = await registerServiceWorker();
@@ -166,34 +273,48 @@ export function useWebPush({
         const applicationServerKey = nextConfig.applicationServerKey;
         let next: PushSubscription;
         if (applicationServerKey && !subscriptionUsesApplicationServerKey(existing, applicationServerKey)) {
+          clearActivityBinding();
           next = await rotateSubscriptionKey(registration, existing, applicationServerKey);
         } else {
           next = existing;
         }
         const record = serializePushSubscription(next);
+        if (record.endpoint !== boundEndpointRef.current) {
+          clearActivityBinding();
+        }
         setSubscription(next);
         setSubscriptionEndpoint(record.endpoint);
         setStatus({ state: "subscribed", subscriptionEndpoint: record.endpoint });
+        const bind = bindUpsertedEndpoint(record);
         try {
           await upsertPushSubscription(record);
+          bind();
         } catch (error) {
           if (!isAbortError(error)) {
             void logFrontend("warn", "web push subscription rebind failed", { error: errorMessage(error) });
           }
         }
-      } else if (permissionNow === "denied") {
-        setStatus({ state: "denied", reason: "permission-denied" });
       } else {
-        setStatus({ state: "default", reason: "permission-default" });
+        clearActivityBinding();
+        if (permissionNow === "denied") {
+          setStatus({ state: "denied", reason: "permission-denied" });
+        } else {
+          setStatus({ state: "default", reason: "permission-default" });
+        }
       }
     } catch (error) {
       setStatus({ state: "error", message: errorMessage(error) });
     }
-  }, [support.kind]);
+  }, [support.kind, clearActivityBinding, bindUpsertedEndpoint]);
 
   useEffect(() => {
     void reconcileState();
   }, [reconcileState, currentUserId]);
+
+  useEffect(() => {
+    epochRef.current += 1;
+    clearActivityBinding();
+  }, [clearActivityBinding, currentUserId]);
 
   useEffect(() => {
     if (!currentUserId) {
@@ -248,10 +369,12 @@ export function useWebPush({
       const existing = await registration.pushManager.getSubscription();
       let next: PushSubscription;
       if (existing && !subscriptionUsesApplicationServerKey(existing, activeConfig.applicationServerKey)) {
+        clearActivityBinding();
         next = await rotateSubscriptionKey(registration, existing, activeConfig.applicationServerKey);
       } else if (existing) {
         next = existing;
       } else {
+        clearActivityBinding();
         next = await registration.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(activeConfig.applicationServerKey).buffer as ArrayBuffer,
@@ -259,15 +382,21 @@ export function useWebPush({
       }
       setSubscription(next);
       const record = serializePushSubscription(next);
+      if (record.endpoint !== boundEndpointRef.current) {
+        clearActivityBinding();
+      }
       setSubscriptionEndpoint(record.endpoint);
+      const bind = bindUpsertedEndpoint(record);
       await upsertPushSubscription(record);
+      bind();
       setStatus({ state: "subscribed", subscriptionEndpoint: record.endpoint });
     } catch (error) {
       setStatus({ state: "error", message: errorMessage(error) });
     }
-  }, [support.kind]);
+  }, [support.kind, clearActivityBinding, bindUpsertedEndpoint]);
 
   const disable = useCallback(async () => {
+    clearActivityBinding();
     const existing = subscriptionRef.current;
     if (existing) {
       const record = serializePushSubscription(existing);
@@ -282,7 +411,7 @@ export function useWebPush({
     } else {
       setStatus({ state: "default", reason: "permission-default" });
     }
-  }, []);
+  }, [clearActivityBinding]);
 
   const isSubscriptionActive = useCallback(async (): Promise<boolean> => {
     if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return false;
