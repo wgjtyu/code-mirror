@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 20 {
-		t.Fatalf("expected 20 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 21 {
+		t.Fatalf("expected 21 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 20 {
-		t.Fatalf("expected 20 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 21 {
+		t.Fatalf("expected 21 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 20 {
-		t.Fatalf("expected 20 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 21 {
+		t.Fatalf("expected 21 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -200,6 +200,44 @@ func TestPushActivityMigrationAddsDurableState(t *testing.T) {
 		if _, err := db.Exec(`UPDATE web_push_subscriptions SET accepted_since_last_activity = ? WHERE id = 'pushsub_pre020'`, value); err != nil {
 			t.Fatalf("CHECK constraint rejected count %d: %v", value, err)
 		}
+	}
+}
+
+func TestPromptWatchSessionTitleMigrationDefaultsLegacyWatchesEmpty(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[:20]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES ('watch_pre021', 'usr_1', 'ses_1', 'dev_1', '/workspace/app', 'ses_id', 'ses_id', 1, 'now', 'now', 'task:watch_pre021')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[20:21]); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	if err := db.QueryRow(`SELECT session_title FROM prompt_watches WHERE id = 'watch_pre021'`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "" {
+		t.Fatalf("legacy watch session_title = %q, want empty snapshot", title)
+	}
+	// The column is NOT NULL with a default, so inserts without it stay empty
+	// and the legacy default remains reachable through the schema.
+	if _, err := db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES ('watch_post021', 'usr_1', 'ses_1', 'dev_1', '/workspace/app', 'ses_2', 'ses_2', 1, 'now', 'now', 'task:watch_post021')`); err != nil {
+		t.Fatal(err)
+	}
+	var defaultTitle string
+	if err := db.QueryRow(`SELECT session_title FROM prompt_watches WHERE id = 'watch_post021'`).Scan(&defaultTitle); err != nil || defaultTitle != "" {
+		t.Fatalf("post-migration insert session_title = %q, err=%v", defaultTitle, err)
+	}
+	// A NULL assignment is rejected by the NOT NULL constraint.
+	if _, err := db.Exec(`UPDATE prompt_watches SET session_title = NULL WHERE id = 'watch_post021'`); err == nil {
+		t.Fatal("NOT NULL constraint accepted a NULL session_title")
 	}
 }
 

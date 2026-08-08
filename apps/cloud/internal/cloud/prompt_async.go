@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strings"
@@ -31,7 +32,12 @@ func (s *Server) beginPromptAsyncWatch(ctx context.Context, user User, authSessi
 	if !validPromptWatchScope(sessionID, request.ProjectPath) {
 		return promptWatch{}, errors.New("idle watch scope is invalid")
 	}
-	if !s.watchNavigationScopeAllowed(user, deviceID, sessionID, request.ProjectPath) {
+	// The navigation scope check resolves the durable Cloud session resource
+	// once and both authorizes the watch and captures the sanitized title
+	// snapshot (ADR-0041). A resource on another device is never authorized;
+	// a missing resource falls back to device access with an empty snapshot.
+	allowed, snapshotTitle := s.watchNavigationScope(user, deviceID, sessionID, request.ProjectPath)
+	if !allowed {
 		return promptWatch{}, errors.New("idle watch scope is not allowed")
 	}
 	token, err := randomToken()
@@ -47,6 +53,7 @@ func (s *Server) beginPromptAsyncWatch(ctx context.Context, user User, authSessi
 		ProjectID:         strings.TrimSpace(request.ProjectPath),
 		SessionID:         sessionID,
 		OpencodeSessionID: sessionID,
+		SessionTitle:      snapshotTitle,
 		CreatedAt:         now,
 		ExpiresAt:         now.Add(promptWatchTTL),
 		SourceKey:         "task:watch_" + token[:16],
@@ -74,21 +81,37 @@ func validPromptWatchScope(sessionID, projectPath string) bool {
 	return true
 }
 
-// watchNavigationScopeAllowed verifies the watched session and project are
-// reachable by the initiating user on the target device. The handler already
-// enforced operator access for the prompt; this re-checks the navigation scope
-// that will be recorded on the notification target.
-func (s *Server) watchNavigationScopeAllowed(user User, deviceID, sessionID, projectPath string) bool {
+// watchNavigationScope verifies the watched session and project are reachable
+// by the initiating user on the target device and returns the bounded title
+// snapshot for the watch. The handler already enforced operator access for the
+// prompt; this re-checks the navigation scope that will be recorded on the
+// notification target. The durable Cloud session resource is fetched once and
+// used for both the authorization decision and the title snapshot: a resource
+// on the watched device that passes the existing viewer check yields its
+// sanitized, bounded title, while a missing resource (only a real
+// sql.ErrNoRows) falls back to device access and an empty snapshot. Any other
+// resource-store error fails closed.
+func (s *Server) watchNavigationScope(user User, deviceID, sessionID, projectPath string) (bool, string) {
 	if s == nil || s.resources == nil {
-		return false
+		return false, ""
 	}
-	if session, err := s.resources.sessionByID(sessionID); err == nil {
+	session, err := s.resources.sessionByID(sessionID)
+	if err == nil {
 		if session.DeviceID != deviceID {
-			return false
+			return false, ""
 		}
-		return s.canAccessSession(user, sessionID, resourceRoleViewer)
+		if !s.canAccessSessionResource(user, session, resourceRoleViewer) {
+			return false, ""
+		}
+		return true, boundedTitleSnapshot(session.Title)
 	}
-	return s.canAccessDevice(user, deviceID, resourceRoleOperator)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, ""
+	}
+	if !s.canAccessDevice(user, deviceID, resourceRoleOperator) {
+		return false, ""
+	}
+	return true, ""
 }
 
 func (s *Server) confirmPromptAsyncWatch(watch promptWatch, response protocol.Envelope) {

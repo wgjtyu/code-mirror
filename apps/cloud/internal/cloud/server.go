@@ -97,7 +97,20 @@ type Server struct {
 	startupErr    error
 }
 
+// NewServer builds a Cloud server with the production direct-close worker pool
+// of directCloseWorkerCount workers. Tests that do not exercise direct leases
+// can construct a server without the pool via the unexported newServer.
 func NewServer(config Config) *Server {
+	return newServer(config, directCloseWorkerCount)
+}
+
+// newServer builds a Cloud server starting exactly directCloseWorkers
+// direct-close worker goroutines. The public NewServer always passes
+// directCloseWorkerCount; the narrow option exists so tests that do not
+// exercise direct leases can avoid the pool. With a count of zero,
+// closeActiveDirectLeases falls back to tearing down a revoked lease's tunnel
+// synchronously when a priority close cannot be confirmed.
+func newServer(config Config, directCloseWorkers int) *Server {
 	startupErr := config.Validate()
 	db, err := openCloudDB(config.DBPath)
 	if err != nil && startupErr == nil {
@@ -144,7 +157,7 @@ func NewServer(config Config) *Server {
 	server.pushDispatcher = newPushDispatcher(server)
 	auth.sessionPushInvalidator = server.invalidateSessionAndPush
 	auth.userPushInvalidatorTx = server.invalidateUserPushStateTx
-	for range directCloseWorkerCount {
+	for range directCloseWorkers {
 		go server.runDirectCloseWorker()
 	}
 	if db != nil {
@@ -568,6 +581,16 @@ func (s *Server) canAccessSession(user User, sessionID string, minRole string) b
 	if err != nil {
 		return false
 	}
+	return s.canAccessSessionResource(user, session, minRole)
+}
+
+// canAccessSessionResource authorizes a user against an already-fetched session
+// resource using its exact DeviceID/ProjectID/Owner fields plus current
+// active-device and grant semantics. Callers that already hold the resource
+// (idle watch scope and completion) use it so one fetch supplies both the
+// authorization decision and any presentation metadata (ADR-0041); a metadata
+// upsert cannot swap resource scope between the two.
+func (s *Server) canAccessSessionResource(user User, session sessionResource, minRole string) bool {
 	if user.Role == "admin" || session.OwnerUserID == user.ID {
 		return true
 	}

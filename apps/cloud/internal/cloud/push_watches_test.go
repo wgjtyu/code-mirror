@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,8 +12,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 	"nhooyr.io/websocket"
 	"nhooyr.io/websocket/wsjson"
 )
@@ -110,7 +116,47 @@ func randomWatchID(t *testing.T) string {
 	return "watch_" + token[:16]
 }
 
+// stopTestCloudServer shuts down a standalone test server's live background
+// work in a safe order: the idle-watch coordinator, then the push dispatcher,
+// then the durable DB, so no background goroutine outlives the DB. It is
+// idempotent and is used both from cleanup and mid-test before another process
+// opens the same DB (restart tests).
+func stopTestCloudServer(t *testing.T, server *Server) {
+	t.Helper()
+	if server == nil {
+		return
+	}
+	if server.promptWatchCoordinator != nil {
+		server.promptWatchCoordinator.stopCoordinator()
+	}
+	stopDispatcherForTest(t, server)
+	if server.pushDB != nil {
+		_ = server.pushDB.Close()
+	}
+}
+
+// newTestCloudServer creates a standalone Cloud server without the direct-close
+// worker pool (these tests do not exercise direct leases) and registers a
+// cleanup that stops its coordinator and dispatcher before closing the DB.
+// t.Cleanup runs after the test's defers, so httptest servers and agent
+// contexts (and the goroutines holding websockets to them) exit before the DB
+// is closed.
+func newTestCloudServer(t *testing.T, config Config) *Server {
+	t.Helper()
+	if config.DBPath == "" {
+		config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
+	}
+	server := newServer(config, 0)
+	t.Cleanup(func() { stopTestCloudServer(t, server) })
+	return server
+}
+
 func insertWatchForTest(t *testing.T, server *Server, userID string, sessionToken string, deviceID string, sessionID string, confirmed bool) promptWatch {
+	t.Helper()
+	return insertWatchWithTitleForTest(t, server, userID, sessionToken, deviceID, sessionID, confirmed, "")
+}
+
+func insertWatchWithTitleForTest(t *testing.T, server *Server, userID string, sessionToken string, deviceID string, sessionID string, confirmed bool, sessionTitle string) promptWatch {
 	t.Helper()
 	watchID := randomWatchID(t)
 	now := time.Now().UTC()
@@ -122,6 +168,7 @@ func insertWatchForTest(t *testing.T, server *Server, userID string, sessionToke
 		ProjectID:         "/workspace/app",
 		SessionID:         sessionID,
 		OpencodeSessionID: sessionID,
+		SessionTitle:      sessionTitle,
 		CreatedAt:         now,
 		ExpiresAt:         now.Add(promptWatchTTL),
 		SourceKey:         "task:" + watchID,
@@ -158,7 +205,7 @@ func watchOutboxCount(t *testing.T, server *Server, userID string, watchID strin
 
 func TestNewServerDiscardsUnconfirmedWatchesAndKeepsConfirmed(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "cloud.db")
-	first := NewServer(Config{Username: "admin", Password: "secret", DBPath: dbPath})
+	first := newTestCloudServer(t, Config{Username: "admin", Password: "secret", DBPath: dbPath})
 	cookie := login(t, first)
 	user := currentUser(t, first, cookie)
 	device := createDeviceForTest(t, first, cookie, "macbook").Device
@@ -166,9 +213,14 @@ func TestNewServerDiscardsUnconfirmedWatchesAndKeepsConfirmed(t *testing.T) {
 	confirmed := insertWatchForTest(t, first, user.ID, cookie.Value, device.ID, "ses_confirmed", true)
 	insertWatchForTest(t, first, user.ID, cookie.Value, device.ID, "ses_unconfirmed", false)
 
+	// Stop the first server's coordinator and dispatcher and close its DB
+	// before a fresh process on the same durable store opens, so no two live
+	// coordinators ever share the DB at the same time.
+	stopTestCloudServer(t, first)
+
 	// A fresh process on the same durable store discards unconfirmed watches and
 	// retains confirmed ones.
-	second := NewServer(Config{Username: "admin", Password: "secret", DBPath: dbPath})
+	second := newTestCloudServer(t, Config{Username: "admin", Password: "secret", DBPath: dbPath})
 	if found, ok, err := second.promptWatchStore.findByID(confirmed.ID); err != nil || !ok || !found.Confirmed {
 		t.Fatalf("confirmed watch lost on restart: %+v ok=%v err=%v", found, ok, err)
 	}
@@ -179,7 +231,7 @@ func TestNewServerDiscardsUnconfirmedWatchesAndKeepsConfirmed(t *testing.T) {
 }
 
 func TestTunnelConnectWithoutWatchesCreatesNoAgentSubscriptions(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	created := createDeviceForTest(t, server, login(t, server), "macbook")
 	testServer := httptest.NewServer(server.Handler())
 	defer testServer.Close()
@@ -216,7 +268,7 @@ func TestTunnelConnectWithoutWatchesCreatesNoAgentSubscriptions(t *testing.T) {
 }
 
 func TestPromptAsyncWatchOrderingConfirmsOnlyOnOK(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	created := createDeviceForTest(t, server, cookie, "macbook")
 	testServer := httptest.NewServer(server.Handler())
@@ -294,7 +346,7 @@ func TestPromptAsyncWatchOrderingConfirmsOnlyOnOK(t *testing.T) {
 func TestIdleEventCompletesWatchIdempotentlyAndIsolatesUsers(t *testing.T) {
 	config := vapidConfig(t)
 	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
-	server := NewServer(config)
+	server := newTestCloudServer(t, config)
 	stopDispatcherForTest(t, server)
 	adminCookie := login(t, server)
 	admin := currentUser(t, server, adminCookie)
@@ -373,7 +425,7 @@ func TestIdleEventCompletesWatchIdempotentlyAndIsolatesUsers(t *testing.T) {
 }
 
 func TestCoordinatorReconcilesConfirmedWatchStatus(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -406,7 +458,7 @@ func TestCoordinatorReconcilesConfirmedWatchStatus(t *testing.T) {
 }
 
 func TestCompleteWatchDeniedAccessRemovesWithoutNotification(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	adminCookie := login(t, server)
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	memberCookie := loginWithCredentials(t, server, "member", "password123", http.StatusOK)
@@ -432,7 +484,7 @@ func TestCompleteWatchDeniedAccessRemovesWithoutNotification(t *testing.T) {
 }
 
 func TestNonPromptAsyncRequestCreatesNoWatch(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	created := createDeviceForTest(t, server, cookie, "macbook")
 	testServer := httptest.NewServer(server.Handler())
@@ -457,7 +509,7 @@ func TestNonPromptAsyncRequestCreatesNoWatch(t *testing.T) {
 }
 
 func TestCompletionSkipsWatchWithInvalidatedSession(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -482,24 +534,405 @@ func TestCompletionSkipsWatchWithInvalidatedSession(t *testing.T) {
 	}
 }
 
-func TestIdleWatchNotificationTitleAndScopeBounds(t *testing.T) {
+func TestIdleWatchNotificationTitleSemantics(t *testing.T) {
 	now := time.Now().UTC()
 	watch := promptWatch{
-		ID:        "watch_bounds",
+		ID:        "watch_title",
 		UserID:    "usr_1",
-		DeviceID:  strings.Repeat("d", 300),
-		ProjectID: strings.Repeat("/p", 800),
-		SessionID: strings.Repeat("ses_x", 80),
+		DeviceID:  "dev_1",
+		ProjectID: "/workspace/app",
+		SessionID: "ses_123",
 		CreatedAt: now,
 		ExpiresAt: now.Add(time.Hour),
 	}
-	title := idleWatchNotificationTitle(watch)
-	if len([]rune(title)) > 200 {
-		t.Fatalf("title exceeds 200 runes: %d", len([]rune(title)))
+	// An untitled watch falls back to the shortened session ID while keeping
+	// the established project-basename prefix.
+	if title := idleWatchNotificationTitle(watch, ""); title != "app / Session ses_123 is idle" {
+		t.Fatalf("untitled fallback title = %q", title)
 	}
-	if strings.Contains(title, "\x00") {
-		t.Fatal("title contains NUL")
+	// A whitespace-only snapshot is treated as absent and falls back.
+	watch.SessionTitle = "  \n  "
+	if title := idleWatchNotificationTitle(watch, ""); title != "app / Session ses_123 is idle" {
+		t.Fatalf("empty snapshot title = %q", title)
 	}
+	// The persisted snapshot is preferred over the fallback.
+	watch.SessionTitle = "Build checkout flow"
+	if title := idleWatchNotificationTitle(watch, ""); title != "app / Build checkout flow is idle" {
+		t.Fatalf("snapshot title = %q", title)
+	}
+	// The latest durable resource title is preferred over the snapshot.
+	if title := idleWatchNotificationTitle(watch, "Refactor payment module"); title != "app / Refactor payment module is idle" {
+		t.Fatalf("latest title = %q", title)
+	}
+	// A long session ID falls back to the frontend shortSessionID semantics.
+	watch.SessionID = "ses_abcdefghijklmnop"
+	watch.SessionTitle = ""
+	if title := idleWatchNotificationTitle(watch, ""); title != "app / Session ses_abcd...mnop is idle" {
+		t.Fatalf("shortened ID title = %q", title)
+	}
+	// An empty session ID renders as "unknown".
+	watch.SessionID = ""
+	if title := idleWatchNotificationTitle(watch, ""); title != "app / Session unknown is idle" {
+		t.Fatalf("empty ID title = %q", title)
+	}
+	// A rooted project path yields no project label: `sessionName is idle`.
+	watch.SessionID = "ses_123"
+	watch.ProjectID = "/"
+	if title := idleWatchNotificationTitle(watch, "Solo task"); title != "Solo task is idle" {
+		t.Fatalf("no-project title = %q", title)
+	}
+	// Nested project paths keep the basename semantics unchanged.
+	watch.ProjectID = "/workspace/deep/nested/project"
+	if title := idleWatchNotificationTitle(watch, "Nested title"); title != "project / Nested title is idle" {
+		t.Fatalf("nested project title = %q", title)
+	}
+}
+
+func TestIdleTitleSanitizationKeepsUnicodeSingleLineAndBounded(t *testing.T) {
+	now := time.Now().UTC()
+	build := func(snapshot string) promptWatch {
+		return promptWatch{
+			ID: "watch_san", UserID: "usr_1", DeviceID: "dev_1", ProjectID: "/workspace/app",
+			SessionID: "ses_san", SessionTitle: snapshot, CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		}
+	}
+	// Both title sources (latest resource and snapshot) must sanitize to a
+	// single line, preserve Unicode, stay valid UTF-8 within 200 bytes, and
+	// keep the ` is idle` suffix.
+	for _, latest := range []string{
+		"Fix\n\r\tpayments\x00\x1f",
+		"部署 🚀 流水线",
+		"修复支付模块 的 超长标题\n续行",
+		strings.Repeat("a", 300),
+		"100% emoji🎉test",
+		strings.Repeat("🚀", 200),
+	} {
+		assertValidIdleTitle(t, idleWatchNotificationTitle(build(""), latest))
+	}
+	for _, snapshot := range []string{
+		"单行\n快照标题",
+		"snapshot\twith\x00controls",
+		"🚀🚀🚀🚀🚀",
+		strings.Repeat("字", 200),
+	} {
+		assertValidIdleTitle(t, idleWatchNotificationTitle(build(snapshot), ""))
+	}
+}
+
+// assertSanitizedLabel asserts the value is valid UTF-8 without any C0/C1
+// control or Unicode format characters.
+func assertSanitizedLabel(t *testing.T, value string) {
+	t.Helper()
+	if !utf8.ValidString(value) {
+		t.Fatalf("value is not valid UTF-8: %q", value)
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			t.Fatalf("value contains control character %U: %q", r, value)
+		}
+		if unicode.Is(unicode.Cf, r) {
+			t.Fatalf("value contains format control %U: %q", r, value)
+		}
+	}
+}
+
+func assertValidIdleTitle(t *testing.T, title string) {
+	t.Helper()
+	if len(title) > 200 {
+		t.Fatalf("title exceeds 200 bytes: %d", len(title))
+	}
+	assertSanitizedLabel(t, title)
+	if !strings.HasSuffix(title, " is idle") {
+		t.Fatalf("title lost the ` is idle` suffix: %q", title)
+	}
+}
+
+func TestCompletionAccessAndTitleMatrix(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	created := createDeviceForTest(t, server, adminCookie, "macbook")
+	other := createDeviceForTest(t, server, adminCookie, "other")
+	deviceID := created.Device.ID
+
+	// Seed a project and an authorized session resource on the watched device.
+	server.cacheOpencodeMetadata(admin.ID, deviceID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj","worktree":"/workspace/app"}]`)})
+	projectID := server.resources.projectMetadataID(deviceID, "/workspace/app")
+
+	owner := createUser(t, server, adminCookie, `{"username":"owner","password":"password123","role":"member"}`)
+	devViewer := createUser(t, server, adminCookie, `{"username":"devviewer","password":"password123","role":"member"}`)
+	projViewer := createUser(t, server, adminCookie, `{"username":"projviewer","password":"password123","role":"member"}`)
+	sessViewer := createUser(t, server, adminCookie, `{"username":"sessviewer","password":"password123","role":"member"}`)
+	denied := createUser(t, server, adminCookie, `{"username":"denied","password":"password123","role":"member"}`)
+
+	// The session is owned by a member (not the device owner), so every access
+	// path below must be carried by the exact resource fields or a grant. It
+	// must exist before it can be shared.
+	server.resources.upsertSessions(owner.ID, deviceID, "/workspace/app", []byte(`[{"id":"ses_auth","title":"Auth session title","directory":"/workspace/app"}]`))
+
+	shareDeviceForTest(t, server, adminCookie, deviceID, devViewer.ID, resourceRoleViewer)
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, projViewer.ID, resourceRoleViewer)
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, "ses_auth", sessViewer.ID, resourceRoleViewer)
+
+	watch := promptWatch{DeviceID: deviceID, SessionID: "ses_auth"}
+	assert := func(name string, watch promptWatch, user User, wantAllowed bool, wantTitle string) {
+		t.Helper()
+		allowed, title := server.completionAccessAndTitle(user, watch)
+		if allowed != wantAllowed {
+			t.Fatalf("%s: allowed=%v, want %v", name, allowed, wantAllowed)
+		}
+		if allowed && title != wantTitle {
+			t.Fatalf("%s: title=%q, want %q", name, title, wantTitle)
+		}
+		if !allowed && title != "" {
+			t.Fatalf("%s: denied but returned title %q", name, title)
+		}
+	}
+
+	// Session owner and admin authorize with the session title.
+	assert("session-owner", watch, owner, true, "Auth session title")
+	assert("admin", watch, admin, true, "Auth session title")
+	// Device, project, and session viewer grants authorize with the title.
+	assert("device-viewer", watch, devViewer, true, "Auth session title")
+	assert("project-viewer", watch, projViewer, true, "Auth session title")
+	assert("session-viewer", watch, sessViewer, true, "Auth session title")
+	// A member with no grant is denied without a title.
+	assert("denied-member", watch, denied, false, "")
+
+	// A resource on a different device is denied even for the device owner and
+	// admin, and yields no title.
+	assert("wrong-device", promptWatch{DeviceID: other.Device.ID, SessionID: "ses_auth"}, admin, false, "")
+
+	// A missing resource keeps the device-access fallback with an empty latest
+	// title.
+	assert("missing-resource", promptWatch{DeviceID: deviceID, SessionID: "ses_missing"}, admin, true, "")
+
+	// A metadata upsert replaces the title atomically with the scope: the one
+	// fetch supplies both the authorization decision and the title, so the
+	// returned title always matches the scope it was authorized against.
+	server.resources.upsertSessions(owner.ID, deviceID, "/workspace/app", []byte(`[{"id":"ses_auth","title":"Renamed title","directory":"/workspace/app"}]`))
+	assert("after-upsert", watch, owner, true, "Renamed title")
+	assert("denied-after-upsert", watch, denied, false, "")
+
+	// A revoked device fails closed even for an admin or the session owner.
+	if err := server.devices.revoke(admin, deviceID); err != nil {
+		t.Fatal(err)
+	}
+	assert("revoked-device", watch, owner, false, "")
+}
+
+func TestWatchScopeFailsClosedOnSessionLookupError(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+
+	// Seed a session so the lookup path resolves on a healthy DB, then break
+	// the durable DB so the next lookup fails with a non-ErrNoRows error. The
+	// admin would pass the device-access fallback on a healthy DB; a broken
+	// lookup must deny instead of falling back.
+	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", []byte(`[{"id":"ses_err","title":"Title","directory":"/workspace/app"}]`))
+	if err := server.pushDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if allowed, title := server.watchNavigationScope(user, created.Device.ID, "ses_err", "/workspace/app"); allowed || title != "" {
+		t.Fatalf("watch scope on lookup error: allowed=%v title=%q", allowed, title)
+	}
+}
+
+func TestCompletionFailsClosedOnSessionLookupError(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+
+	// Seed a session so the lookup path resolves on a healthy DB, then break
+	// the durable DB so the next lookup fails with a non-ErrNoRows error. The
+	// admin would pass the device-access fallback on a healthy DB; a broken
+	// lookup must deny instead of falling back.
+	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", []byte(`[{"id":"ses_err","title":"Title","directory":"/workspace/app"}]`))
+	if err := server.pushDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	watch := promptWatch{DeviceID: created.Device.ID, SessionID: "ses_err"}
+	if allowed, title := server.completionAccessAndTitle(user, watch); allowed || title != "" {
+		t.Fatalf("completion on lookup error: allowed=%v title=%q", allowed, title)
+	}
+}
+
+func TestShortSessionIDRuneSafeUnicode(t *testing.T) {
+	// ASCII IDs keep the frontend shortSessionID semantics exactly.
+	if got := shortSessionID(""); got != "unknown" {
+		t.Fatalf("empty id = %q", got)
+	}
+	if got := shortSessionID("ses_123"); got != "ses_123" {
+		t.Fatalf("short id changed = %q", got)
+	}
+	if got := shortSessionID("ses_abcdefghijklmnop"); got != "ses_abcd...mnop" {
+		t.Fatalf("ascii short = %q", got)
+	}
+	// Unicode IDs truncate by rune, never splitting a multi-byte character.
+	long := strings.Repeat("会话", 10)
+	runes := []rune(long)
+	if got, want := shortSessionID(long), string(runes[:8])+"..."+string(runes[len(runes)-4:]); got != want {
+		t.Fatalf("unicode short = %q, want %q", got, want)
+	}
+	if !utf8.ValidString(shortSessionID(long)) {
+		t.Fatalf("unicode short is not valid UTF-8: %q", shortSessionID(long))
+	}
+	// Four-byte emoji runes stay valid too.
+	emoji := strings.Repeat("🚀", 14)
+	emojiRunes := []rune(emoji)
+	got := shortSessionID(emoji)
+	if !utf8.ValidString(got) || got != string(emojiRunes[:8])+"..."+string(emojiRunes[len(emojiRunes)-4:]) {
+		t.Fatalf("emoji short = %q", got)
+	}
+	// The rune-safe fallback renders correctly through the title builder.
+	watch := promptWatch{ID: "watch_u", UserID: "usr", DeviceID: "dev", ProjectID: "/workspace/app", SessionID: long}
+	title := idleWatchNotificationTitle(watch, "")
+	assertValidIdleTitle(t, title)
+	if !strings.HasSuffix(title, " is idle") {
+		t.Fatalf("unicode fallback title = %q", title)
+	}
+}
+
+func TestIdleTitleRemovesUnicodeFormatControls(t *testing.T) {
+	now := time.Now().UTC()
+	watch := promptWatch{ID: "watch_fmt", UserID: "usr", DeviceID: "dev", ProjectID: "/workspace/app", SessionID: "ses_fmt", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	for _, source := range []string{
+		"Clean task \u202e is idle",      // right-to-left override
+		"Clean \u2066task\u2069 is idle", // isolate start/end
+		"Clean \u2068task\u2069 is idle", // isolate
+		"Clean\u200b task is idle",       // zero-width space
+		"Clean \u200ftask is idle",       // right-to-left mark
+		"Clean \u2060 task is idle",      // word joiner
+		"\ufeffClean task is idle",       // BOM / zero-width no-break space
+	} {
+		title := idleWatchNotificationTitle(watch, source)
+		assertValidIdleTitle(t, title)
+		for _, r := range title {
+			if unicode.Is(unicode.Cf, r) {
+				t.Fatalf("format control %U survived in %q", r, title)
+			}
+		}
+		// No bidi control can visually reorder the suffix.
+		if !strings.HasSuffix(title, " is idle") {
+			t.Fatalf("suffix lost in %q", title)
+		}
+	}
+	// Normal Unicode content (CJK, emoji, marks) is preserved.
+	preserved := idleWatchNotificationTitle(watch, "部署 🚀 流水线 ✅")
+	assertValidIdleTitle(t, preserved)
+	if !strings.Contains(preserved, "部署 🚀 流水线 ✅") {
+		t.Fatalf("normal unicode not preserved: %q", preserved)
+	}
+}
+
+func TestIdleTitleTruncationTrimsBoundaryWhitespace(t *testing.T) {
+	now := time.Now().UTC()
+	build := func(project string) promptWatch {
+		return promptWatch{ID: "watch_ws", UserID: "usr", DeviceID: "dev", ProjectID: project, SessionID: "ses_ws", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	}
+
+	// A session label truncated exactly at a boundary space must not produce a
+	// doubled space before the suffix, and the suffix stays intact.
+	sessionTitle := idleWatchNotificationTitle(build("/workspace/app"), strings.Repeat("ab ", 40))
+	assertValidIdleTitle(t, sessionTitle)
+	if strings.Contains(sessionTitle, "  ") {
+		t.Fatalf("session truncation produced doubled spaces: %q", sessionTitle)
+	}
+
+	// A long project basename truncated at a boundary space must not produce a
+	// doubled separator.
+	projectTitle := idleWatchNotificationTitle(build("/workspace/"+strings.Repeat("ab ", 40)), "Task title")
+	assertValidIdleTitle(t, projectTitle)
+	if strings.Contains(projectTitle, "  ") || strings.Contains(projectTitle, "  / ") || strings.Contains(projectTitle, " /  ") {
+		t.Fatalf("project truncation produced doubled spaces: %q", projectTitle)
+	}
+
+	// An exactly-budgeted snapshot is preserved verbatim.
+	exact := strings.Repeat("字", idleSessionLabelMaxBytes/3)
+	exactTitle := idleWatchNotificationTitle(build("/workspace/app"), exact)
+	assertValidIdleTitle(t, exactTitle)
+	if !strings.Contains(exactTitle, exact) {
+		t.Fatalf("exact-bound snapshot was truncated: %q", exactTitle)
+	}
+
+	// One rune over the budget truncates to exactly the budget.
+	overTitle := idleWatchNotificationTitle(build("/workspace/app"), exact+"字")
+	assertValidIdleTitle(t, overTitle)
+	label := strings.TrimSuffix(strings.TrimPrefix(overTitle, "app / "), " is idle")
+	if len(label) > idleSessionLabelMaxBytes {
+		t.Fatalf("over-bound label = %d bytes, want <= %d: %q", len(label), idleSessionLabelMaxBytes, label)
+	}
+}
+
+func TestWatchSnapshotBoundHugeAgentTitle(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runIdlePushAgent(t, ctx, testServer.URL, created.Device.ID, created.Token, nil)
+	waitForTunnel(t, server, created.Device.ID)
+
+	// The Agent-controlled session title is huge, multi-byte, and
+	// control-laden. It is seeded with valid JSON (never string
+	// interpolation), so the resource must actually hold the full title.
+	huge := strings.Repeat("超长🚀标题", 500) + "\n\r\x1f\u202e" + strings.Repeat("x", 5000)
+	seededBody, err := json.Marshal([]map[string]any{{"id": "ses_huge", "title": huge, "directory": "/workspace/app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", seededBody)
+	seeded, err := server.resources.sessionByID("ses_huge")
+	if err != nil {
+		t.Fatalf("seeded session not readable: %v", err)
+	}
+	if seeded.Title != huge {
+		t.Fatalf("seeded resource lost the huge title: got %d bytes, want %d", len(seeded.Title), len(huge))
+	}
+
+	watch, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, created.Device.ID, protocol.Envelope{
+		Method:      http.MethodPost,
+		Path:        "/session/ses_huge/prompt_async",
+		ProjectPath: "/workspace/app",
+	}, server.tunnels.get(created.Device.ID))
+	if err != nil {
+		t.Fatalf("begin watch: %v", err)
+	}
+	want := boundedTitleSnapshot(huge)
+	if watch.SessionTitle == "" {
+		t.Fatal("snapshot unexpectedly empty")
+	}
+	if watch.SessionTitle != want {
+		t.Fatalf("snapshot = %q, want boundedTitleSnapshot(huge) = %q", watch.SessionTitle, want)
+	}
+	assertBoundedSnapshot(t, watch.SessionTitle)
+
+	// The durable row holds the same bounded, valid-UTF-8 snapshot.
+	var stored string
+	if err := server.pushDB.QueryRow("SELECT session_title FROM prompt_watches WHERE id = ?", watch.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	assertBoundedSnapshot(t, stored)
+	if stored != watch.SessionTitle {
+		t.Fatalf("stored snapshot = %q, returned snapshot = %q", stored, watch.SessionTitle)
+	}
+}
+
+func assertBoundedSnapshot(t *testing.T, snapshot string) {
+	t.Helper()
+	if len(snapshot) > idleSessionLabelMaxBytes {
+		t.Fatalf("snapshot exceeds bound: %d > %d", len(snapshot), idleSessionLabelMaxBytes)
+	}
+	assertSanitizedLabel(t, snapshot)
+}
+
+func TestIdleWatchScopeBounds(t *testing.T) {
 	if !validPromptWatchScope(strings.Repeat("ses_ok", 40), strings.Repeat("/p", 500)) {
 		t.Fatal("bounded scope rejected")
 	}
@@ -517,7 +950,7 @@ func TestIdleWatchNotificationTitleAndScopeBounds(t *testing.T) {
 const testEventEpoch = "epochAAAAAAAAAAAA"
 
 func TestCoordinatorDetectsEventSequenceGap(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -535,7 +968,7 @@ func TestCoordinatorDetectsEventSequenceGap(t *testing.T) {
 }
 
 func TestCoordinatorDetectsEpochRotation(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -552,7 +985,7 @@ func TestCoordinatorDetectsEpochRotation(t *testing.T) {
 }
 
 func TestCoordinatorContiguousEventsDoNotMarkRecovery(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -570,7 +1003,7 @@ func TestCoordinatorContiguousEventsDoNotMarkRecovery(t *testing.T) {
 }
 
 func TestCoordinatorPersistsEventCursor(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	created := createDeviceForTest(t, server, cookie, "macbook")
 	server.promptWatchCoordinator.observeEvent(created.Device.ID, protocol.Envelope{Headers: map[string]string{protocol.OpencodeEventEpochHeader: testEventEpoch, protocol.OpencodeEventSequenceHeader: "7"}})
@@ -581,7 +1014,7 @@ func TestCoordinatorPersistsEventCursor(t *testing.T) {
 }
 
 func TestCoordinatorReconcilesAfterEventSequenceGap(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -610,7 +1043,7 @@ func TestCoordinatorReconcilesAfterEventSequenceGap(t *testing.T) {
 }
 
 func TestCoordinatorRecoveryTransientThenSuccess(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -687,7 +1120,7 @@ func TestCoordinatorRecoveryTransientThenSuccess(t *testing.T) {
 }
 
 func TestCoordinatorDoesNotTrustLiveEventsAcrossUnresolvedGap(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -756,7 +1189,7 @@ func TestCoordinatorDoesNotTrustLiveEventsAcrossUnresolvedGap(t *testing.T) {
 }
 
 func TestCoordinatorIdleEventAcrossStatusBoundaryNotLost(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -862,7 +1295,7 @@ func TestCoordinatorIdleEventAcrossStatusBoundaryNotLost(t *testing.T) {
 }
 
 func TestCoordinatorSecondDiscontinuityDuringStatusReadPreventsRecoveryClear(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -951,7 +1384,7 @@ func TestCoordinatorSecondDiscontinuityDuringStatusReadPreventsRecoveryClear(t *
 }
 
 func TestDisabledWebPushCompletesWithHistoryButNoOutbox(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	if server.config.WebPushEnabled() {
 		t.Fatal("expected a disabled Web Push deployment")
 	}
@@ -980,7 +1413,7 @@ func TestDisabledWebPushCompletesWithHistoryButNoOutbox(t *testing.T) {
 }
 
 func TestWatchInsertValidatesSession(t *testing.T) {
-	server := NewServer(Config{Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "macbook")
@@ -1012,5 +1445,424 @@ func TestWatchInsertValidatesSession(t *testing.T) {
 	valid := build(cookie.Value)
 	if err := server.insertWatchValidatingSession(valid); err != nil {
 		t.Fatalf("valid session watch insert failed: %v", err)
+	}
+}
+
+func TestBeginPromptAsyncWatchSnapshotsAuthorizedSessionTitle(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runIdlePushAgent(t, ctx, testServer.URL, created.Device.ID, created.Token, nil)
+	waitForTunnel(t, server, created.Device.ID)
+
+	// Seed an authorized Cloud session resource with a title on this device.
+	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", []byte(`[{"id":"ses_title","title":"Build checkout flow","directory":"/workspace/app"}]`))
+
+	watch, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, created.Device.ID, protocol.Envelope{
+		Method:      http.MethodPost,
+		Path:        "/session/ses_title/prompt_async",
+		ProjectPath: "/workspace/app",
+	}, server.tunnels.get(created.Device.ID))
+	if err != nil {
+		t.Fatalf("begin watch: %v", err)
+	}
+	if watch.SessionTitle != "Build checkout flow" {
+		t.Fatalf("snapshot title = %q", watch.SessionTitle)
+	}
+	// The snapshot is durable and survives a fresh scan of the watch.
+	found, ok, err := server.promptWatchStore.findByID(watch.ID)
+	if err != nil || !ok {
+		t.Fatalf("watch not found: ok=%v err=%v", ok, err)
+	}
+	if found.SessionTitle != "Build checkout flow" {
+		t.Fatalf("durable snapshot = %q", found.SessionTitle)
+	}
+}
+
+func TestBeginPromptAsyncWatchEmptySnapshotForMissingOrForeignSession(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runIdlePushAgent(t, ctx, testServer.URL, created.Device.ID, created.Token, nil)
+	waitForTunnel(t, server, created.Device.ID)
+
+	// A missing resource: device fallback access allows the watch, but there
+	// is no title to snapshot.
+	watch, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, created.Device.ID, protocol.Envelope{
+		Method:      http.MethodPost,
+		Path:        "/session/ses_missing/prompt_async",
+		ProjectPath: "/workspace/app",
+	}, server.tunnels.get(created.Device.ID))
+	if err != nil {
+		t.Fatalf("begin watch (missing resource): %v", err)
+	}
+	if watch.SessionTitle != "" {
+		t.Fatalf("missing resource snapshot = %q, want empty", watch.SessionTitle)
+	}
+	if err := server.promptWatchStore.deleteUnconfirmed(watch.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// A session resource on a different device refuses the watch entirely.
+	other := createDeviceForTest(t, server, cookie, "other")
+	server.resources.upsertSessions(user.ID, other.Device.ID, "/workspace/other", []byte(`[{"id":"ses_foreign","title":"Foreign","directory":"/workspace/other"}]`))
+	if _, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, created.Device.ID, protocol.Envelope{
+		Method:      http.MethodPost,
+		Path:        "/session/ses_foreign/prompt_async",
+		ProjectPath: "/workspace/app",
+	}, server.tunnels.get(created.Device.ID)); err == nil {
+		t.Fatal("watch for a session on a different device was allowed")
+	}
+}
+
+func TestPromptWatchSessionTitleSurvivesRestart(t *testing.T) {
+	// A clean store/reopen pattern: no two live Server coordinators ever share
+	// the durable DB at the same time.
+	dbPath := filepath.Join(t.TempDir(), "cloud.db")
+	db, err := openCloudDB(dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	store := newPromptWatchStore(db)
+	now := time.Now().UTC()
+	watch := promptWatch{
+		ID:                randomWatchID(t),
+		UserID:            "usr_restart",
+		AuthSessionID:     "ses_restart_auth",
+		DeviceID:          "dev_restart",
+		ProjectID:         "/workspace/app",
+		SessionID:         "ses_restart",
+		OpencodeSessionID: "ses_restart",
+		SessionTitle:      "Build checkout flow",
+		CreatedAt:         now,
+		ExpiresAt:         now.Add(promptWatchTTL),
+		SourceKey:         "task:restart_watch",
+	}
+	if err := store.insert(watch); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.confirm(watch.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen the durable store and confirm the snapshot persisted with the
+	// confirmed watch (ADR-0039) and is still selected by the title builder.
+	db2, err := openCloudDB(dbPath)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer db2.Close()
+	store2 := newPromptWatchStore(db2)
+	found, ok, err := store2.findByID(watch.ID)
+	if err != nil || !ok {
+		t.Fatalf("watch lost on restart: ok=%v err=%v", ok, err)
+	}
+	if found.SessionTitle != "Build checkout flow" {
+		t.Fatalf("snapshot after restart = %q", found.SessionTitle)
+	}
+	if title := idleWatchNotificationTitle(found, ""); title != "app / Build checkout flow is idle" {
+		t.Fatalf("title after restart = %q", title)
+	}
+}
+
+func readWatchNotification(t *testing.T, server *Server, userID string, sourceKey string) Notification {
+	t.Helper()
+	notification, found, err := notificationBySourceKeyDB(server.pushDB, userID, sourceKey)
+	if err != nil || !found {
+		t.Fatalf("notification not found: found=%v err=%v", found, err)
+	}
+	return notification
+}
+
+func readWatchOutboxPayloads(t *testing.T, server *Server, userID string, watchID string) []pushPayload {
+	t.Helper()
+	rows, err := server.pushDB.Query("SELECT payload_json FROM push_outbox WHERE user_id = ? AND watch_id = ?", userID, watchID)
+	if err != nil {
+		t.Fatalf("query outbox: %v", err)
+	}
+	defer rows.Close()
+	var payloads []pushPayload
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("scan outbox: %v", err)
+		}
+		var payload pushPayload
+		if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+			t.Fatalf("decode outbox payload: %v", err)
+		}
+		payloads = append(payloads, payload)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read outbox: %v", err)
+	}
+	return payloads
+}
+
+// newCompletionTestServer seeds the shared completion-test setup: a
+// VAPID-enabled server with a web push subscription for the given user/device.
+func newCompletionTestServer(t *testing.T) (*Server, *http.Cookie, User, Device) {
+	t.Helper()
+	config := vapidConfig(t)
+	config.DBPath = filepath.Join(t.TempDir(), "cloud.db")
+	server := newTestCloudServer(t, config)
+	stopDispatcherForTest(t, server)
+	cookie := login(t, server)
+	user := currentUser(t, server, cookie)
+	created := createDeviceForTest(t, server, cookie, "macbook")
+	if err := server.upsertWebPushSubscription(user.ID, cookie.Value, validPushSubscriptionRequest()); err != nil {
+		t.Fatal(err)
+	}
+	return server, cookie, user, Device{ID: created.Device.ID, Token: created.Token}
+}
+
+// assertWatchNotificationClean verifies that completing a watch produced
+// exactly one Cloud notification and one durable push payload sharing the
+// given title with an empty message/body, and that none of the sentinels leak
+// into the notification, the decoded payload, or the raw outbox JSON.
+func assertWatchNotificationClean(t *testing.T, server *Server, userID string, watchID string, wantTitle string, sentinels []string) (Notification, pushPayload) {
+	t.Helper()
+	notification := readWatchNotification(t, server, userID, "task:"+watchID)
+	if notification.Title != wantTitle || notification.Message != "" {
+		t.Fatalf("notification title/message = %q/%q, want title %q", notification.Title, notification.Message, wantTitle)
+	}
+	payloads := readWatchOutboxPayloads(t, server, userID, watchID)
+	if len(payloads) != 1 {
+		t.Fatalf("outbox payload count = %d, want 1", len(payloads))
+	}
+	if payloads[0].Title != notification.Title || payloads[0].Body != "" {
+		t.Fatalf("outbox payload title/body = %q/%q", payloads[0].Title, payloads[0].Body)
+	}
+	allState := notification.Title + notification.Message + payloads[0].Title + payloads[0].Body
+	for _, sentinel := range sentinels {
+		if strings.Contains(allState, sentinel) {
+			t.Fatalf("sentinel %q leaked into notification history or push payload", sentinel)
+		}
+	}
+	var payloadRaw string
+	if err := server.pushDB.QueryRow(`SELECT payload_json FROM push_outbox WHERE user_id = ? AND watch_id = ?`, userID, watchID).Scan(&payloadRaw); err != nil {
+		t.Fatal(err)
+	}
+	for _, sentinel := range sentinels {
+		if strings.Contains(payloadRaw, sentinel) {
+			t.Fatalf("sentinel %q leaked into push_outbox payload JSON", sentinel)
+		}
+	}
+	return notification, payloads[0]
+}
+
+func TestCompletionPrefersLatestResourceTitleOverSnapshot(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_rename","title":"Renamed while running","directory":"/workspace/app"}]`))
+	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_rename", true, "Old snapshot title")
+
+	server.completeMatchingWatches(device.ID, "ses_rename", "test-rename")
+
+	notification := readWatchNotification(t, server, user.ID, "task:"+watch.ID)
+	if notification.Title != "app / Renamed while running is idle" {
+		t.Fatalf("completion title = %q, want the latest resource title", notification.Title)
+	}
+}
+
+func TestCompletionFallsBackToSnapshotWhenLatestMissing(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	// No session resource exists; only the persisted snapshot is available.
+	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_snap", true, "Snapshot only title")
+
+	server.completeMatchingWatches(device.ID, "ses_snap", "test-snapshot")
+
+	notification := readWatchNotification(t, server, user.ID, "task:"+watch.ID)
+	if notification.Title != "app / Snapshot only title is idle" {
+		t.Fatalf("completion title = %q, want the persisted snapshot", notification.Title)
+	}
+}
+
+func TestCompletionFallsBackToShortenedIDWhenUntitled(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	// A legacy watch with no snapshot and no session resource falls back to
+	// the shortened session ID.
+	watch := insertWatchForTest(t, server, user.ID, cookie.Value, device.ID, "ses_abcdefghijklmnop", true)
+
+	server.completeMatchingWatches(device.ID, "ses_abcdefghijklmnop", "test-legacy")
+
+	notification := readWatchNotification(t, server, user.ID, "task:"+watch.ID)
+	if notification.Title != "app / Session ses_abcd...mnop is idle" {
+		t.Fatalf("legacy completion title = %q, want the shortened ID fallback", notification.Title)
+	}
+}
+
+func TestIdleNotificationHistoryAndOutboxShareTitleWithEmptyBody(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_cn","title":"修复支付模块的竞态问题","directory":"/workspace/app"}]`))
+	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_cn", true, "旧快照标题")
+
+	server.completeMatchingWatches(device.ID, "ses_cn", "test-cn")
+
+	// Cloud history and the durable push payload author from the same title:
+	// they must agree exactly, and the body stays empty.
+	notification, payload := assertWatchNotificationClean(t, server, user.ID, watch.ID, "app / 修复支付模块的竞态问题 is idle", nil)
+	if payload.NotificationID != notification.ID || payload.SourceKey != notification.SourceKey {
+		t.Fatalf("outbox payload identity mismatch: notification=%s/%s payload=%s/%s", notification.ID, notification.SourceKey, payload.NotificationID, payload.SourceKey)
+	}
+}
+
+func TestIdleNotificationNeverLeaksPromptOrOutputContent(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runIdlePushAgent(t, ctx, testServer.URL, device.ID, device.Token, nil)
+	waitForTunnel(t, server, device.ID)
+	// Stop the coordinator so no async reconciliation races the test's own
+	// completion of the watch.
+	server.promptWatchCoordinator.stopCoordinator()
+	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_clean","title":"Clean title","directory":"/workspace/app"}]`))
+
+	// The prompt body is never inspected for the snapshot: only the authorized
+	// session-resource title may be persisted.
+	const promptSentinel = "SENTINEL_PROMPT_SECRET"
+	watch, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, device.ID, protocol.Envelope{
+		Method:      http.MethodPost,
+		Path:        "/session/ses_clean/prompt_async",
+		ProjectPath: "/workspace/app",
+		Body:        []byte(`{"prompt":"` + promptSentinel + `"}`),
+	}, server.tunnels.get(device.ID))
+	if err != nil {
+		t.Fatalf("begin watch: %v", err)
+	}
+	if watch.SessionTitle != "Clean title" {
+		t.Fatalf("watch snapshot = %q", watch.SessionTitle)
+	}
+	// The persisted watch row holds only the session title, never the prompt.
+	var watchRow string
+	if err := server.pushDB.QueryRow(`SELECT id || user_id || auth_session_token || device_id || project_id || session_id || opencode_session_id || session_title || source_key FROM prompt_watches WHERE id = ?`, watch.ID).Scan(&watchRow); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(watchRow, promptSentinel) {
+		t.Fatal("prompt content leaked into prompt_watches")
+	}
+
+	server.confirmPromptAsyncWatch(watch, protocol.Envelope{OK: true, Status: http.StatusOK})
+	server.completeMatchingWatches(device.ID, "ses_clean", "test-sentinel")
+
+	assertWatchNotificationClean(t, server, user.ID, watch.ID, "app / Clean title is idle", []string{promptSentinel})
+}
+
+func TestIdleNotificationNeverLeaksAgentOutputOrStatusContent(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const promptSentinel = "SENTINEL_PROMPT_SECRET"
+	const messageSentinel = "SENTINEL_MESSAGE_SECRET"
+	const outputSentinel = "SENTINEL_OUTPUT_SECRET"
+	const statusSentinel = "SENTINEL_STATUS_SECRET"
+
+	// The prompt and its body are forwarded to the Agent; the Agent's prompt
+	// response and the authoritative status response are processed by Cloud.
+	// None of that content may ever leak into notification state.
+	runIdlePushAgent(t, ctx, testServer.URL, device.ID, device.Token, func(request protocol.Envelope) protocol.Envelope {
+		switch {
+		case request.Path == "/session/status":
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ses_clean":"idle","sentinel":"` + statusSentinel + `"}`)}
+		case request.Path == "/session/ses_clean/prompt_async":
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"output":"` + outputSentinel + `"}`)}
+		default:
+			return protocol.Envelope{OK: true, Status: http.StatusOK}
+		}
+	})
+	waitForTunnel(t, server, device.ID)
+	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_clean","title":"Clean title","directory":"/workspace/app"}]`))
+
+	recorder := httptest.NewRecorder()
+	requestBody := strings.NewReader(`{"method":"POST","path":"/session/ses_clean/prompt_async","projectPath":"/workspace/app","body":{"prompt":"` + promptSentinel + `","message":"` + messageSentinel + `"}}`)
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/opencode", requestBody)
+	request.AddCookie(cookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("prompt status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	// The watch completes via authoritative reconciliation once the Agent
+	// reports idle; the durable notification then exposes its watch ID through
+	// the task source key.
+	var sourceKey string
+	waitForCondition(t, func() bool {
+		var count int
+		if err := server.pushDB.QueryRow("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND source_key LIKE 'task:%'", user.ID).Scan(&count); err != nil || count != 1 {
+			return false
+		}
+		return server.pushDB.QueryRow("SELECT source_key FROM notifications WHERE user_id = ? AND source_key LIKE 'task:%'", user.ID).Scan(&sourceKey) == nil
+	})
+	watchID := strings.TrimPrefix(sourceKey, "task:")
+
+	assertWatchNotificationClean(t, server, user.ID, watchID, "app / Clean title is idle", []string{promptSentinel, messageSentinel, outputSentinel, statusSentinel})
+}
+
+func TestIdleWatchCompletionNeverLogsTitleOrContent(t *testing.T) {
+	// Install a captured Cloud logger for the duration of the test and restore
+	// the global logger afterwards, so a regression that logs the session title
+	// or any prompt/output/status content is caught at runtime.
+	core, logs := observer.New(zapcore.DebugLevel)
+	original := zap.L()
+	zap.ReplaceGlobals(zap.New(core))
+	t.Cleanup(func() { zap.ReplaceGlobals(original) })
+
+	server, cookie, user, device := newCompletionTestServer(t)
+
+	const titleSentinel = "SENTINEL_SESSION_TITLE_SECRET"
+	const promptSentinel = "SENTINEL_PROMPT_SECRET"
+	const outputSentinel = "SENTINEL_OUTPUT_SECRET"
+	const statusSentinel = "SENTINEL_STATUS_SECRET"
+	sentinels := []string{titleSentinel, promptSentinel, outputSentinel, statusSentinel}
+
+	// The session title is part of the rendered notification, so it is the
+	// sharpest check that the completion log ("idle watch completed") never
+	// carries user-visible content.
+	seededBody, err := json.Marshal([]map[string]any{{"id": "ses_log", "title": titleSentinel, "directory": "/workspace/app"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", seededBody)
+	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_log", true, titleSentinel)
+	server.completeMatchingWatches(device.ID, "ses_log", "test-logs")
+
+	notification := readWatchNotification(t, server, user.ID, "task:"+watch.ID)
+	if notification.Title != "app / "+titleSentinel+" is idle" {
+		t.Fatalf("notification title = %q", notification.Title)
+	}
+
+	// The completion must have logged; then no log entry may carry any sentinel
+	// in its message, structured fields/context, or stack.
+	completedLogged := false
+	for _, entry := range logs.All() {
+		if entry.Message == "idle watch completed" {
+			completedLogged = true
+		}
+		serialized := entry.Message + "|" + fmt.Sprintf("%v", entry.ContextMap()) + "|" + entry.Stack
+		for _, sentinel := range sentinels {
+			if strings.Contains(serialized, sentinel) {
+				t.Fatalf("log entry %q leaked %q", entry.Message, sentinel)
+			}
+		}
+	}
+	if !completedLogged {
+		t.Fatal("no `idle watch completed` log entry was captured")
 	}
 }

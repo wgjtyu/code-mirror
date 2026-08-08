@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
@@ -22,12 +24,17 @@ type promptWatch struct {
 	ProjectID         string
 	SessionID         string
 	OpencodeSessionID string
-	Confirmed         bool
-	CreatedAt         time.Time
-	ExpiresAt         time.Time
-	ConfirmedAt       *time.Time
-	CompletedAt       *time.Time
-	SourceKey         string
+	// SessionTitle is the sanitized, bounded snapshot of the Cloud session
+	// resource title taken when the watch was created (ADR-0041). It survives
+	// restart with the confirmed watch and is used as the completion title
+	// when no fresher durable resource title is available.
+	SessionTitle string
+	Confirmed    bool
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	ConfirmedAt  *time.Time
+	CompletedAt  *time.Time
+	SourceKey    string
 }
 
 type promptWatchStore struct {
@@ -42,9 +49,12 @@ func (s *promptWatchStore) insert(watch promptWatch) error {
 	if s.db == nil {
 		return errors.New("watch store unavailable")
 	}
-	_, err := s.db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	// Defensively bound the snapshot so a hand-crafted or legacy value can
+	// never exceed the durable title budget (ADR-0041).
+	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
+	_, err := s.db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,
-		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey)
+		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey, watch.SessionTitle)
 	return err
 }
 
@@ -95,7 +105,7 @@ func (s *promptWatchStore) confirmed(deviceID string) ([]promptWatch, error) {
 	if s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? AND device_id = ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano), deviceID)
+	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? AND device_id = ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano), deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +125,7 @@ func (s *promptWatchStore) allConfirmed() ([]promptWatch, error) {
 	if s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +145,7 @@ func (s *promptWatchStore) allActive() ([]promptWatch, error) {
 	if s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +190,7 @@ func (s *promptWatchStore) findByID(watchID string) (promptWatch, bool, error) {
 	if s.db == nil {
 		return promptWatch{}, false, errors.New("watch store unavailable")
 	}
-	row := s.db.QueryRow(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key FROM prompt_watches WHERE id = ?`, watchID)
+	row := s.db.QueryRow(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE id = ?`, watchID)
 	watch, err := scanPromptWatch(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return promptWatch{}, false, nil
@@ -195,9 +205,12 @@ func scanPromptWatch(scanner interface{ Scan(dest ...any) error }) (promptWatch,
 	var watch promptWatch
 	var confirmed int
 	var createdAt, expiresAt, confirmedAt, completedAt sql.NullString
-	if err := scanner.Scan(&watch.ID, &watch.UserID, &watch.AuthSessionID, &watch.DeviceID, &watch.ProjectID, &watch.SessionID, &watch.OpencodeSessionID, &confirmed, &createdAt, &expiresAt, &confirmedAt, &completedAt, &watch.SourceKey); err != nil {
+	if err := scanner.Scan(&watch.ID, &watch.UserID, &watch.AuthSessionID, &watch.DeviceID, &watch.ProjectID, &watch.SessionID, &watch.OpencodeSessionID, &confirmed, &createdAt, &expiresAt, &confirmedAt, &completedAt, &watch.SourceKey, &watch.SessionTitle); err != nil {
 		return promptWatch{}, err
 	}
+	// Normalize the scanned snapshot so downstream code never sees an
+	// oversized or unsanitized value from a legacy or hand-crafted row.
+	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
 	watch.Confirmed = confirmed != 0
 	if createdAt.Valid && createdAt.String != "" {
 		watch.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt.String)
@@ -905,8 +918,13 @@ func (s *Server) completeWatchAndNotify(watch promptWatch, reason string) (bool,
 	if user.Disabled {
 		return s.removeWatchAfterDenied(watch)
 	}
-	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + watch.SessionID, ProjectPath: watch.ProjectID}
-	if allowed, _ := s.canAccessOpencodeResource(user, watch.DeviceID, accessRequest, resourceRoleViewer); !allowed {
+	// The completion access decision and the latest session label come from a
+	// single durable session-resource fetch (ADR-0041), so a metadata upsert
+	// cannot swap resource scope between the authorization check and the title
+	// selection. This replaces the previous canAccessOpencodeResource
+	// revalidation plus a separate title re-fetch.
+	allowed, latestTitle := s.completionAccessAndTitle(user, watch)
+	if !allowed {
 		return s.removeWatchAfterDenied(watch)
 	}
 	s.notifications.mu.Lock()
@@ -935,7 +953,7 @@ func (s *Server) completeWatchAndNotify(watch promptWatch, reason string) (bool,
 	request := createNotificationRequest{
 		SourceKey: "task:" + watch.ID,
 		Kind:      "success",
-		Title:     idleWatchNotificationTitle(watch),
+		Title:     idleWatchNotificationTitle(watch, latestTitle),
 		Message:   "",
 		Color:     "green",
 		Target: &notificationTarget{
@@ -995,20 +1013,159 @@ func (s *Server) removeWatchAfterDeniedTx(tx *sql.Tx, watch promptWatch) (bool, 
 	return affected > 0, tx.Commit()
 }
 
-// idleWatchNotificationTitle builds the completion notification title from the
-// watch scope, truncating to the notification title limit.
-func idleWatchNotificationTitle(watch promptWatch) string {
-	projectName := strings.Trim(strings.TrimSpace(watch.ProjectID), "/")
+// idleWatchNotificationTitle builds the completion notification title in the
+// established `projectName / sessionName is idle` format, or
+// `sessionName is idle` when the watch has no project label. The session
+// label prefers the latest durable Cloud session-resource title, then the
+// persisted watch snapshot, then the shortened session ID fallback
+// (ADR-0041). The project label keeps the ADR-0039 path-basename semantics.
+// Both fields go through boundedTitleField, which sanitizes, byte-truncates
+// within a fixed UTF-8-safe budget, and trims boundary whitespace, so the
+// complete title always fits the 200-byte notification validation, never
+// splits a multi-byte character, and never gains doubled separator or suffix
+// spaces.
+func idleWatchNotificationTitle(watch promptWatch, latestTitle string) string {
+	projectLabel := boundedTitleField(projectBasename(watch.ProjectID), idleProjectLabelMaxBytes)
+	sessionLabel := boundedTitleField(resolveSessionLabel(watch, latestTitle), idleSessionLabelMaxBytes)
+	title := sessionLabel + idleTitleSuffix
+	if projectLabel != "" {
+		title = projectLabel + idleTitleSeparator + title
+	}
+	return title
+}
+
+const (
+	idleTitleMaxBytes        = 200
+	idleTitleSuffix          = " is idle"
+	idleTitleSeparator       = " / "
+	idleProjectLabelMaxBytes = 96
+	// 200 bytes minus the suffix, separator, and the project label budget.
+	idleSessionLabelMaxBytes = idleTitleMaxBytes - len(idleTitleSuffix) - len(idleTitleSeparator) - idleProjectLabelMaxBytes
+)
+
+// boundedTitleField reduces a title source to a single sanitized line that
+// fits the fixed UTF-8 byte budget: control/format characters become safe
+// spaces, whitespace collapses, the value is byte-truncated without splitting
+// a multi-byte character, and boundary whitespace is trimmed so the rendered
+// title never has doubled separator or suffix spaces.
+func boundedTitleField(value string, maxBytes int) string {
+	value = sanitizeTitleLine(value)
+	value = truncateUTF8Bytes(value, maxBytes)
+	return strings.TrimSpace(value)
+}
+
+// boundedTitleSnapshot bounds a session-resource title for durable persistence
+// on the watch (ADR-0041). The bound is the session label budget, so the
+// persisted snapshot can never exceed the rendered title limit and is always
+// valid UTF-8.
+func boundedTitleSnapshot(value string) string {
+	return boundedTitleField(value, idleSessionLabelMaxBytes)
+}
+
+// completionAccessAndTitle resolves the completion access decision and the
+// latest session label from a single durable session-resource fetch, so a
+// metadata upsert cannot swap resource scope between the authorization check
+// and the title selection. When the resource exists it must still belong to
+// the watch's device and pass the existing viewer authorization on that same
+// resource value; when the resource is missing (only a real sql.ErrNoRows) the
+// watch keeps the device-access fallback with an empty latest title, matching
+// the previous canAccessOpencodeResource completion revalidation exactly. Any
+// other resource-store error fails closed.
+func (s *Server) completionAccessAndTitle(user User, watch promptWatch) (bool, string) {
+	if s == nil || s.resources == nil || s.devices == nil || !s.devices.active(watch.DeviceID) {
+		return false, ""
+	}
+	session, err := s.resources.sessionByID(watch.SessionID)
+	if err == nil {
+		if session.DeviceID != watch.DeviceID {
+			return false, ""
+		}
+		if !s.canAccessSessionResource(user, session, resourceRoleViewer) {
+			return false, ""
+		}
+		return true, sanitizeTitleLine(session.Title)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, ""
+	}
+	if !s.canAccessDevice(user, watch.DeviceID, resourceRoleViewer) {
+		return false, ""
+	}
+	return true, ""
+}
+
+// resolveSessionLabel picks the session label for an idle notification: the
+// latest durable Cloud session-resource title when available, else the
+// sanitized persisted watch snapshot, else the shortened session ID fallback.
+// A title source that degrades to empty falls back down the chain, so the
+// result is never empty and a malformed `projectName /  is idle` title is
+// impossible.
+func resolveSessionLabel(watch promptWatch, latestTitle string) string {
+	if sanitizeTitleLine(latestTitle) != "" {
+		return latestTitle
+	}
+	if sanitizeTitleLine(watch.SessionTitle) != "" {
+		return watch.SessionTitle
+	}
+	return "Session " + shortSessionID(watch.SessionID)
+}
+
+// shortSessionID mirrors the frontend shortSessionID semantics: IDs of at most
+// 12 characters are unchanged, longer IDs keep the first 8 and last 4
+// characters separated by an ellipsis, and an empty ID reads "unknown".
+// Truncation is rune-safe, so accepted Unicode session IDs stay valid UTF-8
+// without splitting a multi-byte character.
+func shortSessionID(sessionID string) string {
+	if sessionID == "" {
+		return "unknown"
+	}
+	runes := []rune(sessionID)
+	if len(runes) <= 12 {
+		return sessionID
+	}
+	return string(runes[:8]) + "..." + string(runes[len(runes)-4:])
+}
+
+// sanitizeTitleLine reduces a title source to a single trimmed line: C0/C1
+// control characters (including CR/LF/tab) and Unicode format controls
+// (bidi overrides/isolates/embeddings, zero-width marks, and other general
+// category Cf characters) become safe spaces, and whitespace runs collapse to
+// a single space, while normal Unicode content is preserved.
+func sanitizeTitleLine(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if r <= 0x1F || (r >= 0x7F && r <= 0x9F) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, value)
+	return strings.Join(strings.Fields(value), " ")
+}
+
+// projectBasename derives the notification project label from the project path
+// exactly as before ADR-0041: the final path segment, with surrounding slashes
+// trimmed.
+func projectBasename(projectPath string) string {
+	projectName := strings.Trim(strings.TrimSpace(projectPath), "/")
 	if index := strings.LastIndex(projectName, "/"); index >= 0 {
 		projectName = projectName[index+1:]
 	}
-	projectLabel := truncateRunes(projectName, 96)
-	sessionLabel := truncateRunes(watch.SessionID, 64)
-	title := "Session " + sessionLabel + " is idle"
-	if projectLabel != "" {
-		title = projectLabel + " / " + sessionLabel + " is idle"
+	return projectName
+}
+
+// truncateUTF8Bytes truncates value to at most maxBytes UTF-8 bytes without
+// splitting a multi-byte character, so the result is always valid UTF-8.
+func truncateUTF8Bytes(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
 	}
-	return truncateRunes(title, 200)
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 // truncateRunes safely truncates a string to a rune budget without splitting
@@ -1117,9 +1274,12 @@ func (s *Server) insertWatchValidatingSession(watch promptWatch) error {
 	if !s.authSessionValidTx(tx, watch.UserID, watch.AuthSessionID) {
 		return errors.New("auth session is no longer valid")
 	}
-	if _, err := tx.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	// Defensively bound the snapshot so a constructed value can never exceed
+	// the durable title budget (ADR-0041).
+	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
+	if _, err := tx.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,
-		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey); err != nil {
+		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey, watch.SessionTitle); err != nil {
 		return err
 	}
 	return tx.Commit()
