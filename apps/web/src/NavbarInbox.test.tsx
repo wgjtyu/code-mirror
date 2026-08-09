@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
@@ -249,26 +249,33 @@ describe("InboxSingleInteraction", () => {
     onRespondPermission: vi.fn(),
   } as const;
 
-  it("renders a single permission with action handlers", () => {
-    const onRespondPermission = vi.fn();
-    render(
+  const samplePermission = {
+    id: "perm_1",
+    deviceId: "dev_1",
+    projectPath: "/workspace/app",
+    sessionID: "ses_1",
+    title: "Approve",
+    createdAt: 1,
+  };
+
+  function renderSinglePermission(overrides: Partial<Parameters<typeof InboxSingleInteraction>[0]> = {}) {
+    const onRespondPermission = overrides.onRespondPermission ?? vi.fn();
+    const utils = render(
       <MantineProvider>
         <InboxSingleInteraction
           {...baseProps}
           question={null}
-          permission={{
-            id: "perm_only",
-            deviceId: "dev_1",
-            projectPath: "/workspace/app",
-            sessionID: "ses_1",
-            title: "Approve",
-            createdAt: 1,
-          }}
+          permission={samplePermission}
           onRespondPermission={onRespondPermission}
+          {...overrides}
         />
       </MantineProvider>,
     );
+    return { ...utils, onRespondPermission: onRespondPermission as ReturnType<typeof vi.fn> };
+  }
 
+  it("renders a single permission with action handlers", () => {
+    renderSinglePermission();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Always allow" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
@@ -309,5 +316,272 @@ describe("InboxSingleInteraction", () => {
       </MantineProvider>,
     );
     expect(screen.getByText("No pending interaction")).toBeInTheDocument();
+  });
+
+  describe.each([
+    { key: "1", response: "once" as const, button: "Allow once" },
+    { key: "2", response: "always" as const, button: "Always allow" },
+    { key: "3", response: "reject" as const, button: "Reject" },
+  ])("permission shortcut key $key", ({ key, response, button }) => {
+    it(`invokes onRespondPermission with ${response}`, () => {
+      const { onRespondPermission } = renderSinglePermission();
+      fireEvent.keyDown(window, { key });
+      expect(onRespondPermission).toHaveBeenCalledTimes(1);
+      expect(onRespondPermission).toHaveBeenCalledWith(expect.objectContaining({ id: "perm_1" }), response);
+    });
+
+    it("advertises aria-keyshortcuts", () => {
+      renderSinglePermission();
+      expect(screen.getByRole("button", { name: button })).toHaveAttribute("aria-keyshortcuts", key);
+    });
+  });
+
+  it("renders visible Kbd hints marked aria-hidden so button names stay exact", () => {
+    renderSinglePermission();
+    const once = screen.getByRole("button", { name: "Allow once" });
+    expect(once.querySelector("kbd")).toBeInTheDocument();
+    expect(once.querySelector("kbd")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("button", { name: "Always allow" }).querySelector("kbd")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject" }).querySelector("kbd")).toBeInTheDocument();
+  });
+
+  describe.each([
+    { name: "busy approving action", props: { approvingPermissionAction: { id: "perm_1", response: "once" as const } } },
+    { name: "readOnly", props: { readOnly: true as const } },
+    { name: "defaultPrevented", eventProps: { key: "1" }, setup: (e: KeyboardEvent) => e.preventDefault() },
+    { name: "repeat", eventProps: { key: "1", repeat: true } },
+    { name: "isComposing", eventProps: { key: "1", isComposing: true } },
+    { name: "Shift modifier", eventProps: { key: "1", shiftKey: true } },
+    { name: "Ctrl modifier", eventProps: { key: "1", ctrlKey: true } },
+    { name: "Meta modifier", eventProps: { key: "1", metaKey: true } },
+    { name: "Alt modifier", eventProps: { key: "1", altKey: true } },
+    { name: "unrelated digit", eventProps: { key: "4" } },
+  ] as const)("guard: $name", (testCase) => {
+    it("does not invoke onRespondPermission", () => {
+      const { onRespondPermission } = renderSinglePermission("props" in testCase ? testCase.props : {});
+      const k = "eventProps" in testCase && testCase.eventProps?.key ? testCase.eventProps.key : "1";
+      const rest = "eventProps" in testCase ? { ...testCase.eventProps } : {};
+      if ("setup" in testCase && testCase.setup) {
+        const event = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...rest });
+        testCase.setup(event);
+        window.dispatchEvent(event);
+      } else {
+        fireEvent.keyDown(window, { key: k, ...rest });
+      }
+      expect(onRespondPermission).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not fire when target is an editable element", () => {
+    const onRespondPermission = vi.fn();
+    render(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={samplePermission}
+          onRespondPermission={onRespondPermission}
+        />
+        <textarea aria-label="editor" />
+      </MantineProvider>,
+    );
+    fireEvent.keyDown(screen.getByLabelText("editor"), { key: "1" });
+    expect(onRespondPermission).not.toHaveBeenCalled();
+  });
+
+  it("prevents default and stops propagation on valid shortcut", () => {
+    const { onRespondPermission } = renderSinglePermission();
+    const event = new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true });
+    const stopPropagation = vi.spyOn(event, "stopPropagation");
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(stopPropagation).toHaveBeenCalled();
+    expect(onRespondPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it("exact-once latch: rapid 1/2/3 keys produce exactly one call with the first response", () => {
+    const { onRespondPermission } = renderSinglePermission();
+    fireEvent.keyDown(window, { key: "1" });
+    fireEvent.keyDown(window, { key: "2" });
+    fireEvent.keyDown(window, { key: "3" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(1);
+    expect(onRespondPermission).toHaveBeenCalledWith(expect.anything(), "once");
+  });
+
+  it("latch resets after approvingPermissionAction returns to null", () => {
+    const onRespondPermission = vi.fn();
+    const { rerender } = render(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={samplePermission}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.keyDown(window, { key: "1" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: "2" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={samplePermission}
+          approvingPermissionAction={{ id: "perm_1", response: "once" }}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    rerender(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={samplePermission}
+          approvingPermissionAction={null}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.keyDown(window, { key: "3" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(2);
+    expect(onRespondPermission).toHaveBeenLastCalledWith(expect.anything(), "reject");
+  });
+
+  it("latch resets when (deviceId, id) changes — same id on different device fires for the new permission", () => {
+    const onRespondPermission = vi.fn();
+    const { rerender } = render(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={samplePermission}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.keyDown(window, { key: "1" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(1);
+    expect(onRespondPermission).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: "dev_1", id: "perm_1" }), "once");
+
+    fireEvent.keyDown(window, { key: "2" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <MantineProvider>
+        <InboxSingleInteraction
+          {...baseProps}
+          question={null}
+          permission={{ ...samplePermission, deviceId: "dev_2" }}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    fireEvent.keyDown(window, { key: "3" });
+    expect(onRespondPermission).toHaveBeenCalledTimes(2);
+    expect(onRespondPermission).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: "dev_2", id: "perm_1" }), "reject");
+  });
+
+  it("listener is removed and stale callbacks do not fire after unmount", () => {
+    const { unmount, onRespondPermission } = renderSinglePermission();
+    unmount();
+    fireEvent.keyDown(window, { key: "1" });
+    expect(onRespondPermission).not.toHaveBeenCalled();
+  });
+
+  it("suppresses shortcuts when a competing menu overlay is open and does not contain the root", () => {
+    const { onRespondPermission } = renderSinglePermission();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "1" });
+      expect(onRespondPermission).not.toHaveBeenCalled();
+    } finally {
+      document.body.removeChild(menu);
+    }
+  });
+
+  it("does not suppress when the containing dialog is the permission's own modal", () => {
+    const { onRespondPermission, container } = renderSinglePermission();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.appendChild(container);
+    document.body.appendChild(dialog);
+    try {
+      fireEvent.keyDown(window, { key: "3" });
+      expect(onRespondPermission).toHaveBeenCalledTimes(1);
+      expect(onRespondPermission).toHaveBeenCalledWith(expect.anything(), "reject");
+    } finally {
+      document.body.removeChild(dialog);
+    }
+  });
+
+  it("suppresses when a separate menu overlays the permission's own dialog", () => {
+    const { onRespondPermission, container } = renderSinglePermission();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.appendChild(container);
+    document.body.appendChild(dialog);
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    try {
+      fireEvent.keyDown(window, { key: "1" });
+      expect(onRespondPermission).not.toHaveBeenCalled();
+    } finally {
+      document.body.removeChild(menu);
+      document.body.removeChild(dialog);
+    }
+  });
+});
+
+describe("NavbarInboxContent permission shortcuts", () => {
+  const baseProps = {
+    count: 1,
+    questions: [],
+    inboxHistory: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    sessionProjectIndex: {},
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("does not advertise or react to shortcuts on multi-permission cards", () => {
+    const onRespondPermission = vi.fn();
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[{
+            id: "perm_multi",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_1",
+            title: "Approve",
+            createdAt: 1,
+          }]}
+          onRespondPermission={onRespondPermission}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Allow once" })).not.toHaveAttribute("aria-keyshortcuts");
+    ["1", "2", "3"].forEach((key) => fireEvent.keyDown(window, { key }));
+    expect(onRespondPermission).not.toHaveBeenCalled();
   });
 });

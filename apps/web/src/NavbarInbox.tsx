@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { ActionIcon, Badge, Box, Button, Card, Code, Group, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ActionIcon, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { IconInbox } from "@tabler/icons-react";
+import { isEditableTarget } from "./appHelpers";
 import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
@@ -154,24 +155,65 @@ export function InboxSingleInteraction({
   emptyState?: string;
   readOnly?: boolean;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const submittedRef = useRef(false);
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
+
+  useEffect(() => {
+    submittedRef.current = false;
+  }, [permission?.deviceId, permission?.id]);
+
+  useEffect(() => {
+    if (!approvingPermissionAction) submittedRef.current = false;
+  }, [approvingPermissionAction]);
+
+  useEffect(() => {
+    if (!permission || readOnly || approvingPermissionAction) return;
+    const activePermission = permission;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if (event.repeat) return;
+      if (event.isComposing) return;
+      if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key !== "1" && event.key !== "2" && event.key !== "3") return;
+      if (event.target instanceof Element && isEditableTarget(event.target)) return;
+      if (submittedRef.current) return;
+
+      const overlaySelector = "[role='dialog']:not([aria-hidden='true']), [role='menu']:not([aria-hidden='true']), [data-mantine-modal-root]:not([aria-hidden='true'])";
+      const overlays = Array.from(document.querySelectorAll(overlaySelector));
+      const root = rootRef.current;
+      if (overlays.length > 0 && !overlays.every((overlay) => root && overlay.contains(root))) return;
+
+      const response: PermissionResponse = event.key === "1" ? "once" : event.key === "2" ? "always" : "reject";
+      submittedRef.current = true;
+      event.preventDefault();
+      event.stopPropagation();
+      onRespondPermission(activePermission, response);
+    }
+
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
+  }, [permission, readOnly, approvingPermissionAction, onRespondPermission]);
+
   if (question) {
     return (
-      <Stack gap="md" className="inbox-single-interaction">
+      <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
           <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={answeringQuestionId === question.id} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
       </Stack>
     );
   }
   if (permission) {
     return (
-      <Stack gap="md" className="inbox-single-interaction">
+      <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
         <PermissionCard
           busyResponse={approvingPermissionAction?.id === permission.id ? approvingPermissionAction.response : undefined}
           context={permissionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
           permission={permission}
           onRespond={onRespondPermission}
           readOnly={readOnly}
+          showShortcuts
         />
       </Stack>
     );
@@ -449,12 +491,14 @@ function PermissionCard({
   permission,
   onRespond,
   readOnly = false,
+  showShortcuts = false,
 }: {
   busyResponse?: PermissionResponse;
   context: PermissionDisplayContext;
   permission: PendingPermission;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
   readOnly?: boolean;
+  showShortcuts?: boolean;
 }) {
   const toolCall = usePermissionToolCall(permission);
   return (
@@ -491,9 +535,9 @@ function PermissionCard({
         </details>
       )}
       <Group gap="xs" mt="md">
-        {!readOnly && <Button size="xs" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")}>Allow once</Button>}
-        {!readOnly && <Button size="xs" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")}>Always allow</Button>}
-        {!readOnly && <Button size="xs" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")}>Reject</Button>}
+        {!readOnly && <Button size="xs" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>Allow once{showShortcuts && <Kbd ml="xs" aria-hidden="true">1</Kbd>}</Button>}
+        {!readOnly && <Button size="xs" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")} aria-keyshortcuts={showShortcuts ? "2" : undefined}>Always allow{showShortcuts && <Kbd ml="xs" aria-hidden="true">2</Kbd>}</Button>}
+        {!readOnly && <Button size="xs" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>Reject{showShortcuts && <Kbd ml="xs" aria-hidden="true">3</Kbd>}</Button>}
       </Group>
     </Card>
   );
