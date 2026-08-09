@@ -2921,26 +2921,115 @@ body {
 }
 
 .permission-metadata {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-top: 10px;
 }
 
 .permission-metadata summary {
+  display: list-item;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 8px;
   cursor: pointer;
   color: #c2410c;
   font-size: 0.82rem;
   font-weight: 800;
+  line-height: 24px;
+}
+
+.permission-metadata summary:hover {
+  color: #9a3412;
+}
+
+.permission-metadata summary:focus-visible {
+  outline: 2px solid #f97316;
+  outline-offset: 2px;
+}
+
+.permission-metadata pre,
+.permission-command-code {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
 }
 
 .permission-metadata pre {
   max-height: 260px;
   margin-top: 8px !important;
   overflow: auto;
-  white-space: pre-wrap !important;
 }
 
-.permission-command-code {
-  white-space: pre-wrap;
+.permission-metadata pre code {
+  white-space: inherit;
   overflow-wrap: anywhere;
+}
+
+.permission-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 16px;
+}
+
+.permission-action {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 8px !important;
+  font-size: 0.84rem !important;
+  white-space: nowrap;
+}
+
+.permission-action .mantine-Button-label {
+  min-width: 0;
+  gap: 6px;
+}
+
+.permission-action-label {
+  white-space: nowrap;
+}
+
+.permission-action-key {
+  display: inline-grid;
+  width: 23px;
+  min-width: 23px;
+  height: 23px;
+  min-height: 23px;
+  place-items: center;
+  padding: 0;
+  box-shadow: none;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+@media (max-width: 30em), (pointer: coarse), (hover: none) {
+  .permission-actions {
+    gap: 6px;
+  }
+
+  .permission-action {
+    padding-inline: 4px !important;
+    font-size: 0.75rem !important;
+  }
+
+  .permission-action-key {
+    display: none;
+  }
+
+  .permission-metadata summary {
+    min-height: 44px;
+    line-height: 36px;
+  }
 }
 
 .tool-output {

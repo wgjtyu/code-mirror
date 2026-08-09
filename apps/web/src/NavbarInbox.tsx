@@ -532,11 +532,22 @@ function PermissionCard({
           <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
         </details>
       )}
-      <Group gap="xs" mt="md">
-        {!readOnly && <Button size="xs" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>Allow once{showShortcuts && <Kbd ml="xs" aria-hidden="true">1</Kbd>}</Button>}
-        {!readOnly && <Button size="xs" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")} aria-keyshortcuts={showShortcuts ? "2" : undefined}>Always allow{showShortcuts && <Kbd ml="xs" aria-hidden="true">2</Kbd>}</Button>}
-        {!readOnly && <Button size="xs" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>Reject{showShortcuts && <Kbd ml="xs" aria-hidden="true">3</Kbd>}</Button>}
-      </Group>
+      {!readOnly && (
+        <Box className="permission-actions" role="group" aria-label="Permission response">
+          <Button className="permission-action permission-action--once" size="sm" radius="xl" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>
+            <span className="permission-action-label">Allow once</span>
+            {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">1</Kbd>}
+          </Button>
+          <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
+            <span className="permission-action-label">Always allow</span>
+            {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">2</Kbd>}
+          </Button>
+          <Button className="permission-action permission-action--reject" size="sm" radius="xl" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>
+            <span className="permission-action-label">Reject</span>
+            {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">3</Kbd>}
+          </Button>
+        </Box>
+      )}
     </Card>
   );
 }

@@ -274,11 +274,18 @@ describe("InboxSingleInteraction", () => {
     return { ...utils, onRespondPermission: onRespondPermission as ReturnType<typeof vi.fn> };
   }
 
-  it("renders a single permission with action handlers", () => {
+  it("renders a semantic permission action group with stable action classes", () => {
     renderSinglePermission();
-    expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Always allow" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Permission response" })).toHaveClass("permission-actions");
+    [
+      { name: "Allow once", modifier: "permission-action--once" },
+      { name: "Always allow", modifier: "permission-action--always" },
+      { name: "Reject", modifier: "permission-action--reject" },
+    ].forEach(({ name, modifier }) => {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveClass("permission-action", modifier);
+      expect(button.querySelector(".permission-action-label")).toHaveTextContent(name);
+    });
   });
 
   it("renders a single question with submission handlers", async () => {
@@ -336,13 +343,13 @@ describe("InboxSingleInteraction", () => {
     });
   });
 
-  it("renders visible Kbd hints marked aria-hidden so button names stay exact", () => {
+  it("renders Kbd hints with stable classes and aria-hidden so button names stay exact", () => {
     renderSinglePermission();
     const once = screen.getByRole("button", { name: "Allow once" });
-    expect(once.querySelector("kbd")).toBeInTheDocument();
-    expect(once.querySelector("kbd")).toHaveAttribute("aria-hidden", "true");
-    expect(screen.getByRole("button", { name: "Always allow" }).querySelector("kbd")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reject" }).querySelector("kbd")).toBeInTheDocument();
+    expect(once.querySelector(".permission-action-key")).toBeInTheDocument();
+    expect(once.querySelector(".permission-action-key")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByRole("button", { name: "Always allow" }).querySelector(".permission-action-key")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject" }).querySelector(".permission-action-key")).toBeInTheDocument();
   });
 
   describe.each([
