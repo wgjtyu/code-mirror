@@ -116,7 +116,7 @@ export type OpencodeProject = {
     created?: number;
     initialized?: number;
   };
-  sessionStatuses?: Record<string, "busy" | "retry" | "attention">;
+  sessionStatuses?: Record<string, "busy" | "retry" | "attention" | "idle">;
   mainSessionIDs?: string[];
 };
 

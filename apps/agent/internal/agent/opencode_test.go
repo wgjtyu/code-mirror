@@ -350,6 +350,26 @@ func TestRuntimeStatusTracksRequestAndEvents(t *testing.T) {
 	}
 }
 
+func TestSessionRuntimeStatusesTrackRetryPerSession(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_retry","status":"retry"}`))
+	statuses := manager.SessionRuntimeStatuses(workspace, []string{"ses_retry", "ses_other"})
+
+	if statuses["ses_retry"].Type != "retry" {
+		t.Fatalf("expected explicit retry session fallback, got %#v", statuses)
+	}
+	if _, ok := statuses["ses_other"]; ok {
+		t.Fatalf("workspace retry must not apply to another session, got %#v", statuses)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_retry","status":"idle"}`))
+	if statuses := manager.SessionRuntimeStatuses(workspace, []string{"ses_retry"}); len(statuses) != 0 {
+		t.Fatalf("idle event must clear explicit retry fallback, got %#v", statuses)
+	}
+}
+
 func TestRuntimeStatusTracksWrappedEventBody(t *testing.T) {
 	workspace := t.TempDir()
 	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})

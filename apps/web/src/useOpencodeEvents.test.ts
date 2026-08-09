@@ -948,6 +948,124 @@ describe("useOpencodeEvents", () => {
       projectPath: "/workspace/app",
       sessionID: "ses_main",
     });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toEqual({ ses_main: "idle" });
+  });
+
+  it("does not store idle when session.status carries unknown or missing status", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_current", worktree: "/workspace/app" }],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/app": ["ses_main"],
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/workspace/app" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_main",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toEqual({ ses_main: "busy" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_main",
+      status: "unknown",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]?.ses_main).toBeUndefined();
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_main",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]?.ses_main).toBeUndefined();
+  });
+
+  it("applies realtime status events for sessions cached in sessionsByProjectKey without mainSessionIDs", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_manual", worktree: "/manual/ws" }],
+      },
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: {
+        "dev_1:/manual/ws": [{ id: "ses_manual", parentState: "root" } as Session],
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/manual/ws" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/manual/ws",
+      sessionID: "ses_manual",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/ws"]).toEqual({ ses_manual: "busy" });
+
+    applyOpencodeEvent({
+      type: "session.idle",
+      projectPath: "/manual/ws",
+      sessionID: "ses_manual",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/ws"]).toEqual({ ses_manual: "idle" });
+  });
+
+  it("excludes sub-agent sessions found in sessionsByProjectKey from producing runtime status", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_manual", worktree: "/manual/ws" }],
+      },
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: {
+        "dev_1:/manual/ws": [{ id: "ses_child", parentID: "ses_parent" } as Session],
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/manual/ws" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/manual/ws",
+      sessionID: "ses_child",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/ws"]).toBeUndefined();
+  });
+
+  it("does not apply status events for sessions excluded by a present mainSessionIDs snapshot", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_current", worktree: "/workspace/app" }],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/app": ["ses_main"],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_main", parentState: "root" } as Session,
+          { id: "ses_other", parentState: "root" } as Session,
+        ],
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/workspace/app" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/app",
+      sessionID: "ses_other",
+      status: "busy",
+    });
     expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
   });
 
@@ -1051,7 +1169,7 @@ describe("useOpencodeEvents", () => {
       permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
     });
 
-    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", "dev_1", "/workspace/app");
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", { kind: "permission", id: "perm_1" }, "dev_1", "/workspace/app");
   });
 
   it("does not hydrate session title when index already has a nonblank title", () => {
@@ -1097,7 +1215,7 @@ describe("useOpencodeEvents", () => {
       permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
     });
 
-    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", "dev_1", "/workspace/app");
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", { kind: "permission", id: "perm_1" }, "dev_1", "/workspace/app");
   });
 
   it("still hydrates session title when index entry has no device tag (legacy untagged)", () => {
@@ -1120,7 +1238,7 @@ describe("useOpencodeEvents", () => {
       permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
     });
 
-    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", "dev_1", "/workspace/app");
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", { kind: "permission", id: "perm_1" }, "dev_1", "/workspace/app");
   });
 
   it("passes explicit permission deviceId to resolvePendingProjectPath for device-scoped index lookup", () => {

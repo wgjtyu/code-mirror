@@ -141,14 +141,24 @@ describe("aggregateProjectCardStatus", () => {
     expect(status?.sessionIDs).toEqual(["ses_1"]);
   });
 
-  it("falls back to sessionProjectIndex for pending projectPath resolution", () => {
+  it("does not infer a pending project path from sessionProjectIndex", () => {
     const status = aggregateProjectCardStatus({
       ...baseOptions,
       projectPath: "/repo/a",
       sessionProjectIndex: { ses_1: { projectPath: "/repo/a" } },
       pendingPermissions: [perm("p1", "ses_1", "")],
     });
-    expect(status?.count).toBe(1);
+    expect(status).toBeNull();
+  });
+
+  it("does not use another device's sessionProjectIndex entry", () => {
+    const status = aggregateProjectCardStatus({
+      ...baseOptions,
+      projectPath: "/repo/a",
+      sessionProjectIndex: { ses_1: { projectPath: "/repo/a", deviceId: "dev_2" } },
+      pendingPermissions: [perm("p1", "ses_1", "")],
+    });
+    expect(status).toBeNull();
   });
 
   it("omits idle/unknown runtime statuses", () => {

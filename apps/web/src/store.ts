@@ -396,7 +396,8 @@ export const useWebStore = create<WebState>()(
       ) =>
         set((state) => {
           if (!projectKey) return {};
-          const nextSessions = displaySessions(safeArray(sessions)).slice(
+          const displayableSessions = displaySessions(safeArray(sessions));
+          const nextSessions = displayableSessions.slice(
             0,
             SESSION_CACHE_LIMIT,
           );
@@ -405,7 +406,7 @@ export const useWebStore = create<WebState>()(
           )
             ? selectedSessionId
             : nextSessions[0]?.id || "";
-          return {
+          const updates: Partial<WebState> = {
             sessionsByProjectKey: pruneRecord(
               { ...state.sessionsByProjectKey, [projectKey]: nextSessions },
               PROJECT_CACHE_LIMIT,
@@ -422,6 +423,38 @@ export const useWebStore = create<WebState>()(
               PROJECT_CACHE_LIMIT,
             ),
           };
+          const hasMainSessionSnapshot = Boolean(
+            state.mainSessionIDsByProjectKey[projectKey],
+          );
+          const cacheIsPartial = hasOlder || displayableSessions.length > SESSION_CACHE_LIMIT;
+          if (!hasMainSessionSnapshot && !cacheIsPartial) {
+            const currentStatuses =
+              state.sessionRuntimeStatusByProjectKey[projectKey];
+            if (currentStatuses) {
+              const validSessionIds = new Set(
+                nextSessions.map((session) => session.id),
+              );
+              const pruned: Record<string, SessionStatusType> = {};
+              for (const [sessionId, status] of Object.entries(
+                currentStatuses,
+              )) {
+                if (validSessionIds.has(sessionId)) {
+                  pruned[sessionId] = status;
+                }
+              }
+              const sessionRuntimeStatusByProjectKey = {
+                ...state.sessionRuntimeStatusByProjectKey,
+              };
+              if (Object.keys(pruned).length > 0) {
+                sessionRuntimeStatusByProjectKey[projectKey] = pruned;
+              } else {
+                delete sessionRuntimeStatusByProjectKey[projectKey];
+              }
+              updates.sessionRuntimeStatusByProjectKey =
+                sessionRuntimeStatusByProjectKey;
+            }
+          }
+          return updates;
         }),
       rememberSessionProjects: (sessions, fallbackProjectPath = "", deviceId) =>
         set((state) => {
@@ -440,22 +473,25 @@ export const useWebStore = create<WebState>()(
         }),
       setDeviceProjects: (deviceId, projects) =>
         set((state) => {
+          const nextProjects = safeArray(projects);
           const sessionRuntimeStatusByProjectKey = {
             ...state.sessionRuntimeStatusByProjectKey,
           };
           const mainSessionIDsByProjectKey = {
             ...state.mainSessionIDsByProjectKey,
           };
-          for (const key of Object.keys(sessionRuntimeStatusByProjectKey)) {
-            if (key.startsWith(`${deviceId}:`))
-              delete sessionRuntimeStatusByProjectKey[key];
-          }
-          for (const key of Object.keys(mainSessionIDsByProjectKey)) {
-            if (key.startsWith(`${deviceId}:`))
-              delete mainSessionIDsByProjectKey[key];
+          const snapshotProjectKeys = new Set(
+            [...(state.projectsByDeviceId[deviceId] || []), ...nextProjects]
+              .map((project) => project.worktree)
+              .filter(Boolean)
+              .map((worktree) => `${deviceId}:${worktree}`),
+          );
+          for (const key of snapshotProjectKeys) {
+            delete sessionRuntimeStatusByProjectKey[key];
+            delete mainSessionIDsByProjectKey[key];
           }
           const storedProjects: OpencodeProject[] = [];
-          for (const project of safeArray(projects)) {
+          for (const project of nextProjects) {
             const { sessionStatuses, mainSessionIDs, ...projectRest } = project;
             const projectKey = `${deviceId}:${project.worktree}`;
             const normalized =
@@ -517,7 +553,8 @@ export const useWebStore = create<WebState>()(
           if (
             status === "busy" ||
             status === "retry" ||
-            status === "attention"
+            status === "attention" ||
+            status === "idle"
           ) {
             next[sessionId] = status;
           } else {
@@ -1991,7 +2028,8 @@ function normalizeIncomingSessionStatuses(
     if (
       rawStatus === "busy" ||
       rawStatus === "retry" ||
-      rawStatus === "attention"
+      rawStatus === "attention" ||
+      rawStatus === "idle"
     ) {
       result[sessionId] = rawStatus;
     }

@@ -1532,7 +1532,7 @@ func (p *OpencodeProxy) bulkSessionStatuses(ctx context.Context, client *http.Cl
 			if !ok {
 				continue
 			}
-			typed := normalizeVisibleSessionStatus(fallback.Type)
+			typed := normalizeActiveSessionStatus(fallback.Type)
 			if typed == "" {
 				continue
 			}
@@ -1565,7 +1565,7 @@ func (p *OpencodeProxy) projectSessionStatuses(directory string, sessionIDs []st
 		}
 		if typed == "" {
 			if fallback, ok := fallbacks[sessionID]; ok {
-				typed = normalizeVisibleSessionStatus(fallback.Type)
+				typed = normalizeActiveSessionStatus(fallback.Type)
 			}
 		}
 		if typed == "" {
@@ -1590,6 +1590,15 @@ func decodeVisibleSessionStatus(raw json.RawMessage) string {
 }
 
 func normalizeVisibleSessionStatus(value string) string {
+	switch value {
+	case "busy", "retry", "attention", "idle":
+		return value
+	default:
+		return ""
+	}
+}
+
+func normalizeActiveSessionStatus(value string) string {
 	switch value {
 	case "busy", "retry", "attention":
 		return value

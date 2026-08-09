@@ -1557,6 +1557,15 @@ describe("web store", () => {
       useWebStore.getState().sessionRuntimeStatusByProjectKey[
         "dev_1:/workspace/a"
       ].ses_1,
+    ).toBe("idle");
+
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/workspace/a", "ses_1", "unknown");
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey[
+        "dev_1:/workspace/a"
+      ].ses_1,
     ).toBeUndefined();
 
     useWebStore.getState().setDeviceProjects("dev_1", [
@@ -1583,6 +1592,109 @@ describe("web store", () => {
     expect(
       useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/b"],
     ).toBeUndefined();
+  });
+
+  it("carries explicit idle through setDeviceProjects normalization", () => {
+    useWebStore.getState().setDeviceProjects("dev_1", [
+      {
+        id: "proj_1",
+        worktree: "/workspace/a",
+        sessionStatuses: { ses_1: "idle", ses_2: "busy" },
+        mainSessionIDs: ["ses_1", "ses_2"],
+      },
+    ]);
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"],
+    ).toEqual({ ses_1: "idle", ses_2: "busy" });
+  });
+
+  it("preserves manual workspace runtime statuses across project snapshot refreshes", () => {
+    useWebStore.setState({
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_old", worktree: "/workspace/old" }],
+      },
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/workspace/old": { ses_old: "busy" },
+        "dev_1:/manual/app": { ses_manual: "idle" },
+        "dev_2:/workspace/other": { ses_other: "retry" },
+      },
+    });
+
+    useWebStore.getState().setDeviceProjects("dev_1", [
+      {
+        id: "proj_new",
+        worktree: "/workspace/new",
+        sessionStatuses: { ses_new: "busy" },
+        mainSessionIDs: ["ses_new"],
+      },
+    ]);
+
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey,
+    ).toEqual({
+      "dev_1:/manual/app": { ses_manual: "idle" },
+      "dev_1:/workspace/new": { ses_new: "busy" },
+      "dev_2:/workspace/other": { ses_other: "retry" },
+    });
+  });
+
+  it("prunes manual workspace runtime statuses to surviving sessions on setProjectSessionCache", () => {
+    useWebStore.setState({
+      mainSessionIDsByProjectKey: {},
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/manual/a": { ses_keep: "idle", ses_gone: "busy" },
+      },
+      sessionsByProjectKey: {},
+    });
+    useWebStore.getState().setProjectSessionCache("dev_1:/manual/a", [
+      { id: "ses_keep", parentState: "root" } as import("./api").Session,
+    ]);
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"],
+    ).toEqual({ ses_keep: "idle" });
+
+    useWebStore.getState().setProjectSessionCache("dev_1:/manual/a", []);
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"],
+    ).toBeUndefined();
+  });
+
+  it("does not prune project-snapshot-backed runtime statuses on setProjectSessionCache", () => {
+    useWebStore.setState({
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/a": ["ses_main", "ses_other"],
+      },
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/workspace/a": { ses_main: "busy", ses_other: "idle" },
+      },
+      sessionsByProjectKey: {},
+    });
+    useWebStore.getState().setProjectSessionCache("dev_1:/workspace/a", [
+      { id: "ses_main", parentState: "root" } as import("./api").Session,
+    ]);
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"],
+    ).toEqual({ ses_main: "busy", ses_other: "idle" });
+  });
+
+  it("does not prune manual runtime statuses from a partial session cache", () => {
+    useWebStore.setState({
+      mainSessionIDsByProjectKey: {},
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/manual/a": { ses_visible: "busy", ses_older: "idle" },
+      },
+    });
+
+    useWebStore.getState().setProjectSessionCache(
+      "dev_1:/manual/a",
+      [{ id: "ses_visible", parentState: "root" } as import("./api").Session],
+      "ses_visible",
+      true,
+    );
+
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"],
+    ).toEqual({ ses_visible: "busy", ses_older: "idle" });
   });
 
   it("reorders existing projects without replacing project data or runtime maps", () => {

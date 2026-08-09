@@ -26,7 +26,7 @@ export function aggregateProjectCardStatus(options: {
   pendingQuestions: PendingQuestion[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
 }): ProjectCardStatus | null {
-  const { deviceId, projectPath, runtimeStatuses, pendingPermissions, pendingQuestions, sessionProjectIndex } = options;
+  const { deviceId, projectPath, runtimeStatuses, pendingPermissions, pendingQuestions } = options;
   if (!deviceId || !projectPath) return null;
 
   const projectKey = `${deviceId}:${projectPath}`;
@@ -41,13 +41,13 @@ export function aggregateProjectCardStatus(options: {
 
   for (const permission of pendingPermissions) {
     if (permission.deviceId !== deviceId || !permission.sessionID) continue;
-    const path = permission.projectPath || sessionProjectIndex[permission.sessionID]?.projectPath;
+    const path = permission.projectPath;
     if (path !== projectPath) continue;
     effective.set(permission.sessionID, higherPrecedence(effective.get(permission.sessionID), "attention"));
   }
   for (const question of pendingQuestions) {
     if (question.deviceId !== deviceId || !question.sessionID) continue;
-    const path = question.projectPath || sessionProjectIndex[question.sessionID]?.projectPath;
+    const path = question.projectPath;
     if (path !== projectPath) continue;
     effective.set(question.sessionID, higherPrecedence(effective.get(question.sessionID), "attention"));
   }

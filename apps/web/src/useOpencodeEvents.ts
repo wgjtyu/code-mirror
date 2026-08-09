@@ -82,7 +82,12 @@ type UseOpencodeEventsOptions = {
   removePendingQuestion: (questionID: string, deviceId: string) => void;
   rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
   resolvePendingProjectPath: (sessionID: string, explicitProjectPath?: string, deviceId?: string) => string;
-  resolvePendingSessionProject: (sessionID: string, deviceId?: string, projectPath?: string) => Promise<void>;
+  resolvePendingSessionProject: (
+    sessionID: string,
+    target: { kind: "permission" | "question"; id: string },
+    deviceId?: string,
+    projectPath?: string,
+  ) => Promise<void>;
   setMessages: (value: MessageBundle[] | ((current: MessageBundle[]) => MessageBundle[])) => void;
   setSessionStatus: (status: SessionStatusType) => void;
   setSessionStatusDetail: (status: SessionStatusDetail) => void;
@@ -131,15 +136,16 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         deviceId: permissionDeviceId,
         projectPath,
       };
+      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
+      options.upsertPendingPermission(permission);
       if (!projectPath || !getDeviceSessionInfo(useWebStore.getState().sessionProjectIndex[event.permission.sessionID], permissionDeviceId)?.title?.trim()) {
         void options.resolvePendingSessionProject(
           event.permission.sessionID,
+          { kind: "permission", id: permission.id },
           permissionDeviceId,
           projectPath || undefined,
         );
       }
-      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
-      options.upsertPendingPermission(permission);
       options.logPermissionRequested(permission);
       if (permission.sessionID === currentSessionId) options.setSessionStatus("attention");
       if (!alreadyPending) options.notifyPermissionRequested(permission);
@@ -162,9 +168,9 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         deviceId: questionDeviceId,
         projectPath,
       };
-      if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID, questionDeviceId);
       const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
       options.upsertPendingQuestion(question);
+      if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID, { kind: "question", id: question.id }, questionDeviceId);
       if (question.sessionID === currentSessionId) options.setSessionStatus("attention");
       if (!alreadyPending) options.notifyQuestionRequested(question);
       if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
@@ -179,7 +185,7 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     if (event.type === "session.status") {
       const projectPath = resolveEventProjectPath(event, currentDeviceId);
       if (event.sessionID && projectPath && isKnownMainSession(currentDeviceId, projectPath, event.sessionID)) {
-        const nextStatus = event.status && event.status !== "unknown" ? event.status : "idle";
+        const nextStatus = event.status && event.status !== "unknown" ? event.status : "unknown";
         useWebStore.getState().setSessionRuntimeStatus(currentDeviceId, projectPath, event.sessionID, nextStatus);
       }
       if (event.sessionID === currentSessionId) {
@@ -844,6 +850,13 @@ function isKnownMainSession(deviceId: string, projectPath: string, sessionId: st
   if (!deviceId || !projectPath || !sessionId) return false;
   const projectKey = `${deviceId}:${projectPath}`;
   const mainSessionIDs = useWebStore.getState().mainSessionIDsByProjectKey[projectKey];
-  if (!Array.isArray(mainSessionIDs)) return false;
-  return mainSessionIDs.includes(sessionId);
+  if (Array.isArray(mainSessionIDs)) {
+    return mainSessionIDs.includes(sessionId);
+  }
+  const sessions = useWebStore.getState().sessionsByProjectKey[projectKey];
+  if (Array.isArray(sessions)) {
+    const matched = sessions.find((s) => s.id === sessionId);
+    if (matched && !isSubAgentSession(matched)) return true;
+  }
+  return false;
 }

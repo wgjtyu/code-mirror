@@ -15,11 +15,13 @@ export function getDeviceSessionInfo(sessionInfo: SessionProjectInfo | undefined
 export function pendingCountForDeviceSession(
   deviceId: string,
   sessionID: string,
+  projectPath: string,
   permissions: PendingPermission[],
   questions: PendingQuestion[],
 ): number {
-  return permissions.filter((permission) => permission.deviceId === deviceId && permission.sessionID === sessionID).length
-    + questions.filter((question) => question.deviceId === deviceId && question.sessionID === sessionID).length;
+  if (!projectPath) return 0;
+  return permissions.filter((permission) => permission.deviceId === deviceId && permission.sessionID === sessionID && permission.projectPath === projectPath).length
+    + questions.filter((question) => question.deviceId === deviceId && question.sessionID === sessionID && question.projectPath === projectPath).length;
 }
 
 export function pendingCountsByProject(permissions: PendingPermission[], questions: PendingQuestion[], sessionProjectIndex: Record<string, SessionProjectInfo>) {

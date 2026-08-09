@@ -165,6 +165,31 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
     expect(ids).toEqual(["q_unknown"]);
   });
 
+  it("does not use another device's session index during stale cleanup", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      sessionProjectIndex: {
+        ses_shared: { projectPath: "/workspace/app", deviceId: "dev_2" },
+      },
+      pendingQuestions: [
+        { id: "q_unknown", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", questions: [], createdAt: 1 },
+      ],
+    });
+    mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [] } },
+    ], { matchByPath: true });
+
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+    await act(async () => {
+      await result.current.refreshPendingQuestions("test");
+    });
+
+    expect(useWebStore.getState().pendingQuestions.map((question) => question.id)).toEqual(["q_unknown"]);
+  });
+
   it("does not make a request when projectPath is empty", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
@@ -339,8 +364,8 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
     let dev1Resolve!: Promise<void>;
     let dev2Resolve!: Promise<void>;
     await act(async () => {
-      dev1Resolve = result.current.resolvePendingSessionProject("ses_shared", "dev_1", "/workspace/app");
-      dev2Resolve = result.current.resolvePendingSessionProject("ses_shared", "dev_2", "/workspace/app");
+      dev1Resolve = result.current.resolvePendingSessionProject("ses_shared", { kind: "question", id: "q_dev1" }, "dev_1", "/workspace/app");
+      dev2Resolve = result.current.resolvePendingSessionProject("ses_shared", { kind: "question", id: "q_dev2" }, "dev_2", "/workspace/app");
     });
     await act(async () => {
       await Promise.all([dev1Resolve, dev2Resolve]);
@@ -380,8 +405,8 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
     let firstResolve!: Promise<void>;
     let secondResolve!: Promise<void>;
     await act(async () => {
-      firstResolve = result.current.resolvePendingSessionProject("ses_x", "dev_1", "/workspace/app");
-      secondResolve = result.current.resolvePendingSessionProject("ses_x", "dev_1", "/workspace/app");
+      firstResolve = result.current.resolvePendingSessionProject("ses_x", { kind: "permission", id: "perm_x" }, "dev_1", "/workspace/app");
+      secondResolve = result.current.resolvePendingSessionProject("ses_x", { kind: "permission", id: "perm_x" }, "dev_1", "/workspace/app");
     });
 
     expect(firstResolve).toBe(secondResolve);
@@ -418,8 +443,8 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
     let firstResolve!: Promise<void>;
     let secondResolve!: Promise<void>;
     await act(async () => {
-      firstResolve = result.current.resolvePendingSessionProject("ses_shared", "dev_1", "/workspace/app");
-      secondResolve = result.current.resolvePendingSessionProject("ses_shared", "dev_1", "/workspace/app");
+      firstResolve = result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "perm_a" }, "dev_1", "/workspace/app");
+      secondResolve = result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "perm_a" }, "dev_1", "/workspace/app");
     });
     await act(async () => {
       release();
@@ -454,13 +479,13 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
     const { result } = renderHook(() => usePendingInteractions(baseOptions()));
 
     await act(async () => {
-      await result.current.resolvePendingSessionProject("ses_retry", "dev_1", "/workspace/app");
+      await result.current.resolvePendingSessionProject("ses_retry", { kind: "permission", id: "perm_retry" }, "dev_1", "/workspace/app");
     });
 
     expect(useWebStore.getState().sessionProjectIndex.ses_retry).toBeUndefined();
 
     await act(async () => {
-      await result.current.resolvePendingSessionProject("ses_retry", "dev_1", "/workspace/app");
+      await result.current.resolvePendingSessionProject("ses_retry", { kind: "permission", id: "perm_retry" }, "dev_1", "/workspace/app");
     });
 
     const sessionCalls = fetchMock.mock.calls
@@ -491,7 +516,7 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
     const { result } = renderHook(() => usePendingInteractions(baseOptions()));
 
     await act(async () => {
-      await result.current.resolvePendingSessionProject("ses_app", "dev_1", "/workspace/app");
+      await result.current.resolvePendingSessionProject("ses_app", { kind: "permission", id: "perm_dev1_nopath" }, "dev_1", "/workspace/app");
     });
 
     const updated = useWebStore.getState().pendingPermissions;
@@ -527,6 +552,71 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       .map(([, init]) => JSON.parse(String(init?.body || "{}")))
       .filter((body) => body.path === "/session/ses_1");
     expect(sessionCalls).toHaveLength(0);
+  });
+});
+
+describe("usePendingInteractions.resolvePendingSessionProject", () => {
+  it("backfills only the targeted interaction and records sessionProjectIndex with deviceId", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      pendingPermissions: [
+        { id: "p_dev1", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "Bash", createdAt: 1 },
+        { id: "p_dev2", deviceId: "dev_2", projectPath: "", sessionID: "ses_shared", title: "Bash", createdAt: 1 },
+      ],
+      pendingQuestions: [
+        { id: "q_dev2", deviceId: "dev_2", projectPath: "", sessionID: "ses_shared", questions: [{ question: "Q", header: "H", options: [] }], createdAt: 1 },
+      ],
+    });
+    mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_shared", body: { ok: true, status: 200, body: { id: "ses_shared", directory: "/workspace/resolved" } } },
+    ], { matchByPath: true });
+
+    const deviceRef = { current: "dev_1" } as React.RefObject<string>;
+    const { result } = renderHook(() => usePendingInteractions({
+      ...baseOptions(),
+      selectedDeviceId: "dev_1",
+      selectedDeviceIdRef: deviceRef,
+    }));
+
+    await act(async () => {
+      await result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_dev1" });
+    });
+
+    const perms = useWebStore.getState().pendingPermissions;
+    expect(perms.find((p) => p.id === "p_dev1")?.projectPath).toBe("/workspace/resolved");
+    expect(perms.find((p) => p.id === "p_dev2")?.projectPath).toBe("");
+    const questions = useWebStore.getState().pendingQuestions;
+    expect(questions.find((q) => q.id === "q_dev2")?.projectPath).toBe("");
+    expect(useWebStore.getState().sessionProjectIndex.ses_shared).toMatchObject({
+      projectPath: "/workspace/resolved",
+      deviceId: "dev_1",
+    });
+  });
+
+  it("does not resolve an ambiguous same-device session ID", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [
+        { id: "p_app", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "Bash", createdAt: 1 },
+      ],
+      pendingQuestions: [
+        { id: "q_other", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", questions: [], createdAt: 1 },
+      ],
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+
+    await act(async () => {
+      await result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_app" });
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(useWebStore.getState().pendingPermissions[0].projectPath).toBe("");
+    expect(useWebStore.getState().pendingQuestions[0].projectPath).toBe("");
   });
 });
 

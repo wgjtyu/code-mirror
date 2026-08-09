@@ -2790,9 +2790,9 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
         normalized.sessionStatuses = Object.fromEntries(
           Object.entries(project.sessionStatuses).filter(
             ([, status]) =>
-              status === "busy" || status === "retry" || status === "attention",
+              status === "busy" || status === "retry" || status === "attention" || status === "idle",
           ),
-        ) as Record<string, "busy" | "retry" | "attention">;
+        ) as Record<string, "busy" | "retry" | "attention" | "idle">;
       }
       if (Array.isArray(project.mainSessionIDs)) {
         normalized.mainSessionIDs = project.mainSessionIDs.filter(

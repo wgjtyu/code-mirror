@@ -9,11 +9,12 @@ import (
 )
 
 type opencodeRuntimeState struct {
-	Status       string
-	BusySessions map[string]bool
-	LastRequest  time.Time
-	LastEvent    time.Time
-	StatusError  string
+	Status        string
+	BusySessions  map[string]bool
+	RetrySessions map[string]bool
+	LastRequest   time.Time
+	LastEvent     time.Time
+	StatusError   string
 }
 
 type opencodeSessionRuntimeStatus struct {
@@ -37,6 +38,7 @@ func (m *OpencodeManager) MarkRequest(requestDirectory string, method string, pa
 	state.StatusError = ""
 	if sessionID != "" {
 		state.BusySessions[sessionID] = true
+		delete(state.RetrySessions, sessionID)
 	}
 	m.runtime[absolutePath] = state
 	m.mu.Unlock()
@@ -63,28 +65,33 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 			state.Status = "busy"
 			if event.SessionID != "" {
 				state.BusySessions[event.SessionID] = true
+				delete(state.RetrySessions, event.SessionID)
 			}
 		} else if event.StatusType == "idle" {
 			if event.SessionID != "" {
 				delete(state.BusySessions, event.SessionID)
+				delete(state.RetrySessions, event.SessionID)
 			} else {
 				state.BusySessions = map[string]bool{}
+				state.RetrySessions = map[string]bool{}
 			}
-			if len(state.BusySessions) == 0 {
-				state.Status = "idle"
-			}
+			state.Status = runtimeActivityStatus(state)
 		} else if event.StatusType == "retry" {
-			state.Status = "retry"
+			if event.SessionID != "" {
+				delete(state.BusySessions, event.SessionID)
+				state.RetrySessions[event.SessionID] = true
+			}
+			state.Status = runtimeActivityStatus(state)
 		}
 	case "session.idle":
 		if event.SessionID != "" {
 			delete(state.BusySessions, event.SessionID)
+			delete(state.RetrySessions, event.SessionID)
 		} else {
 			state.BusySessions = map[string]bool{}
+			state.RetrySessions = map[string]bool{}
 		}
-		if len(state.BusySessions) == 0 {
-			state.Status = "idle"
-		}
+		state.Status = runtimeActivityStatus(state)
 	}
 	m.runtime[absolutePath] = state
 	m.mu.Unlock()
@@ -132,8 +139,8 @@ func (m *OpencodeManager) SessionRuntimeStatuses(requestDirectory string, sessio
 			statuses[sessionID] = opencodeSessionRuntimeStatus{Type: "busy"}
 			continue
 		}
-		if state.Status == "idle" || state.Status == "retry" || state.Status == "error" {
-			statuses[sessionID] = opencodeSessionRuntimeStatus{Type: state.Status}
+		if state.RetrySessions[sessionID] {
+			statuses[sessionID] = opencodeSessionRuntimeStatus{Type: "retry"}
 		}
 	}
 	return statuses
@@ -147,7 +154,20 @@ func (m *OpencodeManager) runtimeStateLocked(requestDirectory string) opencodeRu
 	if state.BusySessions == nil {
 		state.BusySessions = map[string]bool{}
 	}
+	if state.RetrySessions == nil {
+		state.RetrySessions = map[string]bool{}
+	}
 	return state
+}
+
+func runtimeActivityStatus(state opencodeRuntimeState) string {
+	if len(state.BusySessions) > 0 {
+		return "busy"
+	}
+	if len(state.RetrySessions) > 0 {
+		return "retry"
+	}
+	return "idle"
 }
 
 func isTaskStartRequest(method string, path string) bool {

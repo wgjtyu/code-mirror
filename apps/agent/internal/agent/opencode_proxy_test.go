@@ -1477,11 +1477,8 @@ func TestOpencodeProxyAddsProjectSessionStatuses(t *testing.T) {
 		byID[project.ID] = project.SessionStatuses
 		mainIDsByID[project.ID] = project.MainSessionIDs
 	}
-	if len(byID["proj_a"]) != 2 || byID["proj_a"]["ses_busy"] != "busy" || byID["proj_a"]["ses_attn"] != "attention" {
-		t.Fatalf("expected proj_a statuses {ses_busy:busy, ses_attn:attention}, got %#v", byID["proj_a"])
-	}
-	if _, ok := byID["proj_a"]["ses_idle"]; ok {
-		t.Fatalf("idle session should be omitted from proj_a, got %#v", byID["proj_a"])
+	if len(byID["proj_a"]) != 3 || byID["proj_a"]["ses_busy"] != "busy" || byID["proj_a"]["ses_attn"] != "attention" || byID["proj_a"]["ses_idle"] != "idle" {
+		t.Fatalf("expected proj_a statuses {ses_busy:busy, ses_attn:attention, ses_idle:idle}, got %#v", byID["proj_a"])
 	}
 	if _, ok := byID["proj_a"]["ses_sub"]; ok {
 		t.Fatalf("sub-agent session should be omitted from proj_a, got %#v", byID["proj_a"])
@@ -1546,6 +1543,48 @@ func TestOpencodeProxyProjectSessionStatusesSurvivesStatusFailure(t *testing.T) 
 	}
 	if projects[0].SessionStatuses["ses_x"] != "busy" {
 		t.Fatalf("expected manager fallback busy status after upstream failure, got %#v", projects[0].SessionStatuses)
+	}
+}
+
+func TestOpencodeProxyManagerAggregateIdleIsNotPerSessionAuthority(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	manager.ApplyEvent("/repo/a", json.RawMessage(`{"type":"session.idle"}`))
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/project":
+			_, _ = w.Write([]byte(`[{"id":"proj_a","worktree":"/repo/a","time":{"created":1}}]`))
+		case "/session":
+			_, _ = w.Write([]byte(`[{"id":"ses_1","updatedAt":"2026-06-20T00:00:00Z"},{"id":"ses_2","updatedAt":"2026-06-20T00:00:00Z"}]`))
+		case "/session/status":
+			_, _ = w.Write([]byte(`{"ses_1":{"type":"idle"}}`))
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: "GET", Path: "/project"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	var projects []struct {
+		ID              string            `json:"id"`
+		SessionStatuses map[string]string `json:"sessionStatuses"`
+	}
+	if err := json.Unmarshal(response.Body, &projects); err != nil {
+		t.Fatalf("decode response body: %v", err)
+	}
+	if len(projects) != 1 {
+		t.Fatalf("expected one project, got %#v", projects)
+	}
+	if projects[0].SessionStatuses["ses_1"] != "idle" {
+		t.Fatalf("expected ses_1 explicit upstream idle, got %#v", projects[0].SessionStatuses)
+	}
+	if _, ok := projects[0].SessionStatuses["ses_2"]; ok {
+		t.Fatalf("ses_2 without upstream status must not synthesize Idle from manager aggregate idle, got %#v", projects[0].SessionStatuses)
 	}
 }
 

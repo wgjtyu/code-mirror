@@ -52,9 +52,6 @@ export function RecentDeviceSessionsPanel({
   const runtimeStatusByProjectKey = useWebStore(
     (state) => state.sessionRuntimeStatusByProjectKey,
   );
-  const mainSessionIDsByProjectKey = useWebStore(
-    (state) => state.mainSessionIDsByProjectKey,
-  );
   const pendingPermissions = useWebStore((state) => state.pendingPermissions);
   const pendingQuestions = useWebStore((state) => state.pendingQuestions);
   const [cached, setCached] = useState<Record<string, MessageBundle[]>>({});
@@ -145,26 +142,24 @@ export function RecentDeviceSessionsPanel({
               const runtimeStatus = projectKey
                 ? runtimeStatusByProjectKey[projectKey]?.[session.id]
                 : undefined;
-              const isKnownMain = projectKey
-                ? mainSessionIDsByProjectKey[projectKey]?.includes(session.id) ?? false
-                : false;
               const pendingCount = statusVisible
                 ? pendingCountForDeviceSession(
                     deviceId,
                     session.id,
+                    projectPath,
                     pendingPermissions,
                     pendingQuestions,
                   )
                 : 0;
-              const isAuthoritativeStatus =
-                pendingCount > 0 ||
+              const hasExplicitStatus =
                 runtimeStatus === "busy" ||
                 runtimeStatus === "retry" ||
-                runtimeStatus === "attention";
+                runtimeStatus === "attention" ||
+                runtimeStatus === "idle";
               const status =
-                statusVisible && projectKey && (isAuthoritativeStatus || isKnownMain)
+                statusVisible && projectKey && (pendingCount > 0 || hasExplicitStatus)
                   ? getSessionCardStatus({
-                      runtimeStatus: runtimeStatus ?? "idle",
+                      runtimeStatus,
                       pendingCount,
                       includeIdle: true,
                     })

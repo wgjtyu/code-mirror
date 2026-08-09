@@ -258,11 +258,21 @@ describe("RecentDeviceSessionsPanel", () => {
     expect(screen.queryByText("Busy")).not.toBeInTheDocument();
   });
 
-  it("renders Idle for a known main session with no non-idle runtime entry", async () => {
-    seedLiveOnline();
+  it("renders Idle only when explicit idle is present in runtime status", async () => {
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "idle" } },
+    });
     renderPanel();
     expect(await screen.findByText("Idle")).toBeInTheDocument();
     expect(screen.getByLabelText("Session is idle")).toBeInTheDocument();
+  });
+
+  it("does not render Idle when runtime status is absent (enrichment failure)", async () => {
+    seedLiveOnline();
+    renderPanel();
+    await screen.findByRole("link", { name: "Open Work" });
+    expect(screen.queryByText("Idle")).not.toBeInTheDocument();
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
   });
 
   it("renders no Idle badge for a known main session while device is not live", async () => {
@@ -341,6 +351,7 @@ describe("RecentDeviceSessionsPanel", () => {
 
   it("ignores pending entries that share the session ID on a different device", async () => {
     seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "idle" } },
       pendingPermissions: [
         {
           id: "p_other",
@@ -392,5 +403,83 @@ describe("RecentDeviceSessionsPanel", () => {
     expect(
       screen.getByRole("link", { name: "Open Work" }),
     ).toBeInTheDocument();
+  });
+
+  it("renders Busy and Idle badges for a non-Git workspace card without mainSessionIDs", async () => {
+    const manualProject = {
+      ...project,
+      id: "manual_proj",
+      directory: "/manual/ws",
+      title: "Manual",
+    };
+    const manualSession = {
+      ...session,
+      id: "manual_ses",
+      projectId: "manual_proj",
+      directory: "/manual/ws",
+      title: "Manual Work",
+    };
+    seedLiveOnline({
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: { "dev_1:/manual/ws": [{ ...manualSession, parentState: "root" as const }] },
+    });
+    getCachedSessionMessages.mockResolvedValue([]);
+    render(
+      <MantineProvider>
+        <MemoryRouter>
+          <RecentDeviceSessionsPanel
+            deviceId="dev_1"
+            sessionResources={[manualSession]}
+            projectResources={[manualProject]}
+            eventState="live"
+          />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/manual/ws", "manual_ses", "busy");
+    expect(await screen.findByText("Busy")).toBeInTheDocument();
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/manual/ws", "manual_ses", "idle");
+    await waitFor(() => expect(screen.getByText("Idle")).toBeInTheDocument());
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+  });
+
+  it("does not bleed pending count across workspaces sharing the same session ID", async () => {
+    const otherProject = {
+      ...project,
+      id: "other_proj",
+      directory: "/other/ws",
+      title: "Other",
+    };
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "idle" } },
+      pendingPermissions: [
+        {
+          id: "p_other_ws",
+          deviceId: "dev_1",
+          projectPath: "/other/ws",
+          sessionID: "session",
+          title: "Bash",
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    render(
+      <MantineProvider>
+        <MemoryRouter>
+          <RecentDeviceSessionsPanel
+            deviceId="dev_1"
+            sessionResources={[session]}
+            projectResources={[project, otherProject]}
+            eventState="live"
+          />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+    expect(await screen.findByText("Idle")).toBeInTheDocument();
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
   });
 });
