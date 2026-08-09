@@ -127,6 +127,8 @@ export function mockFetch(
     body: unknown;
     headers?: Record<string, string>;
     section?: "active" | "archived";
+    skipTracking?: boolean;
+    raw?: boolean;
   }>,
   options: { matchByPath?: boolean } = {},
 ) {
@@ -177,8 +179,37 @@ export function mockFetch(
        );
       const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
 
+      // Honor any configured delay + abort signal before any persistence
+      // tracking, /api/resources/projects state mutation, or other side
+      // effects so cancellation always wins over stale mock bookkeeping.
+      // On abort, append the mock back to the queue so retry requests can
+      // still match it, while preserving FIFO ordering for subsequent
+      // distinct requests (the aborted mock goes to the back of the line).
+      if (next?.delay && signal) {
+        const onAbort = () => queue.push(next);
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          await honorSignal(next.delay, signal);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      } else if (next?.delay) {
+        await next.delay;
+      }
+      if (signal?.aborted) {
+        throw new DOMException("aborted", "AbortError");
+      }
+
       if (path === "/api/resources/projects") {
-        if (next) latestProjectResources = (next.body as any)?.projects || [];
+        if (next) {
+          if (next.raw) {
+            return new Response(JSON.stringify(next.body), {
+              status: next.status || 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          latestProjectResources = (next.body as any)?.projects || [];
+        }
         const explicitProjects = latestProjectResources;
         const existingDirs = new Set(
           explicitProjects.map((p: any) => `${p.deviceId}:${p.directory}`),
@@ -310,14 +341,51 @@ export function mockFetch(
         );
       }
 
-      if (path.startsWith("/api/devices/") && bodyPath === "/project" && next) {
+      if (
+        path.startsWith("/api/devices/") &&
+        bodyPath === "/project" &&
+        next &&
+        !next.skipTracking
+      ) {
         const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
         const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
-        const projects = (next.body as any)?.body || [];
+        const projects = Array.isArray((next.body as any)?.body)
+          ? (next.body as any).body
+          : [(next.body as any)?.body].filter(Boolean);
         for (const project of projects) {
-          const dir = project.worktree;
+          const dir = project?.worktree;
           if (
             dir &&
+            deviceId &&
+            !trackedProjects.some(
+              (p) => p.deviceId === deviceId && p.directory === dir,
+            )
+          ) {
+            const id = `projmeta_${deviceId}_${dir.replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}`;
+            trackedProjects.push({
+              deviceId,
+              directory: dir,
+              opencodeId: project.id,
+              id,
+              project,
+            });
+          }
+        }
+      }
+
+      if (
+        path.startsWith("/api/devices/") &&
+        bodyPath === "/project/current" &&
+        next &&
+        !next.skipTracking
+      ) {
+        const responseOk = (next.body as any)?.ok === true && (!next.status || next.status < 400);
+        const project = responseOk ? (next.body as any)?.body : null;
+        const dir = project?.worktree;
+        if (dir && typeof project?.id === "string" && project.id.length > 0) {
+          const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/opencode$/);
+          const deviceId = deviceMatch ? decodeURIComponent(deviceMatch[1]) : "";
+          if (
             deviceId &&
             !trackedProjects.some(
               (p) => p.deviceId === deviceId && p.directory === dir,
@@ -566,10 +634,6 @@ export function mockFetch(
         );
       }
       if (!next) throw new Error(`unexpected request: ${requestPath(input)}`);
-      await honorSignal(next.delay, signal);
-      if (signal?.aborted) {
-        throw new DOMException("aborted", "AbortError");
-      }
 		return new Response(JSON.stringify(realtimeSnapshotResponse(next.body, init)), {
 			status: next.status || 200,
 			headers: {

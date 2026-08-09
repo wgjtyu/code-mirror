@@ -745,6 +745,47 @@ export async function listResourceProjects(options: RequestSignalOptions = {}) {
   });
 }
 
+// fetchCurrentProject calls OpenCode GET /project/current with the supplied
+// ProjectPath. OpenCode resolves the directory against its known workspaces
+// and returns the single canonical project object whose id and worktree
+// Cloud persists as a durable resource before reporting success. The Agent
+// remains the directory authorization boundary. The parser only accepts a
+// response that conforms to the actual OpenCode Project schema: a non-empty
+// string id and a non-empty string worktree. Anything else (missing id,
+// directory-only, array body, non-object body) is a malformed response and is
+// surfaced as an error so the Web does not synthesize a canonical value the
+// server never returned.
+export async function fetchCurrentProject(
+  deviceId: string,
+  directory: string,
+  options: RequestSignalOptions = {},
+): Promise<OpencodeProject> {
+  const body = await opencode<unknown>(
+    deviceId,
+    { method: "GET", path: "/project/current", projectPath: directory },
+    options,
+  );
+  const project = normalizeCurrentProject(body);
+  if (!project) {
+    throw new Error(
+      "OpenCode /project/current response is missing a required id or canonical worktree",
+    );
+  }
+  return project;
+}
+
+function normalizeCurrentProject(value: unknown): OpencodeProject | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id.trim()) return null;
+  if (typeof raw.worktree !== "string" || !raw.worktree.trim()) return null;
+  return { ...raw, id: raw.id.trim(), worktree: raw.worktree.trim() } as OpencodeProject;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 export async function listResourceSessions(options: RequestSignalOptions = {}) {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions", { signal: options.signal });
 }

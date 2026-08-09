@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -731,18 +732,66 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
 		return
 	}
-	var projects []struct {
-		ID       string `json:"id"`
-		Worktree string `json:"worktree"`
-		VCS      string `json:"vcs"`
-	}
+	var projects []projectMetadata
 	if err := json.Unmarshal(body, &projects); err != nil {
 		return
 	}
+	// The catalog path is best-effort and intentionally uses a background
+	// context: cancellation of any single HTTP request must not interrupt
+	// non-essential metadata persistence for unrelated callers.
+	_ = s.upsertProjectBatch(context.Background(), ownerUserID, deviceID, projects)
+}
+
+// upsertCurrentProject persists the single OpenCode /project/current object as
+// one durable project resource, deriving its resource ID from the canonical
+// returned worktree. It returns explicit errors for malformed or empty bodies,
+// missing canonical id/worktree, and DB failures (including ctx cancelation)
+// so the caller can surface a deterministic HTTP failure rather than returning
+// an upstream success that lacks a durable resource.
+func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID string, deviceID string, body json.RawMessage) error {
+	if s == nil || s.db == nil {
+		return errors.New("sharing requires database")
+	}
+	if ownerUserID == "" || deviceID == "" {
+		return errors.New("owner and device are required")
+	}
+	if len(body) == 0 {
+		return errors.New("missing current project body")
+	}
+	var project projectMetadata
+	if err := json.Unmarshal(body, &project); err != nil {
+		return fmt.Errorf("invalid current project body: %w", err)
+	}
+	if strings.TrimSpace(project.ID) == "" {
+		return errors.New("current project is missing id")
+	}
+	if strings.TrimSpace(project.Worktree) == "" {
+		return errors.New("current project is missing canonical worktree")
+	}
+	return s.upsertProjectBatch(ctx, ownerUserID, deviceID, []projectMetadata{project})
+}
+
+// projectMetadata is the minimal typed view of OpenCode project records used
+// by both the catalog-array and single-current persistence paths. The Agent
+// only requires id/worktree/vcs to resolve and authorize a workspace.
+type projectMetadata struct {
+	ID       string `json:"id"`
+	Worktree string `json:"worktree"`
+	VCS      string `json:"vcs"`
+}
+
+// upsertProjectBatch writes one or more project rows inside a single context-
+// bound transaction so the array and single-object persistence paths share
+// the canonical SQL. Callers pass the project list they have already decoded
+// and validated.
+func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID string, deviceID string, projects []projectMetadata) error {
+	if s == nil || s.db == nil || len(projects) == 0 {
+		return nil
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	tx, err := s.db.Begin()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return
+		return err
 	}
 	defer tx.Rollback()
 	for _, project := range projects {
@@ -750,9 +799,23 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 		if directory == "" {
 			continue
 		}
-		id := s.projectMetadataID(deviceID, directory)
-		title := filepath.Base(directory)
-		if _, err := tx.Exec(`
+		if err := s.execProjectUpsert(ctx, tx, ownerUserID, deviceID, project, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// execProjectUpsert writes one project row inside an existing transaction so
+// the array and single-object persistence paths share the canonical SQL.
+func (s *resourceStore) execProjectUpsert(ctx context.Context, tx *sql.Tx, ownerUserID string, deviceID string, project projectMetadata, now string) error {
+	directory := cleanDirectory(project.Worktree)
+	if directory == "" {
+		return errors.New("project is missing canonical worktree")
+	}
+	id := s.projectMetadataID(deviceID, directory)
+	title := filepath.Base(directory)
+	if _, err := tx.ExecContext(ctx, `
 INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id, directory) DO UPDATE SET
@@ -761,11 +824,10 @@ ON CONFLICT(device_id, directory) DO UPDATE SET
   title = excluded.title,
   vcs = excluded.vcs,
   updated_at = excluded.updated_at`,
-			id, deviceID, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
-			return
-		}
+		id, deviceID, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
+		return err
 	}
-	_ = tx.Commit()
+	return nil
 }
 
 // upsertSessions keeps omitted parent fields sparse unless the caller has a complete

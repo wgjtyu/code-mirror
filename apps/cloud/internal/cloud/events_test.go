@@ -164,6 +164,311 @@ func TestOpencodeEventScopeFiltersSessionShare(t *testing.T) {
 	}
 }
 
+func TestOpencodeEventScopeLiteralGlobalIDRequiresPathMatch(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirA := "/workspace/a"
+	dirB := "/workspace/b"
+	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"global","worktree":"/workspace/a","vcs":"git"},{"id":"global","worktree":"/workspace/b","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirA}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_a","title":"Session A","directory":"/workspace/a"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirB}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_b","title":"Session B","directory":"/workspace/b"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.Allowed() || scope.FullDevice {
+		t.Fatalf("expected scoped project access, got %#v", scope)
+	}
+	if scope.OpencodeProjectIDs["global"] {
+		t.Fatal("ambiguous 'global' opencode id must not be in scope when not all projects with that id are shared")
+	}
+	if !scope.ProjectPaths[dirA] {
+		t.Fatalf("expected project path %q in scope for shared project A", dirA)
+	}
+	if scope.ProjectPaths[dirB] {
+		t.Fatalf("must not contain project path %q for unshared project B", dirB)
+	}
+	if scope.SessionIDs["ses_b"] {
+		t.Fatal("must not contain session B from unshared project B despite shared global ID")
+	}
+
+	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: dirA, Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("project A event with matching path should be allowed")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectPath: dirB, Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("project B event with unshared path must be denied despite matching global ID")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "global", ProjectPath: dirB, Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("global ID cannot rescue an event with an unshared project path")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "global", Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("pathless global ID event must be denied when two projects share the same opencode id")
+	}
+
+	sessionAEvent := protocol.Envelope{ProjectPath: dirA, Body: []byte(`{"type":"session.status","sessionID":"ses_a"}`)}
+	if !server.canSendOpencodeEvent(scope, sessionAEvent) {
+		t.Fatal("known session A in shared project should be allowed")
+	}
+	sessionBEvent := protocol.Envelope{ProjectPath: dirB, Body: []byte(`{"type":"session.status","sessionID":"ses_b"}`)}
+	if server.canSendOpencodeEvent(scope, sessionBEvent) {
+		t.Fatal("known session B in unshared project must be rejected despite global ID match")
+	}
+	forgedPathEvent := protocol.Envelope{ProjectPath: dirA, Body: []byte(`{"type":"session.status","sessionID":"ses_b"}`)}
+	if server.canSendOpencodeEvent(scope, forgedPathEvent) {
+		t.Fatal("session B cannot be rescued by forging project path A")
+	}
+	forgedIDEvent := protocol.Envelope{ProjectID: "global", ProjectPath: dirA, Body: []byte(`{"type":"session.status","sessionID":"ses_b"}`)}
+	if server.canSendOpencodeEvent(scope, forgedIDEvent) {
+		t.Fatal("session B cannot be rescued by forging both project path A and global ID")
+	}
+
+	dropReasonB := server.opencodeEventDropReason(scope, protocol.Envelope{ProjectID: "global", ProjectPath: dirB, Body: []byte(`{"type":"project.event"}`)})
+	if dropReasonB != "project_path_not_allowed" {
+		t.Fatalf("drop reason for conflicting path B = %q, want project_path_not_allowed", dropReasonB)
+	}
+	dropReasonPathless := server.opencodeEventDropReason(scope, protocol.Envelope{ProjectID: "global", Body: []byte(`{"type":"project.event"}`)})
+	if dropReasonPathless != "project_not_allowed" {
+		t.Fatalf("drop reason for pathless global ID = %q, want project_not_allowed", dropReasonPathless)
+	}
+}
+
+func TestOpencodeEventScopeIDOnlyFallbackForSingleSharedProject(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirA := "/workspace/a"
+	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_a","worktree":"/workspace/a","vcs":"git"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.OpencodeProjectIDs["proj_a"] {
+		t.Fatal("expected proj_a opencode project id in scope")
+	}
+	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "proj_a", Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("pathless event with single matching opencode project id should be allowed as fallback")
+	}
+	dropReason := server.opencodeEventDropReason(scope, protocol.Envelope{ProjectID: "proj_a", Body: []byte(`{"type":"project.event"}`)})
+	if dropReason != "" {
+		t.Fatalf("drop reason for pathless matching ID = %q, want empty (allowed)", dropReason)
+	}
+}
+
+func TestOpencodeEventScopePathScopedIDsAvoidGlobalCollision(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirA := "/workspace/a"
+	dirB := "/workspace/b"
+	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+	effectiveA := "global_hash_a"
+	effectiveB := "global_hash_b"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"` + effectiveA + `","worktree":"/workspace/a","vcs":"git"},{"id":"` + effectiveB + `","worktree":"/workspace/b","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirA}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_a","title":"Session A","directory":"/workspace/a"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirB}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_b","title":"Session B","directory":"/workspace/b"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.Allowed() || scope.FullDevice {
+		t.Fatalf("expected scoped project access, got %#v", scope)
+	}
+	if scope.OpencodeProjectIDs["global"] {
+		t.Fatal("opencodeEventScope must not contain raw 'global' opencode project id")
+	}
+	if !scope.OpencodeProjectIDs[effectiveA] {
+		t.Fatalf("opencodeEventScope missing effective id %q for project A", effectiveA)
+	}
+	if scope.OpencodeProjectIDs[effectiveB] {
+		t.Fatalf("opencodeEventScope must not contain effective id %q for unshared project B", effectiveB)
+	}
+	if !scope.ProjectPaths[dirA] {
+		t.Fatalf("opencodeEventScope missing project path %q for project A", dirA)
+	}
+	if scope.ProjectPaths[dirB] {
+		t.Fatalf("opencodeEventScope must not contain project path %q for unshared project B", dirB)
+	}
+
+	if !server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "global", ProjectPath: dirA, Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("raw global id with matching project path A should be allowed")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "global", ProjectPath: dirB, Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("raw global id with unshared project path B must be rejected")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "global", Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("raw global id without project path must be rejected")
+	}
+
+	sessionAEvent := protocol.Envelope{ProjectPath: dirA, Body: []byte(`{"type":"session.status","sessionID":"ses_a"}`)}
+	if !server.canSendOpencodeEvent(scope, sessionAEvent) {
+		t.Fatal("known session A in shared project should be allowed")
+	}
+	sessionBEvent := protocol.Envelope{ProjectPath: dirB, Body: []byte(`{"type":"session.status","sessionID":"ses_b"}`)}
+	if server.canSendOpencodeEvent(scope, sessionBEvent) {
+		t.Fatal("known session B in unshared project must be rejected")
+	}
+}
+
+func TestOpencodeEventScopeRawGlobalNeverGainsScopeEvenWhenAllProjectsVisible(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirA := "/workspace/a"
+	dirB := "/workspace/b"
+	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+	projectBID := projectMetadataIDWithSecret(device.ID, dirB, "code-mirror-default-resource-secret")
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"global","worktree":"/workspace/a","vcs":"git"},{"id":"global","worktree":"/workspace/b","vcs":"git"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectBID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.Allowed() || scope.FullDevice {
+		t.Fatalf("expected scoped project access, got %#v", scope)
+	}
+	if scope.OpencodeProjectIDs["global"] {
+		t.Fatal("raw 'global' opencode id must never be in scope even when all projects with that id are visible")
+	}
+	if server.canSendOpencodeEvent(scope, protocol.Envelope{ProjectID: "global", Body: []byte(`{"type":"project.event"}`)}) {
+		t.Fatal("pathless raw global event must be rejected even when all global-id projects are visible")
+	}
+	dropReason := server.opencodeEventDropReason(scope, protocol.Envelope{ProjectID: "global", Body: []byte(`{"type":"project.event"}`)})
+	if dropReason != "project_not_allowed" {
+		t.Fatalf("drop reason for pathless raw global = %q, want project_not_allowed", dropReason)
+	}
+}
+
+func TestOpencodeEventScopeSessionIDDoesNotOverrideConflictingProjectPath(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirAllowed := "/workspace/allowed"
+	dirForbidden := "/workspace/forbidden"
+	projectAllowedID := projectMetadataIDWithSecret(device.ID, dirAllowed, "code-mirror-default-resource-secret")
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_allowed","worktree":"/workspace/allowed","vcs":"git"},{"id":"proj_forbidden","worktree":"/workspace/forbidden","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirAllowed}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_allowed","title":"Allowed","directory":"/workspace/allowed"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirForbidden}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_forbidden","title":"Forbidden","directory":"/workspace/forbidden"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAllowedID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.Allowed() || scope.FullDevice {
+		t.Fatalf("expected scoped project access, got %#v", scope)
+	}
+
+	samePathEvent := protocol.Envelope{ProjectPath: dirAllowed, Body: []byte(`{"type":"session.status","sessionID":"ses_allowed"}`)}
+	if !server.canSendOpencodeEvent(scope, samePathEvent) {
+		t.Fatal("session event with matching explicit path should be allowed")
+	}
+
+	conflictingPathEvent := protocol.Envelope{ProjectPath: dirForbidden, Body: []byte(`{"type":"session.status","sessionID":"ses_allowed"}`)}
+	if server.canSendOpencodeEvent(scope, conflictingPathEvent) {
+		t.Fatal("session event with conflicting explicit project path must be rejected even if session ID is authorized")
+	}
+	dropReason := server.opencodeEventDropReason(scope, conflictingPathEvent)
+	if dropReason != "project_path_not_allowed" {
+		t.Fatalf("drop reason for conflicting path = %q, want project_path_not_allowed", dropReason)
+	}
+}
+
+func TestOpencodeEventScopeExplicitPathFailsClosedForEmptySessionDirectory(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirAllowed := "/workspace/allowed"
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_allowed","worktree":"/workspace/allowed","vcs":"git"}]`)})
+	_, err := server.resources.db.Exec(`INSERT INTO opencode_sessions (id, device_id, owner_user_id, seen_at) VALUES (?, ?, ?, ?)`,
+		"ses_sparse", device.ID, admin.ID, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatalf("insert sparse session: %v", err)
+	}
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, "ses_sparse", member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.SessionIDs["ses_sparse"] {
+		t.Fatal("expected ses_sparse to be directly authorized via session share")
+	}
+	session, err := server.resources.sessionByID("ses_sparse")
+	if err != nil {
+		t.Fatalf("sessionByID failed: %v", err)
+	}
+	if session.Directory != "" {
+		t.Fatalf("expected sparse session to have empty directory, got %q", session.Directory)
+	}
+
+	samePathEvent := protocol.Envelope{ProjectPath: dirAllowed, Body: []byte(`{"type":"session.status","sessionID":"ses_sparse"}`)}
+	if server.canSendOpencodeEvent(scope, samePathEvent) {
+		t.Fatal("session with empty stored directory must not pass explicit path check even when directory matches; path must be authoritative")
+	}
+	dropReason := server.opencodeEventDropReason(scope, samePathEvent)
+	if dropReason != "project_path_not_allowed" {
+		t.Fatalf("drop reason for sparse session with explicit path = %q, want project_path_not_allowed", dropReason)
+	}
+
+	otherPathEvent := protocol.Envelope{ProjectPath: "/workspace/other", Body: []byte(`{"type":"session.status","sessionID":"ses_sparse"}`)}
+	if server.canSendOpencodeEvent(scope, otherPathEvent) {
+		t.Fatal("session with empty stored directory must not pass conflicting explicit path")
+	}
+}
+
+func TestOpencodeEventScopeStaleSessionIDsAfterReassociation(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	dirA := "/workspace/a"
+	dirB := "/workspace/b"
+	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+	projectBID := projectMetadataIDWithSecret(device.ID, dirB, "code-mirror-default-resource-secret")
+
+	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_a","worktree":"/workspace/a","vcs":"git"},{"id":"proj_b","worktree":"/workspace/b","vcs":"git"}]`)})
+	_, err := server.resources.db.Exec(`INSERT INTO opencode_sessions (id, device_id, project_id, directory, owner_user_id, seen_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		"ses_move", device.ID, projectAID, dirA, admin.ID, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
+
+	scope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !scope.SessionIDs["ses_move"] {
+		t.Fatal("expected ses_move to be authorized via project A share before reassociation")
+	}
+
+	_, err = server.resources.db.Exec(`UPDATE opencode_sessions SET directory = ?, project_id = ? WHERE id = ?`,
+		dirB, projectBID, "ses_move")
+	if err != nil {
+		t.Fatalf("reassociate session to project B: %v", err)
+	}
+
+	staleScopeEvent := protocol.Envelope{ProjectPath: dirB, Body: []byte(`{"type":"session.status","sessionID":"ses_move"}`)}
+	if server.canSendOpencodeEvent(scope, staleScopeEvent) {
+		t.Fatal("event with explicit path B must not pass with stale scope after session moved to unshared project B")
+	}
+
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectBID, member.ID, resourceRoleViewer)
+	freshScope := server.opencodeEventScope(member, device.ID, resourceRoleViewer)
+	if !server.canSendOpencodeEvent(freshScope, staleScopeEvent) {
+		t.Fatal("event with explicit path B should pass after project B is shared and scope recalculated")
+	}
+}
+
 func TestGrantEventHubPublishesOnlyToTargetUser(t *testing.T) {
 	hub := newGrantEventHub()
 	targetCh, releaseTarget := hub.subscribe("usr_target")

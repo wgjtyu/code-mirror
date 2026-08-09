@@ -327,7 +327,9 @@ func TestStaleTunnelCannotCacheMetadataAfterLifecycleChange(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("%s = %d", operation.path, recorder.Code)
 		}
-		server.cacheOpencodeMetadataForTunnel(device.OwnerUserID, device.ID, oldTunnel, metadataRequest, metadataResponse)
+		if err := server.cacheOpencodeMetadataForTunnel(context.Background(), device.OwnerUserID, device.ID, oldTunnel, metadataRequest, metadataResponse); err != nil {
+			t.Fatalf("stale tunnel persistence returned error: %v", err)
+		}
 		projects, err := server.resources.listProjects()
 		if err != nil || len(projects) != 0 {
 			t.Fatalf("stale tunnel recreated metadata: %#v, %v", projects, err)
@@ -437,4 +439,118 @@ func TestTunnelAdmissionReauthenticatesAfterUpgrade(t *testing.T) {
 	if server.tunnels.get(device.ID) != nil {
 		t.Fatal("post-upgrade old-token tunnel was installed")
 	}
+}
+
+func TestDeviceLockContextCancelWhileHeldReturnsPromptly(t *testing.T) {
+	registry := newDeviceLockRegistry()
+	deviceID := "dev_test"
+	release := registry.lock(deviceID)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := registry.lockContext(ctx, deviceID)
+		done <- err
+	}()
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled lockContext error = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled lockContext did not return promptly")
+	}
+	release()
+}
+
+func TestDeviceLockCanceledWaiterDoesNotDeleteActiveEntry(t *testing.T) {
+	registry := newDeviceLockRegistry()
+	deviceID := "dev_held"
+	release := registry.lock(deviceID)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiterDone := make(chan struct{})
+	go func() {
+		_, _ = registry.lockContext(ctx, deviceID)
+		close(waiterDone)
+	}()
+	cancel()
+	<-waiterDone
+
+	registry.mu.Lock()
+	entry, exists := registry.locks[deviceID]
+	registry.mu.Unlock()
+	if !exists {
+		t.Fatal("canceled waiter removed registry entry while lock is still held")
+	}
+	if entry.refs != 1 {
+		t.Fatalf("refs after canceled waiter = %d, want 1 (holder only)", entry.refs)
+	}
+	release()
+
+	registry.mu.Lock()
+	_, exists = registry.locks[deviceID]
+	registry.mu.Unlock()
+	if exists {
+		t.Fatal("entry still exists after final release")
+	}
+}
+
+func TestDeviceLockLaterAcquisitionWorksAfterCanceledWaiter(t *testing.T) {
+	registry := newDeviceLockRegistry()
+	deviceID := "dev_retry"
+	first := registry.lock(deviceID)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiterDone := make(chan struct{})
+	go func() {
+		_, _ = registry.lockContext(ctx, deviceID)
+		close(waiterDone)
+	}()
+	cancel()
+	<-waiterDone
+
+	first()
+
+	secondRelease, err := registry.lockContext(context.Background(), deviceID)
+	if err != nil {
+		t.Fatalf("post-cancel acquisition failed: %v", err)
+	}
+	if secondRelease == nil {
+		t.Fatal("post-cancel acquisition returned nil release function")
+	}
+	secondRelease()
+}
+
+func TestDeviceLockCanceledOneDeviceDoesNotAffectAnother(t *testing.T) {
+	registry := newDeviceLockRegistry()
+	deviceA := "dev_a"
+	deviceB := "dev_b"
+
+	holdA := registry.lock(deviceA)
+	holdB := registry.lock(deviceB)
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	waiterADone := make(chan struct{})
+	go func() {
+		_, _ = registry.lockContext(ctxA, deviceA)
+		close(waiterADone)
+	}()
+	cancelA()
+	<-waiterADone
+
+	registry.mu.Lock()
+	entryB, existsB := registry.locks[deviceB]
+	registry.mu.Unlock()
+	if !existsB {
+		t.Fatal("device B entry was removed when device A waiter canceled")
+	}
+	if entryB.refs != 1 {
+		t.Fatalf("device B refs = %d, want 1", entryB.refs)
+	}
+
+	holdA()
+	holdB()
 }

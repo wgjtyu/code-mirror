@@ -6,7 +6,9 @@ import { notifications } from "@mantine/notifications";
 import {
   ProjectResource,
   Session,
+  fetchCurrentProject,
   isAbortError,
+  listResourceProjects,
   resolveProject,
   resolveSession,
 } from "./api";
@@ -307,6 +309,7 @@ export function App() {
   const manualProjectOpenRef = useRef<{
     controller: AbortController;
     deviceId: string;
+    directory: string;
     generation: number;
     pathname: string;
   } | null>(null);
@@ -326,12 +329,13 @@ export function App() {
     if (
       request &&
       (request.deviceId !== selectedDeviceId ||
-        request.pathname !== location.pathname)
+        request.pathname !== location.pathname ||
+        request.directory !== projectPathInput.trim())
     ) {
       manualProjectOpenRef.current = null;
       request.controller.abort();
     }
-  }, [location.pathname, selectedDeviceId]);
+  }, [location.pathname, selectedDeviceId, projectPathInput]);
 
   useEffect(
     () => () => {
@@ -825,6 +829,7 @@ export function App() {
     const request = {
       controller,
       deviceId,
+      directory,
       generation,
       pathname: location.pathname,
     };
@@ -834,36 +839,74 @@ export function App() {
       generation === manualProjectOpenGenerationRef.current &&
       !controller.signal.aborted &&
       useWebStore.getState().selectedDeviceId === deviceId &&
-      pathnameRef.current === request.pathname;
-    let stage = "load sessions";
+      pathnameRef.current === request.pathname &&
+      useWebStore.getState().projectPath.trim() === request.directory;
+    let stage = "resolve current project";
 
     try {
       setError("");
-      await loadSessions(directory, {
-        activateSession: false,
-        deviceId,
+      // ADR-0042: resolve the requested directory against OpenCode's current
+      // project endpoint, then locate the durable project resource Cloud
+      // persisted before reporting success. We deliberately avoid priming
+      // sessions or refreshing the global project catalog so the manual path
+      // does not inherit those side effects and can open non-Git directories.
+      const project = await fetchCurrentProject(deviceId, directory, {
         signal: controller.signal,
         throwOnError: true,
       });
       if (!isCurrentRequest()) return;
-      stage = "refresh project metadata";
-      const resources = await refreshProjectsAndResources({
-        signal: controller.signal,
-        throwOnError: true,
-      });
+      const worktree = project.worktree;
+      stage = "load durable project resource";
+      // Listing project resources directly (instead of going through the
+      // generation-sensitive refreshProjectResources wrapper) keeps this
+      // request's outcome independent of any concurrent catalog refresh:
+      // setProjectResources bumps the resource generation so a stale
+      // in-flight refresh cannot overwrite this response, and our AbortSignal
+      // still cancels in-flight requests on device/path changes or unmount.
+      const list = await listResourceProjects({ signal: controller.signal });
       if (!isCurrentRequest()) return;
-      const project = projectResourceForDirectory(
-        resources,
-        deviceId,
-        directory,
+      // Validate the resource-list envelope before mutating state. A malformed
+      // (or empty) success body must not be allowed to clear or replace the
+      // existing resource snapshot, otherwise a transient Cloud hiccup could
+      // hide a previously known resource. Fail closed into a staged error so
+      // the existing resources remain visible and usable.
+      if (
+        !list ||
+        typeof list !== "object" ||
+        !Array.isArray((list as { projects?: unknown }).projects)
+      ) {
+        throw new Error(
+          "project resources response is missing a projects array",
+        );
+      }
+      const resources = (list as { projects: ProjectResource[] }).projects;
+      const validResources = resources.filter(
+        (entry) =>
+          entry &&
+          typeof entry === "object" &&
+          typeof entry.id === "string" &&
+          entry.id.length > 0 &&
+          typeof entry.deviceId === "string" &&
+          entry.deviceId.length > 0 &&
+          typeof entry.directory === "string" &&
+          entry.directory.length > 0,
       );
-      if (!project) {
+      if (validResources.length !== resources.length) {
+        throw new Error(
+          "project resources response contains malformed entries",
+        );
+      }
+      setProjectResources(validResources);
+      const resource = validResources.find(
+        (entry) => entry.deviceId === deviceId && entry.directory === worktree,
+      );
+      if (!resource) {
         setError(
-          `Unable to open project: no project resource was created for ${directory}`,
+          `Unable to open project: no durable resource was persisted for ${worktree}`,
         );
         return;
       }
-      openProjectSessions(project.id);
+      openProjectSessions(resource.id);
     } catch (err) {
       if (!isCurrentRequest() || isAbortError(err)) return;
       setError(`Unable to open project: ${stage} failed: ${errorMessage(err)}`);

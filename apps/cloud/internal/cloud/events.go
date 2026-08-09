@@ -892,6 +892,8 @@ type opencodeEventScope struct {
 	OpencodeProjectIDs map[string]bool
 	ProjectPaths       map[string]bool
 	SessionIDs         map[string]bool
+	user               User
+	minRole            string
 }
 
 func (s opencodeEventScope) Allowed() bool {
@@ -899,7 +901,7 @@ func (s opencodeEventScope) Allowed() bool {
 }
 
 func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) opencodeEventScope {
-	scope := opencodeEventScope{ProjectIDs: map[string]bool{}, OpencodeProjectIDs: map[string]bool{}, ProjectPaths: map[string]bool{}, SessionIDs: map[string]bool{}}
+	scope := opencodeEventScope{ProjectIDs: map[string]bool{}, OpencodeProjectIDs: map[string]bool{}, ProjectPaths: map[string]bool{}, SessionIDs: map[string]bool{}, user: user, minRole: minRole}
 	if !s.devices.active(deviceID) {
 		return scope
 	}
@@ -908,16 +910,34 @@ func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) 
 		return scope
 	}
 	projects, _ := s.resources.listProjects()
+	totalOpencodeIDs := map[string]int{}
+	scopeOpencodeIDCount := map[string]int{}
+	for _, project := range projects {
+		if project.DeviceID != deviceID {
+			continue
+		}
+		if project.OpencodeProjectID != "" {
+			totalOpencodeIDs[project.OpencodeProjectID]++
+		}
+	}
 	for _, project := range projects {
 		if project.DeviceID != deviceID || !s.canAccessProject(user, project.ID, minRole) {
 			continue
 		}
 		scope.ProjectIDs[project.ID] = true
 		if project.OpencodeProjectID != "" {
-			scope.OpencodeProjectIDs[project.OpencodeProjectID] = true
+			scopeOpencodeIDCount[project.OpencodeProjectID]++
 		}
 		if project.Directory != "" {
 			scope.ProjectPaths[project.Directory] = true
+		}
+	}
+	for id, count := range scopeOpencodeIDCount {
+		if id == "global" {
+			continue
+		}
+		if totalOpencodeIDs[id] == count {
+			scope.OpencodeProjectIDs[id] = true
 		}
 	}
 	sessions, _ := s.resources.listSessions()
@@ -925,7 +945,11 @@ func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) 
 		if session.DeviceID != deviceID {
 			continue
 		}
-		if scope.ProjectIDs[session.ProjectID] || (session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID]) || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
+		if scope.ProjectIDs[session.ProjectID] || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
+			scope.SessionIDs[session.ID] = true
+			continue
+		}
+		if session.ProjectID == "" && session.Directory == "" && session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID] {
 			scope.SessionIDs[session.ID] = true
 			continue
 		}
@@ -947,18 +971,36 @@ func (s *Server) canSendOpencodeEvent(scope opencodeEventScope, event protocol.E
 		return true
 	}
 	resource := extractOpencodeEventResource(event)
+	if resource.SessionID != "" && resource.ProjectPath != "" {
+		session, err := s.resources.sessionByID(resource.SessionID)
+		if err != nil || session.Directory != resource.ProjectPath {
+			return false
+		}
+		if !s.canAccessSessionResource(scope.user, session, scope.minRole) {
+			return false
+		}
+	}
 	if resource.SessionID != "" {
 		if scope.SessionIDs[resource.SessionID] {
 			return true
 		}
 		if session, err := s.resources.sessionByID(resource.SessionID); err == nil {
-			return scope.ProjectIDs[session.ProjectID] || (session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID]) || (session.Directory != "" && scope.ProjectPaths[session.Directory])
+			if scope.ProjectIDs[session.ProjectID] {
+				return true
+			}
+			if session.Directory != "" && scope.ProjectPaths[session.Directory] {
+				return true
+			}
+			if session.ProjectID == "" && session.Directory == "" && session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID] {
+				return true
+			}
+			return false
 		}
 	}
-	if resource.ProjectID != "" && scope.OpencodeProjectIDs[resource.ProjectID] {
-		return true
+	if resource.ProjectPath != "" {
+		return scope.ProjectPaths[resource.ProjectPath]
 	}
-	return resource.ProjectPath != "" && scope.ProjectPaths[resource.ProjectPath]
+	return resource.ProjectID != "" && scope.OpencodeProjectIDs[resource.ProjectID]
 }
 
 func (s *Server) opencodeEventDropReason(scope opencodeEventScope, event protocol.Envelope) string {
@@ -969,29 +1011,44 @@ func (s *Server) opencodeEventDropReason(scope opencodeEventScope, event protoco
 		return "no_scope"
 	}
 	resource := extractOpencodeEventResource(event)
+	if resource.SessionID != "" && resource.ProjectPath != "" {
+		session, err := s.resources.sessionByID(resource.SessionID)
+		if err != nil || session.Directory != resource.ProjectPath {
+			return "project_path_not_allowed"
+		}
+		if !s.canAccessSessionResource(scope.user, session, scope.minRole) {
+			return "project_path_not_allowed"
+		}
+	}
 	if resource.SessionID != "" {
 		if scope.SessionIDs[resource.SessionID] {
 			return ""
 		}
 		if session, err := s.resources.sessionByID(resource.SessionID); err == nil {
-			if scope.ProjectIDs[session.ProjectID] || (session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID]) || (session.Directory != "" && scope.ProjectPaths[session.Directory]) {
+			if scope.ProjectIDs[session.ProjectID] {
+				return ""
+			}
+			if session.Directory != "" && scope.ProjectPaths[session.Directory] {
+				return ""
+			}
+			if session.ProjectID == "" && session.Directory == "" && session.OpencodeProjectID != "" && scope.OpencodeProjectIDs[session.OpencodeProjectID] {
 				return ""
 			}
 			return "session_project_not_allowed"
 		}
 		return "session_not_allowed"
 	}
-	if resource.ProjectID != "" {
-		if scope.OpencodeProjectIDs[resource.ProjectID] {
-			return ""
-		}
-		return "project_not_allowed"
-	}
 	if resource.ProjectPath != "" {
 		if scope.ProjectPaths[resource.ProjectPath] {
 			return ""
 		}
 		return "project_path_not_allowed"
+	}
+	if resource.ProjectID != "" {
+		if scope.OpencodeProjectIDs[resource.ProjectID] {
+			return ""
+		}
+		return "project_not_allowed"
 	}
 	return "missing_resource_identity"
 }

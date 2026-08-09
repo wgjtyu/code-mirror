@@ -216,51 +216,120 @@ describe("desktop manual project paths", () => {
 
     await screen.findAllByText("Build");
     expect(document.querySelector(".workspace-navigator .session-list-panel")).not.toBeNull();
-    await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(2));
+    await waitFor(() => expect(currentProjectRequests(fetchMock)).toHaveLength(0));
+    await waitFor(() => expect(sessionHydrationRequests(fetchMock)).toHaveLength(2));
   });
 
-  it("primes an unknown path, refreshes its resource, and navigates to Session", async () => {
+  it("resolves an unknown non-git path via OpenCode current project, navigates by opaque resource id, and never triggers /session or the /project catalog", async () => {
     const manualPath = "/workspace/manual";
-    mockFetch([
-      { path: "/api/me", body: user("alice", "member") },
-      { path: "/api/devices", body: { devices: [device] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_manual", worktree: manualPath, vcs: "git" }] } },
+    const canonicalWorktree = "/workspace/manual";
+    const resourceId = projectResourceId(canonicalWorktree);
+    const fetchMock = mockFetch([
+      ...manualBootstrapMocks(),
       { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/resources/sessions", body: { sessions: [] } },
-      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_manual", title: "Manual session", directory: manualPath }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", body: { ok: true, status: 200, body: { id: "proj_manual", worktree: canonicalWorktree, vcs: "git" } } },
+      { path: "/api/resources/projects", body: { projects: [
+        {
+          id: resourceId,
+          deviceId: "dev_1",
+          ownerUserId: "usr_test",
+          directory: canonicalWorktree,
+          opencodeProjectId: "proj_manual",
+          title: "manual",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ] } },
+      { path: `/api/resources/projects/${resourceId}/sessions`, body: { items: [
+        { id: "ses_manual", title: "Manual session", directory: canonicalWorktree, lastActivityAt: "" },
+      ], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
     ], { matchByPath: true });
-    const { container } = renderApp(projectPath);
+    const { container, getPathname } = renderApp(projectPath);
 
+    await waitFor(() => expect(projectMetadataRequests(fetchMock)).toHaveLength(2));
     const input = await screen.findByLabelText("Project path");
     await userEvent.type(input, manualPath);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
 
-    expect(await within(workspaceNavigator(container)).findByText("Manual session")).toBeInTheDocument();
-    expect(workspaceNavigator(container).querySelector(".session-list-panel")).not.toBeNull();
+    const expectedPath = `${projectPath}/${resourceId}/sessions`;
+    await waitFor(() => expect(getPathname()).toBe(expectedPath));
+    await waitFor(() => expect(workspaceNavigator(container).querySelector(".session-list-panel")).not.toBeNull());
+    expect(currentProjectRequests(fetchMock)).toHaveLength(1);
+    expect(opencodeSessionRequests(fetchMock)).toHaveLength(0);
+    const manualCall = currentProjectRequests(fetchMock)[0];
+    const body = JSON.parse(String(manualCall?.[1]?.body || "{}"));
+    expect(body.path).toBe("/project/current");
+    expect(body.projectPath).toBe(manualPath);
+    expect(getPathname()).not.toContain(encodeURIComponent(manualPath));
   });
 
-  it("shows a clear error and stays on Project when a resource cannot be resolved", async () => {
-    const missingPath = "/workspace/missing";
+  it("matches the resource list by canonical returned worktree, not the entered directory", async () => {
+    const enteredPath = "/Users/ztyu/workspace/wfNest";
+    const canonicalWorktree = "/Users/ztyu/workspace/wfNest/nested/repo";
+    const canonicalResourceId = projectResourceId(canonicalWorktree);
     mockFetch([
-      { path: "/api/me", body: user("alice", "member") },
-      { path: "/api/devices", body: { devices: [device] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      ...manualBootstrapMocks(),
       { path: "/api/resources/projects", body: { projects: [] } },
-      { path: "/api/resources/sessions", body: { sessions: [] } },
-      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", skipTracking: true, body: { ok: true, status: 200, body: { id: "proj_canonical", worktree: canonicalWorktree, vcs: "git" } } },
+      { path: "/api/resources/projects", body: { projects: [
+        {
+          id: canonicalResourceId,
+          deviceId: "dev_1",
+          ownerUserId: "usr_test",
+          directory: canonicalWorktree,
+          opencodeProjectId: "proj_canonical",
+          title: "repo",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ] } },
+      { path: `/api/resources/projects/${canonicalResourceId}/sessions`, body: { items: [], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
+    ], { matchByPath: true });
+    const { getPathname } = renderApp(projectPath);
+
+    const input = await screen.findByLabelText("Project path");
+    await userEvent.type(input, enteredPath);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    const expectedPath = `${projectPath}/${canonicalResourceId}/sessions`;
+    await waitFor(() => expect(getPathname()).toBe(expectedPath));
+    expect(getPathname()).not.toContain(encodeURIComponent(enteredPath));
+    expect(getPathname()).not.toContain(encodeURIComponent(canonicalWorktree));
+  });
+
+  it("rejects an empty or whitespace-only canonical worktree from the current project response", async () => {
+    const manualPath = "/workspace/manual";
+    mockFetch([
+      ...manualBootstrapMocks(),
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", skipTracking: true, body: { ok: true, status: 200, body: { id: "proj_manual", worktree: "   ", vcs: "git" } } },
     ], { matchByPath: true });
     const { container } = renderApp(projectPath);
 
-    await userEvent.type(await screen.findByLabelText("Project path"), missingPath);
+    await userEvent.type(await screen.findByLabelText("Project path"), manualPath);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
 
-    expect(await screen.findByText(`Unable to open project: no project resource was created for ${missingPath}`)).toBeInTheDocument();
+    expect(await screen.findByText(/canonical worktree/)).toBeInTheDocument();
     expect(workspaceNavigator(container).querySelector(".project-panel")).not.toBeNull();
     expect(workspaceNavigator(container).querySelector(".session-list-panel")).toBeNull();
+  });
+
+  it("reports a successful current project but missing resource with a precise error", async () => {
+    const manualPath = "/workspace/missing";
+    mockFetch([
+      ...manualBootstrapMocks(),
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", skipTracking: true, body: { ok: true, status: 200, body: { id: "proj_missing", worktree: manualPath, vcs: "git" } } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+    ], { matchByPath: true });
+    const { container, getPathname } = renderApp(projectPath);
+
+    await userEvent.type(await screen.findByLabelText("Project path"), manualPath);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    expect(await screen.findByText(`Unable to open project: no durable resource was persisted for ${manualPath}`)).toBeInTheDocument();
+    expect(workspaceNavigator(container).querySelector(".project-panel")).not.toBeNull();
+    expect(workspaceNavigator(container).querySelector(".session-list-panel")).toBeNull();
+    expect(getPathname()).toBe(projectPath);
   });
 
   it("only lets the newest rapid manual Open navigate", async () => {
@@ -269,16 +338,29 @@ describe("desktop manual project paths", () => {
     const secondPath = "/workspace/second";
     const fetchMock = mockFetch([
       ...manualBootstrapMocks(),
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { releaseFirst = resolve; }), body: { ok: true, status: 200, body: [{ id: "ses_first", title: "First", directory: firstPath }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_second", title: "Second", directory: secondPath }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", delay: new Promise<void>((resolve) => { releaseFirst = resolve; }), body: { ok: true, status: 200, body: { id: "proj_first", worktree: firstPath, vcs: "git" } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", body: { ok: true, status: 200, body: { id: "proj_second", worktree: secondPath, vcs: "git" } } },
+      { path: "/api/resources/projects", body: { projects: [
+        {
+          id: projectResourceId(secondPath),
+          deviceId: "dev_1",
+          ownerUserId: "usr_test",
+          directory: secondPath,
+          opencodeProjectId: "proj_second",
+          title: "second",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ] } },
+      { path: `/api/resources/projects/${projectResourceId(secondPath)}/sessions`, body: { items: [], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
     ], { matchByPath: true });
     const { getPathname } = renderApp(projectPath);
     const input = await screen.findByLabelText("Project path");
 
     await userEvent.type(input, firstPath);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(1));
-    const firstSignal = sessionRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
+    await waitFor(() => expect(currentProjectRequests(fetchMock)).toHaveLength(1));
+    const firstSignal = currentProjectRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
 
     await userEvent.clear(input);
     await userEvent.type(input, secondPath);
@@ -292,72 +374,78 @@ describe("desktop manual project paths", () => {
   });
 
   it("cancels a pending manual Open after returning to Devices", async () => {
-    let releaseSessions: (() => void) | undefined;
+    let releaseCurrent: (() => void) | undefined;
     const fetchMock = mockFetch([
       ...manualBootstrapMocks(),
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { releaseSessions = resolve; }), body: { ok: true, status: 200, body: [{ id: "ses_late", title: "Late", directory: "/workspace/late" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", delay: new Promise<void>((resolve) => { releaseCurrent = resolve; }), body: { ok: true, status: 200, body: { id: "proj_late", worktree: "/workspace/late", vcs: "git" } } },
     ], { matchByPath: true });
     const { getPathname } = renderApp(projectPath);
 
     await userEvent.type(await screen.findByLabelText("Project path"), "/workspace/late");
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
-    await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(1));
-    const signal = sessionRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
+    await waitFor(() => expect(currentProjectRequests(fetchMock)).toHaveLength(1));
+    const signal = currentProjectRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
     await userEvent.click(screen.getByRole("button", { name: "Back to devices" }));
 
     await waitFor(() => expect(signal.aborted).toBe(true));
-    await act(async () => { releaseSessions?.(); });
+    await act(async () => { releaseCurrent?.(); });
     expect(getPathname()).toBe("/");
     expect(screen.queryByText(/Unable to open project/)).not.toBeInTheDocument();
   });
 
-  it("stops manual Open when loading Sessions fails", async () => {
-    const failedPath = "/workspace/sessions-failed";
+  it("cancels a pending manual Open when the project path input is edited after submit", async () => {
+    let releaseFirst: (() => void) | undefined;
+    const firstPath = "/workspace/first";
+    const secondPath = "/workspace/second";
     const fetchMock = mockFetch([
       ...manualBootstrapMocks(),
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: false, status: 503, error: "sessions unavailable", body: null } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", delay: new Promise<void>((resolve) => { releaseFirst = resolve; }), body: { ok: true, status: 200, body: { id: "proj_first", worktree: firstPath, vcs: "git" } } },
+    ], { matchByPath: true });
+    const { container, getPathname } = renderApp(projectPath);
+
+    const input = await screen.findByLabelText("Project path");
+    await userEvent.type(input, firstPath);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await waitFor(() => expect(currentProjectRequests(fetchMock)).toHaveLength(1));
+    const firstSignal = currentProjectRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
+
+    // Editing the input to a different directory must obsolete the in-flight
+    // submit so its eventual resolution cannot navigate or surface a stale error.
+    await userEvent.clear(input);
+    await userEvent.type(input, secondPath);
+
+    await waitFor(() => expect(firstSignal.aborted).toBe(true));
+    await act(async () => { releaseFirst?.(); });
+    expect(getPathname()).toBe(projectPath);
+    expect(workspaceNavigator(container).querySelector(".session-list-panel")).toBeNull();
+    expect(screen.queryByText(/Unable to open project/)).not.toBeInTheDocument();
+  });
+
+  it("stops manual Open when resolving the current project fails", async () => {
+    const failedPath = "/workspace/resolve-failed";
+    const fetchMock = mockFetch([
+      ...manualBootstrapMocks(),
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", body: { ok: false, status: 503, error: "projects unavailable", body: null } },
     ], { matchByPath: true });
     const { getPathname } = renderApp(projectPath);
 
     await waitFor(() => expect(projectListRequests(fetchMock)).toHaveLength(2));
     await waitFor(() => expect(projectMetadataRequests(fetchMock)).toHaveLength(2));
-    const metadataRequestsBeforeOpen = projectMetadataRequests(fetchMock).length;
+    const resourcesBeforeOpen = projectMetadataRequests(fetchMock).length;
     await userEvent.type(await screen.findByLabelText("Project path"), failedPath);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
 
-    expect(await screen.findByText(/Unable to open project: load sessions failed: .*sessions unavailable/)).toBeInTheDocument();
-    expect(projectListRequests(fetchMock)).toHaveLength(2);
-    expect(projectMetadataRequests(fetchMock)).toHaveLength(metadataRequestsBeforeOpen);
+    expect(await screen.findByText(/Unable to open project: resolve current project failed: .*projects unavailable/)).toBeInTheDocument();
+    expect(currentProjectRequests(fetchMock)).toHaveLength(1);
+    expect(projectMetadataRequests(fetchMock)).toHaveLength(resourcesBeforeOpen);
     expect(getPathname()).toBe(projectPath);
   });
 
-  it("reports OpenCode project refresh failures as metadata failures", async () => {
-    const failedPath = "/workspace/project-refresh-failed";
-    const fetchMock = mockFetch([
-      ...manualBootstrapMocks(),
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_failed", title: "Failed refresh", directory: failedPath }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: false, status: 503, error: "projects unavailable", body: null } },
-    ], { matchByPath: true });
-    const { getPathname } = renderApp(projectPath);
-
-    await waitFor(() => expect(projectListRequests(fetchMock)).toHaveLength(2));
-    await waitFor(() => expect(projectMetadataRequests(fetchMock)).toHaveLength(2));
-    const metadataRequestsBeforeOpen = projectMetadataRequests(fetchMock).length;
-    await userEvent.type(await screen.findByLabelText("Project path"), failedPath);
-    await userEvent.click(screen.getByRole("button", { name: "Open" }));
-
-    expect(await screen.findByText(/Unable to open project: refresh project metadata failed: .*projects unavailable/)).toBeInTheDocument();
-    expect(projectListRequests(fetchMock)).toHaveLength(3);
-    expect(projectMetadataRequests(fetchMock)).toHaveLength(metadataRequestsBeforeOpen);
-    expect(getPathname()).toBe(projectPath);
-  });
-
-  it("reports resource list failures separately from a successful missing-resource response", async () => {
+  it("reports resource list failures separately from a successful current project response", async () => {
     const failedPath = "/workspace/refresh-failed";
     mockFetch([
       ...manualBootstrapMocks(),
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", body: { ok: true, status: 200, body: [{ id: "ses_failed", title: "Failed refresh", directory: failedPath }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", body: { ok: true, status: 200, body: { id: "proj_failed", worktree: failedPath, vcs: "git" } } },
       { path: "/api/resources/projects", status: 503, body: { error: { message: "metadata unavailable" } } },
       { path: "/api/resources/projects", status: 503, body: { error: { message: "metadata unavailable" } } },
       { path: "/api/resources/projects", status: 503, body: { error: { message: "metadata unavailable" } } },
@@ -367,9 +455,100 @@ describe("desktop manual project paths", () => {
     await userEvent.type(await screen.findByLabelText("Project path"), failedPath);
     await userEvent.click(screen.getByRole("button", { name: "Open" }));
 
-    expect(await screen.findByText(/Unable to open project: refresh project metadata failed: request failed: 503/)).toBeInTheDocument();
-    expect(screen.queryByText(/no project resource was created/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Unable to open project: load durable project resource failed: request failed: 503/)).toBeInTheDocument();
+    expect(screen.queryByText(/no durable resource was persisted/)).not.toBeInTheDocument();
     expect(getPathname()).toBe(projectPath);
+  });
+
+  it("preserves prior resource state when the resource list returns a malformed success body", async () => {
+    const existingResourceId = projectResourceId("/workspace/existing");
+    const manualPath = "/workspace/missing";
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [device] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      {
+        path: "/api/resources/projects",
+        body: { projects: [{
+          id: existingResourceId,
+          deviceId: "dev_1",
+          ownerUserId: "usr_test",
+          directory: "/workspace/existing",
+          opencodeProjectId: "proj_existing",
+          title: "existing",
+          createdAt: "",
+          updatedAt: "",
+        }] },
+      },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      {
+        path: "/api/resources/projects",
+        body: { projects: [{
+          id: existingResourceId,
+          deviceId: "dev_1",
+          ownerUserId: "usr_test",
+          directory: "/workspace/existing",
+          opencodeProjectId: "proj_existing",
+          title: "existing",
+          createdAt: "",
+          updatedAt: "",
+        }] },
+      },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", skipTracking: true, body: { ok: true, status: 200, body: { id: "proj_missing", worktree: manualPath, vcs: "git" } } },
+      { path: "/api/resources/projects", raw: true, body: { unexpected: true } },
+    ], { matchByPath: true });
+    const { container, getPathname } = renderApp(projectPath);
+
+    await screen.findByLabelText("Project path");
+    await waitFor(() => expect(projectMetadataRequests(fetchMock)).toHaveLength(2));
+    const projectListCallsBefore = projectListRequests(fetchMock).length;
+
+    await userEvent.type(screen.getByLabelText("Project path"), manualPath);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    expect(await screen.findByText(/load durable project resource failed: project resources response is missing a projects array/)).toBeInTheDocument();
+    expect(getPathname()).toBe(projectPath);
+    expect(workspaceNavigator(container).querySelector(".session-list-panel")).toBeNull();
+    // The previously known resource must remain visible: the project card for
+    // the existing directory is still rendered in the project panel.
+    expect(screen.getByText("existing")).toBeInTheDocument();
+    // The malformed resource-list call must not have triggered an extra
+    // bootstrap project list (GET /project) or session list (GET /session).
+    expect(projectListRequests(fetchMock).length).toBe(projectListCallsBefore);
+    expect(opencodeSessionRequests(fetchMock)).toHaveLength(0);
+  });
+
+  it("keeps navigation correct when a background refresh of resources lands before our list", async () => {
+    const manualPath = "/workspace/manual";
+    const canonicalResourceId = projectResourceId(manualPath);
+    mockFetch([
+      ...manualBootstrapMocks(),
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", body: { ok: true, status: 200, body: { id: "proj_manual", worktree: manualPath, vcs: "git" } } },
+      { path: "/api/resources/projects", body: { projects: [
+        {
+          id: canonicalResourceId,
+          deviceId: "dev_1",
+          ownerUserId: "usr_test",
+          directory: manualPath,
+          opencodeProjectId: "proj_manual",
+          title: "manual",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ] } },
+      { path: `/api/resources/projects/${canonicalResourceId}/sessions`, body: { items: [], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
+    ], { matchByPath: true });
+    const { container, getPathname } = renderApp(projectPath);
+
+    const input = await screen.findByLabelText("Project path");
+    await userEvent.type(input, manualPath);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    const expectedPath = `${projectPath}/${canonicalResourceId}/sessions`;
+    await waitFor(() => expect(getPathname()).toBe(expectedPath));
+    await waitFor(() => expect(workspaceNavigator(container).querySelector(".session-list-panel")).not.toBeNull());
   });
 });
 
@@ -468,6 +647,21 @@ function sessionRequests(fetchMock: ReturnType<typeof mockFetch>) {
       return false;
     }
   });
+}
+
+function sessionHydrationRequests(fetchMock: ReturnType<typeof mockFetch>) {
+  return fetchMock.mock.calls.filter(([input]) => {
+    const pathname = new URL(String(input), window.location.origin).pathname;
+    return /^\/api\/resources\/projects\/[^/]+\/sessions/.test(pathname);
+  });
+}
+
+function opencodeSessionRequests(fetchMock: ReturnType<typeof mockFetch>) {
+  return opencodeRequests(fetchMock, "/session");
+}
+
+function currentProjectRequests(fetchMock: ReturnType<typeof mockFetch>) {
+  return opencodeRequests(fetchMock, "/project/current");
 }
 
 function projectListRequests(fetchMock: ReturnType<typeof mockFetch>) {

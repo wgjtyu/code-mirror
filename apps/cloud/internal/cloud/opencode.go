@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -145,7 +146,18 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 	if response.OK {
-		s.cacheOpencodeMetadataForTunnel(s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, tunnel, request, response)
+		if cacheErr := s.cacheOpencodeMetadataForTunnel(ctx, s.opencodeMetadataOwnerID(deviceID, user.ID), deviceID, tunnel, request, response); cacheErr != nil {
+			if isCurrentProjectRequest(request) {
+				s.cancelPromptAsyncWatch(activePromptWatch)
+				zap.L().Warn("current project persistence failed",
+					zap.String("deviceID", deviceID),
+					zap.String("method", request.Method),
+					zap.Error(cacheErr),
+				)
+				writeCurrentProjectError(w, r, cacheErr)
+				return
+			}
+		}
 		response = s.filterOpencodeResponse(user, deviceID, request, response)
 	}
 	if request.Method == http.MethodGet && strings.HasPrefix(request.Path, "/session/") && strings.HasSuffix(request.Path, "/message") {
@@ -745,38 +757,124 @@ func sessionIDFromPath(path string) string {
 }
 
 func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, request protocol.Envelope, response protocol.Envelope) {
-	s.cacheOpencodeMetadataForTunnel(ownerUserID, deviceID, nil, request, response)
+	// Best-effort catalog path runs on a background context: cancelation of
+	// the original HTTP request must not interrupt non-essential metadata
+	// persistence.
+	_ = s.cacheOpencodeMetadataForTunnel(context.Background(), ownerUserID, deviceID, nil, request, response)
 }
 
-func (s *Server) cacheOpencodeMetadataForTunnel(ownerUserID string, deviceID string, tunnel *agentTunnel, request protocol.Envelope, response protocol.Envelope) {
-	if s.resources == nil || len(response.Body) == 0 {
-		return
+// cacheOpencodeMetadataForTunnel persists successful OpenCode metadata
+// responses under the per-device lifecycle lock. For /project/current it
+// returns a non-nil error when persistence fails, becomes stale, or the device
+// is no longer active, so the caller can surface a deterministic HTTP failure
+// rather than reporting an upstream success without a durable resource. Other
+// metadata requests preserve their existing best-effort behavior and return
+// nil regardless of ctx state.
+//
+// /project/current uses lockContext(ctx) so a canceled RPC deadline aborts the
+// lock wait instead of blocking on an unrelated device lifecycle operation.
+// Non-current paths use the original lock() (backed by context.Background())
+// to preserve their fire-and-forget semantics.
+func (s *Server) cacheOpencodeMetadataForTunnel(ctx context.Context, ownerUserID string, deviceID string, tunnel *agentTunnel, request protocol.Envelope, response protocol.Envelope) error {
+	if s.resources == nil {
+		return nil
+	}
+	// /project/current requires an explicit body: empty or malformed payloads
+	// must surface as failures so we never report success without a durable
+	// resource. Other paths keep their best-effort silent-skip behavior.
+	if isCurrentProjectRequest(request) {
+		if len(response.Body) == 0 {
+			return errors.New("current project response body is empty")
+		}
 	}
 	// The per-device lifecycle lock keeps metadata persistence atomic with
 	// tunnel replacement and device deletion for this device only, so a stale
 	// tunnel can never recreate metadata for a replaced or deleted device while
 	// unrelated devices keep operating concurrently.
-	unlock := s.deviceLocks.lock(deviceID)
+	var unlock func()
+	if isCurrentProjectRequest(request) {
+		var lockErr error
+		unlock, lockErr = s.deviceLocks.lockContext(ctx, deviceID)
+		if lockErr != nil {
+			return lockErr
+		}
+	} else {
+		unlock = s.deviceLocks.lock(deviceID)
+	}
 	defer unlock()
-	if !s.devices.active(deviceID) || (tunnel != nil && s.tunnels.get(deviceID) != tunnel) {
-		return
+	if !s.devices.active(deviceID) {
+		if isCurrentProjectRequest(request) {
+			return errCurrentProjectLifecycleLost
+		}
+		return nil
+	}
+	if tunnel != nil && s.tunnels.get(deviceID) != tunnel {
+		if isCurrentProjectRequest(request) {
+			return errCurrentProjectTunnelStale
+		}
+		return nil
+	}
+	if !isCurrentProjectRequest(request) && len(response.Body) == 0 {
+		return nil
+	}
+	if isCurrentProjectRequest(request) {
+		if err := s.resources.upsertCurrentProject(ctx, ownerUserID, deviceID, response.Body); err != nil {
+			zap.L().Warn("could not persist current project metadata",
+				zap.String("deviceID", deviceID),
+				zap.Error(err),
+			)
+			return err
+		}
+		return nil
 	}
 	if request.Method == http.MethodGet && request.Path == "/project" {
 		s.resources.upsertProjects(ownerUserID, deviceID, response.Body)
-		return
+		return nil
 	}
 	if request.Method == http.MethodPost && request.Path == "/session" {
 		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
-		return
+		return nil
 	}
 	if request.Method == http.MethodPost && protocol.IsSessionTitleRegenerationPath(request.Path) {
 		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
-		return
+		return nil
 	}
 	if request.Method != http.MethodGet {
-		return
+		return nil
 	}
 	if request.Path == "/session" || (strings.HasPrefix(request.Path, "/session/") && !strings.HasSuffix(request.Path, "/message")) {
 		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body, request.Path == "/session")
 	}
+	return nil
+}
+
+func isCurrentProjectRequest(request protocol.Envelope) bool {
+	return request.Method == http.MethodGet && request.Path == "/project/current"
+}
+
+// errCurrentProjectTunnelStale is returned when the tunnel that delivered a
+// /project/current response is no longer the device's current tunnel by the
+// time persistence runs. It is internal to the opencode package.
+var errCurrentProjectTunnelStale = errors.New("current project tunnel became stale")
+
+// errCurrentProjectLifecycleLost is returned when the device backing a
+// /project/current response is no longer active (deleted, revoked, or
+// rotated) by the time persistence runs.
+var errCurrentProjectLifecycleLost = errors.New("current project device lifecycle lost")
+
+// writeCurrentProjectError maps a /project/current persistence error to a
+// deterministic HTTP failure response. It is extracted from handleDeviceOpencode
+// so the mapping can be exercised without racing the per-device lifecycle
+// lock or tunnel replacement. The error code is never derived from the
+// underlying error message to avoid leaking internal paths or messages.
+func writeCurrentProjectError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errCurrentProjectTunnelStale) {
+		writeError(w, http.StatusBadGateway, "current_project_tunnel_stale", "current project response became stale before persistence")
+		return
+	}
+	if errors.Is(err, errCurrentProjectLifecycleLost) {
+		writeError(w, http.StatusBadGateway, "current_project_device_inactive", "device is no longer active for current project persistence")
+		return
+	}
+	writeError(w, http.StatusBadGateway, "current_project_persistence_failed", "could not persist current project metadata")
 }

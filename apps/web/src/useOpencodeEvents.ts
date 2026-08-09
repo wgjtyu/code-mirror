@@ -201,11 +201,24 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "sub_agent");
         return false;
       }
-      const project = projectForEvent(currentDeviceId, eventProjectId);
-      const projectPath = project?.worktree || "";
-      const sameProject = Boolean(eventProjectId && currentProjectId && eventProjectId === currentProjectId);
-      if (!eventProjectId) {
-        logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "project_id_missing", projectPath);
+      const hasExplicitPath = Boolean(event.projectPath);
+      let projectPath: string;
+      let sameProject: boolean;
+      if (hasExplicitPath) {
+        projectPath = event.projectPath!;
+        sameProject = Boolean(currentProjectPath && projectPath === currentProjectPath);
+      } else {
+        projectPath = resolveEventProjectPath(event, currentDeviceId);
+        if (!projectPath && eventProjectId) {
+          const project = projectForEvent(currentDeviceId, eventProjectId);
+          projectPath = project?.worktree || "";
+        }
+        const sameProjectByPath = Boolean(projectPath && currentProjectPath && projectPath === currentProjectPath);
+        const sameProjectById = Boolean(eventProjectId && currentProjectId && eventProjectId === currentProjectId);
+        sameProject = sameProjectByPath || sameProjectById;
+      }
+      if (!eventProjectId && !projectPath) {
+        logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "project_identity_missing", projectPath);
         return false;
       }
       if (!sameProject && !projectPath) {
@@ -213,22 +226,23 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
         return false;
       }
       logSessionEvent("applying", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath);
-      options.rememberSessionProjects([session], projectPath);
+      const indexedSession = hasExplicitPath ? { ...session, directory: projectPath } : session;
+      options.rememberSessionProjects([indexedSession], projectPath);
       if (!sameProject) {
         if (options.preferenceAwareProjectPathsRef?.current.has(projectPath)) {
           const cached = useWebStore.getState().sessionsByProjectKey[`${currentDeviceId}:${projectPath}`] || [];
-          if (!cached.some((item) => item.id === session.id)) return false;
+          if (!cached.some((item) => item.id === indexedSession.id)) return false;
         }
-        const nextSessions = cacheProjectSession(currentDeviceId, projectPath, session, new Set());
+        const nextSessions = cacheProjectSession(currentDeviceId, projectPath, indexedSession, new Set());
         logSessionEvent("cache_updated", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, [], nextSessions);
         return true;
       }
       options.setSessions((current) => {
-        if (options.preferenceAwareProjectRef?.current && !current.some((item) => item.id === session.id)) {
+        if (options.preferenceAwareProjectRef?.current && !current.some((item) => item.id === indexedSession.id)) {
           logSessionEvent("dropped", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "unknown_preference_aware_session", projectPath, current, current);
           return current;
         }
-        const nextSessions = visibleAwareUpsertSession(current, session, options.visibleSessionKeysRef.current, options.upsertSession);
+        const nextSessions = visibleAwareUpsertSession(current, indexedSession, options.visibleSessionKeysRef.current, options.upsertSession);
         logSessionEvent("applied", event, currentSessionId, currentProjectPath, currentDeviceId, currentProjectId, eventProjectId, "", projectPath, current, nextSessions);
         queueMicrotask(() => {
           cacheProjectSessions(currentDeviceId, currentProjectPath, currentSessionId, nextSessions);

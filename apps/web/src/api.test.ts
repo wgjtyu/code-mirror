@@ -8,6 +8,7 @@ import {
   decodeMessageBlobUtf8,
   deleteDevice,
   deletePushSubscription,
+  fetchCurrentProject,
   fetchMessageBlobChunk,
   getPushConfig,
   isAbortError,
@@ -266,6 +267,141 @@ describe("opencode api", () => {
       message: "bad upstream",
       status: 502,
     } satisfies Partial<OpencodeError>);
+  });
+});
+
+describe("fetchCurrentProject", () => {
+  const fetchMock = (...responses: unknown[]) => {
+    const queue = [...responses];
+    const fn = vi.fn(
+      async (
+        _input: RequestInfo | URL,
+        _init?: RequestInit,
+      ): Promise<Response> => {
+        const next = queue.shift();
+        return new Response(JSON.stringify(next ?? {}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    );
+    vi.stubGlobal("fetch", fn);
+    return fn;
+  };
+
+  it("calls /project/current with projectPath and returns the canonical worktree", async () => {
+    const fetchFn = fetchMock({
+      ok: true,
+      status: 200,
+      body: { id: "proj_x", worktree: "/canonical", vcs: "git" },
+    });
+
+    const project = await fetchCurrentProject("dev_1", "/entered");
+
+    expect(project).toEqual({ id: "proj_x", worktree: "/canonical", vcs: "git" });
+    const [, init] = fetchFn.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      method: "GET",
+      path: "/project/current",
+      projectPath: "/entered",
+    });
+  });
+
+  it("trims whitespace from id and worktree", async () => {
+    fetchMock({
+      ok: true,
+      status: 200,
+      body: { id: "  proj_x  ", worktree: "  /canonical  ", vcs: "git" },
+    });
+
+    await expect(fetchCurrentProject("dev_1", "/entered")).resolves.toEqual({
+      id: "proj_x",
+      worktree: "/canonical",
+      vcs: "git",
+    });
+  });
+
+  it("rejects when the response body is missing a non-empty id", async () => {
+    fetchMock({
+      ok: true,
+      status: 200,
+      body: { id: "  ", worktree: "/canonical", vcs: "git" },
+    });
+
+    await expect(fetchCurrentProject("dev_1", "/entered")).rejects.toThrow(
+      /missing a required id or canonical worktree/,
+    );
+  });
+
+  it("rejects when the response body is missing a non-empty worktree", async () => {
+    fetchMock({
+      ok: true,
+      status: 200,
+      body: { id: "proj_x", vcs: "git" },
+    });
+
+    await expect(fetchCurrentProject("dev_1", "/entered")).rejects.toThrow(
+      /missing a required id or canonical worktree/,
+    );
+  });
+
+  it("does not fall back to a directory field for worktree", async () => {
+    fetchMock({
+      ok: true,
+      status: 200,
+      body: { id: "proj_x", directory: "/canonical", vcs: "git" },
+    });
+
+    await expect(fetchCurrentProject("dev_1", "/entered")).rejects.toThrow(
+      /missing a required id or canonical worktree/,
+    );
+  });
+
+  it("rejects when the response body is not an object", async () => {
+    fetchMock({ ok: true, status: 200, body: [{ id: "x", worktree: "/x" }] });
+
+    await expect(fetchCurrentProject("dev_1", "/entered")).rejects.toThrow(
+      /missing a required id or canonical worktree/,
+    );
+  });
+
+  it("rejects when the response body is null", async () => {
+    fetchMock({ ok: true, status: 200, body: null });
+
+    await expect(fetchCurrentProject("dev_1", "/entered")).rejects.toThrow(
+      /missing a required id or canonical worktree/,
+    );
+  });
+
+  it("preserves optional OpencodeProject fields and unknown extra fields", async () => {
+    fetchMock({
+      ok: true,
+      status: 200,
+      body: {
+        id: "proj_x",
+        worktree: "/canonical",
+        vcs: "git",
+        vcsDir: "/canonical/.git",
+        lastActivityAt: "2026-08-08T00:00:00Z",
+        lastActivityTime: 1700000000,
+        time: { created: 100, initialized: 200 },
+        sessionStatuses: { ses_1: "busy", ses_2: "ignored" },
+        mainSessionIDs: ["ses_main", "", null, "ses_other"],
+        unknownExtraField: "survives",
+      },
+    });
+
+    const project = await fetchCurrentProject("dev_1", "/entered");
+    expect(project.id).toBe("proj_x");
+    expect(project.worktree).toBe("/canonical");
+    expect(project.vcs).toBe("git");
+    expect(project.vcsDir).toBe("/canonical/.git");
+    expect(project.lastActivityAt).toBe("2026-08-08T00:00:00Z");
+    expect(project.lastActivityTime).toBe(1700000000);
+    expect(project.time).toEqual({ created: 100, initialized: 200 });
+    expect(project.sessionStatuses).toEqual({ ses_1: "busy", ses_2: "ignored" });
+    expect(project.mainSessionIDs).toEqual(["ses_main", "", null, "ses_other"]);
+    expect((project as Record<string, unknown>).unknownExtraField).toBe("survives");
   });
 });
 

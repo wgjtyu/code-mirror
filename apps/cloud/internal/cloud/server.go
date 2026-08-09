@@ -19,8 +19,13 @@ var BuildTime = "unknown"
 
 type currentUserContextKey struct{}
 
-// deviceLockRegistry hands out an independent mutex per device, with reference
-// counting so entries are removed when the last locker finishes.
+// deviceLockRegistry hands out an independent semaphore per device, with
+// reference counting so entries are removed when the last waiter finishes.
+//
+// Each per-device semaphore is a buffered channel of capacity one, which
+// supports both blocking acquisition (lock) and context-aware acquisition
+// (lockContext). Canceled waiters decrement their reference count and clean
+// up the registry entry safely without ever holding the token.
 //
 // Lock ordering: a caller that needs both a device lock and the server-wide
 // deviceLifecycleMu must acquire the device lock first and release it last.
@@ -33,33 +38,65 @@ type deviceLockRegistry struct {
 }
 
 type deviceLockEntry struct {
-	mu   sync.Mutex
-	refs int
+	token chan struct{}
+	refs  int
 }
 
 func newDeviceLockRegistry() *deviceLockRegistry {
 	return &deviceLockRegistry{locks: make(map[string]*deviceLockEntry)}
 }
 
-// lock acquires the per-device lock and returns a release function.
-func (r *deviceLockRegistry) lock(deviceID string) func() {
+func (r *deviceLockRegistry) acquireEntry(deviceID string) *deviceLockEntry {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	entry := r.locks[deviceID]
 	if entry == nil {
-		entry = &deviceLockEntry{}
+		entry = &deviceLockEntry{token: make(chan struct{}, 1)}
 		r.locks[deviceID] = entry
 	}
 	entry.refs++
-	r.mu.Unlock()
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		r.mu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(r.locks, deviceID)
-		}
-		r.mu.Unlock()
+	return entry
+}
+
+func (r *deviceLockRegistry) releaseEntry(deviceID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.locks[deviceID]
+	if entry == nil {
+		return
+	}
+	entry.refs--
+	if entry.refs == 0 {
+		delete(r.locks, deviceID)
+	}
+}
+
+// lock acquires the per-device lock and returns a release function. It blocks
+// until the lock is available, using a background context so behavior is
+// equivalent to the previous sync.Mutex implementation.
+func (r *deviceLockRegistry) lock(deviceID string) func() {
+	release, err := r.lockContext(context.Background(), deviceID)
+	if err != nil {
+		panic("deviceLockRegistry.lock: background context returned error")
+	}
+	return release
+}
+
+// lockContext attempts to acquire the per-device lock, honoring ctx
+// cancelation. On success it returns a release function and nil error. If ctx
+// is canceled before the lock is acquired, it returns nil, ctx.Err() and no
+// reference is retained.
+func (r *deviceLockRegistry) lockContext(ctx context.Context, deviceID string) (func(), error) {
+	entry := r.acquireEntry(deviceID)
+	select {
+	case entry.token <- struct{}{}:
+		return func() {
+			<-entry.token
+			r.releaseEntry(deviceID)
+		}, nil
+	case <-ctx.Done():
+		r.releaseEntry(deviceID)
+		return nil, ctx.Err()
 	}
 }
 

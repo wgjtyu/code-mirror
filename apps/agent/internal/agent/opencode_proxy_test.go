@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -1758,4 +1759,633 @@ func containsString(items []string, target string) bool {
 		}
 	}
 	return false
+}
+
+type currentProjectHarness struct {
+	Workspace string
+	Project   string
+	Server    *httptest.Server
+	Proxy     OpencodeProxy
+}
+
+func newCurrentProjectHarness(t *testing.T, responseBody string) *currentProjectHarness {
+	t.Helper()
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(responseBody))
+	}))
+	t.Cleanup(server.Close)
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return server.URL, nil }}
+	return &currentProjectHarness{Workspace: workspace, Project: project, Server: server, Proxy: proxy}
+}
+
+func (h *currentProjectHarness) callCurrentProject(projectPath string) (protocol.Envelope, error) {
+	return h.Proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: projectPath})
+}
+
+func (h *currentProjectHarness) callDefault() (protocol.Envelope, error) {
+	return h.callCurrentProject(h.Project)
+}
+
+func TestOpencodeProxyCurrentProjectValidatesAndForwardsWorktree(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+
+	var upstreamPath string
+	var upstreamQuery string
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamPath = r.URL.Path
+		upstreamQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"proj_123","worktree":"` + project + `","vcs":"git","extraField":"preserved"}`))
+	}))
+	defer opencode.Close()
+
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: project})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	if upstreamPath != "/project/current" {
+		t.Fatalf("expected upstream path /project/current, got %q", upstreamPath)
+	}
+	query, err := url.ParseQuery(upstreamQuery)
+	if err != nil {
+		t.Fatalf("parse upstream query: %v", err)
+	}
+	if query.Get("directory") != project {
+		t.Fatalf("expected directory query %q, got %q", project, query.Get("directory"))
+	}
+
+	var result struct {
+		ID         string `json:"id"`
+		Worktree   string `json:"worktree"`
+		VCS        string `json:"vcs"`
+		ExtraField string `json:"extraField"`
+	}
+	if err := json.Unmarshal(response.Body, &result); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if result.ID != "proj_123" {
+		t.Fatalf("expected id proj_123 forwarded unchanged, got %q", result.ID)
+	}
+	if result.Worktree != project {
+		t.Fatalf("expected worktree %q forwarded unchanged, got %q", project, result.Worktree)
+	}
+	if result.VCS != "git" {
+		t.Fatalf("expected vcs git, got %q", result.VCS)
+	}
+	if result.ExtraField != "preserved" {
+		t.Fatalf("expected extra field preserved, got %q", result.ExtraField)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectRejectsPostMethod(t *testing.T) {
+	h := newCurrentProjectHarness(t, `{}`)
+	called := false
+	h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true })
+
+	response, err := h.Proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodPost, Path: "/project/current", ProjectPath: h.Project})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if called {
+		t.Fatal("POST /project/current should be blocked by allowlist before reaching upstream")
+	}
+	if response.Status != http.StatusForbidden {
+		t.Fatalf("expected forbidden for POST /project/current, got %#v", response)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectRejectsNonCanonicalWorktreeAlias(t *testing.T) {
+	h := newCurrentProjectHarness(t, "")
+	h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"proj_123","worktree":"` + h.Project + `/./sub/.."}`))
+	})
+	response, err := h.callDefault()
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.OK || response.Status != http.StatusBadGateway {
+		t.Fatalf("expected bad gateway for non-canonical worktree alias, got %#v", response)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectForwardsCanonicalWorktreeUnchanged(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"proj_123","worktree":"` + project + `","vcs":"git"}`))
+	}))
+	defer opencode.Close()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: project})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	var result struct {
+		ID       string `json:"id"`
+		Worktree string `json:"worktree"`
+		VCS      string `json:"vcs"`
+	}
+	if err := json.Unmarshal(response.Body, &result); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if result.ID != "proj_123" {
+		t.Fatalf("expected id proj_123 forwarded unchanged, got %q", result.ID)
+	}
+	if result.Worktree != project {
+		t.Fatalf("expected worktree %q forwarded unchanged, got %q", project, result.Worktree)
+	}
+	if result.VCS != "git" {
+		t.Fatalf("expected vcs forwarded unchanged, got %q", result.VCS)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectBadGatewayCases(t *testing.T) {
+	cases := []struct {
+		name        string
+		body        string
+		projectPath string
+		wantStatus  int
+		checkBody   string
+	}{
+		{"missing id", `{"worktree":"__PROJECT__"}`, "", http.StatusBadGateway, ""},
+		{"missing worktree", `{"id":"proj_123"}`, "", http.StatusBadGateway, ""},
+		{"array body", `[{"id":"proj_123","worktree":"__PROJECT__"}]`, "", http.StatusBadGateway, ""},
+		{"non-global root worktree", `{"id":"evil","worktree":"/"}`, "", http.StatusBadGateway, ""},
+		{"global root alias worktree", `{"id":"global","worktree":"/tmp/.."}`, "", http.StatusBadGateway, ""},
+		{"non-global root alias worktree", `{"id":"evil_alias","worktree":"/tmp/.."}`, "", http.StatusBadGateway, ""},
+		{"out-of-root worktree", `{"id":"proj_evil","worktree":"/tmp/outside-workspace"}`, "", http.StatusBadGateway, "/tmp/outside-workspace"},
+		{"id with surrounding whitespace", `{"id":"  proj_123  ","worktree":"__PROJECT__"}`, "", http.StatusBadGateway, ""},
+		{"worktree with surrounding whitespace", `{"id":"proj_123","worktree":"__PROJECT__ "}`, "", http.StatusBadGateway, ""},
+		{"upstream 503 passthrough", `{"error":"down"}`, "", http.StatusServiceUnavailable, ""},
+		{"global sentinel empty input", `{"id":"global","worktree":"/"}`, "__EMPTY__", http.StatusBadGateway, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.ReplaceAll(tc.body, "__PROJECT__", "")
+			h := newCurrentProjectHarness(t, body)
+			body = strings.ReplaceAll(tc.body, "__PROJECT__", h.Project)
+			h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if tc.wantStatus != http.StatusOK && tc.wantStatus != http.StatusBadGateway {
+					w.WriteHeader(tc.wantStatus)
+				}
+				_, _ = w.Write([]byte(body))
+			})
+			projectPath := h.Project
+			if tc.projectPath == "__EMPTY__" {
+				projectPath = ""
+			}
+			response, err := h.callCurrentProject(projectPath)
+			if err != nil {
+				t.Fatalf("proxy handle: %v", err)
+			}
+			if response.Status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Status, tc.wantStatus)
+			}
+			if tc.wantStatus == http.StatusBadGateway && response.OK {
+				t.Fatal("expected !OK for bad gateway")
+			}
+			if tc.checkBody != "" {
+				if strings.Contains(response.Error, tc.checkBody) {
+					t.Fatalf("error message must not leak %q, got %q", tc.checkBody, response.Error)
+				}
+				if strings.Contains(string(response.Body), tc.checkBody) {
+					t.Fatal("response body must not leak raw path")
+				}
+			}
+		})
+	}
+}
+
+func TestOpencodeProxyCurrentProjectNilManagerFailsClosed(t *testing.T) {
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"proj_123","worktree":"/tmp/anything"}`))
+	}))
+	defer opencode.Close()
+
+	proxy := OpencodeProxy{ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current"})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.OK || response.Status != http.StatusBadGateway {
+		t.Fatalf("expected bad gateway with nil manager, got %#v", response)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectGlobalSentinelSubstitutesInput(t *testing.T) {
+	workspace := t.TempDir()
+	wfNest := filepath.Join(workspace, "wfNest")
+	if err := os.Mkdir(wfNest, 0o755); err != nil {
+		t.Fatalf("mkdir wfNest: %v", err)
+	}
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"global","worktree":"/","vcs":null}`))
+	}))
+	defer opencode.Close()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: wfNest})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(response.Body, &result); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	id, _ := result["id"].(string)
+	if !strings.HasPrefix(id, "global_") || len(id) != 39 {
+		t.Fatalf("expected effective id global_<32hex>, got %q", id)
+	}
+	if id == "global" {
+		t.Fatal("expected effective id to not be raw 'global'")
+	}
+	if result["worktree"] != wfNest {
+		t.Fatalf("expected worktree %q, got %v", wfNest, result["worktree"])
+	}
+	if _, ok := result["vcs"]; !ok {
+		t.Fatalf("expected vcs field preserved, got %#v", result)
+	}
+	if id != globalProjectEffectiveID(wfNest) {
+		t.Fatalf("expected deterministic id %q, got %q", globalProjectEffectiveID(wfNest), id)
+	}
+}
+
+func TestGlobalProjectEffectiveIDDeterministic(t *testing.T) {
+	dir := "/workspace/wfNest"
+	first := globalProjectEffectiveID(dir)
+	second := globalProjectEffectiveID(dir)
+	if first != second {
+		t.Fatalf("expected deterministic id, got %q and %q", first, second)
+	}
+	if !strings.HasPrefix(first, "global_") || len(first) != 39 {
+		t.Fatalf("expected format global_<32hex>, got %q (len %d)", first, len(first))
+	}
+	sum := sha256.Sum256([]byte("code-mirror/global-project\x00" + dir))
+	expected := fmt.Sprintf("global_%x", sum[:16])
+	if first != expected {
+		t.Fatalf("expected %q, got %q", expected, first)
+	}
+}
+
+func TestGlobalProjectEffectiveIDNormalizedInputsSame(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	unclean := project + "/./sub/.."
+	cleanID := globalProjectEffectiveID(project)
+	uncleanID := globalProjectEffectiveID(filepath.Clean(unclean))
+	if cleanID != uncleanID {
+		t.Fatalf("expected normalized inputs to produce same id, got %q and %q", cleanID, uncleanID)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectGlobalSentinelDistinctInputs(t *testing.T) {
+	workspace := t.TempDir()
+	first := filepath.Join(workspace, "first")
+	second := filepath.Join(workspace, "second")
+	if err := os.MkdirAll(first, 0o755); err != nil {
+		t.Fatalf("mkdir first: %v", err)
+	}
+	if err := os.MkdirAll(second, 0o755); err != nil {
+		t.Fatalf("mkdir second: %v", err)
+	}
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"global","worktree":"/"}`))
+	}))
+	defer opencode.Close()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+
+	firstResp, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: first})
+	if err != nil {
+		t.Fatalf("first handle: %v", err)
+	}
+	if !firstResp.OK {
+		t.Fatalf("first response not ok: %#v", firstResp)
+	}
+	secondResp, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: second})
+	if err != nil {
+		t.Fatalf("second handle: %v", err)
+	}
+	if !secondResp.OK {
+		t.Fatalf("second response not ok: %#v", secondResp)
+	}
+	var firstResult, secondResult struct {
+		ID       string `json:"id"`
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(firstResp.Body, &firstResult); err != nil {
+		t.Fatalf("unmarshal first: %v", err)
+	}
+	if err := json.Unmarshal(secondResp.Body, &secondResult); err != nil {
+		t.Fatalf("unmarshal second: %v", err)
+	}
+	if firstResult.ID == secondResult.ID {
+		t.Fatalf("expected distinct effective ids, both got %q", firstResult.ID)
+	}
+	if firstResult.Worktree == secondResult.Worktree {
+		t.Fatalf("expected distinct worktrees, both got %q", firstResult.Worktree)
+	}
+	if firstResult.Worktree != first {
+		t.Fatalf("expected first worktree %q, got %q", first, firstResult.Worktree)
+	}
+	if secondResult.Worktree != second {
+		t.Fatalf("expected second worktree %q, got %q", second, secondResult.Worktree)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectGlobalNonRootStaysRawGlobal(t *testing.T) {
+	h := newCurrentProjectHarness(t, "")
+	h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"global","worktree":"` + h.Project + `"}`))
+	})
+	response, err := h.callDefault()
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	var result struct {
+		ID       string `json:"id"`
+		Worktree string `json:"worktree"`
+	}
+	if err := json.Unmarshal(response.Body, &result); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if result.ID != "global" {
+		t.Fatalf("expected raw global id for non-root worktree, got %q", result.ID)
+	}
+	if result.Worktree != h.Project {
+		t.Fatalf("expected worktree %q, got %q", h.Project, result.Worktree)
+	}
+}
+
+func TestIsFilesystemRoot(t *testing.T) {
+	if !isFilesystemRoot("/") {
+		t.Fatal("expected / to be filesystem root")
+	}
+	if isFilesystemRoot("/tmp") {
+		t.Fatal("expected /tmp not to be filesystem root")
+	}
+	workspace := t.TempDir()
+	if isFilesystemRoot(workspace) {
+		t.Fatalf("expected temp dir %q not to be filesystem root", workspace)
+	}
+}
+
+func TestIsFilesystemRootRejectsUncleanForms(t *testing.T) {
+	cases := []struct{ name, path string }{
+		{"/tmp/..", "/tmp/.."},
+		{"//", "//"},
+		{"/./", "/./"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if isFilesystemRoot(tc.path) {
+				t.Fatalf("expected %q to not be considered filesystem root (must be clean)", tc.path)
+			}
+		})
+	}
+}
+
+func TestOpencodeProxyCurrentProjectPreservesLargeInteger(t *testing.T) {
+	h := newCurrentProjectHarness(t, "")
+	largeInt := "9007199254740993"
+	h.Server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"proj_123","worktree":"` + h.Project + `","largeNumber":` + largeInt + `,"tinyNumber":1,"nested":{"value":` + largeInt + `}}`))
+	})
+	response, err := h.callDefault()
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if !response.OK || response.Status != http.StatusOK {
+		t.Fatalf("unexpected response %#v", response)
+	}
+	if !strings.Contains(string(response.Body), `"largeNumber":`+largeInt) {
+		t.Fatalf("expected large integer to be preserved verbatim, got %s", response.Body)
+	}
+	if !strings.Contains(string(response.Body), `"value":`+largeInt) {
+		t.Fatalf("expected nested large integer to be preserved verbatim, got %s", response.Body)
+	}
+}
+
+func TestValidateCurrentProjectDirectorySymlinkInsideRootAccepted(t *testing.T) {
+	workspace := t.TempDir()
+	realDir := filepath.Join(workspace, "real")
+	linkDir := filepath.Join(workspace, "link")
+	if err := os.Mkdir(realDir, 0o755); err != nil {
+		t.Fatalf("mkdir real: %v", err)
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	validated, err := validateCurrentProjectDirectory(manager, linkDir)
+	if err != nil {
+		t.Fatalf("expected symlink inside root to be accepted, got %v", err)
+	}
+	if validated != linkDir {
+		t.Fatalf("expected lexical spelling %q preserved, got %q", linkDir, validated)
+	}
+}
+
+func TestValidateCurrentProjectDirectorySymlinkEscapingRootRejected(t *testing.T) {
+	outside := t.TempDir()
+	workspace := t.TempDir()
+	linkDir := filepath.Join(workspace, "escape")
+	if err := os.Symlink(outside, linkDir); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	_, err := validateCurrentProjectDirectory(manager, linkDir)
+	if err == nil {
+		t.Fatal("expected symlink escaping root to be rejected")
+	}
+}
+
+func TestOpencodeProxyCurrentProjectReturnedSymlinkEscapingRejected(t *testing.T) {
+	outside := t.TempDir()
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	linkDir := filepath.Join(workspace, "escape")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	if err := os.Symlink(outside, linkDir); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"proj_evil","worktree":"` + linkDir + `"}`))
+	}))
+	defer opencode.Close()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: project})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if response.OK || response.Status != http.StatusBadGateway {
+		t.Fatalf("expected bad gateway for returned symlink escaping root, got %#v", response)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectInputSymlinkEscapingNeverReachesUpstream(t *testing.T) {
+	outside := t.TempDir()
+	workspace := t.TempDir()
+	linkDir := filepath.Join(workspace, "escape")
+	if err := os.Symlink(outside, linkDir); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	upstreamCalled := false
+	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalled = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"global","worktree":"/"}`))
+	}))
+	defer opencode.Close()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: linkDir})
+	if err != nil {
+		t.Fatalf("proxy handle: %v", err)
+	}
+	if upstreamCalled {
+		t.Fatal("out-of-root symlink input must not reach upstream")
+	}
+	if response.OK || response.Status != http.StatusBadGateway {
+		t.Fatalf("expected bad gateway for input symlink escaping root, got %#v", response)
+	}
+}
+
+func TestValidateCurrentProjectDirectoryRootSymlink(t *testing.T) {
+	outside := t.TempDir()
+	workspaceParent := t.TempDir()
+	realRoot := filepath.Join(outside, "realroot")
+	linkRoot := filepath.Join(workspaceParent, "root")
+	insideReal := filepath.Join(realRoot, "inside")
+	if err := os.MkdirAll(insideReal, 0o755); err != nil {
+		t.Fatalf("mkdir insideReal: %v", err)
+	}
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{linkRoot}})
+	validated, err := validateCurrentProjectDirectory(manager, insideReal)
+	if err == nil {
+		t.Fatalf("expected inside-real-root with link-root config to be rejected: got %q", validated)
+	}
+	validated, err = validateCurrentProjectDirectory(manager, filepath.Join(linkRoot, "inside"))
+	if err != nil {
+		t.Fatalf("expected inside-link-root to be accepted, got %v", err)
+	}
+	if validated != filepath.Join(linkRoot, "inside") {
+		t.Fatalf("expected lexical spelling preserved, got %q", validated)
+	}
+}
+
+func TestOpencodeProxyCurrentProjectRootAliasRejectedWhenUpstreamReturnsNonGlobal(t *testing.T) {
+	workspace := t.TempDir()
+	project := filepath.Join(workspace, "project")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatalf("mkdir project: %v", err)
+	}
+	rootPath := string(filepath.Separator)
+	cleanedRoot := filepath.Clean(rootPath)
+	volume := filepath.VolumeName(cleanedRoot)
+	rootWithVolume := volume + string(filepath.Separator)
+	if filepath.Clean(rootWithVolume) != filepath.Clean(cleanedRoot) {
+		t.Skipf("skipping: unable to determine platform filesystem root")
+	}
+
+	cases := []struct {
+		name     string
+		id       string
+		worktree string
+	}{
+		{"global id with dot-slash root alias", "global", rootWithVolume + "." + string(filepath.Separator)},
+		{"non-global id with dot-slash root alias", "evil_root", rootWithVolume + "." + string(filepath.Separator)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"` + tc.id + `","worktree":"` + tc.worktree + `"}`))
+			}))
+			defer opencode.Close()
+			manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{rootWithVolume}})
+			proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return opencode.URL, nil }}
+			response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/project/current", ProjectPath: project})
+			if err != nil {
+				t.Fatalf("proxy handle: %v", err)
+			}
+			if response.OK || response.Status != http.StatusBadGateway {
+				t.Fatalf("expected bad gateway for root alias %q with id %q, got %#v", tc.worktree, tc.id, response)
+			}
+		})
+	}
+}
+
+func TestValidateCurrentProjectDirectoryRejectsNonDirs(t *testing.T) {
+	workspace := t.TempDir()
+	missing := filepath.Join(workspace, "missing")
+	filePath := filepath.Join(workspace, "file.txt")
+	if err := os.WriteFile(filePath, []byte("hi"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		{"nonexistent", missing},
+		{"file instead of directory", filePath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := validateCurrentProjectDirectory(manager, tc.path)
+			if err == nil {
+				t.Fatalf("expected %s to be rejected", tc.name)
+			}
+		})
+	}
 }

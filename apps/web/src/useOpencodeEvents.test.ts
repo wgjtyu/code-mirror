@@ -671,6 +671,234 @@ describe("useOpencodeEvents", () => {
     expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_visible", "ses_invisible", "ses_middle"]);
   });
 
+  it("routes session.updated with projectPath and global projectID to the correct path-scoped project cache", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_a", activeProjectId: "proj_a", activeProjectPath: "/workspace/a", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_a",
+      sessions: [{ id: "ses_a", title: "Session A", projectID: "proj_a" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/b": [{ id: "ses_b_existing", title: "Existing B", projectID: "proj_b" }],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "global",
+      projectPath: "/workspace/b",
+      sessionID: "ses_b_new",
+      session: { id: "ses_b_new", title: "New B", directory: "/workspace/b", projectID: "global" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_a"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/b"].map((session) => session.id)).toEqual(["ses_b_new", "ses_b_existing"]);
+  });
+
+  it("applies session.updated with projectPath match to active project despite projectID mismatch", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_b", activeProjectId: "proj_b", activeProjectPath: "/workspace/b", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_b",
+      sessions: [{ id: "ses_b", title: "Session B", projectID: "proj_b" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "global",
+      projectPath: "/workspace/b",
+      sessionID: "ses_b_new",
+      session: { id: "ses_b_new", title: "New B", directory: "/workspace/b", projectID: "global" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_b_new", "ses_b"]);
+  });
+
+  it("does not apply session.updated with mismatched projectPath to the active project even when projectID is global", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_a", activeProjectId: "proj_a", activeProjectPath: "/workspace/a", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_a",
+      sessions: [{ id: "ses_a", title: "Session A", projectID: "proj_a" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/b": [],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "global",
+      projectPath: "/workspace/b",
+      sessionID: "ses_b_only",
+      session: { id: "ses_b_only", title: "B Only", directory: "/workspace/b", projectID: "global" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_a"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/b"].map((session) => session.id)).toEqual(["ses_b_only"]);
+  });
+
+  it("explicit projectPath prevents a catalog project with matching raw id from capturing the event", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectId: "proj_current", activeProjectPath: "/workspace/app", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessions: [{ id: "ses_current", title: "Current", projectID: "proj_current" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_current", worktree: "/workspace/app" },
+          { id: "global", worktree: "/workspace/global-worktree" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/global-worktree": [{ id: "ses_global", title: "Global Session", projectID: "global" }],
+        "dev_1:/workspace/other": [{ id: "ses_other", title: "Other Session", projectID: "proj_other" }],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "global",
+      projectPath: "/workspace/other",
+      sessionID: "ses_path_other",
+      session: { id: "ses_path_other", title: "Path Other", directory: "/workspace/other", projectID: "global" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_current"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/global-worktree"].map((session) => session.id)).toEqual(["ses_global"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/other"].map((session) => session.id)).toEqual(["ses_path_other", "ses_other"]);
+  });
+
+  it("explicit mismatched projectPath overrides matching projectID so active sessions unchanged and event cached under path", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_a", activeProjectId: "proj_a", activeProjectPath: "/workspace/a", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_a",
+      sessions: [{ id: "ses_a", title: "Session A", projectID: "proj_a" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/b": [{ id: "ses_b_existing", title: "Existing B", projectID: "proj_b" }],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "proj_a",
+      projectPath: "/workspace/b",
+      sessionID: "ses_path_b",
+      session: { id: "ses_path_b", title: "Path B", directory: "/workspace/b", projectID: "proj_a" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_a"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/a"]).toBeUndefined();
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/b"].map((session) => session.id)).toEqual(["ses_path_b", "ses_b_existing"]);
+  });
+
+  it("preserves existing ID-based session.updated behavior when event has no projectPath", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectId: "proj_current", activeProjectPath: "/workspace/app", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessions: [{ id: "ses_current", title: "Current", projectID: "proj_current" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_current", worktree: "/workspace/app" },
+          { id: "proj_other", worktree: "/workspace/other" },
+        ],
+      },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/other": [{ id: "ses_existing", title: "Existing", projectID: "proj_other" }],
+      },
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectID: "proj_other",
+      sessionID: "ses_no_path",
+      session: { id: "ses_no_path", title: "No Path", directory: "/workspace/other", projectID: "proj_other" },
+    });
+
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["ses_current"]);
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/other"].map((session) => session.id)).toEqual(["ses_no_path", "ses_existing"]);
+  });
+
+  it("explicit envelope projectPath is authoritative in session project index over session.directory", () => {
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectId: "proj_b", activeProjectPath: "/workspace/b", setSessions: (value) => useWebStore.getState().setSessions(value) });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessions: [{ id: "ses_current", title: "Current", projectID: "proj_b" }],
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+      sessionProjectIndex: {},
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectPath: "/workspace/a",
+      projectID: "global",
+      sessionID: "ses_cross",
+      session: { id: "ses_cross", title: "Cross", directory: "/workspace/b", projectID: "global" },
+    });
+
+    expect(useWebStore.getState().sessionProjectIndex["ses_cross"]?.projectPath).toBe("/workspace/a");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/a"].map((session) => session.id)).toContain("ses_cross");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/a"][0].directory).toBe("/workspace/a");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:/workspace/b"]).toBeUndefined();
+  });
+
+  it("explicit envelope projectPath is authoritative in active session list directory", () => {
+    const setSessions = vi.fn();
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectId: "proj_current", activeProjectPath: "/workspace/app", setSessions });
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessions: [{ id: "ses_current", title: "Current", projectID: "proj_current", directory: "/workspace/app" }],
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_current", worktree: "/workspace/app" }],
+      },
+      sessionProjectIndex: {},
+    });
+
+    applyOpencodeEvent({
+      type: "session.updated",
+      projectPath: "/workspace/app",
+      projectID: "global",
+      sessionID: "ses_current",
+      session: { id: "ses_current", title: "Updated", directory: "/workspace/other", projectID: "global" },
+    });
+
+    expect(setSessions).toHaveBeenCalledTimes(1);
+    const updater = setSessions.mock.calls[0][0];
+    const result = updater([{ id: "ses_current", title: "Old", projectID: "proj_current", directory: "/workspace/app" }]);
+    expect(result[0].directory).toBe("/workspace/app");
+  });
+
   it("only updates project runtime status for known main sessions, not sub-agents or unknown sessions", () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",

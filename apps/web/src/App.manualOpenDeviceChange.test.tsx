@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 it("cancels a pending manual Open when the selected device changes", async () => {
-  let releaseSessions: (() => void) | undefined;
+  let releaseCurrent: (() => void) | undefined;
   const device = { id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" };
   const otherDevice = { ...device, id: "dev_2", name: "Other" };
   const fetchMock = mockFetch([
@@ -29,26 +29,26 @@ it("cancels a pending manual Open when the selected device changes", async () =>
     { path: "/api/resources/projects", body: { projects: [] } },
     { path: "/api/resources/sessions", body: { sessions: [] } },
     { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
-    { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session", delay: new Promise<void>((resolve) => { releaseSessions = resolve; }), body: { ok: true, status: 200, body: [{ id: "ses_late", title: "Late", directory: "/workspace/late" }] } },
+    { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project/current", delay: new Promise<void>((resolve) => { releaseCurrent = resolve; }), body: { ok: true, status: 200, body: { id: "proj_late", worktree: "/workspace/late", vcs: "git" } } },
   ], { matchByPath: true });
   const { getPathname } = renderApp("/devices/dev_1/projects");
 
   await userEvent.type(await screen.findByLabelText("Project path"), "/workspace/late");
   await userEvent.click(screen.getByRole("button", { name: "Open" }));
-  await waitFor(() => expect(sessionRequests(fetchMock)).toHaveLength(1));
-  const signal = sessionRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
+  await waitFor(() => expect(currentProjectRequests(fetchMock)).toHaveLength(1));
+  const signal = currentProjectRequests(fetchMock)[0]?.[1]?.signal as AbortSignal;
   act(() => useWebStore.getState().setSelectedDeviceId("dev_2"));
 
   await waitFor(() => expect(signal.aborted).toBe(true));
-  await act(async () => { releaseSessions?.(); });
+  await act(async () => { releaseCurrent?.(); });
   expect(getPathname()).toBe("/devices/dev_1/projects");
   expect(screen.queryByText(/Unable to open project/)).not.toBeInTheDocument();
 });
 
-function sessionRequests(fetchMock: ReturnType<typeof mockFetch>) {
+function currentProjectRequests(fetchMock: ReturnType<typeof mockFetch>) {
   return fetchMock.mock.calls.filter(([, init]) => {
     try {
-      return JSON.parse(String(init?.body || "{}")).path === "/session";
+      return JSON.parse(String(init?.body || "{}")).path === "/project/current";
     } catch {
       return false;
     }

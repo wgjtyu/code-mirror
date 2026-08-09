@@ -433,7 +433,9 @@ func TestReplacedTunnelCannotPersistStaleSessionMetadata(t *testing.T) {
 	unlock()
 
 	request := protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: "/workspace/app"}
-	server.cacheOpencodeMetadataForTunnel(device.OwnerUserID, device.ID, first, request, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_before"}]`)})
+	if err := server.cacheOpencodeMetadataForTunnel(context.Background(), device.OwnerUserID, device.ID, first, request, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_before"}]`)}); err != nil {
+		t.Fatalf("current tunnel persistence returned error: %v", err)
+	}
 	if _, err := server.resources.sessionByID("ses_before"); err != nil {
 		t.Fatalf("current tunnel metadata was not persisted: %v", err)
 	}
@@ -441,7 +443,9 @@ func TestReplacedTunnelCannotPersistStaleSessionMetadata(t *testing.T) {
 	unlock = server.deviceLocks.lock(device.ID)
 	server.tunnels.set(device.ID, second)
 	unlock()
-	server.cacheOpencodeMetadataForTunnel(device.OwnerUserID, device.ID, first, request, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_after"}]`)})
+	if err := server.cacheOpencodeMetadataForTunnel(context.Background(), device.OwnerUserID, device.ID, first, request, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_after"}]`)}); err != nil {
+		t.Fatalf("replaced tunnel persistence returned error: %v", err)
+	}
 	if _, err := server.resources.sessionByID("ses_after"); err == nil {
 		t.Fatal("replaced tunnel recreated stale session metadata")
 	}

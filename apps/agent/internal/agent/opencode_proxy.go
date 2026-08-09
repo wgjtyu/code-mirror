@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,6 +129,9 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
+	}
+	if request.Method == http.MethodGet && request.Path == "/project/current" {
+		return p.handleCurrentProject(ctx, request)
 	}
 	if p.isRealtimeSnapshotRequest(request) {
 		return p.handleRealtimeSnapshot(ctx, request)
@@ -676,6 +681,153 @@ func (p *OpencodeProxy) handleRestart(ctx context.Context, request protocol.Enve
 	zap.L().Info("opencode restarted", zap.String("serveRoot", result.ServeRoot), zap.String("baseURL", result.BaseURL), zap.Int("pid", result.PID))
 	p.pageCache().clear()
 	return protocol.Envelope{OK: true, Status: http.StatusOK, Body: body}, nil
+}
+
+func (p *OpencodeProxy) handleCurrentProject(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	if p.Manager == nil {
+		return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "current project validation unavailable"}, nil
+	}
+	if _, err := validateCurrentProjectDirectory(p.Manager, request.ProjectPath); err != nil {
+		return invalidCurrentProjectResponse("opencode current project input directory outside workspace roots"), nil
+	}
+	response, err := p.handle(ctx, request, true)
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if !response.OK {
+		return response, nil
+	}
+	var project map[string]json.RawMessage
+	if decodeErr := json.Unmarshal(response.Body, &project); decodeErr != nil || project == nil {
+		return invalidCurrentProjectResponse("opencode current project response malformed"), nil
+	}
+	var id string
+	if raw, ok := project["id"]; !ok {
+		return invalidCurrentProjectResponse("opencode current project missing id"), nil
+	} else if decodeErr := json.Unmarshal(raw, &id); decodeErr != nil {
+		return invalidCurrentProjectResponse("opencode current project id not a string"), nil
+	}
+	if strings.TrimSpace(id) == "" {
+		return invalidCurrentProjectResponse("opencode current project missing id"), nil
+	}
+	if id != strings.TrimSpace(id) {
+		return invalidCurrentProjectResponse("opencode current project id has surrounding whitespace"), nil
+	}
+	var worktree string
+	if raw, ok := project["worktree"]; !ok {
+		return invalidCurrentProjectResponse("opencode current project missing worktree"), nil
+	} else if decodeErr := json.Unmarshal(raw, &worktree); decodeErr != nil {
+		return invalidCurrentProjectResponse("opencode current project worktree not a string"), nil
+	}
+	if strings.TrimSpace(worktree) == "" {
+		return invalidCurrentProjectResponse("opencode current project missing worktree"), nil
+	}
+	if worktree != strings.TrimSpace(worktree) {
+		return invalidCurrentProjectResponse("opencode current project worktree has surrounding whitespace"), nil
+	}
+	if isFilesystemRoot(worktree) && id != "global" {
+		return invalidCurrentProjectResponse("opencode current project root worktree with non-global id"), nil
+	}
+	var effectiveID string
+	var validatedWorktree string
+	var validateErr error
+	if id == "global" && isFilesystemRoot(worktree) {
+		validatedWorktree, validateErr = validateCurrentProjectDirectory(p.Manager, request.ProjectPath)
+		if validateErr != nil || validatedWorktree == "" {
+			return invalidCurrentProjectResponse("opencode current project global sentinel with invalid input directory"), nil
+		}
+		effectiveID = globalProjectEffectiveID(validatedWorktree)
+	} else {
+		validatedWorktree, validateErr = validateCurrentProjectDirectory(p.Manager, worktree)
+		if validateErr != nil {
+			return invalidCurrentProjectResponse("opencode current project worktree outside workspace roots"), nil
+		}
+		if isFilesystemRoot(validatedWorktree) {
+			return invalidCurrentProjectResponse("opencode current project resolved worktree is filesystem root"), nil
+		}
+		if validatedWorktree != worktree {
+			return invalidCurrentProjectResponse("opencode current project worktree is not a canonical path"), nil
+		}
+		effectiveID = id
+	}
+	idRaw, marshalErr := json.Marshal(effectiveID)
+	if marshalErr != nil {
+		return protocol.Envelope{}, marshalErr
+	}
+	worktreeRaw, marshalErr := json.Marshal(validatedWorktree)
+	if marshalErr != nil {
+		return protocol.Envelope{}, marshalErr
+	}
+	project["id"] = idRaw
+	project["worktree"] = worktreeRaw
+	body, marshalErr := json.Marshal(project)
+	if marshalErr != nil {
+		return protocol.Envelope{}, marshalErr
+	}
+	response.Body = body
+	return response, nil
+}
+
+func invalidCurrentProjectResponse(warnMsg string) protocol.Envelope {
+	zap.L().Warn(warnMsg)
+	return protocol.Envelope{OK: false, Status: http.StatusBadGateway, Error: "invalid current project response"}
+}
+
+func isFilesystemRoot(path string) bool {
+	if path != filepath.Clean(path) {
+		return false
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	if absolute != filepath.Clean(absolute) {
+		return false
+	}
+	volume := filepath.VolumeName(absolute)
+	rootPath := volume + string(filepath.Separator)
+	return filepath.Clean(absolute) == filepath.Clean(rootPath)
+}
+
+func validateCurrentProjectDirectory(manager *OpencodeManager, candidate string) (string, error) {
+	lexical, err := manager.validateRequestDirectory(candidate)
+	if err != nil || lexical == "" {
+		return "", fmt.Errorf("invalid current project directory")
+	}
+	info, statErr := os.Stat(lexical)
+	if statErr != nil || !info.IsDir() {
+		return "", fmt.Errorf("invalid current project directory")
+	}
+	resolved, evalErr := filepath.EvalSymlinks(lexical)
+	if evalErr != nil {
+		return "", fmt.Errorf("invalid current project directory")
+	}
+	resolved = filepath.Clean(resolved)
+	for _, root := range manager.config.WorkspaceRoots {
+		absoluteRoot, rootErr := filepath.Abs(root)
+		if rootErr != nil {
+			continue
+		}
+		absoluteRoot = filepath.Clean(absoluteRoot)
+		resolvedRoot, evalRootErr := filepath.EvalSymlinks(absoluteRoot)
+		if evalRootErr != nil {
+			continue
+		}
+		resolvedRoot = filepath.Clean(resolvedRoot)
+		relative, relErr := filepath.Rel(resolvedRoot, resolved)
+		if relErr != nil {
+			continue
+		}
+		if relative == "." || (!strings.HasPrefix(relative, "..") && !filepath.IsAbs(relative)) {
+			return lexical, nil
+		}
+	}
+	return "", fmt.Errorf("invalid current project directory")
+}
+
+func globalProjectEffectiveID(validatedDirectory string) string {
+	sum := sha256.Sum256([]byte("code-mirror/global-project\x00" + validatedDirectory))
+	return fmt.Sprintf("global_%x", sum[:16])
 }
 
 func (p *OpencodeProxy) pageCache() *messagePageCache {
