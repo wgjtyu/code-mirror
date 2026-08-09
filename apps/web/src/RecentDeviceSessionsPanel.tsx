@@ -139,10 +139,12 @@ export function RecentDeviceSessionsPanel({
                 session.directory ||
                 "";
               const projectKey = projectPath ? `${deviceId}:${projectPath}` : "";
-              const runtimeStatus = projectKey
-                ? runtimeStatusByProjectKey[projectKey]?.[session.id]
+              const runtimeStatus = statusVisible
+                ? projectKey
+                  ? runtimeStatusByProjectKey[projectKey]?.[session.id]
+                  : undefined
                 : undefined;
-              const pendingCount = statusVisible
+              const pendingCount = projectPath
                 ? pendingCountForDeviceSession(
                     deviceId,
                     session.id,
@@ -157,7 +159,7 @@ export function RecentDeviceSessionsPanel({
                 runtimeStatus === "attention" ||
                 runtimeStatus === "idle";
               const status =
-                statusVisible && projectKey && (pendingCount > 0 || hasExplicitStatus)
+                projectKey && (pendingCount > 0 || (statusVisible && hasExplicitStatus))
                   ? getSessionCardStatus({
                       runtimeStatus,
                       pendingCount,

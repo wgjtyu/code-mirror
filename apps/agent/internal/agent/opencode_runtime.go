@@ -12,6 +12,7 @@ type opencodeRuntimeState struct {
 	Status        string
 	BusySessions  map[string]bool
 	RetrySessions map[string]bool
+	UnscopedRetry bool
 	LastRequest   time.Time
 	LastEvent     time.Time
 	StatusError   string
@@ -36,6 +37,7 @@ func (m *OpencodeManager) MarkRequest(requestDirectory string, method string, pa
 	state.Status = "busy"
 	state.LastRequest = time.Now()
 	state.StatusError = ""
+	state.UnscopedRetry = false
 	if sessionID != "" {
 		state.BusySessions[sessionID] = true
 		delete(state.RetrySessions, sessionID)
@@ -63,6 +65,7 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 	case "session.status":
 		if event.StatusType == "busy" {
 			state.Status = "busy"
+			state.UnscopedRetry = false
 			if event.SessionID != "" {
 				state.BusySessions[event.SessionID] = true
 				delete(state.RetrySessions, event.SessionID)
@@ -74,14 +77,22 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 			} else {
 				state.BusySessions = map[string]bool{}
 				state.RetrySessions = map[string]bool{}
+				state.UnscopedRetry = false
 			}
 			state.Status = runtimeActivityStatus(state)
 		} else if event.StatusType == "retry" {
 			if event.SessionID != "" {
 				delete(state.BusySessions, event.SessionID)
 				state.RetrySessions[event.SessionID] = true
+				state.Status = runtimeActivityStatus(state)
+			} else {
+				if len(state.BusySessions) > 0 {
+					state.Status = "busy"
+				} else {
+					state.Status = "retry"
+				}
+				state.UnscopedRetry = true
 			}
-			state.Status = runtimeActivityStatus(state)
 		}
 	case "session.idle":
 		if event.SessionID != "" {
@@ -90,6 +101,7 @@ func (m *OpencodeManager) ApplyEvent(requestDirectory string, body json.RawMessa
 		} else {
 			state.BusySessions = map[string]bool{}
 			state.RetrySessions = map[string]bool{}
+			state.UnscopedRetry = false
 		}
 		state.Status = runtimeActivityStatus(state)
 	}
@@ -165,6 +177,9 @@ func runtimeActivityStatus(state opencodeRuntimeState) string {
 		return "busy"
 	}
 	if len(state.RetrySessions) > 0 {
+		return "retry"
+	}
+	if state.UnscopedRetry {
 		return "retry"
 	}
 	return "idle"

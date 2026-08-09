@@ -1089,6 +1089,120 @@ describe("useOpencodeEvents", () => {
     expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/app"]).toBeUndefined();
   });
 
+  it("pathless status event with session only in sessionProjectIndex does not update manual workspace", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_manual", worktree: "/manual/a" }],
+      },
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: {
+        "dev_1:/manual/a": [{ id: "ses_shared", parentState: "root" } as Session],
+      },
+      sessionProjectIndex: {
+        ses_shared: { projectPath: "/manual/a", deviceId: "dev_1" },
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/manual/a" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      sessionID: "ses_shared",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"]).toBeUndefined();
+  });
+
+  it("pathless status event with duplicate session IDs across manual paths updates neither", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/manual/a" },
+          { id: "proj_b", worktree: "/manual/b" },
+        ],
+      },
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: {
+        "dev_1:/manual/a": [{ id: "ses_shared", parentState: "root" } as Session],
+        "dev_1:/manual/b": [{ id: "ses_shared", parentState: "root" } as Session],
+      },
+      sessionProjectIndex: {
+        ses_shared: { projectPath: "/manual/a", deviceId: "dev_1" },
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/manual/a" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      sessionID: "ses_shared",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"]).toBeUndefined();
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/b"]).toBeUndefined();
+  });
+
+  it("explicit projectPath status event updates only the matching manual workspace path", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/manual/a" },
+          { id: "proj_b", worktree: "/manual/b" },
+        ],
+      },
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: {
+        "dev_1:/manual/a": [{ id: "ses_shared", parentState: "root" } as Session],
+        "dev_1:/manual/b": [{ id: "ses_shared", parentState: "root" } as Session],
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/manual/a" });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/manual/b",
+      sessionID: "ses_shared",
+      status: "busy",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"]).toBeUndefined();
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/b"]).toEqual({ ses_shared: "busy" });
+  });
+
+  it("explicit projectPath idle event updates only the matching manual workspace path", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/manual/a" },
+          { id: "proj_b", worktree: "/manual/b" },
+        ],
+      },
+      mainSessionIDsByProjectKey: {},
+      sessionsByProjectKey: {
+        "dev_1:/manual/a": [{ id: "ses_shared", parentState: "root" } as Session],
+        "dev_1:/manual/b": [{ id: "ses_shared", parentState: "root" } as Session],
+      },
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/manual/a": { ses_shared: "busy" },
+        "dev_1:/manual/b": { ses_shared: "busy" },
+      },
+    });
+    const { applyOpencodeEvent } = createEvents({ currentSessionId: "ses_current", activeProjectPath: "/manual/a" });
+
+    applyOpencodeEvent({
+      type: "session.idle",
+      projectPath: "/manual/b",
+      sessionID: "ses_shared",
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/a"]).toEqual({ ses_shared: "busy" });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/b"]).toEqual({ ses_shared: "idle" });
+  });
+
   it("calls onInboxInteractionDiscovered on permission.asked but not on updates or duplicates", () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
@@ -1241,7 +1355,7 @@ describe("useOpencodeEvents", () => {
     expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", { kind: "permission", id: "perm_1" }, "dev_1", "/workspace/app");
   });
 
-  it("passes explicit permission deviceId to resolvePendingProjectPath for device-scoped index lookup", () => {
+  it("permission event uses explicit projectPath from permission body without calling resolvePendingProjectPath", () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
       selectedSessionId: "ses_current",
@@ -1259,11 +1373,288 @@ describe("useOpencodeEvents", () => {
       permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
     });
 
-    expect(resolvePendingProjectPath).toHaveBeenCalledWith("ses_current", "/workspace/app", "dev_1");
+    expect(resolvePendingProjectPath).not.toHaveBeenCalled();
+    expect(useWebStore.getState().pendingPermissions[0]?.projectPath).toBe("/workspace/app");
+  });
+
+  it("pathless permission event does not stamp a path from sessionProjectIndex; triggers resolver", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessionProjectIndex: {
+        ses_current: { projectPath: "/workspace/a", deviceId: "dev_1", title: "Workspace A" },
+      },
+      pendingPermissions: [],
+    });
+    const resolvePendingSessionProject = vi.fn(() => Promise.resolve());
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      activeProjectPath: "/workspace/a",
+      resolvePendingSessionProject,
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(useWebStore.getState().pendingPermissions[0]?.projectPath).toBe("");
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith(
+      "ses_current",
+      { kind: "permission", id: "perm_1" },
+      "dev_1",
+      undefined,
+    );
+  });
+
+  it("explicit-path permission event uses that path and never the index fallback", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessionProjectIndex: {
+        ses_current: { projectPath: "/workspace/a", deviceId: "dev_1", title: "Workspace A" },
+      },
+      pendingPermissions: [],
+    });
+    const upsert = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      activeProjectPath: "/workspace/b",
+      upsertPendingPermission: upsert,
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/b", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ projectPath: "/workspace/b" }));
+  });
+
+  it("explicit projectPath on envelope (not permission body) is honored when permission body has no path", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+    });
+    const upsert = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      activeProjectPath: "/workspace/b",
+      upsertPendingPermission: upsert,
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      projectPath: "/workspace/b",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ projectPath: "/workspace/b" }));
+  });
+
+  it("pathless question event does not stamp a path from sessionProjectIndex; triggers resolver", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessionProjectIndex: {
+        ses_current: { projectPath: "/workspace/a", deviceId: "dev_1", title: "Workspace A" },
+      },
+      pendingQuestions: [],
+    });
+    const resolvePendingSessionProject = vi.fn(() => Promise.resolve());
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      activeProjectPath: "/workspace/a",
+      resolvePendingSessionProject,
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+
+    applyOpencodeEvent({
+      type: "question.asked",
+      question: { id: "q_1", deviceId: "dev_1", projectPath: "", sessionID: "ses_current", questions: [{ question: "Pick", header: "H", options: [] }], createdAt: 1 },
+    });
+
+    expect(useWebStore.getState().pendingQuestions[0]?.projectPath).toBe("");
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith(
+      "ses_current",
+      { kind: "question", id: "q_1" },
+      "dev_1",
+    );
+  });
+
+  it("workspace B pathless event with same session ID does not call setSessionStatus attention for workspace A", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_shared",
+      sessionProjectIndex: {
+        ses_shared: { projectPath: "/workspace/a", deviceId: "dev_1", title: "Workspace A" },
+      },
+      pendingPermissions: [],
+    });
+    const setSessionStatus = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_shared",
+      activeProjectPath: "/workspace/a",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+      setSessionStatus,
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      projectPath: "/workspace/b",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/b", sessionID: "ses_shared", title: "Approve", createdAt: 1 },
+    });
+
+    expect(setSessionStatus).not.toHaveBeenCalledWith("attention");
+  });
+
+  it("explicit workspace A event with matching session ID does call setSessionStatus attention", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_shared",
+      pendingPermissions: [],
+    });
+    const setSessionStatus = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_shared",
+      activeProjectPath: "/workspace/a",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+      setSessionStatus,
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      projectPath: "/workspace/a",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_shared", title: "Approve", createdAt: 1 },
+    });
+
+    expect(setSessionStatus).toHaveBeenCalledWith("attention");
+  });
+
+  it("workspace B session.status event does not mutate selected workspace A status", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_shared",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/a": ["ses_shared"],
+        "dev_1:/workspace/b": ["ses_shared"],
+      },
+    });
+    const setSessionStatus = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_shared",
+      activeProjectPath: "/workspace/a",
+      setSessionStatus,
+    });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/b",
+      sessionID: "ses_shared",
+      status: "busy",
+    });
+
+    expect(setSessionStatus).not.toHaveBeenCalledWith("busy");
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/b"]).toEqual({ ses_shared: "busy" });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"]).toBeUndefined();
+  });
+
+  it("workspace A session.status event does update selected workspace A status", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_shared",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_a", worktree: "/workspace/a" }],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/a": ["ses_shared"],
+      },
+    });
+    const setSessionStatus = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_shared",
+      activeProjectPath: "/workspace/a",
+      setSessionStatus,
+    });
+
+    applyOpencodeEvent({
+      type: "session.status",
+      projectPath: "/workspace/a",
+      sessionID: "ses_shared",
+      status: "busy",
+    });
+
+    expect(setSessionStatus).toHaveBeenCalledWith("busy");
+  });
+
+  it("workspace B session.idle event does not mutate selected workspace A status", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_shared",
+      projectsByDeviceId: {
+        dev_1: [
+          { id: "proj_a", worktree: "/workspace/a" },
+          { id: "proj_b", worktree: "/workspace/b" },
+        ],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/a": ["ses_shared"],
+        "dev_1:/workspace/b": ["ses_shared"],
+      },
+    });
+    const setSessionStatus = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_shared",
+      activeProjectPath: "/workspace/a",
+      setSessionStatus,
+    });
+
+    applyOpencodeEvent({
+      type: "session.idle",
+      projectPath: "/workspace/b",
+      sessionID: "ses_shared",
+    });
+
+    expect(setSessionStatus).not.toHaveBeenCalledWith("idle");
+  });
+
+  it("workspace A session.idle event does update selected workspace A status", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_shared",
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_a", worktree: "/workspace/a" }],
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/a": ["ses_shared"],
+      },
+    });
+    const setSessionStatus = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_shared",
+      activeProjectPath: "/workspace/a",
+      setSessionStatus,
+    });
+
+    applyOpencodeEvent({
+      type: "session.idle",
+      projectPath: "/workspace/a",
+      sessionID: "ses_shared",
+    });
+
+    expect(setSessionStatus).toHaveBeenCalledWith("idle");
   });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"]; resolvePendingSessionProject?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingSessionProject"]; resolvePendingProjectPath?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingProjectPath"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessionStatus?: Parameters<typeof useOpencodeEvents>[0]["setSessionStatus"]; setSessionStatusDetail?: Parameters<typeof useOpencodeEvents>[0]["setSessionStatusDetail"]; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"]; resolvePendingSessionProject?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingSessionProject"]; resolvePendingProjectPath?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingProjectPath"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   const hook = renderHook(() => useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
@@ -1284,8 +1675,8 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     resolvePendingProjectPath: options.resolvePendingProjectPath || (() => "/workspace/app"),
     resolvePendingSessionProject: options.resolvePendingSessionProject || vi.fn(),
     setMessages: (value) => useWebStore.getState().setMessages(value),
-    setSessionStatus: vi.fn(),
-    setSessionStatusDetail: vi.fn(),
+    setSessionStatus: options.setSessionStatus ?? vi.fn(),
+    setSessionStatusDetail: options.setSessionStatusDetail ?? vi.fn(),
     setSessions: options.setSessions || vi.fn(),
     scrollMessagesToEnd: options.scrollMessagesToEnd || vi.fn(),
     scrollMessagesToEndIfNearBottom: options.scrollMessagesToEndIfNearBottom || vi.fn(),

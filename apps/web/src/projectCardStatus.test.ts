@@ -7,7 +7,7 @@ const baseOptions = {
   runtimeStatuses: {},
   pendingPermissions: [] as PendingPermission[],
   pendingQuestions: [] as PendingQuestion[],
-  sessionProjectIndex: {},
+  runtimeStatusVisible: true,
 };
 
 function perm(id: string, sessionID: string, projectPath = "/repo/a"): PendingPermission {
@@ -145,7 +145,6 @@ describe("aggregateProjectCardStatus", () => {
     const status = aggregateProjectCardStatus({
       ...baseOptions,
       projectPath: "/repo/a",
-      sessionProjectIndex: { ses_1: { projectPath: "/repo/a" } },
       pendingPermissions: [perm("p1", "ses_1", "")],
     });
     expect(status).toBeNull();
@@ -155,7 +154,6 @@ describe("aggregateProjectCardStatus", () => {
     const status = aggregateProjectCardStatus({
       ...baseOptions,
       projectPath: "/repo/a",
-      sessionProjectIndex: { ses_1: { projectPath: "/repo/a", deviceId: "dev_2" } },
       pendingPermissions: [perm("p1", "ses_1", "")],
     });
     expect(status).toBeNull();
@@ -167,6 +165,40 @@ describe("aggregateProjectCardStatus", () => {
       projectPath: "/repo/a",
       runtimeStatuses: { "dev_1:/repo/a": { ses_1: "busy", ses_2: "idle", ses_3: "unknown" } },
     });
+    expect(status?.count).toBe(1);
+  });
+
+  it("hides runtime badges when runtimeStatusVisible is false but keeps pending attention", () => {
+    const status = aggregateProjectCardStatus({
+      ...baseOptions,
+      projectPath: "/repo/a",
+      runtimeStatuses: { "dev_1:/repo/a": { ses_1: "busy", ses_2: "retry" } },
+      pendingPermissions: [perm("p1", "ses_3")],
+      runtimeStatusVisible: false,
+    });
+    expect(status?.kind).toBe("attention");
+    expect(status?.count).toBe(1);
+    expect(status?.sessionIDs).toEqual(["ses_3"]);
+  });
+
+  it("returns null when only runtime exists and runtimeStatusVisible is false", () => {
+    const status = aggregateProjectCardStatus({
+      ...baseOptions,
+      projectPath: "/repo/a",
+      runtimeStatuses: { "dev_1:/repo/a": { ses_1: "busy" } },
+      runtimeStatusVisible: false,
+    });
+    expect(status).toBeNull();
+  });
+
+  it("shows runtime when runtimeStatusVisible is true", () => {
+    const status = aggregateProjectCardStatus({
+      ...baseOptions,
+      projectPath: "/repo/a",
+      runtimeStatuses: { "dev_1:/repo/a": { ses_1: "busy" } },
+      runtimeStatusVisible: true,
+    });
+    expect(status?.kind).toBe("busy");
     expect(status?.count).toBe(1);
   });
 });

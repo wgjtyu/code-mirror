@@ -304,6 +304,58 @@ describe("RecentDeviceSessionsPanel", () => {
     expect(screen.getByRole("link", { name: "Open Work" })).toBeInTheDocument();
   });
 
+  it("keeps pending attention visible while reconnecting even when runtime status is repopulated", async () => {
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "busy" } },
+      pendingPermissions: [
+        {
+          id: "perm_1",
+          deviceId: "dev_1",
+          projectPath: "/app",
+          sessionID: "session",
+          title: "Approve",
+          createdAt: 0,
+        },
+      ],
+    });
+    const { rerender } = renderPanel("live");
+    await screen.findByText("Needs input");
+    rerender(
+      <MantineProvider>
+        <MemoryRouter>
+          <RecentDeviceSessionsPanel
+            deviceId="dev_1"
+            sessionResources={[session]}
+            projectResources={[project]}
+            eventState="reconnecting"
+          />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(screen.queryByText("Busy")).not.toBeInTheDocument());
+    expect(screen.getByText("Needs input")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Work" })).toBeInTheDocument();
+  });
+
+  it("keeps pending attention visible while offline", async () => {
+    seedOfflineMain({
+      pendingPermissions: [
+        {
+          id: "perm_1",
+          deviceId: "dev_1",
+          projectPath: "/app",
+          sessionID: "session",
+          title: "Approve",
+          createdAt: 0,
+        },
+      ],
+    });
+    renderPanel("offline");
+    expect(await screen.findByText("Needs input")).toBeInTheDocument();
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Idle")).not.toBeInTheDocument();
+  });
+
   it("renders Busy even when mainSessionIDs snapshot is missing", async () => {
     seedLiveOnline({
       mainSessionIDsByProjectKey: {},

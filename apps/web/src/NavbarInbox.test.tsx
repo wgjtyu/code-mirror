@@ -703,4 +703,25 @@ describe("NavbarInboxContent permission session title", () => {
     expect(screen.getByText("Explicit Resource")).toBeInTheDocument();
     expect(screen.queryByText("Other device title")).not.toBeInTheDocument();
   });
+
+  it("does not use same-device indexed title when workspace differs from explicit permission path", () => {
+    const longSessionPermission = {
+      ...samplePermission,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+      projectPath: "/workspace/explicit",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[longSessionPermission]}
+          sessionProjectIndex={{ [longSessionPermission.sessionID]: { projectPath: "/workspace/other", title: "Wrong workspace title", deviceId: "dev_1" } }}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText("Wrong workspace title")).not.toBeInTheDocument();
+  });
 });

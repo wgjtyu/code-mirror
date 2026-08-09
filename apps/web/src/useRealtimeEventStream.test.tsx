@@ -5,6 +5,7 @@ import { closeDirectTransport, subscribeDirectEventStream } from "./directTransp
 import { subAgentMessageListenerKey } from "./messageRendering";
 import { parseOpencodeEvent } from "./opencodeEventParser";
 import { OpencodeEvent } from "./useOpencodeEvents";
+import { useWebStore } from "./store";
 import { createSerializedFrameQueue, useRealtimeEventStream } from "./useRealtimeEventStream";
 
 vi.mock("./opencodeEventParser", async (importOriginal) => {
@@ -302,6 +303,54 @@ describe("useRealtimeEventStream frame queue", () => {
     result.unmount();
   });
 
+  it("accepted cloud control frames during pending relay handoff do not transition to live", async () => {
+    const relaySnapshot = deferred<typeof snapshotBoundary>();
+    const { refreshSelectedSessionSnapshot, result, setEventState, webSockets } = setupHook({ webSocket: true });
+    refreshSelectedSessionSnapshot.mockImplementationOnce(() => relaySnapshot.promise);
+    const relay = webSockets[0];
+    relay.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ event: "connected" }) }));
+    await waitFor(() => expect(refreshSelectedSessionSnapshot).toHaveBeenCalledTimes(1));
+
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        "device-old:/workspace/a": { ses_1: "busy" },
+      },
+    });
+
+    relay.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      event: "resource_grants_changed",
+      cloudOrigin: true,
+      body: { type: "resource_grants_changed", deviceId: "device-old", action: "share_grant" },
+    }) }));
+    relay.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      event: "session_preferences_changed",
+      cloudOrigin: true,
+      body: { type: "session_preferences_changed", deviceId: "device-old", projectId: "proj_a", revision: 2 },
+    }) }));
+
+    await act(async () => { await Promise.resolve(); });
+    expect(setEventState).not.toHaveBeenCalledWith("live");
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toEqual({ ses_1: "busy" });
+
+    await act(async () => relaySnapshot.resolve(snapshotBoundary));
+    await waitFor(() => expect(setEventState).toHaveBeenCalledWith("live"));
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toBeUndefined();
+
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        "device-old:/workspace/a": { ses_2: "idle" },
+      },
+    });
+    relay.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      event: "resource_grants_changed",
+      cloudOrigin: true,
+      body: { type: "resource_grants_changed", deviceId: "device-old", action: "share_grant" },
+    }) }));
+    await act(async () => { await Promise.resolve(); });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toEqual({ ses_2: "idle" });
+    result.unmount();
+  });
+
   it("applies control preference frames only after direct activation", async () => {
     let direct!: Parameters<typeof subscribeDirectEventStream>[1];
     vi.mocked(subscribeDirectEventStream).mockImplementation((_deviceId, options) => { direct = options; return vi.fn(); });
@@ -359,6 +408,144 @@ describe("useRealtimeEventStream frame queue", () => {
     webSockets[1].onopen?.(new Event("open"));
     await waitFor(() => expect(refreshActiveProjectSessions).toHaveBeenCalledWith("device-old", "/workspace/code-mirror"));
     result.unmount();
+  });
+
+  it("clears selected device runtime on non-live and on live transition, repeated live does not clear", async () => {
+    let direct!: Parameters<typeof subscribeDirectEventStream>[1];
+    vi.mocked(subscribeDirectEventStream).mockImplementation((_deviceId, options) => { direct = options; return vi.fn(); });
+    const { eventSources, result, setEventState, webSockets } = setupHook({ webSocket: true });
+
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        "device-old:/workspace/a": { ses_1: "busy" },
+        "dev_other:/workspace/b": { ses_2: "retry" },
+      },
+    });
+
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toEqual({ ses_1: "busy" });
+
+    direct.onUnavailable();
+
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toBeUndefined();
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_other:/workspace/b"]).toEqual({ ses_2: "retry" });
+    expect(setEventState).toHaveBeenLastCalledWith("reconnecting");
+
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        ...useWebStore.getState().sessionRuntimeStatusByProjectKey,
+        "device-old:/workspace/a": { ses_3: "attention" },
+      },
+    });
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toEqual({ ses_3: "attention" });
+
+    direct.onOpen();
+    webSockets[0].onopen?.(new Event("open"));
+    webSockets[1].onopen?.(new Event("open"));
+    await waitFor(() => expect(setEventState).toHaveBeenLastCalledWith("live"));
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toBeUndefined();
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_other:/workspace/b"]).toEqual({ ses_2: "retry" });
+
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        ...useWebStore.getState().sessionRuntimeStatusByProjectKey,
+        "device-old:/workspace/a": { ses_1: "idle" },
+      },
+    });
+
+    const activeWebSocket = webSockets[1] ?? webSockets[0];
+    activeWebSocket.onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      event: "message",
+      epoch: snapshotBoundary.epoch,
+      sequence: snapshotBoundary.sequence + 1,
+      body: { type: "session.status", sessionID: "ses_1", status: "busy" },
+    }) }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["device-old:/workspace/a"]).toEqual({ ses_1: "idle" });
+    void eventSources;
+    void result;
+
+    result.unmount();
+  });
+
+  it("stream handler picks up the new applyOpencodeEvent predicate after rerender", async () => {
+    let direct!: Parameters<typeof subscribeDirectEventStream>[1];
+    vi.mocked(subscribeDirectEventStream).mockImplementation((_deviceId, options) => { direct = options; return vi.fn(); });
+    const eventSources: EventTarget[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(_url: string | URL) { super(); eventSources.push(this); }
+      close() { this.readyState = 2; }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+
+    const webSockets: (EventTarget & { onopen: ((event: Event) => void) | null; onmessage: ((event: MessageEvent) => void) | null; onerror: ((event: Event) => void) | null; onclose: ((event: CloseEvent) => void) | null; closed: boolean; close: () => void })[] = [];
+    class CapturingWebSocket extends EventTarget {
+      binaryType: BinaryType = "blob";
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+      closed = false;
+      constructor() { super(); webSockets.push(this as unknown as typeof webSockets[0]); }
+      close() { this.closed = true; }
+    }
+    vi.stubGlobal("WebSocket", CapturingWebSocket);
+
+    let firstPredicateCalls = 0;
+    let secondPredicateCalls = 0;
+    let activePredicate = () => { firstPredicateCalls += 1; return true; };
+    const applyOpencodeEvent = () => activePredicate();
+
+    const renderHookFn = () => useRealtimeEventStream({
+      auth: "authenticated",
+      selectedDeviceId: "device-old",
+      selectedDeviceIdRef: { current: "device-old" },
+      selectedSessionIdRef: { current: "" },
+      activeDirectoryRef: { current: "" },
+      sseAuthCheckInFlightRef: { current: false },
+      subAgentMessageListenersRef: { current: new Map() },
+      setEventState: vi.fn(),
+      applyOpencodeEvent,
+      scheduleIdleMessageRefresh: vi.fn(),
+      scrollMessagesToEndIfNearBottom: vi.fn(),
+      notifyTaskCompleted: vi.fn(),
+      refreshSelectedSessionStatus: vi.fn(() => Promise.resolve()),
+      refreshSelectedSessionSnapshot: vi.fn(() => Promise.resolve(snapshotBoundary)),
+      markPendingSessionActivity: vi.fn(),
+      refreshPendingPermissions: vi.fn(() => Promise.resolve(false)),
+      refreshPendingQuestions: vi.fn(() => Promise.resolve(false)),
+      refreshDevices: vi.fn(() => Promise.resolve()),
+      refreshProjects: vi.fn(() => Promise.resolve()),
+      refreshActiveProjectSessions: vi.fn(() => Promise.resolve()),
+      refreshSessionPreferences: vi.fn(() => Promise.resolve()),
+      refreshProjectResources: vi.fn(() => Promise.resolve()),
+      refreshSessionResources: vi.fn(() => Promise.resolve()),
+      refreshMyShares: vi.fn(() => Promise.resolve()),
+      navigateHome: vi.fn(),
+    });
+    const hook = renderHook(renderHookFn);
+
+    direct.onOpen();
+    webSockets[0].onopen?.(new Event("open"));
+    await act(async () => { await Promise.resolve(); });
+
+    activePredicate = () => { secondPredicateCalls += 1; return true; };
+    hook.rerender();
+
+    webSockets[0].onmessage?.(new MessageEvent("message", { data: JSON.stringify({
+      event: "message",
+      epoch: snapshotBoundary.epoch,
+      sequence: snapshotBoundary.sequence + 1,
+      body: { type: "session.status", sessionID: "ses_x", status: "busy" },
+    }) }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(secondPredicateCalls).toBeGreaterThan(0);
+    expect(firstPredicateCalls).toBe(0);
+    hook.unmount();
   });
   it("refreshes matching preference changes once and ignores stale or unrelated events", async () => {
     const { eventSources, refreshSessionPreferences, result } = setupHook();

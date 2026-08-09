@@ -1697,6 +1697,46 @@ describe("web store", () => {
     ).toEqual({ ses_visible: "busy", ses_older: "idle" });
   });
 
+  it("clearDeviceRuntimeStatus removes only one device's runtime maps and preserves mainSessionIDs and pending", () => {
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/workspace/a": { ses_1: "busy" },
+        "dev_1:/manual/b": { ses_2: "idle" },
+        "dev_2:/workspace/c": { ses_3: "retry" },
+      },
+      mainSessionIDsByProjectKey: {
+        "dev_1:/workspace/a": ["ses_1"],
+        "dev_2:/workspace/c": ["ses_3"],
+      },
+      pendingPermissions: [
+        { id: "p_1", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_1", title: "t", createdAt: 0 },
+      ],
+      pendingQuestions: [
+        { id: "q_1", deviceId: "dev_2", projectPath: "/workspace/c", sessionID: "ses_3", questions: [], createdAt: 0 },
+      ],
+    });
+
+    useWebStore.getState().clearDeviceRuntimeStatus("dev_1");
+
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/workspace/a"],
+    ).toBeUndefined();
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:/manual/b"],
+    ).toBeUndefined();
+    expect(
+      useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_2:/workspace/c"],
+    ).toEqual({ ses_3: "retry" });
+    expect(
+      useWebStore.getState().mainSessionIDsByProjectKey["dev_1:/workspace/a"],
+    ).toEqual(["ses_1"]);
+    expect(
+      useWebStore.getState().mainSessionIDsByProjectKey["dev_2:/workspace/c"],
+    ).toEqual(["ses_3"]);
+    expect(useWebStore.getState().pendingPermissions).toHaveLength(1);
+    expect(useWebStore.getState().pendingQuestions).toHaveLength(1);
+  });
+
   it("reorders existing projects without replacing project data or runtime maps", () => {
     const projects = [
       { id: "proj_a", worktree: "/workspace/a", vcs: "git" },

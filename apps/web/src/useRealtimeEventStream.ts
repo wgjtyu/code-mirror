@@ -135,6 +135,7 @@ export function useRealtimeEventStream({
   const refreshProjectResourcesRef = useRef(refreshProjectResources);
   const refreshSessionResourcesRef = useRef(refreshSessionResources);
   const refreshMySharesRef = useRef(refreshMyShares);
+  const applyOpencodeEventRef = useRef(applyOpencodeEvent);
 
   refreshSelectedSessionStatusRef.current = refreshSelectedSessionStatus;
   refreshSelectedSessionSnapshotRef.current = refreshSelectedSessionSnapshot;
@@ -147,13 +148,13 @@ export function useRealtimeEventStream({
   refreshProjectResourcesRef.current = refreshProjectResources;
   refreshSessionResourcesRef.current = refreshSessionResources;
   refreshMySharesRef.current = refreshMyShares;
+  applyOpencodeEventRef.current = applyOpencodeEvent;
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) {
       setEventState("offline");
       return;
     }
-    setEventState("connecting");
     let cancelled = false;
     let source: EventSource | undefined;
     let socket: WebSocket | undefined;
@@ -176,6 +177,20 @@ export function useRealtimeEventStream({
     let sessionRefreshQueued = false;
     let sessionRefreshTimer: number | undefined;
     let lastEventAt = Date.now();
+    let currentEventState: "offline" | "connecting" | "live" | "reconnecting" = "offline";
+    const transitionToNonLive = (nextState: "offline" | "connecting" | "reconnecting") => {
+      if (currentEventState === nextState) return;
+      useWebStore.getState().clearDeviceRuntimeStatus(trustedDeviceId);
+      currentEventState = nextState;
+      setEventState(nextState);
+    };
+    const transitionToLive = () => {
+      if (currentEventState === "live") return;
+      useWebStore.getState().clearDeviceRuntimeStatus(trustedDeviceId);
+      currentEventState = "live";
+      setEventState("live");
+    };
+    transitionToNonLive("connecting");
     const touchEventStream = () => {
       lastEventAt = Date.now();
     };
@@ -242,7 +257,7 @@ export function useRealtimeEventStream({
     };
     const handleStreamOpen = () => {
       touchEventStream();
-      setEventState("live");
+      transitionToLive();
       refreshRealtimeState("event-open");
       if (hasOpened) refreshSessionsAfterReconnect();
       hasOpened = true;
@@ -280,11 +295,13 @@ export function useRealtimeEventStream({
       if (!isCloudControl) opencodeEvent.deviceId = trustedDeviceId;
       opencodeEvent.deviceId ||= selectedDeviceId;
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
-        setEventState("reconnecting");
+        transitionToNonLive("reconnecting");
         void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceId, event: opencodeEvent.type });
         return;
       }
-      setEventState("live");
+      if (!isControl && handoff !== "toRelay") {
+        transitionToLive();
+      }
       if (["session.updated", "message.updated", "message.part.updated", "session.status", "session.idle", "permission.asked", "permission.updated", "question.asked", "question.updated"].includes(opencodeEvent.type)) {
         scheduleActiveProjectCatalogRefresh(opencodeEvent.type, opencodeEvent);
       }
@@ -316,7 +333,7 @@ export function useRealtimeEventStream({
         }
         return;
       }
-      const applied = applyOpencodeEvent(opencodeEvent);
+      const applied = applyOpencodeEventRef.current(opencodeEvent);
       if (applied === true && opencodeEvent.sessionID && [
         "message.updated", "message.removed", "message.part.updated", "message.part.removed",
         "session.updated", "session.status", "session.idle",
@@ -432,7 +449,7 @@ export function useRealtimeEventStream({
       nextSource.onerror = () => {
         if (!isCurrentSource()) return;
         reconnectPending = true;
-        setEventState("reconnecting");
+        transitionToNonLive("reconnecting");
         if (sseAuthCheckInFlightRef.current) return;
         sseAuthCheckInFlightRef.current = true;
         void me()
@@ -577,12 +594,12 @@ export function useRealtimeEventStream({
         };
         nextSocket.onerror = () => {
           if (!isCurrentSocket()) return;
-          setEventState("reconnecting");
+          transitionToNonLive("reconnecting");
           startSSEFallback();
         };
         nextSocket.onclose = () => {
           if (cancelled || !isCurrentSocket()) return;
-          setEventState("reconnecting");
+          transitionToNonLive("reconnecting");
           startSSEFallback();
         };
       } else {
@@ -639,7 +656,7 @@ export function useRealtimeEventStream({
         handleStreamOpen();
         replayBufferedEvents(boundary, () => !cancelled && activeSource === "relay");
       } catch {
-        setEventState("reconnecting");
+        transitionToNonLive("reconnecting");
         if (handoff === "toRelay" && snapshotGeneration === relayGeneration && snapshotGeneration === latestRelaySnapshotGeneration) {
           retireWebSocket();
           retireSSE();
@@ -747,7 +764,7 @@ export function useRealtimeEventStream({
           transportGeneration++;
           activeSource = undefined;
         }
-        setEventState("reconnecting");
+        transitionToNonLive("reconnecting");
         startRelay();
       },
       onActivity: () => {
@@ -760,7 +777,7 @@ export function useRealtimeEventStream({
     const staleTimer = window.setInterval(() => {
       if (cancelled || Date.now() - lastEventAt < 60_000) return;
       touchEventStream();
-      setEventState("reconnecting");
+      transitionToNonLive("reconnecting");
       void logFrontend("warn", "opencode events heartbeat timeout", { deviceId: selectedDeviceId });
       if (activeSource === "direct") {
         invalidateDirect();
@@ -790,7 +807,7 @@ export function useRealtimeEventStream({
       retireWebSocket();
       retireControlSocket();
       retireSSE();
-      setEventState("offline");
+      transitionToNonLive("offline");
     };
   }, [auth, selectedDeviceId]);
 }

@@ -762,19 +762,21 @@ export function App() {
     sessions,
     sessionStatus,
   });
+  const runtimeStatusVisible = eventState === "live" && devicesLoaded && Boolean(derived.selectedDevice?.online);
   const projectStatusByPath: Record<string, ProjectCardStatus> =
     buildProjectStatusByPath(
       derived.visibleProjects,
       selectedDeviceId,
-      sessionRuntimeStatusByProjectKey,
+      runtimeStatusVisible ? sessionRuntimeStatusByProjectKey : {},
       devicePendingPermissions,
       devicePendingQuestions,
-      sessionProjectIndex,
+      runtimeStatusVisible,
     );
-  const sessionRuntimeStatuses =
-    sessionRuntimeStatusByProjectKey[
-      `${selectedDeviceId}:${activeDirectory || projectPathInput.trim()}`
-    ] || {};
+  const sessionRuntimeStatuses = runtimeStatusVisible
+    ? sessionRuntimeStatusByProjectKey[
+        `${selectedDeviceId}:${activeDirectory || projectPathInput.trim()}`
+      ] || {}
+    : {};
   const {
     openDeviceShare,
     openProjectShare,
@@ -1850,7 +1852,7 @@ function buildProjectStatusByPath(
   >,
   pendingPermissions: import("./store").PendingPermission[],
   pendingQuestions: import("./store").PendingQuestion[],
-  sessionProjectIndex: Record<string, import("./store").SessionProjectInfo>,
+  runtimeStatusVisible: boolean,
 ): Record<string, ProjectCardStatus> {
   const result: Record<string, ProjectCardStatus> = {};
   for (const project of projects) {
@@ -1860,7 +1862,7 @@ function buildProjectStatusByPath(
       runtimeStatuses,
       pendingPermissions,
       pendingQuestions,
-      sessionProjectIndex,
+      runtimeStatusVisible,
     });
     if (status) result[project.worktree] = status;
   }

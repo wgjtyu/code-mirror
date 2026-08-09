@@ -370,6 +370,104 @@ func TestSessionRuntimeStatusesTrackRetryPerSession(t *testing.T) {
 	}
 }
 
+func TestUnscopedRetrySetsWorkspaceRetryWithoutPerSessionFallback(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForRequest(workspace); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","status":"retry"}`))
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "retry" {
+		t.Fatalf("expected workspace retry aggregate after unscoped retry, got %#v", statuses)
+	}
+
+	perSession := manager.SessionRuntimeStatuses(workspace, []string{"ses_1", "ses_2"})
+	if len(perSession) != 0 {
+		t.Fatalf("unscoped retry must not expose per-session fallback, got %#v", perSession)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","status":"idle"}`))
+	statuses = manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "idle" {
+		t.Fatalf("expected idle after unscoped idle, got %#v", statuses)
+	}
+}
+
+func TestUnscopedRetryDoesNotOverrideBusy(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForRequest(workspace); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.MarkRequest(workspace, "POST", "/session/ses_busy/prompt_async")
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","status":"retry"}`))
+	statuses := manager.Status()
+	if len(statuses) != 1 || statuses[0].RuntimeStatus != "busy" {
+		t.Fatalf("expected busy to take precedence over unscoped retry, got %#v", statuses)
+	}
+}
+
+func TestUnscopedRetryBecomesVisibleAfterBusyClears(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForRequest(workspace); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.MarkRequest(workspace, "POST", "/session/ses_busy/prompt_async")
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","status":"retry"}`))
+	if got := manager.Status(); len(got) != 1 || got[0].RuntimeStatus != "busy" {
+		t.Fatalf("busy + unscoped retry must report busy, got %#v", got)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_busy","status":"idle"}`))
+	if got := manager.Status(); len(got) != 1 || got[0].RuntimeStatus != "retry" {
+		t.Fatalf("after busy session idles, unscoped retry must be visible, got %#v", got)
+	}
+
+	perSession := manager.SessionRuntimeStatuses(workspace, []string{"ses_busy", "ses_other", "ses_third"})
+	if len(perSession) != 0 {
+		t.Fatalf("unscoped retry must not surface as per-session fallback, got %#v", perSession)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","status":"idle"}`))
+	if got := manager.Status(); len(got) != 1 || got[0].RuntimeStatus != "idle" {
+		t.Fatalf("unscoped idle must clear unscoped retry, got %#v", got)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.idle"}`))
+	if got := manager.Status(); len(got) != 1 || got[0].RuntimeStatus != "idle" {
+		t.Fatalf("unscoped session.idle must clear unscoped retry, got %#v", got)
+	}
+}
+
+func TestMarkRequestClearsUnscopedRetryBeforeScopedIdle(t *testing.T) {
+	workspace := t.TempDir()
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
+	if _, err := manager.InstanceForRequest(workspace); err != nil {
+		t.Fatalf("instance: %v", err)
+	}
+
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","status":"retry"}`))
+	if got := manager.Status(); len(got) != 1 || got[0].RuntimeStatus != "retry" {
+		t.Fatalf("expected workspace retry after unscoped retry, got %#v", got)
+	}
+
+	manager.MarkRequest(workspace, "POST", "/session/ses_task/prompt_async")
+	manager.ApplyEvent(workspace, []byte(`{"type":"session.status","sessionID":"ses_task","status":"idle"}`))
+
+	if got := manager.Status(); len(got) != 1 || got[0].RuntimeStatus != "idle" {
+		t.Fatalf("MarkRequest must clear unscoped retry so scoped idle yields idle, got %#v", got)
+	}
+
+	if statuses := manager.SessionRuntimeStatuses(workspace, []string{"ses_task"}); len(statuses) != 0 {
+		t.Fatalf("scoped idle must not surface any per-session fallback, got %#v", statuses)
+	}
+}
+
 func TestRuntimeStatusTracksWrappedEventBody(t *testing.T) {
 	workspace := t.TempDir()
 	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})

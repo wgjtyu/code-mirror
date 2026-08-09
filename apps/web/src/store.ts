@@ -219,6 +219,7 @@ type WebState = {
     sessionId: string,
     status: SessionStatusType,
   ) => void;
+  clearDeviceRuntimeStatus: (deviceId: string) => void;
   setSelectedSessionId: (value: string) => void;
   bindSelectedSession: (deviceId: string, sessionId: string) => void;
   bindProjectContext: (deviceId: string, projectPath: string) => void;
@@ -569,6 +570,16 @@ export const useWebStore = create<WebState>()(
             delete sessionRuntimeStatusByProjectKey[projectKey];
           }
           return { sessionRuntimeStatusByProjectKey };
+        }),
+      clearDeviceRuntimeStatus: (deviceId) =>
+        set((state) => {
+          if (!deviceId) return {};
+          const prefix = `${deviceId}:`;
+          const next: Record<string, Record<string, SessionStatusType>> = {};
+          for (const [key, value] of Object.entries(state.sessionRuntimeStatusByProjectKey)) {
+            if (!key.startsWith(prefix)) next[key] = value;
+          }
+          return { sessionRuntimeStatusByProjectKey: next };
         }),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       bindSelectedSession: (deviceId, selectedSessionId) =>

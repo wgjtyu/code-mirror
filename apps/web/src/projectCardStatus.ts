@@ -1,4 +1,4 @@
-import { PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
+import { PendingPermission, PendingQuestion } from "./store";
 import { SessionStatusType } from "./useOpencodeEvents";
 
 export type ProjectCardStatus = {
@@ -24,13 +24,13 @@ export function aggregateProjectCardStatus(options: {
   runtimeStatuses: Record<string, Record<string, SessionStatusType>>;
   pendingPermissions: PendingPermission[];
   pendingQuestions: PendingQuestion[];
-  sessionProjectIndex: Record<string, SessionProjectInfo>;
+  runtimeStatusVisible: boolean;
 }): ProjectCardStatus | null {
-  const { deviceId, projectPath, runtimeStatuses, pendingPermissions, pendingQuestions } = options;
+  const { deviceId, projectPath, runtimeStatuses, pendingPermissions, pendingQuestions, runtimeStatusVisible } = options;
   if (!deviceId || !projectPath) return null;
 
   const projectKey = `${deviceId}:${projectPath}`;
-  const runtime = runtimeStatuses[projectKey] || {};
+  const runtime = runtimeStatusVisible ? (runtimeStatuses[projectKey] || {}) : {};
 
   const effective = new Map<string, EffectiveStatus>();
 

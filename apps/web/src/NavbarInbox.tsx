@@ -626,7 +626,10 @@ function permissionDisplayContext(permission: PendingPermission, sessionProjectI
   const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
   const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;
   const projectName = resource?.title?.trim() || basename(opencodeProject?.worktree || projectPath) || "Unknown project";
-  const sessionName = deviceInfo?.title?.trim() || shortID(permission.sessionID);
+  const titlePathMatches = permission.projectPath && deviceInfo?.projectPath === permission.projectPath;
+  const sessionName = titlePathMatches && deviceInfo?.title?.trim()
+    ? deviceInfo.title.trim()
+    : shortID(permission.sessionID);
   return { projectName, projectPath, sessionName };
 }
 

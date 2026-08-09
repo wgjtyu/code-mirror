@@ -392,6 +392,50 @@ describe("MobileSessionList", () => {
     expect(screen.queryByText("1 input")).not.toBeInTheDocument();
   });
 
+  it("does not show Needs input for pending permissions from another workspace with same session ID", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          devicePendingPermissions={[
+            {
+              id: "p1",
+              deviceId: "dev_1",
+              sessionID: "ses_1",
+              projectPath: "/other-repo",
+              title: "Read",
+              createdAt: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
+  });
+
+  it("does not show Needs input for pending permissions from another device with same session ID", () => {
+    render(
+      <MantineProvider>
+        <MobileSessionList
+          {...baseProps}
+          devicePendingPermissions={[
+            {
+              id: "p1",
+              deviceId: "dev_other",
+              sessionID: "ses_1",
+              projectPath: "/repo",
+              title: "Read",
+              createdAt: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
+  });
+
   it("renders empty state when there are no sessions", () => {
     render(
       <MantineProvider>

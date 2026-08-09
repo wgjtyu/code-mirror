@@ -247,6 +247,72 @@ describe("SessionList", () => {
     expect(screen.getByText("First session")).toBeInTheDocument();
   });
 
+  it("shows a Needs input badge for sessions with matching pending permission", () => {
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          devicePendingPermissions={[
+            {
+              id: "p1",
+              deviceId: "dev_1",
+              sessionID: "ses_1",
+              projectPath: "/repo",
+              title: "Read",
+              createdAt: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Needs input")).toBeInTheDocument();
+  });
+
+  it("does not show Needs input for pending permission from another workspace with same session ID", () => {
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          devicePendingPermissions={[
+            {
+              id: "p1",
+              deviceId: "dev_1",
+              sessionID: "ses_1",
+              projectPath: "/other-repo",
+              title: "Read",
+              createdAt: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
+  });
+
+  it("does not show Needs input for pending permission from another device with same session ID", () => {
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          devicePendingPermissions={[
+            {
+              id: "p1",
+              deviceId: "dev_other",
+              sessionID: "ses_1",
+              projectPath: "/repo",
+              title: "Read",
+              createdAt: Date.now(),
+            },
+          ]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
+  });
+
   it("renders timestamps, preference controls, and archived disclosure", async () => {
     const onPreferenceChange = vi.fn();
     const onToggleArchived = vi.fn();
@@ -339,6 +405,21 @@ describe("SessionList", () => {
     );
     expect(screen.getByText("Busy")).toBeInTheDocument();
     expect(screen.queryByLabelText("Recently idle")).not.toBeInTheDocument();
+  });
+
+  it("does not render Busy when runtimeStatusVisible is false (empty runtime statuses map)", () => {
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          idleSessionIds={new Set(["ses_1"])}
+          sessionRuntimeStatuses={{}}
+        />
+      </MantineProvider>,
+    );
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Retry")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Recently idle")).toBeInTheDocument();
   });
 
   it("triggers onLoadMessages when clicking session main button", async () => {

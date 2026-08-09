@@ -22,7 +22,7 @@ import {
 } from "@tabler/icons-react";
 import { Device, ResourceAccessRole, Session, logFrontend } from "./api";
 import { PendingPermission, PendingQuestion } from "./store";
-import { pendingCountForSession } from "./pending";
+import { pendingCountForDeviceSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
 import { SessionStatusBadge } from "./SessionStatusBadge";
 import { SessionStatusType } from "./useOpencodeEvents";
@@ -355,8 +355,10 @@ export function SessionList({
           )}
           {!loading &&
             sessions.map((session) => {
-              const sessionPendingCount = pendingCountForSession(
+              const sessionPendingCount = pendingCountForDeviceSession(
+                selectedDevice?.id || "",
                 session.id,
+                activeDirectory,
                 devicePendingPermissions,
                 devicePendingQuestions,
               );

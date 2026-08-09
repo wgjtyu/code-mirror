@@ -271,6 +271,64 @@ describe("App pending interactions", () => {
     expect(otherProject).toHaveTextContent("1");
   });
 
+  it("refresh assigns the active project path to multiple pending permissions for the same session", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/other",
+      activeProjectPath: "/Users/alice/work/other",
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [
+        { id: "p_1", sessionID: "ses_shared", title: "Perm One", createdAt: 1 },
+        { id: "p_2", sessionID: "ses_shared", title: "Perm Two", createdAt: 1 },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+    ], { matchByPath: true });
+
+    renderApp("/devices/dev_1/projects");
+
+    expect(await screen.findByText("Inbox(2)")).toBeInTheDocument();
+    await waitFor(() => {
+      const perms = useWebStore.getState().pendingPermissions;
+      expect(perms).toHaveLength(2);
+      expect(perms.every((p) => p.projectPath === "/Users/alice/work/other")).toBe(true);
+      expect(perms.map((p) => p.id).sort()).toEqual(["p_1", "p_2"]);
+    });
+    const otherProject = await screen.findByRole("button", { name: /other/ });
+    expect(otherProject).toHaveTextContent("1");
+  });
+
+  it("refresh assigns the active project path to multiple pending questions for the same session", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      projectPath: "/Users/alice/work/other",
+      activeProjectPath: "/Users/alice/work/other",
+    });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [
+        { id: "q_1", sessionID: "ses_shared", questions: [{ question: "Q1", header: "H1", options: [] }] },
+        { id: "q_2", sessionID: "ses_shared", questions: [{ question: "Q2", header: "H2", options: [] }] },
+      ] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+    ], { matchByPath: true });
+
+    renderApp("/devices/dev_1/projects");
+
+    expect(await screen.findByText("Inbox(2)")).toBeInTheDocument();
+    await waitFor(() => {
+      const questions = useWebStore.getState().pendingQuestions;
+      expect(questions).toHaveLength(2);
+      expect(questions.every((q) => q.projectPath === "/Users/alice/work/other")).toBe(true);
+      expect(questions.map((q) => q.id).sort()).toEqual(["q_1", "q_2"]);
+    });
+  });
+
   it("replies to questions with directory query", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",

@@ -596,27 +596,195 @@ describe("usePendingInteractions.resolvePendingSessionProject", () => {
     });
   });
 
-  it("does not resolve an ambiguous same-device session ID", async () => {
+  it("resolves each of multiple interactions for the same session independently", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
       pendingPermissions: [
-        { id: "p_app", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "Bash", createdAt: 1 },
+        { id: "p_one", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "One", createdAt: 1 },
+        { id: "p_two", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "Two", createdAt: 1 },
+      ],
+      pendingQuestions: [],
+    });
+    const fetchMock = mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_shared", body: { ok: true, status: 200, body: { id: "ses_shared", title: "Shared", directory: "/workspace/app" } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_shared", body: { ok: true, status: 200, body: { id: "ses_shared", title: "Shared", directory: "/workspace/app" } } },
+    ], { matchByPath: true });
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+
+    await act(async () => {
+      await Promise.all([
+        result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_one" }, "dev_1"),
+        result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_two" }, "dev_1"),
+      ]);
+    });
+
+    const perms = useWebStore.getState().pendingPermissions;
+    expect(perms).toHaveLength(2);
+    expect(perms.find((p) => p.id === "p_one")?.projectPath).toBe("/workspace/app");
+    expect(perms.find((p) => p.id === "p_two")?.projectPath).toBe("/workspace/app");
+
+    const sessionCalls = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")))
+      .filter((body) => body.path === "/session/ses_shared");
+    expect(sessionCalls).toHaveLength(2);
+  });
+
+  it("exact-target backfill does not mutate other pending items for the same session", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [
+        { id: "p_target", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "Target", createdAt: 1 },
       ],
       pendingQuestions: [
         { id: "q_other", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", questions: [], createdAt: 1 },
       ],
     });
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
+    mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_shared", body: { ok: true, status: 200, body: { id: "ses_shared", title: "Shared", directory: "/workspace/app" } } },
+    ], { matchByPath: true });
     const { result } = renderHook(() => usePendingInteractions(baseOptions()));
 
     await act(async () => {
-      await result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_app" });
+      await result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_target" }, "dev_1");
     });
 
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(useWebStore.getState().pendingPermissions[0].projectPath).toBe("");
-    expect(useWebStore.getState().pendingQuestions[0].projectPath).toBe("");
+    expect(useWebStore.getState().pendingPermissions[0]?.projectPath).toBe("/workspace/app");
+    expect(useWebStore.getState().pendingQuestions[0]?.projectPath).toBe("");
+  });
+
+  it("concurrent different-target resolutions race safely with per-target dedup", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [
+        { id: "p_a", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "A", createdAt: 1 },
+        { id: "p_b", deviceId: "dev_1", projectPath: "", sessionID: "ses_shared", title: "B", createdAt: 1 },
+      ],
+    });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const blockerA = new Promise<void>((resolve) => { releaseA = resolve; });
+    const blockerB = new Promise<void>((resolve) => { releaseB = resolve; });
+    const fetchMock = mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_shared", delay: blockerA, body: { ok: true, status: 200, body: { id: "ses_shared", title: "Shared A", directory: "/workspace/a" } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_shared", delay: blockerB, body: { ok: true, status: 200, body: { id: "ses_shared", title: "Shared B", directory: "/workspace/b" } } },
+    ], { matchByPath: true });
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+
+    let promiseA!: Promise<void>;
+    let promiseB!: Promise<void>;
+    await act(async () => {
+      promiseA = result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_a" }, "dev_1");
+      promiseB = result.current.resolvePendingSessionProject("ses_shared", { kind: "permission", id: "p_b" }, "dev_1");
+    });
+
+    await act(async () => {
+      releaseA();
+      await promiseA;
+    });
+
+    const permsAfterA = useWebStore.getState().pendingPermissions;
+    expect(permsAfterA.find((p) => p.id === "p_a")?.projectPath).toBe("/workspace/a");
+    expect(permsAfterA.find((p) => p.id === "p_b")?.projectPath).toBe("");
+
+    await act(async () => {
+      releaseB();
+      await promiseB;
+    });
+
+    const permsAfterB = useWebStore.getState().pendingPermissions;
+    expect(permsAfterB.find((p) => p.id === "p_a")?.projectPath).toBe("/workspace/a");
+    expect(permsAfterB.find((p) => p.id === "p_b")?.projectPath).toBe("/workspace/b");
+
+    const sessionCalls = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")))
+      .filter((body) => body.path === "/session/ses_shared");
+    expect(sessionCalls).toHaveLength(2);
+  });
+});
+
+describe("usePendingInteractions selected-chat workspace isolation", () => {
+  const setupSelected = (overrides: Partial<{
+    selectedDeviceId: string;
+    activeProjectPath: string;
+    projectPath: string;
+    selectedSessionId: string;
+    pendingPermissions: PendingPermission[];
+    pendingQuestions: PendingQuestion[];
+  }> = {}) => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/a",
+      projectPath: "/workspace/a",
+      selectedSessionId: "ses_shared",
+      ...overrides,
+    });
+    return renderHook(() => usePendingInteractions({
+      ...baseOptions(),
+      selectedDeviceId: "dev_1",
+      activeProjectPath: useWebStore.getState().activeProjectPath,
+      projectPath: useWebStore.getState().projectPath,
+      selectedSessionId: useWebStore.getState().selectedSessionId,
+    }));
+  };
+
+  it("currentSessionPermissions and currentSessionQuestions only include matching projectPath", () => {
+    const { result } = setupSelected({
+      pendingPermissions: [
+        { id: "p_a", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_shared", title: "Perm A", createdAt: 1 },
+        { id: "p_b", deviceId: "dev_1", projectPath: "/workspace/b", sessionID: "ses_shared", title: "Perm B", createdAt: 1 },
+        { id: "p_other_device", deviceId: "dev_other", projectPath: "/workspace/a", sessionID: "ses_shared", title: "Perm C", createdAt: 1 },
+      ],
+      pendingQuestions: [
+        { id: "q_a", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_shared", questions: [], createdAt: 1 },
+        { id: "q_b", deviceId: "dev_1", projectPath: "/workspace/b", sessionID: "ses_shared", questions: [], createdAt: 1 },
+      ],
+    });
+
+    expect(result.current.currentSessionPermissions.map((p) => p.id)).toEqual(["p_a"]);
+    expect(result.current.currentSessionQuestions.map((q) => q.id)).toEqual(["q_a"]);
+  });
+
+  it("hasPendingInteractionForSession ignores pending for a different workspace with same session ID", () => {
+    const { result } = setupSelected({
+      pendingPermissions: [
+        { id: "p_b", deviceId: "dev_1", projectPath: "/workspace/b", sessionID: "ses_shared", title: "Perm B", createdAt: 1 },
+      ],
+      pendingQuestions: [
+        { id: "q_b", deviceId: "dev_1", projectPath: "/workspace/b", sessionID: "ses_shared", questions: [], createdAt: 1 },
+      ],
+    });
+    expect(result.current.hasPendingInteractionForSession("ses_shared")).toBe(false);
+  });
+
+  it("fails closed when active project path is empty", () => {
+    const { result } = setupSelected({
+      activeProjectPath: "",
+      projectPath: "",
+      pendingPermissions: [
+        { id: "p_a", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_shared", title: "Perm A", createdAt: 1 },
+      ],
+      pendingQuestions: [
+        { id: "q_a", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_shared", questions: [], createdAt: 1 },
+      ],
+    });
+    expect(result.current.currentSessionPermissions).toEqual([]);
+    expect(result.current.currentSessionQuestions).toEqual([]);
+    expect(result.current.hasPendingInteractionForSession("ses_shared")).toBe(false);
+  });
+
+  it("uses activeProjectPath when set even if projectPath differs", () => {
+    const { result } = setupSelected({
+      activeProjectPath: "/workspace/a",
+      projectPath: "/workspace/typed-input",
+      pendingPermissions: [
+        { id: "p_a", deviceId: "dev_1", projectPath: "/workspace/a", sessionID: "ses_shared", title: "Perm A", createdAt: 1 },
+      ],
+    });
+    expect(result.current.currentSessionPermissions.map((p) => p.id)).toEqual(["p_a"]);
+    expect(result.current.hasPendingInteractionForSession("ses_shared")).toBe(true);
   });
 });
 
