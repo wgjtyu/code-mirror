@@ -17,7 +17,7 @@ describe("App pending interactions", () => {
       projectPath: "/Users/alice/work/app",
       activeProjectPath: "/Users/alice/work/app",
       projectsByDeviceId: { dev_1: [{ id: "proj_app", worktree: "/Users/alice/work/app" }] },
-      sessionProjectIndex: { ses_1: { projectPath: "/Users/alice/work/app", title: "Current session" } },
+      sessionProjectIndex: { ses_1: { projectPath: "/Users/alice/work/app", title: "Current session", deviceId: "dev_1" } },
       sessions: [{ id: "ses_1", title: "Current session", directory: "/Users/alice/work/app" }],
       selectedSessionId: "ses_1",
     });
@@ -45,7 +45,7 @@ describe("App pending interactions", () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
       projectsByDeviceId: { dev_1: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] },
-      sessionProjectIndex: { ses_other: { projectPath: "/Users/alice/work/other", title: "Deploy session" } },
+      sessionProjectIndex: { ses_other: { projectPath: "/Users/alice/work/other", title: "Deploy session", deviceId: "dev_1" } },
       pendingPermissions: [{
         id: "perm_1",
         deviceId: "dev_1",

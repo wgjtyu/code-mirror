@@ -23,7 +23,7 @@ describe("InboxInteractionPage direct routes", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
     ], { matchByPath: true });
     renderAppWithHistory(["/inbox/dev_1/permission/p_cold?projectPath=%2Fworkspace%2Fapp"]);
-    expect(await screen.findByText("Cold request")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Cold request")).toBeInTheDocument(), { timeout: 3000 });
   });
 
   it("shows confirmed stale state when no project context is available", async () => {
@@ -43,10 +43,11 @@ describe("InboxInteractionPage direct routes", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/s1/permissions/p_cold", body: { ok: true, status: 200, body: true } },
     ], { matchByPath: true });
     renderAppWithHistory(["/inbox/dev_1/permission/p_cold?projectPath=%2Fworkspace%2Fapp"]);
-    expect(await screen.findByText("Cold request")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("Cold request")).toBeInTheDocument(), { timeout: 3000 });
 
     fireEvent.keyDown(window, { key: "3" });
     fireEvent.keyDown(window, { key: "1" });
@@ -64,5 +65,23 @@ describe("InboxInteractionPage direct routes", () => {
       const body = JSON.parse(String(call[1]?.body));
       expect(body.body.response).toBe("reject");
     });
+  });
+
+  it("cold direct permission route mocks /session/s1, renders its title, and does not display raw s1 as a separate value", async () => {
+    resetStore();
+    useWebStore.setState({ selectedDeviceId: "dev_1", projectPath: "/workspace/app", activeProjectPath: "/workspace/app" });
+    mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/s1", body: { ok: true, status: 200, body: { id: "s1", title: "Direct session title", directory: "/workspace/app" } } },
+    ], { matchByPath: true });
+    renderAppWithHistory(["/inbox/dev_1/permission/p_cold?projectPath=%2Fworkspace%2Fapp"]);
+
+    await waitFor(() => expect(screen.getByText("Direct session title")).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("s1")).not.toBeInTheDocument();
   });
 });

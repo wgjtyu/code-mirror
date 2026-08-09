@@ -1,6 +1,6 @@
 import { RefObject } from "react";
 import { logFrontend, opencode, Session } from "./api";
-import { pendingProjectPath, questionDirectoryQuery } from "./pending";
+import { getDeviceSessionInfo, pendingProjectPath, questionDirectoryQuery } from "./pending";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 
 type UsePendingInteractionsOptions = {
@@ -9,7 +9,7 @@ type UsePendingInteractionsOptions = {
   projectPath: string;
   selectedSessionId: string;
   selectedDeviceIdRef: RefObject<string>;
-  resolvingSessionProjectIdsRef: RefObject<Set<string>>;
+  resolvingSessionProjectIdsRef: RefObject<Map<string, Promise<void>>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
   setAnsweringQuestionId: (value: string) => void;
   setError: (value: string) => void;
@@ -46,8 +46,8 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
   const currentSessionPermissions = devicePendingPermissions.filter((permission) => permission.sessionID === options.selectedSessionId);
   const currentSessionQuestions = devicePendingQuestions.filter((question) => question.sessionID === options.selectedSessionId);
 
-  function resolvePendingProjectPath(sessionID: string, explicitProjectPath = "") {
-    return pendingProjectPath(sessionID, explicitProjectPath, useWebStore.getState().sessionProjectIndex);
+  function resolvePendingProjectPath(sessionID: string, explicitProjectPath = "", deviceId?: string) {
+    return pendingProjectPath(sessionID, explicitProjectPath, useWebStore.getState().sessionProjectIndex, deviceId || options.selectedDeviceId);
   }
 
   function hasPendingInteractionForSession(sessionID: string) {
@@ -56,29 +56,36 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
       || state.pendingQuestions.some((question) => question.deviceId === options.selectedDeviceId && question.sessionID === sessionID);
   }
 
-  async function resolvePendingSessionProject(sessionID: string) {
-    const deviceId = options.selectedDeviceIdRef.current;
-    if (!deviceId || !sessionID || options.resolvingSessionProjectIdsRef.current.has(sessionID)) return;
-    options.resolvingSessionProjectIdsRef.current.add(sessionID);
-    try {
-      const session = options.normalizeSession(await opencode<Record<string, unknown>>(deviceId, {
-        method: "GET",
-        path: `/session/${sessionID}`,
-      }));
-      rememberSessionProjects([session]);
-      const projectPath = session.directory || "";
-      if (!projectPath) return;
-      for (const permission of useWebStore.getState().pendingPermissions) {
-        if (permission.sessionID === sessionID && !permission.projectPath) upsertPendingPermission({ ...permission, projectPath });
+  function resolvePendingSessionProject(sessionID: string, explicitDeviceId?: string, explicitProjectPath?: string): Promise<void> {
+    const deviceId = explicitDeviceId || options.selectedDeviceIdRef.current;
+    if (!deviceId || !sessionID) return Promise.resolve();
+    const key = `${deviceId}:${sessionID}`;
+    const existing = options.resolvingSessionProjectIdsRef.current.get(key);
+    if (existing) return existing;
+    const promise = (async () => {
+      try {
+        const session = options.normalizeSession(await opencode<Record<string, unknown>>(deviceId, {
+          method: "GET",
+          path: `/session/${sessionID}`,
+          projectPath: explicitProjectPath,
+        }));
+        rememberSessionProjects([session], explicitProjectPath, deviceId);
+        const projectPath = session.directory || explicitProjectPath || "";
+        if (!projectPath) return;
+        for (const permission of useWebStore.getState().pendingPermissions) {
+          if (permission.deviceId === deviceId && permission.sessionID === sessionID && !permission.projectPath) upsertPendingPermission({ ...permission, projectPath });
+        }
+        for (const question of useWebStore.getState().pendingQuestions) {
+          if (question.deviceId === deviceId && question.sessionID === sessionID && !question.projectPath) upsertPendingQuestion({ ...question, projectPath });
+        }
+      } catch (err) {
+        void logFrontend("warn", "pending session project resolve failed", { sessionID, error: options.errorMessage(err) });
+      } finally {
+        options.resolvingSessionProjectIdsRef.current.delete(key);
       }
-      for (const question of useWebStore.getState().pendingQuestions) {
-        if (question.sessionID === sessionID && !question.projectPath) upsertPendingQuestion({ ...question, projectPath });
-      }
-    } catch (err) {
-      void logFrontend("warn", "pending session project resolve failed", { sessionID, error: options.errorMessage(err) });
-    } finally {
-      options.resolvingSessionProjectIdsRef.current.delete(sessionID);
-    }
+    })();
+    options.resolvingSessionProjectIdsRef.current.set(key, promise);
+    return promise;
   }
 
   async function refreshPendingQuestions(reason = "manual", refreshOptions: { deviceId?: string; projectPath?: string; signal?: AbortSignal } = {}): Promise<boolean> {
@@ -114,7 +121,7 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         removePendingQuestion(question.id, question.deviceId);
       }
       for (const question of questions) {
-        if (!question.projectPath) void resolvePendingSessionProject(question.sessionID);
+        if (!question.projectPath) void resolvePendingSessionProject(question.sessionID, deviceId, question.projectPath || projectPath);
       }
       if (questions.some((question) => question.sessionID === options.selectedSessionId)) options.setSessionAttention();
       return true;
@@ -148,13 +155,19 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         reason: refreshOptions.reason || "manual",
       });
       const currentIds = new Set(permissions.map((permission) => permission.id));
+      const titleResolves: Promise<unknown>[] = [];
       for (const permission of permissions) {
         const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
         upsertPendingPermission(permission);
         options.logPermissionRequested(permission);
-        if (!permission.projectPath) void resolvePendingSessionProject(permission.sessionID);
+        if (!permission.projectPath || !getDeviceSessionInfo(useWebStore.getState().sessionProjectIndex[permission.sessionID], deviceId)?.title?.trim()) {
+          titleResolves.push(resolvePendingSessionProject(permission.sessionID, deviceId, permission.projectPath || projectPath));
+        }
         if (!alreadyPending) options.notifyPermissionRequested(permission);
         if (!alreadyPending) options.onInboxInteractionDiscovered?.("permission", permission);
+      }
+      if (titleResolves.length > 0 && !refreshOptions.signal?.aborted) {
+        await Promise.all(titleResolves);
       }
       for (const permission of useWebStore.getState().pendingPermissions) {
         if (permission.deviceId !== deviceId || currentIds.has(permission.id)) continue;

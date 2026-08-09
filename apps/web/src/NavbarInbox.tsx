@@ -5,6 +5,7 @@ import { isEditableTarget } from "./appHelpers";
 import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
+import { getDeviceSessionInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
 import { InboxHistoryItem, PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 
@@ -516,9 +517,6 @@ function PermissionCard({
             {context.projectPath && context.projectPath !== context.projectName && (
               <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
             )}
-            {context.sessionName !== permission.sessionID && (
-              <Text size="xs" c="dimmed">ID <Code>{permission.sessionID}</Code></Text>
-            )}
           </Stack>
         </Box>
         <Text size="xs" c="dimmed">{formatTime(permission.createdAt)}</Text>
@@ -623,12 +621,12 @@ function toolCallID(part: MessageBundle["parts"][number]) {
 }
 
 function permissionDisplayContext(permission: PendingPermission, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): PermissionDisplayContext {
-  const indexed = sessionProjectIndex[permission.sessionID];
-  const projectPath = permission.projectPath || indexed?.projectPath || "";
+  const deviceInfo = getDeviceSessionInfo(sessionProjectIndex[permission.sessionID], permission.deviceId);
+  const projectPath = permission.projectPath || deviceInfo?.projectPath || "";
   const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
   const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;
   const projectName = resource?.title?.trim() || basename(opencodeProject?.worktree || projectPath) || "Unknown project";
-  const sessionName = indexed?.title?.trim() || `Session ${shortID(permission.sessionID)}`;
+  const sessionName = deviceInfo?.title?.trim() || shortID(permission.sessionID);
   return { projectName, projectPath, sessionName };
 }
 

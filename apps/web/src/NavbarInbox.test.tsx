@@ -585,3 +585,122 @@ describe("NavbarInboxContent permission shortcuts", () => {
     expect(onRespondPermission).not.toHaveBeenCalled();
   });
 });
+
+describe("NavbarInboxContent permission session title", () => {
+  const samplePermission = {
+    id: "perm_1",
+    deviceId: "dev_1",
+    projectPath: "/workspace/app",
+    sessionID: "ses_1",
+    title: "Approve",
+    createdAt: 1,
+  };
+
+  const baseProps = {
+    count: 1,
+    questions: [],
+    inboxHistory: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("displays indexed session title without raw session ID", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[samplePermission]}
+          sessionProjectIndex={{ ses_1: { projectPath: "/workspace/app", title: "My session", deviceId: "dev_1" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("My session")).toBeInTheDocument();
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("ses_1")).not.toBeInTheDocument();
+  });
+
+  it("displays shortened session ID once as fallback when title is unresolved", () => {
+    const longSessionPermission = {
+      ...samplePermission,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[longSessionPermission]}
+          sessionProjectIndex={{}}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText(longSessionPermission.sessionID)).not.toBeInTheDocument();
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+  });
+
+  it("does not render a cached title associated with a different device", () => {
+    const longSessionPermission = {
+      ...samplePermission,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[longSessionPermission]}
+          sessionProjectIndex={{ [longSessionPermission.sessionID]: { projectPath: "/workspace/app", title: "Other device title", deviceId: "dev_other" } }}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText("Other device title")).not.toBeInTheDocument();
+    expect(screen.queryByText(longSessionPermission.sessionID)).not.toBeInTheDocument();
+  });
+
+  it("falls back to short session ID for untagged legacy entries", () => {
+    const longSessionPermission = {
+      ...samplePermission,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[longSessionPermission]}
+          sessionProjectIndex={{ [longSessionPermission.sessionID]: { projectPath: "/workspace/app", title: "Legacy title" } }}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText("Legacy title")).not.toBeInTheDocument();
+  });
+
+  it("keeps explicit permission projectPath authoritative even when index belongs to another device", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          permissions={[{ ...samplePermission, projectPath: "/workspace/explicit" }]}
+          sessionProjectIndex={{ ses_1: { projectPath: "/workspace/other-device", title: "Other device title", deviceId: "dev_other" } }}
+          opencodeProjects={[{ id: "proj_explicit", worktree: "/workspace/explicit" }]}
+          projectResources={[{ id: "res_explicit", deviceId: "dev_1", ownerUserId: "usr_1", directory: "/workspace/explicit", title: "Explicit Resource", createdAt: "", updatedAt: "" }]}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Explicit Resource")).toBeInTheDocument();
+    expect(screen.queryByText("Other device title")).not.toBeInTheDocument();
+  });
+});

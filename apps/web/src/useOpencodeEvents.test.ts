@@ -1030,9 +1030,122 @@ describe("useOpencodeEvents", () => {
     });
     expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
   });
+
+  it("hydrates session title for live permission when path is known but title is missing", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/app", deviceId: "dev_1" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", "dev_1", "/workspace/app");
+  });
+
+  it("does not hydrate session title when index already has a nonblank title", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/app", title: "Titled", deviceId: "dev_1" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).not.toHaveBeenCalled();
+  });
+
+  it("still hydrates session title when cached title is for a different device", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/app", title: "Other device title", deviceId: "dev_2" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", "dev_1", "/workspace/app");
+  });
+
+  it("still hydrates session title when index entry has no device tag (legacy untagged)", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/app", title: "Untagged legacy" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith("ses_current", "dev_1", "/workspace/app");
+  });
+
+  it("passes explicit permission deviceId to resolvePendingProjectPath for device-scoped index lookup", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+    });
+    const resolvePendingProjectPath = vi.fn(() => "/workspace/app");
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingProjectPath,
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(resolvePendingProjectPath).toHaveBeenCalledWith("ses_current", "/workspace/app", "dev_1");
+  });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"]; resolvePendingSessionProject?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingSessionProject"]; resolvePendingProjectPath?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingProjectPath"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   const hook = renderHook(() => useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
@@ -1050,8 +1163,8 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     removePendingPermission: vi.fn(),
     removePendingQuestion: vi.fn(),
     rememberSessionProjects: (sessions, fallbackProjectPath) => useWebStore.getState().rememberSessionProjects(sessions, fallbackProjectPath),
-    resolvePendingProjectPath: () => "/workspace/app",
-    resolvePendingSessionProject: vi.fn(),
+    resolvePendingProjectPath: options.resolvePendingProjectPath || (() => "/workspace/app"),
+    resolvePendingSessionProject: options.resolvePendingSessionProject || vi.fn(),
     setMessages: (value) => useWebStore.getState().setMessages(value),
     setSessionStatus: vi.fn(),
     setSessionStatusDetail: vi.fn(),

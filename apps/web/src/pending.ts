@@ -5,6 +5,13 @@ export function pendingCountForSession(sessionID: string, permissions: PendingPe
     + questions.filter((question) => question.sessionID === sessionID).length;
 }
 
+export function getDeviceSessionInfo(sessionInfo: SessionProjectInfo | undefined, deviceId: string): SessionProjectInfo | undefined {
+  if (!sessionInfo) return undefined;
+  if (!sessionInfo.deviceId) return undefined;
+  if (sessionInfo.deviceId !== deviceId) return undefined;
+  return sessionInfo;
+}
+
 export function pendingCountsByProject(permissions: PendingPermission[], questions: PendingQuestion[], sessionProjectIndex: Record<string, SessionProjectInfo>) {
   const counts: Record<string, number> = {};
   for (const item of [...permissions, ...questions]) {
@@ -15,9 +22,9 @@ export function pendingCountsByProject(permissions: PendingPermission[], questio
   return counts;
 }
 
-export function pendingProjectPath(sessionID: string, explicitProjectPath: string | undefined, sessionProjectIndex: Record<string, SessionProjectInfo>) {
+export function pendingProjectPath(sessionID: string, explicitProjectPath: string | undefined, sessionProjectIndex: Record<string, SessionProjectInfo>, deviceId: string) {
   if (explicitProjectPath) return explicitProjectPath;
-  return sessionProjectIndex[sessionID]?.projectPath || "";
+  return getDeviceSessionInfo(sessionProjectIndex[sessionID], deviceId)?.projectPath || "";
 }
 
 export function questionDirectoryQuery(projectPath: string) {

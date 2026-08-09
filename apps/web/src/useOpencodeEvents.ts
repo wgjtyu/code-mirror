@@ -3,6 +3,7 @@ import { MessageBundle, Session, Todo, logFrontend, opencode } from "./api";
 import { compareCanonicalMessages, mergeMessageBundles } from "./messageReducers";
 import { normalizeMessageBundle } from "./messageNormalization";
 import { createdTimeValue } from "./messageUtils";
+import { getDeviceSessionInfo } from "./pending";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 import { isSubAgentSession } from "./sessionFilters";
 
@@ -80,8 +81,8 @@ type UseOpencodeEventsOptions = {
   removePendingPermission: (permissionID: string, deviceId: string) => void;
   removePendingQuestion: (questionID: string, deviceId: string) => void;
   rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
-  resolvePendingProjectPath: (sessionID: string, explicitProjectPath?: string) => string;
-  resolvePendingSessionProject: (sessionID: string) => void;
+  resolvePendingProjectPath: (sessionID: string, explicitProjectPath?: string, deviceId?: string) => string;
+  resolvePendingSessionProject: (sessionID: string, deviceId?: string, projectPath?: string) => Promise<void>;
   setMessages: (value: MessageBundle[] | ((current: MessageBundle[]) => MessageBundle[])) => void;
   setSessionStatus: (status: SessionStatusType) => void;
   setSessionStatusDetail: (status: SessionStatusDetail) => void;
@@ -123,13 +124,20 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     const currentSessionId = storeIdentity.selectedSessionId;
     if (event.deviceId && event.deviceId !== storeIdentity.selectedDeviceId) return false;
     if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
-      const projectPath = options.resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath);
+      const permissionDeviceId = event.permission.deviceId || currentDeviceId;
+      const projectPath = options.resolvePendingProjectPath(event.permission.sessionID, event.permission.projectPath || event.projectPath, permissionDeviceId);
       const permission = {
         ...event.permission,
-        deviceId: event.permission.deviceId || currentDeviceId,
+        deviceId: permissionDeviceId,
         projectPath,
       };
-      if (!projectPath) void options.resolvePendingSessionProject(event.permission.sessionID);
+      if (!projectPath || !getDeviceSessionInfo(useWebStore.getState().sessionProjectIndex[event.permission.sessionID], permissionDeviceId)?.title?.trim()) {
+        void options.resolvePendingSessionProject(
+          event.permission.sessionID,
+          permissionDeviceId,
+          projectPath || undefined,
+        );
+      }
       const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
       options.upsertPendingPermission(permission);
       options.logPermissionRequested(permission);
@@ -147,13 +155,14 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       return true;
     }
     if (event.type === "question.asked" && event.question) {
-      const projectPath = options.resolvePendingProjectPath(event.question.sessionID, event.question.projectPath || event.projectPath);
+      const questionDeviceId = event.question.deviceId || currentDeviceId;
+      const projectPath = options.resolvePendingProjectPath(event.question.sessionID, event.question.projectPath || event.projectPath, questionDeviceId);
       const question = {
         ...event.question,
-        deviceId: event.question.deviceId || currentDeviceId,
+        deviceId: questionDeviceId,
         projectPath,
       };
-      if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID);
+      if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID, questionDeviceId);
       const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
       options.upsertPendingQuestion(question);
       if (question.sessionID === currentSessionId) options.setSessionStatus("attention");
