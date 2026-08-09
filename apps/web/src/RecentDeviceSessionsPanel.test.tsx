@@ -7,6 +7,18 @@ import { RecentDeviceSessionsPanel } from "./RecentDeviceSessionsPanel";
 import { resetStore } from "./App.testUtils";
 import { useWebStore } from "./store";
 
+const onlineDevice = {
+  id: "dev_1",
+  name: "Mac",
+  ownerUserId: "user",
+  accessRole: "owner" as const,
+  revoked: false,
+  online: true,
+  createdAt: "",
+};
+
+const offlineDevice = { ...onlineDevice, online: false };
+
 const { getCachedSessionMessages } = vi.hoisted(() => ({
   getCachedSessionMessages: vi.fn(),
 }));
@@ -39,7 +51,9 @@ const message = (text: string) => ({
   info: { id: text, role: "assistant", time: Date.now() },
   parts: [{ type: "text", text }],
 });
-const renderPanel = () =>
+const renderPanel = (
+  eventState: "offline" | "connecting" | "live" | "reconnecting" = "live",
+) =>
   render(
     <MantineProvider>
       <MemoryRouter>
@@ -47,6 +61,7 @@ const renderPanel = () =>
           deviceId="dev_1"
           sessionResources={[session]}
           projectResources={[project]}
+          eventState={eventState}
         />
       </MemoryRouter>
     </MantineProvider>,
@@ -59,6 +74,28 @@ function LocationDetails() {
       {location.pathname}|{location.state?.returnTo}
     </output>
   );
+}
+
+const knownMainSessions = { "dev_1:/app": ["session"] };
+
+function seedLiveOnline(overrides: Record<string, unknown> = {}) {
+  useWebStore.setState({
+    devices: [onlineDevice],
+    devicesLoaded: true,
+    mainSessionIDsByProjectKey: knownMainSessions,
+    ...overrides,
+  });
+  getCachedSessionMessages.mockResolvedValue([]);
+}
+
+function seedOfflineMain(overrides: Record<string, unknown> = {}) {
+  useWebStore.setState({
+    devices: [offlineDevice],
+    devicesLoaded: true,
+    mainSessionIDsByProjectKey: knownMainSessions,
+    ...overrides,
+  });
+  getCachedSessionMessages.mockResolvedValue([]);
 }
 
 describe("RecentDeviceSessionsPanel", () => {
@@ -112,6 +149,7 @@ describe("RecentDeviceSessionsPanel", () => {
                   deviceId="dev_1"
                   sessionResources={[session]}
                   projectResources={[project]}
+                  eventState="live"
                 />
               }
             />
@@ -144,6 +182,7 @@ describe("RecentDeviceSessionsPanel", () => {
             deviceId="dev_1"
             sessionResources={[oldSession]}
             projectResources={[project]}
+            eventState="live"
           />
         </MemoryRouter>
       </MantineProvider>,
@@ -182,6 +221,7 @@ describe("RecentDeviceSessionsPanel", () => {
             deviceId="dev_1"
             sessionResources={[session, second]}
             projectResources={[project]}
+            eventState="live"
           />
         </MemoryRouter>
       </MantineProvider>,
@@ -190,5 +230,167 @@ describe("RecentDeviceSessionsPanel", () => {
     expect(links()[0]).toContain("Work");
     useWebStore.getState().markObservedSessionActivity("dev_1", "second", Date.now() + 1_000);
     await waitFor(() => expect(links()[0]).toContain("Second"));
+  });
+
+  it("renders Busy for an online device whose known main session is busy", async () => {
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "busy" } },
+    });
+    renderPanel();
+    expect(await screen.findByText("Busy")).toBeInTheDocument();
+    expect(screen.getByLabelText("Session is busy")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open Work" })).toHaveAttribute(
+      "href",
+      "/devices/dev_1/projects/project/sessions/session",
+    );
+  });
+
+  it("switches the badge live from Busy to Idle when runtime becomes idle", async () => {
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "busy" } },
+    });
+    renderPanel();
+    await screen.findByText("Busy");
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/app", "session", "idle");
+    await waitFor(() => expect(screen.getByText("Idle")).toBeInTheDocument());
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+  });
+
+  it("renders Idle for a known main session with no non-idle runtime entry", async () => {
+    seedLiveOnline();
+    renderPanel();
+    expect(await screen.findByText("Idle")).toBeInTheDocument();
+    expect(screen.getByLabelText("Session is idle")).toBeInTheDocument();
+  });
+
+  it("renders no Idle badge for a known main session while device is not live", async () => {
+    seedLiveOnline();
+    renderPanel("reconnecting");
+    await screen.findByRole("link", { name: "Open Work" });
+    expect(screen.queryByText("Idle")).not.toBeInTheDocument();
+  });
+
+  it("hides a previously shown stale Busy badge when eventState transitions to reconnecting", async () => {
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "busy" } },
+    });
+    const { rerender } = renderPanel("live");
+    await screen.findByText("Busy");
+    rerender(
+      <MantineProvider>
+        <MemoryRouter>
+          <RecentDeviceSessionsPanel
+            deviceId="dev_1"
+            sessionResources={[session]}
+            projectResources={[project]}
+            eventState="reconnecting"
+          />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(screen.queryByText("Busy")).not.toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Open Work" })).toBeInTheDocument();
+  });
+
+  it("renders Busy even when mainSessionIDs snapshot is missing", async () => {
+    seedLiveOnline({
+      mainSessionIDsByProjectKey: {},
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "busy" } },
+    });
+    renderPanel();
+    expect(await screen.findByText("Busy")).toBeInTheDocument();
+  });
+
+  it("renders Needs input for a pending question even when no runtime status is stored", async () => {
+    seedLiveOnline({
+      pendingQuestions: [
+        {
+          id: "q_1",
+          deviceId: "dev_1",
+          projectPath: "/app",
+          sessionID: "session",
+          questions: [{ question: "Continue?", header: "Continue?", options: [] }],
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    renderPanel();
+    expect(await screen.findByText("Needs input")).toBeInTheDocument();
+    expect(screen.getByLabelText("1 input needed")).toBeInTheDocument();
+  });
+
+  it("renders Needs input even when mainSessionIDs snapshot is missing", async () => {
+    seedLiveOnline({
+      mainSessionIDsByProjectKey: {},
+      pendingPermissions: [
+        {
+          id: "p_1",
+          deviceId: "dev_1",
+          projectPath: "/app",
+          sessionID: "session",
+          title: "Bash",
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    renderPanel();
+    expect(await screen.findByText("Needs input")).toBeInTheDocument();
+  });
+
+  it("ignores pending entries that share the session ID on a different device", async () => {
+    seedLiveOnline({
+      pendingPermissions: [
+        {
+          id: "p_other",
+          deviceId: "dev_other",
+          projectPath: "/elsewhere",
+          sessionID: "session",
+          title: "Bash",
+          createdAt: Date.now(),
+        },
+      ],
+      pendingQuestions: [
+        {
+          id: "q_other",
+          deviceId: "dev_other",
+          projectPath: "/elsewhere",
+          sessionID: "session",
+          questions: [{ question: "Continue?", header: "Continue?", options: [] }],
+          createdAt: Date.now(),
+        },
+      ],
+    });
+    renderPanel();
+    await screen.findByText("Idle");
+    expect(screen.queryByText("Needs input")).not.toBeInTheDocument();
+  });
+
+  it("hides stale Busy and Idle badges when the device is offline", async () => {
+    seedOfflineMain({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "busy" } },
+    });
+    renderPanel();
+    await screen.findByRole("link", { name: "Open Work" });
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+    useWebStore
+      .getState()
+      .setSessionRuntimeStatus("dev_1", "/app", "session", "idle");
+    expect(screen.queryByText("Idle")).not.toBeInTheDocument();
+  });
+
+  it("preserves existing card title and preview when status is shown", async () => {
+    seedLiveOnline({
+      sessionRuntimeStatusByProjectKey: { "dev_1:/app": { session: "retry" } },
+    });
+    getCachedSessionMessages.mockResolvedValue([message("cached preview")]);
+    renderPanel();
+    expect(await screen.findByText("App / Work")).toBeInTheDocument();
+    expect(await screen.findByText("Retry")).toBeInTheDocument();
+    expect(await screen.findByText("cached preview")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Open Work" }),
+    ).toBeInTheDocument();
   });
 });

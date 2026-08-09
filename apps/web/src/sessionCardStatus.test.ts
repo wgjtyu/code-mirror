@@ -20,4 +20,27 @@ describe("getSessionCardStatus", () => {
     const status = getSessionCardStatus({ runtimeStatus, pendingCount });
     expect(status?.label ?? null).toBe(label);
   });
+
+  it("returns Idle when opt-in is true and runtimeStatus is idle", () => {
+    const status = getSessionCardStatus({
+      runtimeStatus: "idle",
+      pendingCount: 0,
+      includeIdle: true,
+    });
+    expect(status).toEqual({
+      label: "Idle",
+      color: "green",
+      kind: "idle",
+      detail: "Session is idle",
+    });
+  });
+
+  it("still returns Needs input when pendingCount > 0 even with opt-in idle", () => {
+    const status = getSessionCardStatus({
+      runtimeStatus: "idle",
+      pendingCount: 1,
+      includeIdle: true,
+    });
+    expect(status?.label).toBe("Needs input");
+  });
 });

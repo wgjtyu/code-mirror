@@ -1,4 +1,4 @@
-import { Badge, Box, Paper, ScrollArea, Text, Title } from "@mantine/core";
+import { Badge, Box, Group, Paper, ScrollArea, Text, Title } from "@mantine/core";
 import { Link } from "react-router";
 import { useEffect, useState } from "react";
 import {
@@ -16,18 +16,29 @@ import {
   recentSessionCacheKeys,
   recentSessionCandidates,
 } from "./recentDeviceSessions";
+import { pendingCountForDeviceSession } from "./pending";
+import { getSessionCardStatus } from "./sessionCardStatus";
+import { SessionStatusBadge } from "./SessionStatusBadge";
 import { useWebStore } from "./store";
+
+export type RecentDeviceSessionsEventState =
+  | "offline"
+  | "connecting"
+  | "live"
+  | "reconnecting";
 
 type RecentDeviceSessionsPanelProps = {
   deviceId: string;
   sessionResources: SessionResource[];
   projectResources: ProjectResource[];
+  eventState: RecentDeviceSessionsEventState;
 };
 
 export function RecentDeviceSessionsPanel({
   deviceId,
   sessionResources,
   projectResources,
+  eventState,
 }: RecentDeviceSessionsPanelProps) {
   const runtime = useWebStore((state) => state.messagesBySessionKey);
   const observedActivity = useWebStore(
@@ -36,6 +47,16 @@ export function RecentDeviceSessionsPanel({
   const sessionsByProjectKey = useWebStore(
     (state) => state.sessionsByProjectKey,
   );
+  const devices = useWebStore((state) => state.devices);
+  const devicesLoaded = useWebStore((state) => state.devicesLoaded);
+  const runtimeStatusByProjectKey = useWebStore(
+    (state) => state.sessionRuntimeStatusByProjectKey,
+  );
+  const mainSessionIDsByProjectKey = useWebStore(
+    (state) => state.mainSessionIDsByProjectKey,
+  );
+  const pendingPermissions = useWebStore((state) => state.pendingPermissions);
+  const pendingQuestions = useWebStore((state) => state.pendingQuestions);
   const [cached, setCached] = useState<Record<string, MessageBundle[]>>({});
   const runtimeSessions: SessionResource[] = Object.entries(
     sessionsByProjectKey,
@@ -81,6 +102,10 @@ export function RecentDeviceSessionsPanel({
   const projects = new Map(
     projectResources.map((project) => [project.id, project]),
   );
+  const deviceIsOnline = devices.some(
+    (device) => device.id === deviceId && device.online,
+  );
+  const statusVisible = devicesLoaded && deviceIsOnline && eventState === "live";
   return (
     <Box className="recent-sessions-panel">
       <Title order={2}>Recent sessions</Title>
@@ -112,6 +137,38 @@ export function RecentDeviceSessionsPanel({
                   (a, b) => messageActivityTime(b) - messageActivityTime(a),
                 )[0];
               const preview = previewMessage(latest);
+              const projectPath =
+                projects.get(session.projectId)?.directory ||
+                session.directory ||
+                "";
+              const projectKey = projectPath ? `${deviceId}:${projectPath}` : "";
+              const runtimeStatus = projectKey
+                ? runtimeStatusByProjectKey[projectKey]?.[session.id]
+                : undefined;
+              const isKnownMain = projectKey
+                ? mainSessionIDsByProjectKey[projectKey]?.includes(session.id) ?? false
+                : false;
+              const pendingCount = statusVisible
+                ? pendingCountForDeviceSession(
+                    deviceId,
+                    session.id,
+                    pendingPermissions,
+                    pendingQuestions,
+                  )
+                : 0;
+              const isAuthoritativeStatus =
+                pendingCount > 0 ||
+                runtimeStatus === "busy" ||
+                runtimeStatus === "retry" ||
+                runtimeStatus === "attention";
+              const status =
+                statusVisible && projectKey && (isAuthoritativeStatus || isKnownMain)
+                  ? getSessionCardStatus({
+                      runtimeStatus: runtimeStatus ?? "idle",
+                      pendingCount,
+                      includeIdle: true,
+                    })
+                  : null;
               return (
                 <Paper
                   component={Link}
@@ -125,13 +182,21 @@ export function RecentDeviceSessionsPanel({
                   className="recent-session-card"
                   aria-label={`Open ${session.title?.trim() || session.id}`}
                 >
-                  <Text fw={600} className="recent-session-title">
-                    {projectDisplayName(
-                      projects.get(session.projectId),
-                      session.directory,
-                    )}{" "}
-                    / {session.title?.trim() || session.id.slice(0, 8)}
-                  </Text>
+                  <Group
+                    justify="space-between"
+                    gap="xs"
+                    wrap="nowrap"
+                    className="recent-session-header"
+                  >
+                    <Text fw={600} className="recent-session-title">
+                      {projectDisplayName(
+                        projects.get(session.projectId),
+                        session.directory,
+                      )}{" "}
+                      / {session.title?.trim() || session.id.slice(0, 8)}
+                    </Text>
+                    {status && <SessionStatusBadge status={status} />}
+                  </Group>
                   <Text size="xs" c="dimmed">
                     <time
                       dateTime={new Date(session.activityTime).toISOString()}

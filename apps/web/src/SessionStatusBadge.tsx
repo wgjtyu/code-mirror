@@ -7,7 +7,7 @@ export function SessionStatusBadge({ status }: { status: SessionCardStatus }) {
       <Badge
         className={`session-status-badge ${status.kind === "busy" ? "animate-pulse-unless-reduced" : ""}`}
         color={status.color}
-        variant={status.kind === "busy" ? "light" : "filled"}
+        variant={status.kind === "busy" || status.kind === "idle" ? "light" : "filled"}
         size="xs"
         radius="xl"
         aria-label={status.detail}

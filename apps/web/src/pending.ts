@@ -12,6 +12,16 @@ export function getDeviceSessionInfo(sessionInfo: SessionProjectInfo | undefined
   return sessionInfo;
 }
 
+export function pendingCountForDeviceSession(
+  deviceId: string,
+  sessionID: string,
+  permissions: PendingPermission[],
+  questions: PendingQuestion[],
+): number {
+  return permissions.filter((permission) => permission.deviceId === deviceId && permission.sessionID === sessionID).length
+    + questions.filter((question) => question.deviceId === deviceId && question.sessionID === sessionID).length;
+}
+
 export function pendingCountsByProject(permissions: PendingPermission[], questions: PendingQuestion[], sessionProjectIndex: Record<string, SessionProjectInfo>) {
   const counts: Record<string, number> = {};
   for (const item of [...permissions, ...questions]) {

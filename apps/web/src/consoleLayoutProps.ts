@@ -337,7 +337,7 @@ export function buildConsoleLayoutProps({
       sessions: visibleSessions,
     },
     desktopSessionTitle,
-    recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources },
+    recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources, eventState },
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
       attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,

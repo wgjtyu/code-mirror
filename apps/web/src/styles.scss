@@ -150,10 +150,17 @@ body {
   text-decoration: none;
 }
 
+.recent-session-header {
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .recent-session-title {
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal;
+  flex: 1 1 auto;
 }
 
 .recent-session-preview {
