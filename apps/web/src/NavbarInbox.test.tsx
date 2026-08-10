@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { InboxSingleInteraction, NavbarInboxContent, NavbarInboxPopover } from "./NavbarInbox";
+import { InboxSingleInteraction, NavbarInboxContent, NavbarInboxPopover, interactionSessionName } from "./NavbarInbox";
 
 describe("NavbarInboxPopover", () => {
   it("shows recent handled interactions as read-only history", async () => {
@@ -730,5 +730,282 @@ describe("NavbarInboxContent permission session title", () => {
     const expectedShort = "ses_abcd...1234";
     expect(screen.getByText(expectedShort)).toBeInTheDocument();
     expect(screen.queryByText("Wrong workspace title")).not.toBeInTheDocument();
+  });
+});
+
+describe("NavbarInboxContent question session title", () => {
+  const sampleQuestion = {
+    id: "q_1",
+    deviceId: "dev_1",
+    projectPath: "/workspace/app",
+    sessionID: "ses_1",
+    questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }],
+    createdAt: 1,
+  };
+
+  const baseProps = {
+    count: 1,
+    permissions: [],
+    inboxHistory: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("displays indexed session title for pending question without raw session ID", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[sampleQuestion]}
+          sessionProjectIndex={{ ses_1: { projectPath: "/workspace/app", title: "My session", deviceId: "dev_1" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("My session")).toBeInTheDocument();
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("ses_1")).not.toBeInTheDocument();
+  });
+
+  it("displays shortened session ID once as fallback when question title is unresolved", () => {
+    const longSessionQuestion = {
+      ...sampleQuestion,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[longSessionQuestion]}
+          sessionProjectIndex={{}}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText(longSessionQuestion.sessionID)).not.toBeInTheDocument();
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+  });
+
+  it("rejects cached title associated with a different device for pending questions", () => {
+    const longSessionQuestion = {
+      ...sampleQuestion,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[longSessionQuestion]}
+          sessionProjectIndex={{ [longSessionQuestion.sessionID]: { projectPath: "/workspace/app", title: "Other device title", deviceId: "dev_other" } }}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText("Other device title")).not.toBeInTheDocument();
+  });
+
+  it("falls back to short session ID for untagged legacy question entries", () => {
+    const longSessionQuestion = {
+      ...sampleQuestion,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[longSessionQuestion]}
+          sessionProjectIndex={{ [longSessionQuestion.sessionID]: { projectPath: "/workspace/app", title: "Legacy title" } }}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText("Legacy title")).not.toBeInTheDocument();
+  });
+
+  it("rejects same-device indexed title when workspace differs from explicit question path", () => {
+    const longSessionQuestion = {
+      ...sampleQuestion,
+      sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+      projectPath: "/workspace/explicit",
+    };
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[longSessionQuestion]}
+          sessionProjectIndex={{ [longSessionQuestion.sessionID]: { projectPath: "/workspace/other", title: "Wrong workspace title", deviceId: "dev_1" } }}
+        />
+      </MantineProvider>,
+    );
+
+    const expectedShort = "ses_abcd...1234";
+    expect(screen.getByText(expectedShort)).toBeInTheDocument();
+    expect(screen.queryByText("Wrong workspace title")).not.toBeInTheDocument();
+  });
+});
+
+describe("NavbarInboxContent question history session title", () => {
+  const baseProps = {
+    count: 0,
+    questions: [],
+    permissions: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("history question card shows exact indexed session title and hides raw ID", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          inboxHistory={[
+            {
+              id: "question:q_hist_1",
+              kind: "question",
+              item: {
+                id: "q_hist_1",
+                deviceId: "dev_1",
+                projectPath: "/workspace/app",
+                sessionID: "ses_hist",
+                questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }],
+                createdAt: 1,
+              },
+              answers: [["A"]],
+              respondedAt: 2,
+            },
+          ]}
+          sessionProjectIndex={{ ses_hist: { projectPath: "/workspace/app", title: "History session", deviceId: "dev_1" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("History session")).toBeInTheDocument();
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("ses_hist")).not.toBeInTheDocument();
+  });
+});
+
+describe("interactionSessionName", () => {
+  const baseItem = { id: "q_1", deviceId: "dev_1", sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234" };
+
+  it("returns indexed title for a pathless question when the device matches", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    const index = { ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Pathless title", deviceId: "dev_1" } };
+    expect(interactionSessionName(item, index)).toBe("Pathless title");
+  });
+
+  it("returns indexed title for a pathless question with empty projectPath when the device matches", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    const index = { ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Empty path title", deviceId: "dev_1" } };
+    expect(interactionSessionName(item, index)).toBe("Empty path title");
+  });
+
+  it("falls back to short session ID for a pathless question when the indexed entry belongs to a different device", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    const index = { ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Wrong device title", deviceId: "dev_other" } };
+    expect(interactionSessionName(item, index)).toBe("ses_abcd...1234");
+  });
+
+  it("falls back to short session ID for a pathless question when the indexed entry is untagged", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    const index = { ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Legacy title" } };
+    expect(interactionSessionName(item, index)).toBe("ses_abcd...1234");
+  });
+});
+
+describe("NavbarInboxContent pathless question session title", () => {
+  const baseProps = {
+    count: 1,
+    permissions: [],
+    inboxHistory: [],
+    projectResources: [],
+    answeringQuestionId: "",
+    approvingPermissionAction: null,
+    opencodeProjects: [],
+    onRespondQuestion: vi.fn(),
+    onRejectQuestion: vi.fn(),
+    onRespondPermission: vi.fn(),
+  };
+
+  it("shows indexed title for a pathless question with same-device indexed entry", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[{
+            id: "q_pathless",
+            deviceId: "dev_1",
+            projectPath: "",
+            sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+            questions: [{ question: "Pick", header: "H", options: [{ label: "A", description: "" }] }],
+            createdAt: 1,
+          }]}
+          sessionProjectIndex={{ ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Pathless title", deviceId: "dev_1" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("Pathless title")).toBeInTheDocument();
+    expect(screen.queryByText("ses_abcd...1234")).not.toBeInTheDocument();
+  });
+
+  it("falls back to short session ID for a pathless question when indexed entry is wrong-device", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[{
+            id: "q_pathless_wrong_device",
+            deviceId: "dev_1",
+            projectPath: "",
+            sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+            questions: [{ question: "Pick", header: "H", options: [{ label: "A", description: "" }] }],
+            createdAt: 1,
+          }]}
+          sessionProjectIndex={{ ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Wrong device title", deviceId: "dev_other" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("ses_abcd...1234")).toBeInTheDocument();
+    expect(screen.queryByText("Wrong device title")).not.toBeInTheDocument();
+  });
+
+  it("falls back to short session ID for a pathless question when indexed entry is untagged", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          {...baseProps}
+          questions={[{
+            id: "q_pathless_untagged",
+            deviceId: "dev_1",
+            projectPath: "",
+            sessionID: "ses_abcdefghijklmnopqrstuvwxyz1234",
+            questions: [{ question: "Pick", header: "H", options: [{ label: "A", description: "" }] }],
+            createdAt: 1,
+          }]}
+          sessionProjectIndex={{ ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Legacy title" } }}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("ses_abcd...1234")).toBeInTheDocument();
+    expect(screen.queryByText("Legacy title")).not.toBeInTheDocument();
   });
 });

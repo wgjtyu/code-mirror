@@ -334,6 +334,8 @@ describe("App pending interactions", () => {
       selectedDeviceId: "dev_1",
       projectPath: "/Users/alice/work/other",
       activeProjectPath: "/Users/alice/work/other",
+      sessionProjectIndex: { ses_other: { projectPath: "/Users/alice/work/other", title: "Other", deviceId: "dev_1" } },
+      projectsByDeviceId: { dev_1: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] },
       pendingQuestions: [{
         id: "q_1",
         deviceId: "dev_1",
@@ -346,9 +348,12 @@ describe("App pending interactions", () => {
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
-      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [{ id: "proj_other", worktree: "/Users/alice/work/other" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "res_other", deviceId: "dev_1", ownerUserId: "usr_alice", directory: "/Users/alice/work/other", title: "Other Project", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "ses_other", deviceId: "dev_1", directory: "/Users/alice/work/other", projectId: "proj_other", ownerUserId: "usr_alice" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [{ id: "q_1", sessionID: "ses_other", questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }] }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_other", body: { ok: true, status: 200, body: { id: "ses_other", title: "Other", directory: "/Users/alice/work/other" } } },
       { path: "/api/devices/dev_1/opencode", body: { ok: true, status: 200, body: true } },
     ], { matchByPath: true });
 

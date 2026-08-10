@@ -274,6 +274,8 @@ export function App() {
     sessions,
   });
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const currentUserIdRef = useRef(currentUser?.id || "");
+  currentUserIdRef.current = currentUser?.id || "";
   const openNotificationTargetRef = useRef<
     (target: NotificationTarget) => void
   >(() => undefined);
@@ -415,6 +417,7 @@ export function App() {
     projectPath: projectPathInput,
     selectedSessionId,
     selectedDeviceIdRef,
+    currentUserIdRef,
     resolvingSessionProjectIdsRef,
     notifiedQuestionIdsRef,
     setAnsweringQuestionId,

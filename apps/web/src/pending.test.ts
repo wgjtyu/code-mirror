@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { pendingCountForDeviceSession } from "./pending";
-import type { PendingPermission, PendingQuestion } from "./store";
+import { getExactSessionProjectInfo, pendingCountForDeviceSession } from "./pending";
+import type { PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
 
 const permission = (
   overrides: Partial<PendingPermission> = {},
@@ -98,5 +98,60 @@ describe("pendingCountForDeviceSession", () => {
         questions,
       ),
     ).toBe(0);
+  });
+});
+
+describe("getExactSessionProjectInfo", () => {
+  const indexed = (overrides: Partial<SessionProjectInfo> = {}): SessionProjectInfo => ({
+    projectPath: "/workspace/app",
+    title: "Indexed title",
+    deviceId: "dev_1",
+    ...overrides,
+  });
+
+  it("returns indexed info when the device tag matches and no explicit path is given", () => {
+    const info = indexed();
+    expect(getExactSessionProjectInfo(info, "dev_1", undefined)).toBe(info);
+  });
+
+  it("returns indexed info when the explicit interaction path matches the indexed path", () => {
+    const info = indexed();
+    expect(getExactSessionProjectInfo(info, "dev_1", "/workspace/app")).toBe(info);
+  });
+
+  it("rejects indexed info when the device tag differs", () => {
+    expect(getExactSessionProjectInfo(indexed({ deviceId: "dev_2" }), "dev_1", "/workspace/app")).toBeUndefined();
+  });
+
+  it("rejects indexed info when the entry has no device tag (legacy untagged)", () => {
+    expect(getExactSessionProjectInfo(indexed({ deviceId: undefined }), "dev_1", "/workspace/app")).toBeUndefined();
+  });
+
+  it("rejects indexed info when the explicit path is nonblank and does not match the indexed workspace", () => {
+    expect(getExactSessionProjectInfo(indexed({ projectPath: "/workspace/other" }), "dev_1", "/workspace/app")).toBeUndefined();
+  });
+
+  it("treats blank explicit path as authoritative and returns indexed info", () => {
+    const info = indexed();
+    expect(getExactSessionProjectInfo(info, "dev_1", "")).toBe(info);
+  });
+
+  it("treats whitespace-only explicit path as blank and returns indexed info", () => {
+    const info = indexed();
+    expect(getExactSessionProjectInfo(info, "dev_1", "   ")).toBe(info);
+  });
+
+  it("matches trimmed explicit path against indexed projectPath", () => {
+    const info = indexed();
+    expect(getExactSessionProjectInfo(info, "dev_1", "  /workspace/app  ")).toBe(info);
+  });
+
+  it("rejects trimmed explicit path that does not match indexed workspace", () => {
+    expect(getExactSessionProjectInfo(indexed({ projectPath: "/workspace/other" }), "dev_1", "  /workspace/app  ")).toBeUndefined();
+  });
+
+  it("matches when the indexed projectPath has surrounding whitespace that normalizes to the explicit path", () => {
+    const info = indexed({ projectPath: "  /workspace/app  " });
+    expect(getExactSessionProjectInfo(info, "dev_1", "/workspace/app")).toBe(info);
   });
 });

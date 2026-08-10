@@ -5,7 +5,7 @@ import { isEditableTarget } from "./appHelpers";
 import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
-import { getDeviceSessionInfo } from "./pending";
+import { getExactSessionProjectInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
 import { InboxHistoryItem, PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 
@@ -64,7 +64,13 @@ export function NavbarInboxContent({
   }
   return (
     <Stack gap="md" className="inbox-content-stack">
-      <QuestionInbox questions={questions} answeringQuestionId={answeringQuestionId} onRespond={onRespondQuestion} onReject={onRejectQuestion} />
+      <QuestionInbox
+        questions={questions}
+        answeringQuestionId={answeringQuestionId}
+        sessionProjectIndex={sessionProjectIndex}
+        onRespond={onRespondQuestion}
+        onReject={onRejectQuestion}
+      />
       <PermissionInbox
         permissions={permissions}
         approvingPermissionAction={approvingPermissionAction}
@@ -201,7 +207,7 @@ export function InboxSingleInteraction({
   if (question) {
     return (
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
-          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={answeringQuestionId === question.id} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
+          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={answeringQuestionId === question.id} sessionName={interactionSessionName(question, sessionProjectIndex)} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
       </Stack>
     );
   }
@@ -210,7 +216,7 @@ export function InboxSingleInteraction({
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
         <PermissionCard
           busyResponse={approvingPermissionAction?.id === permission.id ? approvingPermissionAction.response : undefined}
-          context={permissionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          context={interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
           permission={permission}
           onRespond={onRespondPermission}
           readOnly={readOnly}
@@ -240,11 +246,15 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
       {visibleHistory.map((item) => item.kind === "permission" ? (
         <PermissionHistoryCard
           key={item.id}
-          context={permissionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          context={interactionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
           item={item}
         />
       ) : (
-        <QuestionHistoryCard key={item.id} item={item} />
+        <QuestionHistoryCard
+          key={item.id}
+          sessionName={interactionSessionName(item.item, sessionProjectIndex)}
+          item={item}
+        />
       ))}
       {hasMore && (
         <Button
@@ -260,7 +270,7 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
   );
 }
 
-function QuestionHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kind: "question" }> }) {
+function QuestionHistoryCard({ sessionName, item }: { sessionName: string; item: Extract<InboxHistoryItem, { kind: "question" }> }) {
   return (
     <Card className="question-card" withBorder>
       <Group justify="space-between" align="flex-start" gap="sm">
@@ -270,7 +280,7 @@ function QuestionHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kind:
             <Badge color={item.rejected ? "red" : "green"} variant="light">{item.rejected ? "Rejected" : "Answered"}</Badge>
           </Group>
           <Text fw={800}>opencode input handled</Text>
-          <Text size="xs" c="dimmed">Session <Code>{item.item.sessionID}</Code></Text>
+          <Text size="xs" c="dimmed" mt={4}>Session <Code>{sessionName}</Code></Text>
         </Box>
         <Text size="xs" c="dimmed">{formatTime(item.respondedAt)}</Text>
       </Group>
@@ -291,7 +301,7 @@ function QuestionHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kind:
   );
 }
 
-function PermissionHistoryCard({ context, item }: { context: PermissionDisplayContext; item: Extract<InboxHistoryItem, { kind: "permission" }> }) {
+function PermissionHistoryCard({ context, item }: { context: InteractionDisplayContext; item: Extract<InboxHistoryItem, { kind: "permission" }> }) {
   const permission = item.item;
   return (
     <Card className="permission-card" withBorder>
@@ -320,11 +330,13 @@ function PermissionHistoryCard({ context, item }: { context: PermissionDisplayCo
 function QuestionInbox({
   questions,
   answeringQuestionId,
+  sessionProjectIndex,
   onRespond,
   onReject,
 }: {
   questions: PendingQuestion[];
   answeringQuestionId: string;
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespond: (question: PendingQuestion, answers: string[][]) => void;
   onReject: (question: PendingQuestion) => void;
 }) {
@@ -337,6 +349,7 @@ function QuestionInbox({
           key={question.id}
           question={question}
           busy={answeringQuestionId === question.id}
+          sessionName={interactionSessionName(question, sessionProjectIndex)}
           onRespond={onRespond}
           onReject={onReject}
         />
@@ -348,12 +361,14 @@ function QuestionInbox({
 function QuestionCard({
   question,
   busy,
+  sessionName,
   onRespond,
   onReject,
   readOnly = false,
 }: {
   question: PendingQuestion;
   busy: boolean;
+  sessionName: string;
   onRespond: (question: PendingQuestion, answers: string[][]) => void;
   onReject: (question: PendingQuestion) => void;
   readOnly?: boolean;
@@ -386,7 +401,7 @@ function QuestionCard({
             <Badge color="blue" variant="light">{question.questions.length} prompt{question.questions.length === 1 ? "" : "s"}</Badge>
           </Group>
           <Text fw={800}>opencode needs input</Text>
-          <Text size="xs" c="dimmed">Session <Code>{question.sessionID}</Code></Text>
+          <Text size="xs" c="dimmed" mt={4}>Session <Code>{sessionName}</Code></Text>
         </Box>
         <Text size="xs" c="dimmed">{formatTime(question.createdAt)}</Text>
       </Group>
@@ -465,7 +480,7 @@ function PermissionInbox({
   return (
     <Stack gap="sm" mb="md">
       {permissions.map((permission) => {
-        const context = permissionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree);
+        const context = interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree);
         return (
           <PermissionCard
             key={permission.id}
@@ -480,7 +495,7 @@ function PermissionInbox({
   );
 }
 
-type PermissionDisplayContext = {
+type InteractionDisplayContext = {
   projectName: string;
   projectPath: string;
   sessionName: string;
@@ -495,7 +510,7 @@ function PermissionCard({
   showShortcuts = false,
 }: {
   busyResponse?: PermissionResponse;
-  context: PermissionDisplayContext;
+  context: InteractionDisplayContext;
   permission: PendingPermission;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
   readOnly?: boolean;
@@ -631,16 +646,19 @@ function toolCallID(part: MessageBundle["parts"][number]) {
     || stringPartValue(input?.callId);
 }
 
-function permissionDisplayContext(permission: PendingPermission, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): PermissionDisplayContext {
-  const deviceInfo = getDeviceSessionInfo(sessionProjectIndex[permission.sessionID], permission.deviceId);
-  const projectPath = permission.projectPath || deviceInfo?.projectPath || "";
+export function interactionSessionName(item: PendingPermission | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>): string {
+  const info = getExactSessionProjectInfo(sessionProjectIndex[item.sessionID], item.deviceId, item.projectPath?.trim());
+  const title = info?.title?.trim();
+  return title || shortID(item.sessionID);
+}
+
+function interactionDisplayContext(item: PendingPermission | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): InteractionDisplayContext {
+  const deviceInfo = getExactSessionProjectInfo(sessionProjectIndex[item.sessionID], item.deviceId, item.projectPath);
+  const projectPath = item.projectPath || deviceInfo?.projectPath || "";
   const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
   const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;
   const projectName = resource?.title?.trim() || basename(opencodeProject?.worktree || projectPath) || "Unknown project";
-  const titlePathMatches = permission.projectPath && deviceInfo?.projectPath === permission.projectPath;
-  const sessionName = titlePathMatches && deviceInfo?.title?.trim()
-    ? deviceInfo.title.trim()
-    : shortID(permission.sessionID);
+  const sessionName = interactionSessionName(item, sessionProjectIndex);
   return { projectName, projectPath, sessionName };
 }
 

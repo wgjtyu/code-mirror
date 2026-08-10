@@ -74,7 +74,8 @@ describe("InboxInteractionPage direct routes", () => {
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
-      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "proj_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/workspace/app", opencodeProjectId: "opencode_proj_app", title: "app", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "s1", deviceId: "dev_1", projectId: "proj_app", ownerUserId: "usr_test", directory: "/workspace/app", seenAt: "" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/s1", body: { ok: true, status: 200, body: { id: "s1", title: "Direct session title", directory: "/workspace/app" } } },
     ], { matchByPath: true });
@@ -83,5 +84,28 @@ describe("InboxInteractionPage direct routes", () => {
     await waitFor(() => expect(screen.getByText("Direct session title")).toBeInTheDocument(), { timeout: 3000 });
     expect(screen.queryByText("ID")).not.toBeInTheDocument();
     expect(screen.queryByText("s1")).not.toBeInTheDocument();
+  });
+
+  it("cold direct question route mocks /session/s1, renders its title, and does not display raw s1 as a separate value", async () => {
+    resetStore();
+    useWebStore.setState({ selectedDeviceId: "dev_1", projectPath: "/workspace/app", activeProjectPath: "/workspace/app" });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "proj_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/workspace/app", opencodeProjectId: "opencode_proj_app", title: "app", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "s1", deviceId: "dev_1", projectId: "proj_app", ownerUserId: "usr_test", directory: "/workspace/app", seenAt: "" }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/question", body: { ok: true, status: 200, body: [{ id: "q_cold", sessionID: "s1", questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "" }] }] }] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/s1", body: { ok: true, status: 200, body: { id: "s1", title: "Question session title", directory: "/workspace/app" } } },
+    ], { matchByPath: true });
+    renderAppWithHistory(["/inbox/dev_1/question/q_cold?projectPath=%2Fworkspace%2Fapp"]);
+
+    await waitFor(() => expect(screen.getByText("Question session title")).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.queryByText("ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("s1")).not.toBeInTheDocument();
+    const sessionCalls = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")))
+      .filter((body) => body.path === "/session/s1");
+    expect(sessionCalls).toHaveLength(1);
   });
 });

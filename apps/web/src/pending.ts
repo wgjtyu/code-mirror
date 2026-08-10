@@ -7,6 +7,18 @@ export function getDeviceSessionInfo(sessionInfo: SessionProjectInfo | undefined
   return sessionInfo;
 }
 
+export function getExactSessionProjectInfo(
+  sessionInfo: SessionProjectInfo | undefined,
+  deviceId: string,
+  explicitProjectPath: string | undefined,
+): SessionProjectInfo | undefined {
+  const info = getDeviceSessionInfo(sessionInfo, deviceId);
+  if (!info) return undefined;
+  const trimmed = explicitProjectPath?.trim();
+  if (trimmed && info.projectPath?.trim() !== trimmed) return undefined;
+  return info;
+}
+
 export function pendingCountForDeviceSession(
   deviceId: string,
   sessionID: string,

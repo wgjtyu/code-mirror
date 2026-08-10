@@ -3,7 +3,7 @@ import { MessageBundle, Session, Todo, logFrontend, opencode } from "./api";
 import { compareCanonicalMessages, mergeMessageBundles } from "./messageReducers";
 import { normalizeMessageBundle } from "./messageNormalization";
 import { createdTimeValue } from "./messageUtils";
-import { getDeviceSessionInfo } from "./pending";
+import { getExactSessionProjectInfo } from "./pending";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 import { isSubAgentSession } from "./sessionFilters";
 
@@ -145,7 +145,12 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       };
       const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
       options.upsertPendingPermission(permission);
-      if (!projectPath || !getDeviceSessionInfo(useWebStore.getState().sessionProjectIndex[event.permission.sessionID], permissionDeviceId)?.title?.trim()) {
+      const knownTitle = getExactSessionProjectInfo(
+        useWebStore.getState().sessionProjectIndex[event.permission.sessionID],
+        permissionDeviceId,
+        projectPath,
+      )?.title?.trim();
+      if (!projectPath || !knownTitle) {
         void options.resolvePendingSessionProject(
           event.permission.sessionID,
           { kind: "permission", id: permission.id },
@@ -178,7 +183,19 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
       };
       const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
       options.upsertPendingQuestion(question);
-      if (!projectPath) void options.resolvePendingSessionProject(event.question.sessionID, { kind: "question", id: question.id }, questionDeviceId);
+      const knownTitle = getExactSessionProjectInfo(
+        useWebStore.getState().sessionProjectIndex[event.question.sessionID],
+        questionDeviceId,
+        projectPath,
+      )?.title?.trim();
+      if (!projectPath || !knownTitle) {
+        void options.resolvePendingSessionProject(
+          event.question.sessionID,
+          { kind: "question", id: question.id },
+          questionDeviceId,
+          projectPath || undefined,
+        );
+      }
       if (isSelectedSessionForActiveWorkspace(question.sessionID, projectPath)) options.setSessionStatus("attention");
       if (!alreadyPending) options.notifyQuestionRequested(question);
       if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);

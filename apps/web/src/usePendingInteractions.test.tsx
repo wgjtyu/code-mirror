@@ -352,6 +352,10 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       selectedDeviceId: "dev_1",
       activeProjectPath: "/workspace/app",
       projectPath: "/workspace/app",
+      pendingQuestions: [
+        { id: "q_dev1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_shared", questions: [], createdAt: 1 },
+        { id: "q_dev2", deviceId: "dev_2", projectPath: "/workspace/app", sessionID: "ses_shared", questions: [], createdAt: 1 },
+      ],
     });
     const fetchMock = mockFetch([
       { path: "/api/log/frontend", body: { ok: true } },
@@ -392,6 +396,9 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       selectedDeviceId: "dev_1",
       activeProjectPath: "/workspace/app",
       projectPath: "/workspace/app",
+      pendingPermissions: [
+        { id: "perm_x", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_x", title: "X", createdAt: 1 },
+      ],
     });
     let release!: () => void;
     const blocker = new Promise<void>((resolve) => { release = resolve; });
@@ -420,6 +427,50 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       .map(([, init]) => JSON.parse(String(init?.body || "{}")))
       .filter((body) => body.path === "/session/ses_x");
     expect(sessionCalls).toHaveLength(1);
+  });
+
+  it("does not deduplicate in-flight resolution for the same interaction ID with different session IDs", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "/workspace/app",
+      projectPath: "/workspace/app",
+      pendingPermissions: [
+        { id: "perm_shared", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_a", title: "A", createdAt: 1 },
+        { id: "perm_shared", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_b", title: "B", createdAt: 1 },
+      ],
+    });
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const blockerA = new Promise<void>((resolve) => { releaseA = resolve; });
+    const blockerB = new Promise<void>((resolve) => { releaseB = resolve; });
+    const fetchMock = mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_a", delay: blockerA, body: { ok: true, status: 200, body: { id: "ses_a", title: "Session A", directory: "/workspace/app" } } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_b", delay: blockerB, body: { ok: true, status: 200, body: { id: "ses_b", title: "Session B", directory: "/workspace/app" } } },
+    ], { matchByPath: true });
+
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+
+    let promiseA!: Promise<void>;
+    let promiseB!: Promise<void>;
+    await act(async () => {
+      promiseA = result.current.resolvePendingSessionProject("ses_a", { kind: "permission", id: "perm_shared" }, "dev_1", "/workspace/app");
+      promiseB = result.current.resolvePendingSessionProject("ses_b", { kind: "permission", id: "perm_shared" }, "dev_1", "/workspace/app");
+    });
+
+    expect(promiseA).not.toBe(promiseB);
+
+    await act(async () => {
+      releaseA();
+      releaseB();
+      await Promise.all([promiseA, promiseB]);
+    });
+
+    const sessionCalls = fetchMock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")))
+      .filter((body) => body.path === "/session/ses_a" || body.path === "/session/ses_b");
+    expect(sessionCalls).toHaveLength(2);
   });
 
   it("concurrent same-key callers share one request and both observe the resolved store state", async () => {
@@ -467,6 +518,9 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       selectedDeviceId: "dev_1",
       activeProjectPath: "/workspace/app",
       projectPath: "/workspace/app",
+      pendingPermissions: [
+        { id: "perm_retry", deviceId: "dev_1", projectPath: "", sessionID: "ses_retry", title: "Retry", createdAt: 1 },
+      ],
     });
     let callCount = 0;
     const fetchMock = mockFetch([
@@ -703,6 +757,73 @@ describe("usePendingInteractions.resolvePendingSessionProject", () => {
       .filter((body) => body.path === "/session/ses_shared");
     expect(sessionCalls).toHaveLength(2);
   });
+
+  it("does not write sessionProjectIndex or backfill when current user identity changes during request", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [
+        { id: "p_target", deviceId: "dev_1", projectPath: "", sessionID: "ses_auth", title: "Auth target", createdAt: 1 },
+      ],
+    });
+    const userIdRef = { current: "usr_alice" } as React.RefObject<string>;
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_auth", delay: blocker, body: { ok: true, status: 200, body: { id: "ses_auth", title: "Auth session", directory: "/workspace/auth" } } },
+    ], { matchByPath: true });
+
+    const { result } = renderHook(() => usePendingInteractions({
+      ...baseOptions(),
+      currentUserIdRef: userIdRef,
+    }));
+
+    let resolvePromise!: Promise<void>;
+    await act(async () => {
+      resolvePromise = result.current.resolvePendingSessionProject("ses_auth", { kind: "permission", id: "p_target" }, "dev_1");
+    });
+
+    userIdRef.current = "usr_bob";
+    await act(async () => {
+      release();
+      await resolvePromise;
+    });
+
+    expect(useWebStore.getState().sessionProjectIndex.ses_auth).toBeUndefined();
+    expect(useWebStore.getState().pendingPermissions[0]?.projectPath).toBe("");
+  });
+
+  it("does not write sessionProjectIndex or backfill when target interaction is removed during request", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      pendingPermissions: [
+        { id: "p_removed", deviceId: "dev_1", projectPath: "", sessionID: "ses_removed", title: "Removed target", createdAt: 1 },
+      ],
+    });
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/ses_removed", delay: blocker, body: { ok: true, status: 200, body: { id: "ses_removed", title: "Removed session", directory: "/workspace/removed" } } },
+    ], { matchByPath: true });
+
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+
+    let resolvePromise!: Promise<void>;
+    await act(async () => {
+      resolvePromise = result.current.resolvePendingSessionProject("ses_removed", { kind: "permission", id: "p_removed" }, "dev_1");
+    });
+
+    useWebStore.setState({ pendingPermissions: [] });
+
+    await act(async () => {
+      release();
+      await resolvePromise;
+    });
+
+    expect(useWebStore.getState().sessionProjectIndex.ses_removed).toBeUndefined();
+    expect(useWebStore.getState().pendingPermissions).toEqual([]);
+  });
 });
 
 describe("usePendingInteractions selected-chat workspace isolation", () => {
@@ -795,6 +916,7 @@ function baseOptions(onInboxInteractionDiscovered?: (kind: "permission" | "quest
     projectPath: useWebStore.getState().projectPath,
     selectedSessionId: "",
     selectedDeviceIdRef: { current: useWebStore.getState().selectedDeviceId } as React.RefObject<string>,
+    currentUserIdRef: { current: "usr_test" } as React.RefObject<string>,
     resolvingSessionProjectIdsRef: { current: new Map<string, Promise<void>>() } as React.RefObject<Map<string, Promise<void>>>,
     notifiedQuestionIdsRef: { current: new Set<string>() } as React.RefObject<Set<string>>,
     setAnsweringQuestionId: vi.fn(),

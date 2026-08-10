@@ -1454,7 +1454,7 @@ describe("useOpencodeEvents", () => {
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ projectPath: "/workspace/b" }));
   });
 
-  it("pathless question event does not stamp a path from sessionProjectIndex; triggers resolver", () => {
+  it("pathless question event with trusted same-device cached title still invokes resolver for workspace discovery", () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
       selectedSessionId: "ses_current",
@@ -1481,6 +1481,116 @@ describe("useOpencodeEvents", () => {
       "ses_current",
       { kind: "question", id: "q_1" },
       "dev_1",
+      undefined,
+    );
+  });
+
+  it("known-path question missing title invokes resolver with target/device/path", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      sessionProjectIndex: {
+        ses_current: { projectPath: "/workspace/app", deviceId: "dev_1" },
+      },
+      pendingQuestions: [],
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+
+    applyOpencodeEvent({
+      type: "question.asked",
+      question: { id: "q_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", questions: [{ question: "Pick", header: "H", options: [] }], createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith(
+      "ses_current",
+      { kind: "question", id: "q_1" },
+      "dev_1",
+      "/workspace/app",
+    );
+  });
+
+  it("question: exact indexed title skips resolver", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingQuestions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/app", title: "Titled", deviceId: "dev_1" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+
+    applyOpencodeEvent({
+      type: "question.asked",
+      question: { id: "q_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", questions: [{ question: "Pick", header: "H", options: [] }], createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).not.toHaveBeenCalled();
+  });
+
+  it("question: same-device wrong-workspace title invokes resolver", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingQuestions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/other", title: "Wrong workspace", deviceId: "dev_1" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+
+    applyOpencodeEvent({
+      type: "question.asked",
+      question: { id: "q_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", questions: [{ question: "Pick", header: "H", options: [] }], createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith(
+      "ses_current",
+      { kind: "question", id: "q_1" },
+      "dev_1",
+      "/workspace/app",
+    );
+  });
+
+  it("permission: same-device wrong-workspace title invokes resolver", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_current",
+      pendingPermissions: [],
+      sessionProjectIndex: { ses_current: { projectPath: "/workspace/other", title: "Wrong workspace", deviceId: "dev_1" } },
+    });
+    const resolvePendingSessionProject = vi.fn();
+    const { applyOpencodeEvent } = createEvents({
+      currentSessionId: "ses_current",
+      resolvePendingSessionProject,
+      resolvePendingProjectPath: () => "/workspace/app",
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    applyOpencodeEvent({
+      type: "permission.asked",
+      permission: { id: "perm_1", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_current", title: "Approve", createdAt: 1 },
+    });
+
+    expect(resolvePendingSessionProject).toHaveBeenCalledWith(
+      "ses_current",
+      { kind: "permission", id: "perm_1" },
+      "dev_1",
+      "/workspace/app",
     );
   });
 
