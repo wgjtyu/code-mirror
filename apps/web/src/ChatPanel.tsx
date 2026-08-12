@@ -33,6 +33,7 @@ export function ChatPanel({
   olderMessagesLoading,
   onAgentChange,
   onAttachmentsChange,
+  onAttachmentError,
   onLoadOlderMessages,
   onModelChange,
   onPrintMessage,
@@ -80,6 +81,7 @@ export function ChatPanel({
   olderMessagesLoading: boolean;
   onAgentChange: (agent: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
+  onAttachmentError?: (message: string) => void;
   onLoadOlderMessages: () => void;
   onModelChange: (modelKey: string | null) => void;
   onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
@@ -186,6 +188,7 @@ export function ChatPanel({
         disabled={disabled}
         onAgentChange={onAgentChange}
         onAttachmentsChange={onAttachmentsChange}
+        onAttachmentError={onAttachmentError}
         onPromptBlur={() => onViewedSelectedSession?.("prompt-blur")}
         onPromptFocus={() => onViewedSelectedSession?.("prompt-focus")}
         onKeyDown={handlePromptKeyDown}

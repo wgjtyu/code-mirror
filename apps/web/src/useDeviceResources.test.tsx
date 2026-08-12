@@ -175,6 +175,54 @@ describe("useDeviceResources project metadata refresh", () => {
     ]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  it("setProjectResources with authoritative:true marks the list as authoritative", () => {
+    const project = {
+      id: "proj_manual",
+      deviceId: "dev_1",
+      ownerUserId: "usr_1",
+      directory: "/workspace/proj_manual",
+      createdAt: "",
+      updatedAt: "",
+    };
+    const { result } = renderHook(() =>
+      useDeviceResources({
+        selectedDeviceId: "dev_1",
+        setBusyAction: vi.fn(),
+        setSessionStatusValue: vi.fn(),
+        setSessionStatusDetailValue: vi.fn(),
+        refreshProjects: vi.fn(() => Promise.resolve()),
+      }),
+    );
+    act(() => {
+      result.current.setProjectResources([project], { authoritative: true });
+    });
+    expect(result.current.projectResources.map((p) => p.id)).toEqual(["proj_manual"]);
+    expect(result.current.projectsAuthoritativelyFetched).toBe(true);
+  });
+  it("setProjectResources without option does not change authoritative flag", () => {
+    const project = {
+      id: "proj_event",
+      deviceId: "dev_1",
+      ownerUserId: "usr_1",
+      directory: "/workspace/proj_event",
+      createdAt: "",
+      updatedAt: "",
+    };
+    const { result } = renderHook(() =>
+      useDeviceResources({
+        selectedDeviceId: "dev_1",
+        setBusyAction: vi.fn(),
+        setSessionStatusValue: vi.fn(),
+        setSessionStatusDetailValue: vi.fn(),
+        refreshProjects: vi.fn(() => Promise.resolve()),
+      }),
+    );
+    act(() => {
+      result.current.setProjectResources([project]);
+    });
+    expect(result.current.projectResources.map((p) => p.id)).toEqual(["proj_event"]);
+    expect(result.current.projectsAuthoritativelyFetched).toBe(false);
+  });
   it("does not let an older device response restore a deleted selection", async () => {
     let releaseOlder: (() => void) | undefined;
     const older = new Promise<void>((resolve) => {
@@ -285,6 +333,7 @@ describe("useDeviceResources project metadata refresh", () => {
     });
     let now = 100;
     vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(indexedDbStorage, "highResNow").mockImplementation(() => now);
     mockFetch(
       [
         {
@@ -377,6 +426,7 @@ describe("useDeviceResources project metadata refresh", () => {
     });
     let now = 100;
     vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(indexedDbStorage, "highResNow").mockImplementation(() => now);
     mockFetch(
       [
         {
@@ -2583,6 +2633,66 @@ describe("useDeviceResources purge signal integration", () => {
     ]);
     expect(result.current.mySharedProjects.map((item) => item.id)).toEqual([
       "shared_proj_kept",
+    ]);
+  });
+
+  it("removes only the purged project's directory on the purged device across all resource lists", () => {
+    const { result } = renderResources();
+    const projectAt = (id: string, deviceId: string, directory: string) => ({
+      ...project(id, deviceId),
+      directory,
+    });
+    const sessionAt = (id: string, deviceId: string, directory: string) => ({
+      ...session(id, deviceId),
+      directory,
+    });
+    act(() => {
+      result.current.setProjectResources([
+        projectAt("proj_gone", "dev_1", "/workspace/gone"),
+        projectAt("proj_other_dir", "dev_1", "/workspace/other"),
+        projectAt("proj_other_dev", "dev_2", "/workspace/gone"),
+      ]);
+      result.current.setMySharedProjects([
+        projectAt("shared_proj_gone", "dev_1", "/workspace/gone"),
+        projectAt("shared_proj_other_dir", "dev_1", "/workspace/other"),
+        projectAt("shared_proj_other_dev", "dev_2", "/workspace/gone"),
+      ]);
+      result.current.setSessionResources([
+        sessionAt("ses_gone", "dev_1", "/workspace/gone"),
+        sessionAt("ses_other_dir", "dev_1", "/workspace/other"),
+        sessionAt("ses_other_dev", "dev_2", "/workspace/gone"),
+      ]);
+      result.current.setMySharedSessions([
+        sessionAt("shared_ses_gone", "dev_1", "/workspace/gone"),
+        sessionAt("shared_ses_other_dir", "dev_1", "/workspace/other"),
+        sessionAt("shared_ses_other_dev", "dev_2", "/workspace/gone"),
+      ]);
+    });
+    act(() => {
+      publishIndexedDbPurgeSignal({
+        scope: "project",
+        deviceId: "dev_1",
+        projectPath: "/workspace/gone",
+      });
+    });
+    // Only the matching device + directory is dropped. A same-device other
+    // directory and the same directory on another device stay visible: a
+    // project purge is not a device-wide or account-wide revocation.
+    expect(result.current.projectResources.map((item) => item.id)).toEqual([
+      "proj_other_dir",
+      "proj_other_dev",
+    ]);
+    expect(result.current.mySharedProjects.map((item) => item.id)).toEqual([
+      "shared_proj_other_dir",
+      "shared_proj_other_dev",
+    ]);
+    expect(result.current.sessionResources.map((item) => item.id)).toEqual([
+      "ses_other_dir",
+      "ses_other_dev",
+    ]);
+    expect(result.current.mySharedSessions.map((item) => item.id)).toEqual([
+      "shared_ses_other_dir",
+      "shared_ses_other_dev",
     ]);
   });
 

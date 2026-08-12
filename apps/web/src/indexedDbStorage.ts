@@ -4,10 +4,15 @@ import { sanitizePersistedState } from "./deviceStatePurge";
 const DB_NAME = "code-mirror-web-state";
 const STORE_NAME = "kv";
 const SESSION_MESSAGES_STORE_NAME = "sessionMessages";
+const PROMPT_ATTACHMENT_DRAFTS_STORE_NAME = "promptAttachmentDrafts";
 const DELETED_DEVICES_STORE_NAME = "deletedDevices";
 const DELETED_SESSIONS_STORE_NAME = "deletedSessions";
+const DELETED_PROJECTS_STORE_NAME = "deletedProjects";
+const DELETED_GLOBAL_STORE_NAME = "deletedGlobal";
+const ATTACHMENT_PURGE_BARRIERS_STORE_NAME = "attachmentPurgeBarriers";
 export const SESSION_MESSAGES_UPDATED_AT_INDEX = "updatedAt";
-const DB_VERSION = 6;
+export const PROMPT_ATTACHMENT_DRAFTS_UPDATED_AT_INDEX = "updatedAt";
+const DB_VERSION = 9;
 let pendingStateWrites: Promise<void> = Promise.resolve();
 const deviceStateGenerations = new Map<string, number>();
 const sessionStateGenerations = new Map<string, number>();
@@ -15,9 +20,20 @@ const DEVICE_PURGE_CHANNEL = "code-mirror-device-state-purge";
 let purgeChannel: BroadcastChannel | undefined;
 
 export type IndexedDbPurgeSignal =
-  | { scope: "device"; deviceId: string }
-  | { scope: "session"; deviceId: string; sessionId: string }
-  | { scope: "global" };
+  | { scope: "device"; deviceId: string; ownerUserId?: string; purgeAt?: number }
+  | { scope: "session"; deviceId: string; sessionId: string; projectPath?: string; ownerUserId?: string; purgeAt?: number }
+  | { scope: "project"; deviceId: string; projectPath: string; ownerUserId?: string; purgeAt?: number }
+  | { scope: "global"; purgeAt?: number }
+  | { scope: "message-cache-clear"; purgeAt?: number }
+  | { scope: "attachment-cache-clear"; purgeAt?: number }
+  | {
+      scope: "attachment-exact-delete";
+      deviceId: string;
+      sessionId: string;
+      ownerUserId: string;
+      token: string;
+      purgeAt?: number;
+    };
 type IndexedDbPurgeSubscriber = (signal: IndexedDbPurgeSignal) => void;
 const purgeSubscribers = new Set<IndexedDbPurgeSubscriber>();
 
@@ -111,9 +127,21 @@ export async function purgeIndexedDbDeviceState(
         "readwrite",
       );
       const kv = transaction.objectStore(STORE_NAME);
-      transaction
-        .objectStore(DELETED_DEVICES_STORE_NAME)
-        .put({ createdAt: tombstoneCreatedAt }, deviceId);
+      const tombStore = transaction.objectStore(DELETED_DEVICES_STORE_NAME);
+      // Capture the IDBRequest and read .result in its onsuccess callback.
+      // IDBObjectStore has no .result property; reading tombStore.result
+      // directly yields undefined and silently disables the "preserve newer
+      // marker" check below, so any queued purge would clobber a newer
+      // durable tombstone.
+      const tombReq = tombStore.get(deviceId);
+      tombReq.onsuccess = () => {
+        const existing = tombReq.result as DeviceTombstone | undefined;
+        if (!existing || (existing.createdAt || 0) < tombstoneCreatedAt) {
+          tombStore.put({ createdAt: tombstoneCreatedAt }, deviceId);
+        }
+      };
+      tombReq.onerror = () =>
+        reject(tombReq.error || new Error("IndexedDB device tombstone read failed"));
       const request = kv.get("code-mirror-web-state-v1");
       request.onsuccess = () => {
         if (typeof request.result === "string")
@@ -170,9 +198,21 @@ export async function purgeIndexedDbSessionState(
         "readwrite",
       );
       const kv = transaction.objectStore(STORE_NAME);
-      transaction
-        .objectStore(DELETED_SESSIONS_STORE_NAME)
-        .put({ createdAt: tombstoneCreatedAt }, key);
+      const tombStore = transaction.objectStore(DELETED_SESSIONS_STORE_NAME);
+      // Capture the IDBRequest and read .result in its onsuccess callback.
+      // IDBObjectStore has no .result property; reading tombStore.result
+      // directly yields undefined and silently disables the "preserve newer
+      // marker" check below, so any queued session purge would clobber a
+      // newer durable tombstone.
+      const tombReq = tombStore.get(key);
+      tombReq.onsuccess = () => {
+        const existing = tombReq.result as DeviceTombstone | undefined;
+        if (!existing || (existing.createdAt || 0) < tombstoneCreatedAt) {
+          tombStore.put({ createdAt: tombstoneCreatedAt }, key);
+        }
+      };
+      tombReq.onerror = () =>
+        reject(tombReq.error || new Error("IndexedDB session tombstone read failed"));
       const request = kv.get("code-mirror-web-state-v1");
       request.onsuccess = () => {
         if (typeof request.result === "string")
@@ -290,15 +330,6 @@ function markDeviceStatePurged(deviceId: string): void {
     deviceId,
     (deviceStateGenerations.get(deviceId) || 0) + 1,
   );
-  const message = { scope: "device", deviceId } as const;
-  try {
-    if (typeof BroadcastChannel !== "undefined") {
-      purgeChannel ??= new BroadcastChannel(DEVICE_PURGE_CHANNEL);
-      purgeChannel.postMessage(message);
-    }
-  } catch {
-    // IndexedDB tombstones remain the durable cross-tab guard.
-  }
 }
 
 function markSessionStatePurged(deviceId: string, sessionId: string): void {
@@ -316,26 +347,39 @@ function ensurePurgeListener(): void {
     purgeChannel ??= new BroadcastChannel(DEVICE_PURGE_CHANNEL);
     purgeChannel.onmessage = (event) => {
       const signal = event.data as Partial<IndexedDbPurgeSignal> | undefined;
-      if (signal?.scope === "global") {
-        notifyPurgeSubscribers({ scope: "global" });
-      } else if (
-        signal?.scope === "device" &&
+      if (!signal || typeof signal.scope !== "string") return;
+      if (signal.scope === "global" || signal.scope === "message-cache-clear" || signal.scope === "attachment-cache-clear") {
+        if (!isValidPurgeAt(signal.purgeAt)) return;
+        notifyPurgeSubscribers({ scope: signal.scope, purgeAt: signal.purgeAt });
+        return;
+      }
+      if (
+        signal.scope === "device" &&
         typeof signal.deviceId === "string" &&
         signal.deviceId
       ) {
+        if (!isValidPurgeAt(signal.purgeAt)) return;
         const deviceId = signal.deviceId;
         deviceStateGenerations.set(
           deviceId,
           (deviceStateGenerations.get(deviceId) || 0) + 1,
         );
-        notifyPurgeSubscribers({ scope: "device", deviceId });
-      } else if (
-        signal?.scope === "session" &&
+        notifyPurgeSubscribers({
+          scope: "device",
+          deviceId,
+          ...(typeof signal.ownerUserId === "string" && signal.ownerUserId ? { ownerUserId: signal.ownerUserId } : {}),
+          purgeAt: signal.purgeAt,
+        });
+        return;
+      }
+      if (
+        signal.scope === "session" &&
         typeof signal.deviceId === "string" &&
         signal.deviceId &&
         typeof signal.sessionId === "string" &&
         signal.sessionId
       ) {
+        if (!isValidPurgeAt(signal.purgeAt)) return;
         const key = sessionStateKey(signal.deviceId, signal.sessionId);
         if (key) {
           sessionStateGenerations.set(
@@ -347,6 +391,48 @@ function ensurePurgeListener(): void {
           scope: "session",
           deviceId: signal.deviceId,
           sessionId: signal.sessionId,
+          ...(signal.projectPath ? { projectPath: signal.projectPath } : {}),
+          ...(typeof signal.ownerUserId === "string" && signal.ownerUserId ? { ownerUserId: signal.ownerUserId } : {}),
+          purgeAt: signal.purgeAt,
+        });
+        return;
+      }
+      if (
+        signal.scope === "project" &&
+        typeof signal.deviceId === "string" &&
+        signal.deviceId &&
+        typeof signal.projectPath === "string" &&
+        signal.projectPath
+      ) {
+        if (!isValidPurgeAt(signal.purgeAt)) return;
+        notifyPurgeSubscribers({
+          scope: "project",
+          deviceId: signal.deviceId,
+          projectPath: signal.projectPath,
+          ...(typeof signal.ownerUserId === "string" && signal.ownerUserId ? { ownerUserId: signal.ownerUserId } : {}),
+          purgeAt: signal.purgeAt,
+        });
+        return;
+      }
+      if (
+        signal.scope === "attachment-exact-delete" &&
+        typeof signal.deviceId === "string" &&
+        signal.deviceId &&
+        typeof signal.sessionId === "string" &&
+        signal.sessionId &&
+        typeof signal.ownerUserId === "string" &&
+        signal.ownerUserId &&
+        typeof signal.token === "string" &&
+        signal.token
+      ) {
+        if (signal.purgeAt !== undefined && !isValidPurgeAt(signal.purgeAt)) return;
+        notifyPurgeSubscribers({
+          scope: "attachment-exact-delete",
+          deviceId: signal.deviceId,
+          sessionId: signal.sessionId,
+          ownerUserId: signal.ownerUserId,
+          token: signal.token,
+          ...(typeof signal.purgeAt === "number" ? { purgeAt: signal.purgeAt } : {}),
         });
       }
     };
@@ -512,15 +598,117 @@ export function openCodeMirrorDB() {
       if (!db.objectStoreNames.contains(DELETED_SESSIONS_STORE_NAME)) {
         db.createObjectStore(DELETED_SESSIONS_STORE_NAME);
       }
+      if (!db.objectStoreNames.contains(DELETED_PROJECTS_STORE_NAME)) {
+        db.createObjectStore(DELETED_PROJECTS_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(DELETED_GLOBAL_STORE_NAME)) {
+        db.createObjectStore(DELETED_GLOBAL_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(ATTACHMENT_PURGE_BARRIERS_STORE_NAME)) {
+        db.createObjectStore(ATTACHMENT_PURGE_BARRIERS_STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(PROMPT_ATTACHMENT_DRAFTS_STORE_NAME)) {
+        const draftStore = db.createObjectStore(PROMPT_ATTACHMENT_DRAFTS_STORE_NAME, {
+          keyPath: "key",
+        });
+        draftStore.createIndex(
+          PROMPT_ATTACHMENT_DRAFTS_UPDATED_AT_INDEX,
+          "updatedAt",
+        );
+      } else {
+        const upgradeTransaction = (event.target as IDBOpenDBRequest)
+          .transaction;
+        const existingDraftStore = upgradeTransaction?.objectStore(
+          PROMPT_ATTACHMENT_DRAFTS_STORE_NAME,
+        );
+        if (
+          existingDraftStore &&
+          !existingDraftStore.indexNames.contains(PROMPT_ATTACHMENT_DRAFTS_UPDATED_AT_INDEX)
+        ) {
+          existingDraftStore.createIndex(
+            PROMPT_ATTACHMENT_DRAFTS_UPDATED_AT_INDEX,
+            "updatedAt",
+          );
+        }
+      }
       if (oldVersion > 0 && oldVersion < 4) {
         (event.target as IDBOpenDBRequest).transaction
           ?.objectStore(SESSION_MESSAGES_STORE_NAME)
           .clear();
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    let settled = false;
+    const settleResolve = (db: IDBDatabase) => {
+      if (settled) return;
+      settled = true;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    const settleReject = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      // If onblocked already fired (e.g. another tab held the previous
+      // version), the promise has been rejected. Close this newly-opened
+      // connection immediately so it does not leak as a dangling handle or
+      // accidentally trigger versionchange chaos. Otherwise, hand it to
+      // the caller.
+      if (settled) {
+        try {
+          db.close();
+        } catch {
+          // Best-effort close: the handle is abandoned in any case.
+        }
+        return;
+      }
+      settleResolve(db);
+    };
+    request.onerror = () => settleReject(request.error ?? new Error("IndexedDB open failed"));
+    // A blocked upgrade means another tab holds a v9 (or earlier) DB open
+    // while we try to migrate. Resolve with an error so callers (attachment
+    // hydration in particular) can surface a visible "close other tabs"
+    // message instead of pending forever; we deliberately do not force-close
+    // the other tab. If onsuccess arrives later (the other tab closed), we
+    // close the handle above.
+    request.onblocked = () =>
+      settleReject(
+        new Error(
+          "IndexedDB upgrade blocked by another open tab; close other code-mirror tabs and reload",
+        ),
+      );
   });
+}
+
+export const PROMPT_ATTACHMENT_DRAFTS_STORE = PROMPT_ATTACHMENT_DRAFTS_STORE_NAME;
+export const DELETED_PROJECTS_STORE = DELETED_PROJECTS_STORE_NAME;
+export const DELETED_GLOBAL_STORE = DELETED_GLOBAL_STORE_NAME;
+export const ATTACHMENT_PURGE_BARRIERS_STORE = ATTACHMENT_PURGE_BARRIERS_STORE_NAME;
+
+// Tombstone value shape persisted for cross-tab durability: a small object
+// carrying the wall-clock timestamp at which the purge was issued. A writer
+// captures its `startedAt` (in epoch ms) and refuses to commit if the
+// durable tombstone is strictly newer than that captured time.
+export type ScopeTombstone = { createdAt: number };
+
+export const GLOBAL_SCOPE_KEY = "current";
+
+let _highResFallbackLast = 0;
+
+export function highResNow(): number {
+  if (
+    typeof performance !== "undefined" &&
+    typeof performance.now === "function" &&
+    typeof performance.timeOrigin === "number" &&
+    Number.isFinite(performance.timeOrigin)
+  ) {
+    return performance.timeOrigin + performance.now();
+  }
+  const now = Date.now();
+  _highResFallbackLast = now > _highResFallbackLast ? now : _highResFallbackLast + 0.001;
+  return _highResFallbackLast;
 }
 
 export async function withCodeMirrorStore<T>(
@@ -662,6 +850,10 @@ export const DELETED_DEVICES_STORE = DELETED_DEVICES_STORE_NAME;
 export const DELETED_SESSIONS_STORE = DELETED_SESSIONS_STORE_NAME;
 
 function isTimestamp(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isValidPurgeAt(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 

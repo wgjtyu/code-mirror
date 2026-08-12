@@ -1,8 +1,10 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Box, Button, Card, Loader, Stack, Text, Title } from "@mantine/core";
-import { CurrentUser, login as apiLogin, logout as apiLogout, me, unauthorizedEventName } from "./api";
+import { CurrentUser, login as apiLogin, logout as apiLogout, logFrontend, me, RequestError, unauthorizedEventName } from "./api";
+import { errorMessage } from "./appHelpers";
 import { closeAllDirectTransports } from "./directTransport";
+import { clearAllPromptAttachmentDrafts } from "./promptAttachmentDraftDb";
 
 export type AuthState = "checking" | "anonymous" | "authenticated";
 
@@ -27,19 +29,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuth("anonymous");
   }, []);
 
+  const handleUnauthorized = useCallback(() => {
+    clearAllPromptAttachmentDrafts().catch((err) => {
+      void logFrontend("error", "unauthorized attachment draft clear failed", {
+        message: errorMessage(err),
+      });
+    });
+    clearLocalAuth();
+  }, [clearLocalAuth]);
+
+  const dispatchUnauthorized = useCallback(() => {
+    window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+  }, []);
+
   useEffect(() => {
     me({ suppressUnauthorizedEvent: true })
       .then((user) => {
         setCurrentUser(user);
         setAuth("authenticated");
       })
-      .catch(clearLocalAuth);
-  }, [clearLocalAuth]);
+      .catch((err) => {
+        if (err instanceof RequestError && err.status === 401) {
+          dispatchUnauthorized();
+        } else {
+          clearLocalAuth();
+        }
+      });
+  }, [clearLocalAuth, dispatchUnauthorized]);
 
   useEffect(() => {
-    window.addEventListener(unauthorizedEventName, clearLocalAuth);
-    return () => window.removeEventListener(unauthorizedEventName, clearLocalAuth);
-  }, [clearLocalAuth]);
+    window.addEventListener(unauthorizedEventName, handleUnauthorized);
+    return () => window.removeEventListener(unauthorizedEventName, handleUnauthorized);
+  }, [handleUnauthorized]);
 
   const value = useMemo<AuthContextValue>(() => ({
     auth,

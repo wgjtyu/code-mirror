@@ -16,6 +16,7 @@ import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import {
   getIndexedDbSessionTombstoneKeys,
+  highResNow,
   subscribeToIndexedDbPurgeSignals,
 } from "./indexedDbStorage";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
@@ -84,6 +85,13 @@ export function useDeviceResources({
   const refreshGeneration = useRef(0);
   const projectResourcesGenerationRef = useRef(0);
   const sessionResourcesGenerationRef = useRef(0);
+  // Each resource list resets on refresh start and sets only on authoritative
+  // success, so callers can distinguish "a real authoritative snapshot landed"
+  // from "a swallowed failure left the stale list in place". First-snapshot
+  // purge (which deletes durable drafts by absence from authorization) must
+  // gate on this so a 503 cannot be misread as "no projects authorized".
+  const [projectsAuthoritativelyFetched, setProjectsAuthoritativelyFetched] = useState(false);
+  const [sessionsAuthoritativelyFetched, setSessionsAuthoritativelyFetched] = useState(false);
   const recentDiscoveryGenerationRef = useRef(0);
   // A reconnect rerun is valid only for the active device/route activation, not
   // for the latest discovery invocation: ordinary same-activation discovery and
@@ -217,6 +225,15 @@ export function useDeviceResources({
   // mutates local hook state, so it can never broadcast a loop back into a purge.
   useEffect(() => {
     return subscribeToIndexedDbPurgeSignals((signal) => {
+      // Owner-scoped attachment purge signals carry `ownerUserId` and target
+      // only the attachment store. They must NOT strip resource lists or
+      // shared lists on the same device/session of another owner.
+      const isAttachmentOwnerScoped =
+        typeof (signal as { ownerUserId?: string }).ownerUserId === "string" &&
+        (signal as { ownerUserId?: string }).ownerUserId !== "";
+      if (isAttachmentOwnerScoped && signal.scope !== "global" && signal.scope !== "message-cache-clear" && signal.scope !== "attachment-cache-clear") {
+        return;
+      }
       if (signal.scope === "session") {
         sessionResourcesGenerationRef.current += 1;
         mySharedGenerationRef.current += 1;
@@ -254,13 +271,65 @@ export function useDeviceResources({
         );
         return;
       }
-      sessionResourcesGenerationRef.current += 1;
-      projectResourcesGenerationRef.current += 1;
-      mySharedGenerationRef.current += 1;
-      setSessionResources([]);
-      setMySharedSessions([]);
-      setMySharedProjects([]);
-      setProjectResources([]);
+      if (signal.scope === "project") {
+        sessionResourcesGenerationRef.current += 1;
+        projectResourcesGenerationRef.current += 1;
+        mySharedGenerationRef.current += 1;
+        const { deviceId, projectPath } = signal;
+        // A project purge is scoped to one directory on one device: only that
+        // project and the sessions living under it are dropped. Same-device
+        // other directories and every other device stay visible, so a project
+        // deletion can never be misread as a device-wide or account-wide
+        // revocation.
+        setProjectResources((current) =>
+          current.filter(
+            (project) =>
+              !(
+                project.deviceId === deviceId &&
+                project.directory === projectPath
+              ),
+          ),
+        );
+        setMySharedProjects((current) =>
+          current.filter(
+            (project) =>
+              !(
+                project.deviceId === deviceId &&
+                project.directory === projectPath
+              ),
+          ),
+        );
+        setSessionResources((current) =>
+          current.filter(
+            (session) =>
+              !(
+                session.deviceId === deviceId &&
+                session.directory === projectPath
+              ),
+          ),
+        );
+        setMySharedSessions((current) =>
+          current.filter(
+            (session) =>
+              !(
+                session.deviceId === deviceId &&
+                session.directory === projectPath
+              ),
+          ),
+        );
+        return;
+      }
+      // Only an explicit global purge clears every list: an unknown future
+      // scope must fall through untouched rather than wipe all resources.
+      if (signal.scope === "global") {
+        sessionResourcesGenerationRef.current += 1;
+        projectResourcesGenerationRef.current += 1;
+        mySharedGenerationRef.current += 1;
+        setSessionResources([]);
+        setMySharedSessions([]);
+        setMySharedProjects([]);
+        setProjectResources([]);
+      }
     });
   }, []);
 
@@ -294,7 +363,7 @@ export function useDeviceResources({
 
   async function refreshDevices(options: { silent?: boolean } = {}) {
     const generation = ++refreshGeneration.current;
-    const authoritativeListStartedAt = Date.now();
+    const authoritativeListStartedAt = highResNow();
     const cachedDevices = useWebStore.getState().devices;
     void logFrontend("info", "frontend devices cache checked", {
       cacheCount: cachedDevices.length,
@@ -371,10 +440,11 @@ export function useDeviceResources({
 
   async function refreshSessionResources(options: { signal?: AbortSignal } = {}) {
     const generation = ++sessionResourcesGenerationRef.current;
+    setSessionsAuthoritativelyFetched(false);
     // Capture the authoritative request start time before the list request so a
     // tombstone written after this request began can never be removed by its
     // (potentially stale) response.
-    const authoritativeListStartedAt = Date.now();
+    const authoritativeListStartedAt = highResNow();
     try {
       const data = await listResourceSessions({ signal: options.signal });
       if (generation !== sessionResourcesGenerationRef.current || options.signal?.aborted) return;
@@ -397,6 +467,7 @@ export function useDeviceResources({
           store.unmarkCreatedSession(session.deviceId, session.id);
         }
       }
+      setSessionsAuthoritativelyFetched(true);
     } catch (err) {
       if (isAbortError(err) || options.signal?.aborted) return;
       void logFrontend("warn", "session resources refresh failed", {
@@ -732,11 +803,13 @@ export function useDeviceResources({
     const signal = options.signal;
     if (signal?.aborted) return [];
     const generation = ++projectResourcesGenerationRef.current;
+    setProjectsAuthoritativelyFetched(false);
     try {
       const data = await listResourceProjects({ signal });
       if (generation !== projectResourcesGenerationRef.current || signal?.aborted) return [];
       const nextProjects = Array.isArray(data.projects) ? data.projects : [];
       setProjectResources(nextProjects);
+      setProjectsAuthoritativelyFetched(true);
       return nextProjects;
     } catch (err) {
       if (isAbortError(err) || signal?.aborted) return projectResources;
@@ -785,6 +858,8 @@ export function useDeviceResources({
     devicesRefreshing,
     mySharedProjects,
     mySharedSessions,
+    projectsAuthoritativelyFetched,
+    sessionsAuthoritativelyFetched,
     projectResources,
     refreshDevices,
     refreshMyShares,
@@ -804,8 +879,16 @@ export function useDeviceResources({
       ++mySharedGenerationRef.current;
       setMySharedSessions(sessions);
     },
-    setProjectResources: (projects: ProjectResource[]) => {
+    setProjectResources: (projects: ProjectResource[], options?: { authoritative?: boolean }) => {
       ++projectResourcesGenerationRef.current;
+      if (options?.authoritative) {
+        // A known-authoritative list came from a caller that fetched the
+        // resource list itself (e.g. manual project open) — the snapshot is
+        // already valid, so the first-snapshot purge gate can rely on it.
+        // Logout/reset callers must NOT pass this flag, so the cleared
+        // state is never misread as a positive authorization.
+        setProjectsAuthoritativelyFetched(true);
+      }
       setProjectResources(projects);
     },
     setSessionResources: (sessions: SessionResource[]) => {

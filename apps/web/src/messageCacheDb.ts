@@ -2,7 +2,10 @@ import { MessageBundle } from "./api";
 import {
   canUseIndexedDB,
   DELETED_DEVICES_STORE,
+  DELETED_GLOBAL_STORE,
   DELETED_SESSIONS_STORE,
+  GLOBAL_SCOPE_KEY,
+  highResNow,
   openCodeMirrorDB,
   restoreIndexedDbDeviceState,
   restoreIndexedDbSessionState,
@@ -29,12 +32,15 @@ type SessionMessagesRecord = {
   key: string;
   messages: MessageBundle[];
   updatedAt: number;
+  opCreatedAt?: number;
 };
 
 type PendingResolver = () => void;
 
 const pendingSnapshots = new Map<string, MessageBundle[]>();
 const readableSnapshots = new Map<string, MessageBundle[]>();
+const readableOpTimestamps = new Map<string, number>();
+const pendingOpTimestamps = new Map<string, number>();
 const pendingResolvers = new Map<string, PendingResolver[]>();
 const invalidationGeneration = new Map<string, number>();
 const acceptedWriteGeneration = new Map<string, number>();
@@ -43,6 +49,7 @@ const pendingDestructiveKeys = new Set<string>();
 const pendingDestructiveDevices = new Set<string>();
 let globalInvalidationGeneration = 0;
 let globalDestructivePending = false;
+let lastKnownGlobalMarker: number | undefined;
 
 subscribeToIndexedDbPurgeSignals(handlePurgeSignal);
 
@@ -59,7 +66,23 @@ export async function getCachedSessionMessages(
   const deviceId = key.split(":", 1)[0] || "";
   if (globalDestructivePending || pendingDestructiveKeys.has(key) || pendingDestructiveDevices.has(deviceId)) return [];
   const readable = readableSnapshots.get(key);
-  if (readable) return isolatedMessages(readable);
+  if (readable) {
+    const readableOp = readableOpTimestamps.get(key);
+    const known = lastKnownGlobalMarker;
+    if (known !== undefined && known > 0 && readableOp !== undefined && readableOp <= known) {
+      return [];
+    }
+    try {
+      const globalMarker = await getGlobalMarker();
+      if (globalMarker !== undefined) {
+        lastKnownGlobalMarker = Math.max(lastKnownGlobalMarker ?? 0, globalMarker);
+        if (readableOp !== undefined && readableOp <= globalMarker) return [];
+      }
+      return isolatedMessages(readable);
+    } catch {
+      return [];
+    }
+  }
   const generation = invalidationGeneration.get(key) || 0;
   const globalGeneration = globalInvalidationGeneration;
   const deviceGeneration = deviceInvalidationGeneration.get(deviceId) || 0;
@@ -72,15 +95,22 @@ export async function getCachedSessionMessages(
       return [];
   }
   try {
-    const record = await withCodeMirrorStore<SessionMessagesRecord | undefined>(
-      SESSION_MESSAGES_STORE,
-      "readonly",
-      (store) => store.get(key),
-    );
+    const record = await readSessionMessagesRecord(key);
     if ((invalidationGeneration.get(key) || 0) !== generation
       || globalInvalidationGeneration !== globalGeneration
       || (deviceInvalidationGeneration.get(deviceId) || 0) !== deviceGeneration) return [];
-    return isolatedMessages(normalizeMessages(record?.messages));
+    if (record === undefined) return isolatedMessages([]);
+    const globalMarker = await getGlobalMarker();
+    if (globalMarker !== undefined) {
+      lastKnownGlobalMarker = Math.max(lastKnownGlobalMarker ?? 0, globalMarker);
+      const opTime = record.opCreatedAt;
+      if (opTime === undefined) return [];
+      if (opTime <= globalMarker) return [];
+    }
+    // No durable marker observed on this read: leave the cache undefined
+    // so the readable path rechecks next time. Caching 0 would let a
+    // future durable global marker inserted without a signal be missed.
+    return isolatedMessages(normalizeMessages(record.messages));
   } catch {
     return [];
   }
@@ -96,6 +126,7 @@ export function setCachedSessionMessages(
   const snapshot = normalizeMessages(messages).slice(
     -PERSISTED_SESSION_MESSAGE_LIMIT,
   );
+  const opCreatedAt = highResNow();
   const promise = new Promise<void>((resolve) => {
     let resolvers = pendingResolvers.get(key);
     if (!resolvers) {
@@ -105,6 +136,8 @@ export function setCachedSessionMessages(
     resolvers.push(() => resolve());
     pendingSnapshots.set(key, snapshot);
     readableSnapshots.set(key, snapshot);
+    readableOpTimestamps.set(key, opCreatedAt);
+    pendingOpTimestamps.set(key, opCreatedAt);
     acceptedWriteGeneration.set(
       key,
       globalInvalidationGeneration +
@@ -117,7 +150,7 @@ export function setCachedSessionMessages(
 
 export async function deleteCachedSessionMessages(
   key: string,
-  tombstoneCreatedAt = Date.now(),
+  tombstoneCreatedAt = highResNow(),
 ): Promise<void> {
   if (!key) return;
   const deviceId = key.split(":", 1)[0] || "";
@@ -128,21 +161,30 @@ export async function deleteCachedSessionMessages(
   const pending = pendingResolvers.get(key) || [];
   pendingResolvers.delete(key);
   pendingSnapshots.delete(key);
+  pendingOpTimestamps.delete(key);
   readableSnapshots.delete(key);
+  readableOpTimestamps.delete(key);
   // Authorization revocation broadcasts (deviceId, sessionId) so other tabs
   // immediately invalidate their pending/readable/in-flight message caches and
   // strip the session from their Zustand and hook-visible resource state. The
   // store subscriber reacts idempotently, so this cannot loop back into another
-  // purge. The signal is published even when IndexedDB is unavailable so
-  // mounted same-tab and other-tab subscribers still remove the session.
-  if (deviceId && sessionId) {
-    publishIndexedDbPurgeSignal({ scope: "session", deviceId, sessionId });
-  }
+  // purge. The signal is published only AFTER the durable tombstone transaction
+  // commits, so a failed transaction does not falsely announce success. The
+  // signal carries the same purgeAt the tombstone recorded so subscribers can
+  // compare it against their mounted revision (see usePromptAttachmentDraft).
   try {
     if (canUseIndexedDB()) {
       await runDestructiveWriterChain(() =>
         deleteSessionRecord(key, deviceId, tombstoneCreatedAt),
       );
+    }
+    if (deviceId && sessionId) {
+      publishIndexedDbPurgeSignal({
+        scope: "session",
+        deviceId,
+        sessionId,
+        purgeAt: tombstoneCreatedAt,
+      });
     }
   } finally {
     pendingDestructiveKeys.delete(key);
@@ -153,7 +195,7 @@ export async function deleteCachedSessionMessages(
 export async function deleteCachedDeviceSessionMessages(
   deviceId: string,
   tombstone = true,
-  tombstoneCreatedAt = Date.now(),
+  tombstoneCreatedAt = highResNow(),
 ): Promise<string[]> {
   if (!deviceId || !canUseIndexedDB()) return [];
   pendingDestructiveDevices.add(deviceId);
@@ -162,9 +204,10 @@ export async function deleteCachedDeviceSessionMessages(
   // their caches and strip the device from their Zustand and resource state,
   // synchronously before the durable device tombstone transaction commits. The
   // subscribers react idempotently, so this cannot loop back into another purge.
-  if (tombstone) {
-    publishIndexedDbPurgeSignal({ scope: "device", deviceId });
-  }
+  // The signal is published only AFTER the durable tombstone transaction
+  // commits so a failed transaction does not falsely announce success, and it
+  // carries the same purgeAt the tombstone recorded so subscribers can compare
+  // it against their mounted revision (see usePromptAttachmentDraft).
   const prefix = `${deviceId}:`;
   const pending = Array.from(pendingResolvers.entries())
     .filter(([key]) => key.startsWith(prefix))
@@ -181,13 +224,26 @@ export async function deleteCachedDeviceSessionMessages(
   for (const key of Array.from(pendingSnapshots.keys())) {
     if (key.startsWith(prefix)) pendingSnapshots.delete(key);
   }
+  for (const key of Array.from(pendingOpTimestamps.keys())) {
+    if (key.startsWith(prefix)) pendingOpTimestamps.delete(key);
+  }
   for (const key of Array.from(readableSnapshots.keys())) {
     if (key.startsWith(prefix)) readableSnapshots.delete(key);
+  }
+  for (const key of Array.from(readableOpTimestamps.keys())) {
+    if (key.startsWith(prefix)) readableOpTimestamps.delete(key);
   }
   try {
     const durableSessionIds = await runDestructiveWriterChain(() =>
       deleteDeviceRecords(prefix, tombstone, tombstoneCreatedAt),
     );
+    if (tombstone) {
+      publishIndexedDbPurgeSignal({
+        scope: "device",
+        deviceId,
+        purgeAt: tombstoneCreatedAt,
+      });
+    }
     return Array.from(
       new Set([...pendingSessionIds, ...(durableSessionIds || [])]),
     );
@@ -238,31 +294,30 @@ export async function restoreCachedSessionMessages(
 
 export async function clearCachedSessionMessages(): Promise<void> {
   if (!canUseIndexedDB()) return;
+  const tombstoneCreatedAt = highResNow();
   globalDestructivePending = true;
-  publishIndexedDbPurgeSignal({ scope: "global" });
-  readableSnapshots.clear();
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = undefined;
-  }
-  try { await runOnWriterChain(() =>
-    withCodeMirrorStore<undefined>(
-      SESSION_MESSAGES_STORE,
-      "readwrite",
-      (store) => store.clear(),
-    ),
-  ); } finally {
+  try {
+    await runDestructiveWriterChain(() =>
+      clearSessionMessageCache(tombstoneCreatedAt),
+    );
+    publishIndexedDbPurgeSignal({ scope: "message-cache-clear", purgeAt: tombstoneCreatedAt });
+  } finally {
     globalDestructivePending = false;
   }
 }
 
 function handlePurgeSignal(signal: IndexedDbPurgeSignal): void {
-  if (signal.scope === "global") {
+  if (signal.scope === "global" || signal.scope === "message-cache-clear") {
     globalInvalidationGeneration++;
+    if (typeof signal.purgeAt === "number" && Number.isFinite(signal.purgeAt) && signal.purgeAt > 0) {
+      lastKnownGlobalMarker = Math.max(lastKnownGlobalMarker ?? 0, signal.purgeAt);
+    }
     for (const key of readableSnapshots.keys()) invalidateKey(key);
     settlePendingWrites();
     pendingSnapshots.clear();
+    pendingOpTimestamps.clear();
     readableSnapshots.clear();
+    readableOpTimestamps.clear();
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = undefined;
@@ -274,21 +329,33 @@ function handlePurgeSignal(signal: IndexedDbPurgeSignal): void {
     invalidateKey(key);
     settleKey(key);
     pendingSnapshots.delete(key);
+    pendingOpTimestamps.delete(key);
     readableSnapshots.delete(key);
+    readableOpTimestamps.delete(key);
     return;
   }
-  const prefix = `${signal.deviceId}:`;
-  deviceInvalidationGeneration.set(
-    signal.deviceId,
-    (deviceInvalidationGeneration.get(signal.deviceId) || 0) + 1,
-  );
-  for (const key of readableSnapshots.keys())
-    if (key.startsWith(prefix)) invalidateKey(key);
-  settlePendingWrites(signal.deviceId);
-  for (const key of pendingSnapshots.keys())
-    if (key.startsWith(prefix)) pendingSnapshots.delete(key);
-  for (const key of readableSnapshots.keys())
-    if (key.startsWith(prefix)) readableSnapshots.delete(key);
+  if (signal.scope === "device") {
+    const prefix = `${signal.deviceId}:`;
+    deviceInvalidationGeneration.set(
+      signal.deviceId,
+      (deviceInvalidationGeneration.get(signal.deviceId) || 0) + 1,
+    );
+    for (const key of readableSnapshots.keys())
+      if (key.startsWith(prefix)) invalidateKey(key);
+    settlePendingWrites(signal.deviceId);
+    for (const key of pendingSnapshots.keys())
+      if (key.startsWith(prefix)) pendingSnapshots.delete(key);
+    for (const key of pendingOpTimestamps.keys())
+      if (key.startsWith(prefix)) pendingOpTimestamps.delete(key);
+    for (const key of readableSnapshots.keys())
+      if (key.startsWith(prefix)) readableSnapshots.delete(key);
+    for (const key of readableOpTimestamps.keys())
+      if (key.startsWith(prefix)) readableOpTimestamps.delete(key);
+    return;
+  }
+  // project and other attachment-only scopes are ignored here: project
+  // session messages are already invalidated by per-session purge signals
+  // emitted alongside the project deletion.
 }
 
 function settleKey(key: string): void {
@@ -377,6 +444,9 @@ function scheduleFlush(): void {
 function flushPendingWrites(): void {
   if (pendingSnapshots.size === 0) return;
   const batch = Array.from(pendingSnapshots.entries());
+  const batchOpTimestamps = new Map(
+    batch.map(([key]) => [key, pendingOpTimestamps.get(key) || Date.now()]),
+  );
   const batchGlobalGeneration = globalInvalidationGeneration;
   const batchKeyGenerations = new Map(
     batch.map(([key]) => [key, invalidationGeneration.get(key) || 0]),
@@ -385,6 +455,7 @@ function flushPendingWrites(): void {
     batch.map(([key]) => [key, deviceInvalidationGeneration.get(key.split(":", 1)[0] || "") || 0]),
   );
   pendingSnapshots.clear();
+  pendingOpTimestamps.clear();
   const resolverBuckets = new Map<string, PendingResolver[]>();
   for (const [key] of batch) {
     const list = pendingResolvers.get(key);
@@ -395,10 +466,12 @@ function flushPendingWrites(): void {
     .then(async () => {
       let wrote = false;
       for (const [key, messages] of batch) {
+        const opCreatedAt = batchOpTimestamps.get(key) || 0;
         const record: SessionMessagesRecord = {
           key,
           messages,
           updatedAt: Date.now(),
+          opCreatedAt,
         };
         try {
           const deviceId = key.split(":", 1)[0] || "";
@@ -415,7 +488,10 @@ function flushPendingWrites(): void {
           // We swallow IDB errors so fire-and-forget callers never see unhandled rejections
           // and the writer queue stays alive for subsequent writes.
         }
-        if (readableSnapshots.get(key) === messages) readableSnapshots.delete(key);
+        if (readableSnapshots.get(key) === messages) {
+          readableSnapshots.delete(key);
+          readableOpTimestamps.delete(key);
+        }
         const list = resolverBuckets.get(key);
         if (list) {
           for (const resolve of list) resolve();
@@ -448,14 +524,22 @@ async function deleteDeviceRecords(
   const db = await openCodeMirrorDB();
   return new Promise<string[]>((resolve, reject) => {
     const transaction = db.transaction(
-      [SESSION_MESSAGES_STORE, DELETED_DEVICES_STORE, DELETED_SESSIONS_STORE],
+      [SESSION_MESSAGES_STORE, DELETED_DEVICES_STORE],
       "readwrite",
     );
     const store = transaction.objectStore(SESSION_MESSAGES_STORE);
-    if (tombstone)
-      transaction
-        .objectStore(DELETED_DEVICES_STORE)
-        .put({ createdAt: tombstoneCreatedAt }, prefix.slice(0, -1));
+    if (tombstone) {
+      const deviceTombStore = transaction.objectStore(DELETED_DEVICES_STORE);
+      const deviceTombReq = deviceTombStore.get(prefix.slice(0, -1));
+      deviceTombReq.onsuccess = () => {
+        const existing = deviceTombReq.result as { createdAt?: number } | undefined;
+        if (!existing || (existing.createdAt || 0) < tombstoneCreatedAt) {
+          deviceTombStore.put({ createdAt: tombstoneCreatedAt }, prefix.slice(0, -1));
+        }
+      };
+      deviceTombReq.onerror = () =>
+        settle(deviceTombReq.error || new Error("IndexedDB device tombstone read failed"));
+    }
     const sessionIds: string[] = [];
     let settled = false;
     const settle = (error?: Error) => {
@@ -478,22 +562,13 @@ async function deleteDeviceRecords(
     };
     request.onerror = () =>
       settle(request.error || new Error("IndexedDB cursor failed"));
-    // A device purge subsumes its per-session tombstones: the device tombstone
-    // already blocks every write for that device.
-    const tombstoneRequest = transaction
-      .objectStore(DELETED_SESSIONS_STORE)
-      .openCursor();
-    tombstoneRequest.onsuccess = () => {
-      const cursor = tombstoneRequest.result;
-      if (!cursor) return;
-      const key = String(cursor.key);
-      if (key.startsWith(prefix)) cursor.delete();
-      cursor.continue();
-    };
-    tombstoneRequest.onerror = () =>
-      settle(
-        tombstoneRequest.error || new Error("IndexedDB tombstone cursor failed"),
-      );
+    // Per-session tombstones for this device MUST be preserved across a device
+    // purge: an older queued device purge can otherwise erase a newer
+    // concurrent session tombstone and let a stale session write resurrect
+    // after the device wipe. The device tombstone above already covers
+    // device-wide cleanup while it is present; restoring that session (via
+    // restoreCachedSessionMessages against an authoritative list) will lift
+    // the session tombstone if and only if the list started after it.
     transaction.oncomplete = () => settle();
     transaction.onerror = () =>
       settle(transaction.error || new Error("IndexedDB transaction error"));
@@ -514,27 +589,31 @@ async function deleteSessionRecord(
       "readwrite",
     );
     transaction.objectStore(SESSION_MESSAGES_STORE).delete(key);
+    let settled = false;
+    const settle = (error?: Error | null) => {
+      if (settled) return;
+      settled = true;
+      db.close();
+      if (error) reject(error);
+      else resolve();
+    };
     if (deviceId) {
-      transaction
-        .objectStore(DELETED_SESSIONS_STORE)
-        .put({ createdAt: tombstoneCreatedAt }, key);
+      const tombStore = transaction.objectStore(DELETED_SESSIONS_STORE);
+      const tombReq = tombStore.get(key);
+      tombReq.onsuccess = () => {
+        const existing = tombReq.result as { createdAt?: number } | undefined;
+        if (!existing || (existing.createdAt || 0) < tombstoneCreatedAt) {
+          tombStore.put({ createdAt: tombstoneCreatedAt }, key);
+        }
+      };
+      tombReq.onerror = () =>
+        settle(tombReq.error || new Error("IndexedDB session tombstone read failed"));
     }
-    transaction.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(
-        transaction.error || new Error("IndexedDB session cache delete failed"),
-      );
-    };
-    transaction.onabort = () => {
-      db.close();
-      reject(
-        transaction.error || new Error("IndexedDB session cache delete aborted"),
-      );
-    };
+    transaction.oncomplete = () => settle();
+    transaction.onerror = () =>
+      settle(transaction.error || new Error("IndexedDB session cache delete failed"));
+    transaction.onabort = () =>
+      settle(transaction.error || new Error("IndexedDB session cache delete aborted"));
   });
 }
 
@@ -546,7 +625,7 @@ async function putSessionMessagesIfActive(
   const db = await openCodeMirrorDB();
   return new Promise<boolean>((resolve, reject) => {
     const transaction = db.transaction(
-      [SESSION_MESSAGES_STORE, DELETED_DEVICES_STORE, DELETED_SESSIONS_STORE],
+      [SESSION_MESSAGES_STORE, DELETED_DEVICES_STORE, DELETED_SESSIONS_STORE, DELETED_GLOBAL_STORE],
       "readwrite",
     );
     const deleted = transaction
@@ -555,9 +634,13 @@ async function putSessionMessagesIfActive(
     const deletedSession = transaction
       .objectStore(DELETED_SESSIONS_STORE)
       .get(record.key);
+    const deletedGlobal = transaction
+      .objectStore(DELETED_GLOBAL_STORE)
+      .get(GLOBAL_SCOPE_KEY);
     let wrote = false;
     let deviceChecked = false;
     let sessionChecked = false;
+    let globalChecked = false;
     let settled = false;
     const settle = (error?: Error) => {
       if (settled) return;
@@ -567,14 +650,16 @@ async function putSessionMessagesIfActive(
       else resolve(wrote);
     };
     const write = () => {
-      if (!deviceChecked || !sessionChecked) return;
-      // Any tombstone value, including malformed legacy values, blocks writes:
-      // a revoked device or revoked session must never be resurrected by an
-      // older pending write.
-      if (deleted.result === undefined && deletedSession.result === undefined) {
-        transaction.objectStore(SESSION_MESSAGES_STORE).put(record);
-        wrote = true;
+      if (!deviceChecked || !sessionChecked || !globalChecked) return;
+      if (deleted.result !== undefined) return;
+      if (deletedSession.result !== undefined) return;
+      const globalTomb = deletedGlobal.result as { createdAt?: number } | undefined;
+      const opTime = record.opCreatedAt ?? record.updatedAt;
+      if (globalTomb && typeof globalTomb.createdAt === "number" && globalTomb.createdAt >= opTime) {
+        return;
       }
+      transaction.objectStore(SESSION_MESSAGES_STORE).put(record);
+      wrote = true;
     };
     deleted.onsuccess = () => {
       deviceChecked = true;
@@ -589,6 +674,14 @@ async function putSessionMessagesIfActive(
     deletedSession.onerror = () =>
       settle(
         deletedSession.error || new Error("IndexedDB session tombstone lookup failed"),
+      );
+    deletedGlobal.onsuccess = () => {
+      globalChecked = true;
+      write();
+    };
+    deletedGlobal.onerror = () =>
+      settle(
+        deletedGlobal.error || new Error("IndexedDB global tombstone lookup failed"),
       );
     transaction.oncomplete = () => settle();
     transaction.onerror = () =>
@@ -700,4 +793,77 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function isolatedMessages(messages: MessageBundle[]): MessageBundle[] {
   if (typeof structuredClone === "function") return structuredClone(messages);
   return JSON.parse(JSON.stringify(messages)) as MessageBundle[];
+}
+
+async function readSessionMessagesRecord(key: string): Promise<SessionMessagesRecord | undefined> {
+  const db = await openCodeMirrorDB();
+  return new Promise<SessionMessagesRecord | undefined>((resolve, reject) => {
+    const transaction = db.transaction(
+      [SESSION_MESSAGES_STORE, DELETED_GLOBAL_STORE],
+      "readonly",
+    );
+    const recordReq = transaction.objectStore(SESSION_MESSAGES_STORE).get(key);
+    let record: SessionMessagesRecord | undefined;
+    let settled = false;
+    const settle = (error?: Error | null) => {
+      if (settled) return;
+      settled = true;
+      db.close();
+      if (error) reject(error);
+      else resolve(record);
+    };
+    recordReq.onsuccess = () => {
+      record = recordReq.result as SessionMessagesRecord | undefined;
+    };
+    recordReq.onerror = () =>
+      settle(recordReq.error || new Error("IndexedDB session message read failed"));
+    transaction.oncomplete = () => settle();
+    transaction.onerror = () =>
+      settle(transaction.error || new Error("IndexedDB session message read transaction error"));
+    transaction.onabort = () =>
+      settle(transaction.error || new Error("IndexedDB session message read transaction aborted"));
+  });
+}
+
+async function getGlobalMarker(): Promise<number | undefined> {
+  const result = await withCodeMirrorStore<{ createdAt?: number } | undefined>(
+    DELETED_GLOBAL_STORE,
+    "readonly",
+    (store) => store.get(GLOBAL_SCOPE_KEY),
+  );
+  if (result && typeof result.createdAt === "number" && Number.isFinite(result.createdAt)) {
+    return result.createdAt;
+  }
+  return undefined;
+}
+
+async function clearSessionMessageCache(barrierCreatedAt: number): Promise<void> {
+  const db = await openCodeMirrorDB();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(
+      [SESSION_MESSAGES_STORE, DELETED_GLOBAL_STORE],
+      "readwrite",
+    );
+    transaction.objectStore(SESSION_MESSAGES_STORE).clear();
+    const globalStore = transaction.objectStore(DELETED_GLOBAL_STORE);
+    globalStore.get(GLOBAL_SCOPE_KEY).onsuccess = (event) => {
+      const existing = (event.target as IDBRequest<{ createdAt?: number } | undefined>).result;
+      if (!existing || (existing.createdAt || 0) < barrierCreatedAt) {
+        globalStore.put({ createdAt: barrierCreatedAt }, GLOBAL_SCOPE_KEY);
+      }
+    };
+    let settled = false;
+    const settle = (error?: Error | null) => {
+      if (settled) return;
+      settled = true;
+      db.close();
+      if (error) reject(error);
+      else resolve();
+    };
+    transaction.oncomplete = () => settle();
+    transaction.onerror = () =>
+      settle(transaction.error || new Error("IndexedDB clear transaction error"));
+    transaction.onabort = () =>
+      settle(transaction.error || new Error("IndexedDB clear transaction aborted"));
+  });
 }

@@ -55,10 +55,10 @@ describe("SettingsModal", () => {
     );
 
     await userEvent.click(screen.getByRole("tab", { name: "Storage" }));
-    await userEvent.click(screen.getByRole("button", { name: "Clear message cache" }));
+    await userEvent.click(screen.getByRole("button", { name: "Clear local caches" }));
 
     expect(confirmSpy).toHaveBeenCalledOnce();
-    expect(confirmSpy.mock.calls[0][0]).toContain("Clear cached messages");
+    expect(confirmSpy.mock.calls[0][0]).toContain("Clear local caches");
     expect(onClearMessageCache).toHaveBeenCalledOnce();
   });
 
@@ -72,7 +72,7 @@ describe("SettingsModal", () => {
     );
 
     await userEvent.click(screen.getByRole("tab", { name: "Storage" }));
-    await userEvent.click(screen.getByRole("button", { name: "Clear message cache" }));
+    await userEvent.click(screen.getByRole("button", { name: "Clear local caches" }));
 
     expect(window.confirm).toHaveBeenCalledOnce();
     expect(onClearMessageCache).not.toHaveBeenCalled();

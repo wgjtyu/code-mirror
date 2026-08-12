@@ -2,15 +2,18 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
   Device,
+  logFrontend,
   MessageBundle,
   ModelLimits,
   OpencodeProject,
   Session,
   Todo,
 } from "./api";
+import { errorMessage } from "./appHelpers";
 import {
   createIndexedDbStorage,
   flushIndexedDbStateWrites,
+  highResNow,
   purgeIndexedDbDeviceState,
   purgeIndexedDbSessionState,
   subscribeToIndexedDbPurgeSignals,
@@ -28,7 +31,16 @@ import {
 import { canonicalMessageOrder } from "./messageReducers";
 import { displaySessions } from "./sessionFilters";
 import { SessionStatusType } from "./useOpencodeEvents";
+import {
+  clearAllPromptAttachmentDrafts,
+  deletePromptAttachmentDraftsForDevice,
+  deletePromptAttachmentDraftsForProject,
+  deletePromptAttachmentDraftsForSession,
+  deleteUnauthorizedProjectAttachmentDrafts,
+  type AttachmentDraftIdentity,
+} from "./promptAttachmentDraftDb";
 
+export type { AttachmentDraftIdentity };
 export type PromptAgent = "plan" | "build";
 export type SendShortcut =
   "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
@@ -155,6 +167,7 @@ type WebState = {
   >;
   mainSessionIDsByProjectKey: Record<string, string[]>;
   selectedSessionId: string;
+  currentUserId: string;
   messages: MessageBundle[];
   messagesBySessionKey: Record<string, MessageBundle[]>;
   messageSyncAnchorBySessionKey: Record<string, string>;
@@ -221,6 +234,7 @@ type WebState = {
   ) => void;
   clearDeviceRuntimeStatus: (deviceId: string) => void;
   setSelectedSessionId: (value: string) => void;
+  setCurrentUserId: (value: string) => void;
   bindSelectedSession: (deviceId: string, sessionId: string) => void;
   bindProjectContext: (deviceId: string, projectPath: string) => void;
   setMessages: (value: Updater<MessageBundle[]>) => void;
@@ -296,7 +310,7 @@ type WebState = {
   isCreatedSessionPropagating: (deviceId: string, sessionId: string) => boolean;
   purgeDeviceData: (deviceId: string) => Promise<void>;
   purgeSessionData: (deviceId: string, sessionId: string) => Promise<void>;
-  purgeProjectSessions: (deviceId: string, sessionIds: string[]) => Promise<void>;
+  purgeProjectSessions: (deviceId: string, sessionIds: string[], projectPath?: string, currentUserId?: string) => Promise<void>;
   clearDeviceData: (deviceId: string) => Promise<void>;
   restoreDeviceData: (
     deviceId: string,
@@ -326,6 +340,45 @@ const OBSERVED_ACTIVITY_LIMIT = 2000;
 // revoked session is never shielded from a definitive 403/404 purge forever.
 export const CREATED_SESSION_PROPAGATION_TTL_MS = 30_000;
 
+type StoreSetter = (
+  partial:
+    | Partial<WebState>
+    | ((state: WebState) => Partial<WebState>),
+  replace?: false,
+) => void;
+type StoreGetter = () => WebState;
+
+// Strip every session ID in `sessionIds` from Zustand state synchronously and
+// also clean `createdSessionIds` so a later hydration cannot resurrect a
+// revoked or no-longer-known session while the durable cleanup is in flight.
+function applyProjectSessionStrip(
+  get: () => WebState,
+  set: StoreSetter,
+  deviceId: string,
+  sessionIds: string[],
+): void {
+  if (sessionIds.length === 0) return;
+  const current = get();
+  let stripped = current as unknown as Record<string, unknown>;
+  for (const sessionId of sessionIds) {
+    stripped = purgeSessionState(stripped, deviceId, sessionId);
+  }
+  const createdSessionIds = {
+    ...(stripped.createdSessionIds as
+      | Record<string, { deviceId: string; createdAt: number }>
+      | undefined),
+  } as Record<string, { deviceId: string; createdAt: number }>;
+  for (const sessionId of sessionIds) {
+    const created = createdSessionIds[sessionId];
+    if (created && created.deviceId === deviceId)
+      delete createdSessionIds[sessionId];
+  }
+  set({
+    ...(stripped as unknown as Partial<WebState>),
+    createdSessionIds,
+  });
+}
+
 export const useWebStore = create<WebState>()(
   persist(
     (set, get) => ({
@@ -343,6 +396,7 @@ export const useWebStore = create<WebState>()(
       sessionRuntimeStatusByProjectKey: {},
       mainSessionIDsByProjectKey: {},
       selectedSessionId: "",
+      currentUserId: "",
       messages: [],
       messagesBySessionKey: {},
       messageSyncAnchorBySessionKey: {},
@@ -582,6 +636,7 @@ export const useWebStore = create<WebState>()(
           return { sessionRuntimeStatusByProjectKey: next };
         }),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
+      setCurrentUserId: (currentUserId) => set({ currentUserId }),
       bindSelectedSession: (deviceId, selectedSessionId) =>
         set((state) => {
           const deviceChanged = state.selectedDeviceId !== deviceId;
@@ -1083,8 +1138,9 @@ export const useWebStore = create<WebState>()(
       },
       purgeDeviceData: async (deviceId) => {
         if (!deviceId) return;
-        const tombstoneCreatedAt = Date.now();
+        const tombstoneCreatedAt = highResNow();
         const state = get();
+        const currentUserId = state.currentUserId || undefined;
         const createdSessionIds = Object.fromEntries(
           Object.entries(state.createdSessionIds).filter(
             ([, info]) => info.deviceId !== deviceId,
@@ -1105,27 +1161,33 @@ export const useWebStore = create<WebState>()(
             true,
             tombstoneCreatedAt,
           )) || [];
-        if (durableSessionIds.length === 0) {
-          await flushIndexedDbStateWrites();
-          await purgeIndexedDbDeviceState(deviceId, tombstoneCreatedAt);
-          return;
+        if (durableSessionIds.length > 0) {
+          set(
+            (state) =>
+              purgeDeviceState(
+                state as unknown as Record<string, unknown>,
+                deviceId,
+                durableSessionIds,
+              ) as unknown as Partial<WebState>,
+          );
         }
-        set(
-          (state) =>
-            purgeDeviceState(
-              state as unknown as Record<string, unknown>,
-              deviceId,
-              durableSessionIds,
-            ) as unknown as Partial<WebState>,
-        );
         await flushIndexedDbStateWrites();
         await purgeIndexedDbDeviceState(deviceId, tombstoneCreatedAt);
+        try {
+          await deletePromptAttachmentDraftsForDevice(deviceId, currentUserId);
+        } catch (err) {
+          void logFrontend("error", "device attachment draft purge failed", {
+            deviceId,
+            message: errorMessage(err),
+          });
+        }
       },
       purgeSessionData: async (deviceId, sessionId) => {
         if (!deviceId || !sessionId) return;
         const key = `${deviceId}:${sessionId}`;
-        const tombstoneCreatedAt = Date.now();
+        const tombstoneCreatedAt = highResNow();
         const state = get();
+        const currentUserId = state.currentUserId || undefined;
         set(
           purgeSessionState(
             state as unknown as Record<string, unknown>,
@@ -1140,13 +1202,27 @@ export const useWebStore = create<WebState>()(
         await deleteCachedSessionMessages(key, tombstoneCreatedAt);
         await flushIndexedDbStateWrites();
         await purgeIndexedDbSessionState(deviceId, sessionId, tombstoneCreatedAt);
+        // Attachment drafts for the lost session are deleted durably so a
+        // later hydration cannot resurrect an orphaned attachment. Failure
+        // is logged but does not block message/Zustand/whole-store cleanup.
+        try {
+          await deletePromptAttachmentDraftsForSession(deviceId, sessionId, currentUserId);
+        } catch (err) {
+          void logFrontend("error", "session attachment draft purge failed", {
+            deviceId,
+            sessionId,
+            message: errorMessage(err),
+          });
+        }
       },
       // A project lost authorization: strip every known session of that project
       // on this device and write per-session tombstones/broadcasts so their
       // local data can never resurface, while preserving every other project
-      // and device untouched.
-      purgeProjectSessions: async (deviceId, sessionIds) => {
-        const uniqueSessionIds = Array.from(
+      // and device untouched. Attachment drafts are cleaned via their own
+      // durable barrier mechanism in the attachment draft store.
+      purgeProjectSessions: async (deviceId, sessionIds, projectPath, currentUserId) => {
+        if (!deviceId) return;
+        const knownIds = Array.from(
           new Set(
             (Array.isArray(sessionIds) ? sessionIds : []).filter(
               (sessionId): sessionId is string =>
@@ -1154,44 +1230,101 @@ export const useWebStore = create<WebState>()(
             ),
           ),
         );
-        if (!deviceId || uniqueSessionIds.length === 0) return;
-        const tombstoneCreatedAt = Date.now();
-        let stripped = get() as unknown as Record<string, unknown>;
-        for (const sessionId of uniqueSessionIds) {
-          stripped = purgeSessionState(stripped, deviceId, sessionId);
+
+        // Strip known session IDs from Zustand state synchronously so they are
+        // inaccessible even if the fallible attachment project scan rejects.
+        const tombstoneCreatedAt = highResNow();
+        if (knownIds.length > 0) {
+          applyProjectSessionStrip(get, set, deviceId, knownIds);
         }
-        const createdSessionIds = {
-          ...(stripped.createdSessionIds as
-            | Record<string, { deviceId: string; createdAt: number }>
-            | undefined),
-        } as Record<string, { deviceId: string; createdAt: number }>;
-        for (const sessionId of uniqueSessionIds) {
-          const created = createdSessionIds[sessionId];
-          if (created && created.deviceId === deviceId)
-            delete createdSessionIds[sessionId];
-        }
-        set({
-          ...(stripped as unknown as Partial<WebState>),
-          createdSessionIds,
-        });
-        await Promise.all(
-          uniqueSessionIds.map((sessionId) =>
-            deleteCachedSessionMessages(
-              `${deviceId}:${sessionId}`,
-              tombstoneCreatedAt,
+
+        // Delete message-cache records and write durable tombstones for known
+        // sessions BEFORE the attachment project scan. This ensures the session
+        // purge signals and tombstones are effective independent of the
+        // attachment scan, which may fail or be slow. The Zustand strip above
+        // already removed the sessions from state; this makes the durability
+        // guarantees match.
+        if (knownIds.length > 0) {
+          await Promise.all(
+            knownIds.map((sessionId) =>
+              deleteCachedSessionMessages(
+                `${deviceId}:${sessionId}`,
+                tombstoneCreatedAt,
+              ),
             ),
-          ),
-        );
-        await flushIndexedDbStateWrites();
-        await Promise.all(
-          uniqueSessionIds.map((sessionId) =>
-            purgeIndexedDbSessionState(
+          ).catch((err) => {
+            void logFrontend("error", "project session message cache purge failed", {
               deviceId,
-              sessionId,
-              tombstoneCreatedAt,
+              message: errorMessage(err),
+            });
+          });
+          await flushIndexedDbStateWrites().catch(() => undefined);
+          await Promise.all(
+            knownIds.map((sessionId) =>
+              purgeIndexedDbSessionState(
+                deviceId,
+                sessionId,
+                tombstoneCreatedAt,
+              ),
             ),
-          ),
-        );
+          ).catch((err) => {
+            void logFrontend("error", "project session state purge failed", {
+              deviceId,
+              message: errorMessage(err),
+            });
+          });
+        }
+
+        let draftSessionIds: string[] = [];
+        if (projectPath) {
+          try {
+            draftSessionIds = await deletePromptAttachmentDraftsForProject(deviceId, projectPath, currentUserId);
+          } catch (err) {
+            void logFrontend("error", "project attachment draft purge failed", {
+              deviceId,
+              projectPath,
+              message: errorMessage(err),
+            });
+          }
+        }
+        // Strip any draft-only session IDs surfaced by the scan (project
+        // directory had drafts but no in-memory session existed yet).
+        if (draftSessionIds.length > 0) {
+          applyProjectSessionStrip(get, set, deviceId, draftSessionIds);
+        }
+        // Purge message-cache and durable state for sessions discovered only by
+        // the attachment scan (draft-only sessions not in the original set).
+        const extraSessionIds = draftSessionIds.filter((id) => !knownIds.includes(id));
+        if (extraSessionIds.length > 0) {
+          await Promise.all(
+            extraSessionIds.map((sessionId) =>
+              deleteCachedSessionMessages(
+                `${deviceId}:${sessionId}`,
+                tombstoneCreatedAt,
+              ),
+            ),
+          ).catch((err) => {
+            void logFrontend("error", "project session message cache purge failed", {
+              deviceId,
+              message: errorMessage(err),
+            });
+          });
+          await flushIndexedDbStateWrites().catch(() => undefined);
+          await Promise.all(
+            extraSessionIds.map((sessionId) =>
+              purgeIndexedDbSessionState(
+                deviceId,
+                sessionId,
+                tombstoneCreatedAt,
+              ),
+            ),
+          ).catch((err) => {
+            void logFrontend("error", "project session state purge failed", {
+              deviceId,
+              message: errorMessage(err),
+            });
+          });
+        }
       },
       clearDeviceData: async (deviceId) => {
         if (!deviceId) return;
@@ -1216,7 +1349,7 @@ export const useWebStore = create<WebState>()(
           authoritativeListStartedAt,
         );
       },
-      resetWorkspaceState: () =>
+      resetWorkspaceState: () => {
         set({
           devices: [],
           devicesLoaded: false,
@@ -1232,6 +1365,7 @@ export const useWebStore = create<WebState>()(
           sessionRuntimeStatusByProjectKey: {},
           mainSessionIDsByProjectKey: {},
           selectedSessionId: "",
+          currentUserId: "",
           messages: [],
           messagesBySessionKey: {},
           messageSyncAnchorBySessionKey: {},
@@ -1253,7 +1387,9 @@ export const useWebStore = create<WebState>()(
           deferredInboxKeys: [],
           observedSessionActivityByKey: {},
           createdSessionIds: {},
-        }),
+        });
+        void clearAllPromptAttachmentDrafts().catch(() => undefined);
+      },
     }),
     {
       name: "code-mirror-web-state-v1",
@@ -1337,6 +1473,15 @@ export const useWebStore = create<WebState>()(
 subscribeToIndexedDbPurgeSignals((signal) => {
   useWebStore.setState((state) => {
     if (signal.scope === "device") {
+      // Owner-scoped attachment device signals carry `ownerUserId` and target
+      // only the attachment store. A foreign-owner same-device purge must NOT
+      // strip this tab's device state or created-session marks.
+      const isAttachmentOwnerScoped =
+        typeof (signal as { ownerUserId?: string }).ownerUserId === "string" &&
+        (signal as { ownerUserId?: string }).ownerUserId !== "";
+      if (isAttachmentOwnerScoped) {
+        return {};
+      }
       const createdSessionIds = Object.fromEntries(
         Object.entries(state.createdSessionIds).filter(
           ([, info]) => info.deviceId !== signal.deviceId,
@@ -1351,6 +1496,19 @@ subscribeToIndexedDbPurgeSignals((signal) => {
       };
     }
     if (signal.scope === "session") {
+      // Owner-scoped attachment purge signals carry `ownerUserId`. These
+      // originate from owner-scoped `deletePromptAttachmentDraftsForProject`
+      // (the only path that emits session signals with ownerUserId) and
+      // target only the attachment store. Store/resource/Zustand revocation
+      // semantics remain current-account scoped: a foreign-owner same
+      // device/session purge signal must NOT clear this tab's session
+      // state, draft, or created-session mark.
+      const isAttachmentOwnerScoped =
+        typeof (signal as { ownerUserId?: string }).ownerUserId === "string" &&
+        (signal as { ownerUserId?: string }).ownerUserId !== "";
+      if (isAttachmentOwnerScoped) {
+        return {};
+      }
       const createdSessionIds = { ...state.createdSessionIds };
       const created = createdSessionIds[signal.sessionId];
       if (created && created.deviceId === signal.deviceId)
@@ -1364,25 +1522,28 @@ subscribeToIndexedDbPurgeSignals((signal) => {
         createdSessionIds,
       };
     }
-    return {
-      messages: [],
-      messagesBySessionKey: {},
-      messageSyncAnchorBySessionKey: {},
-      messageNextCursorBySessionKey: {},
-      todosBySessionKey: {},
-      olderMessagesAvailableBySessionId: {},
-      selectedModelBySessionId: {},
-      promptDraftBySessionId: {},
-      promptAgentBySessionId: {},
-      pendingTaskSessionIds: [],
-      pendingTaskSessions: {},
-      recentIdleSessions: {},
-      pendingPermissions: [],
-      pendingQuestions: [],
-      inboxHistory: [],
-      deferredInboxKeys: [],
-      observedSessionActivityByKey: {},
-    };
+    if (signal.scope === "global") {
+      return {
+        messages: [],
+        messagesBySessionKey: {},
+        messageSyncAnchorBySessionKey: {},
+        messageNextCursorBySessionKey: {},
+        todosBySessionKey: {},
+        olderMessagesAvailableBySessionId: {},
+        selectedModelBySessionId: {},
+        promptDraftBySessionId: {},
+        promptAgentBySessionId: {},
+        pendingTaskSessionIds: [],
+        pendingTaskSessions: {},
+        recentIdleSessions: {},
+        pendingPermissions: [],
+        pendingQuestions: [],
+        inboxHistory: [],
+        deferredInboxKeys: [],
+        observedSessionActivityByKey: {},
+      };
+    }
+    return {};
   });
 });
 

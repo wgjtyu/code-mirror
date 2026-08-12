@@ -46,10 +46,18 @@ export function useConsoleBootstrap({
     let cancelled = false;
     void (async () => {
       await refreshProjects(selectedDeviceId);
-      if (!cancelled) await refreshProjectResources();
-       if (!cancelled) await refreshSessionResources();
-       if (!cancelled) await refreshMyShares();
-       if (!cancelled) setAccessResourcesReady?.(true);
+      if (cancelled) return;
+      // Each fetch resets its authoritative-fetched flag and sets it only on
+      // success. Skip the ready transition until both have actually returned
+      // authoritative data so a transient 503 cannot be misread as "no
+      // projects authorized" by first-snapshot purge.
+      await refreshProjectResources();
+      if (cancelled) return;
+      await refreshSessionResources();
+      if (cancelled) return;
+      await refreshMyShares();
+      if (cancelled) return;
+      setAccessResourcesReady?.(true);
     })();
     return () => {
       cancelled = true;

@@ -2,11 +2,26 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { MemoryRouter } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import { AuthProvider, RequireAdmin, useAuth } from "./auth";
+import { unauthorizedEventName } from "./api";
 import * as directTransport from "./directTransport";
+import {
+  createAttachmentDraftToken,
+  getPromptAttachmentDraftStats,
+  resetPromptAttachmentDraftStateForTests,
+  writePromptAttachmentDraft,
+} from "./promptAttachmentDraftDb";
+
+beforeEach(() => {
+  vi.stubGlobal("indexedDB", indexedDB);
+  vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+  resetPromptAttachmentDraftStateForTests();
+});
 
 afterEach(() => {
+  resetPromptAttachmentDraftStateForTests();
   vi.restoreAllMocks();
 });
 
@@ -61,6 +76,87 @@ describe("AuthProvider", () => {
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(await screen.findByText("anonymous:none")).toBeInTheDocument();
     expect(close).toHaveBeenCalled();
+  });
+
+  it("cold-start 401 dispatches unauthorized event and clears durable attachment drafts", async () => {
+    const file = new File([new Blob([new Uint8Array(1000)], { type: "image/png" })], "a.png", { type: "image/png" });
+    await writePromptAttachmentDraft("dev_1", "ses_1", "usr_alice", [file], "/proj", createAttachmentDraftToken());
+    const statsBefore = await getPromptAttachmentDraftStats();
+    expect(statsBefore.sessionCount).toBe(1);
+
+    const eventSpy = vi.fn();
+    window.addEventListener(unauthorizedEventName, eventSpy);
+
+    mockFetch([
+      { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+    ]);
+
+    renderAuth(<AuthStatus />);
+
+    expect(await screen.findByText("anonymous:none")).toBeInTheDocument();
+    expect(eventSpy).toHaveBeenCalledTimes(1);
+
+    await waitFor(async () => {
+      const stats = await getPromptAttachmentDraftStats();
+      expect(stats.sessionCount).toBe(0);
+    });
+
+    window.removeEventListener(unauthorizedEventName, eventSpy);
+  });
+
+  it("handles attachment-draft clear rejection without unhandled rejection on 401", async () => {
+    const file = new File([new Blob([new Uint8Array(1000)], { type: "image/png" })], "a.png", { type: "image/png" });
+    await writePromptAttachmentDraft("dev_1", "ses_1", "usr_alice", [file], "/proj", createAttachmentDraftToken());
+
+    const modulePromise = import("./promptAttachmentDraftDb");
+    const original = (await modulePromise).clearAllPromptAttachmentDrafts;
+    const rejection = new Error("IDB write failed");
+    const spy = vi
+      .spyOn(await modulePromise, "clearAllPromptAttachmentDrafts")
+      .mockImplementation(() => Promise.reject(rejection));
+    const unhandled = vi.fn();
+    const onUnhandled = (event: PromiseRejectionEvent) => {
+      unhandled(event.reason);
+    };
+    window.addEventListener("unhandledrejection", onUnhandled);
+
+    try {
+      mockFetch([
+        { path: "/api/me", status: 401, body: { error: { message: "unauthorized" } } },
+      ]);
+      renderAuth(<AuthStatus />);
+
+      expect(await screen.findByText("anonymous:none")).toBeInTheDocument();
+      // Allow microtasks to flush so any unhandled rejection would surface.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("unhandledrejection", onUnhandled);
+      spy.mockRestore();
+      void original;
+    }
+  });
+
+  it("transient bootstrap failure does not dispatch unauthorized event and preserves durable drafts", async () => {
+    const file = new File([new Blob([new Uint8Array(1000)], { type: "image/png" })], "a.png", { type: "image/png" });
+    await writePromptAttachmentDraft("dev_1", "ses_1", "usr_alice", [file], "/proj", createAttachmentDraftToken());
+
+    const eventSpy = vi.fn();
+    window.addEventListener(unauthorizedEventName, eventSpy);
+
+    mockFetch([
+      { path: "/api/me", status: 500, body: { error: { message: "internal error" } } },
+    ]);
+
+    renderAuth(<AuthStatus />);
+
+    expect(await screen.findByText("anonymous:none")).toBeInTheDocument();
+    expect(eventSpy).not.toHaveBeenCalled();
+
+    const stats = await getPromptAttachmentDraftStats();
+    expect(stats.sessionCount).toBe(1);
+
+    window.removeEventListener(unauthorizedEventName, eventSpy);
   });
 });
 

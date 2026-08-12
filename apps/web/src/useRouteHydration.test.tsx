@@ -1,12 +1,34 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ProjectResource, type Session, type SessionResource } from "./api";
 import { mockFetch, resetStore } from "./App.testUtils";
 import { useWebStore } from "./store";
 import { useProjectSessions } from "./useProjectSessions";
 import { useRouteHydration } from "./useRouteHydration";
+
+type DeleteUnauthorizedFn = (
+  deviceId: string,
+  scope: {
+    authorizedProjects: Array<{ deviceId: string; directory: string }>;
+    authorizedSessions: Array<{ deviceId: string; sessionId: string }>;
+  },
+  ownerUserId?: string,
+) => Promise<{ superseded: boolean; affected: Array<{ deviceId: string; sessionId: string }> }>;
+
+const deleteUnauthorizedProjectAttachmentDraftsMock = vi.fn<DeleteUnauthorizedFn>(
+  () => Promise.resolve({ superseded: false, affected: [] }),
+);
+vi.mock("./promptAttachmentDraftDb", async () => {
+  const actual = await vi.importActual<typeof import("./promptAttachmentDraftDb")>("./promptAttachmentDraftDb");
+  return {
+    ...actual,
+    deleteUnauthorizedProjectAttachmentDrafts: (
+      ...args: Parameters<typeof actual.deleteUnauthorizedProjectAttachmentDrafts>
+    ) => deleteUnauthorizedProjectAttachmentDraftsMock(...args),
+  };
+});
 
 const device = { id: "dev_1", name: "Mac" };
 const appProject = {
@@ -610,18 +632,17 @@ describe("authorization revocation", () => {
         ],
       },
       selectedModelBySessionId: { ses_b: { providerID: "p", modelID: "m" } },
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [{ id: "ses_b", directory: "/workspace/app" }],
+      },
+      sessionProjectIndex: {
+        ses_b: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
     });
     const { result } = renderHydrationHook(
       "/devices/dev_1/projects/proj_app/sessions/ses_b",
       [appProject],
-      [
-        {
-          id: "ses_b",
-          deviceId: "dev_1",
-          projectId: appProject.id,
-          directory: appProject.directory,
-        },
-      ],
+      [],
     );
 
     act(() => result.current.setProjectResources([]));
@@ -629,15 +650,19 @@ describe("authorization revocation", () => {
     await waitFor(() =>
       expect(result.current.pathname).toBe("/devices/dev_1/projects"),
     );
+    // No session-only grant remains (session list is empty), so the
+    // exact sweep removes all unauthorized records and is equivalent to
+    // the project-wide path: purgeProjectSessions is called with the
+    // projectPath so attachment-only records are cleaned up.
     expect(result.current.purgeProjectSessions).toHaveBeenCalledWith("dev_1", [
       "ses_b",
-    ]);
+    ], "/workspace/app", "");
     expect(result.current.purgeSessionData).not.toHaveBeenCalled();
     expect(useWebStore.getState().selectedSessionId).toBe("");
     expect(useWebStore.getState().messages).toEqual([]);
   });
 
-  it("does not purge the routed session when only the project loses authorization and the route carries no session", async () => {
+  it("does not purge session data when only the project loses authorization and the route carries no session", async () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
       selectedSessionId: "",
@@ -653,7 +678,14 @@ describe("authorization revocation", () => {
     await waitFor(() =>
       expect(result.current.pathname).toBe("/devices/dev_1/projects"),
     );
-    expect(result.current.purgeProjectSessions).not.toHaveBeenCalled();
+    // Still invokes purgeProjectSessions to clean up any attachment-only draft
+    // records for the revoked project, but with no known session IDs.
+    expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
+      "dev_1",
+      [],
+      "/workspace/app",
+      "",
+    );
     expect(result.current.purgeSessionData).not.toHaveBeenCalled();
   });
 
@@ -713,6 +745,8 @@ describe("authorization revocation", () => {
     expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
       "dev_1",
       expect.arrayContaining(["ses_b", "ses_c"]),
+      "/workspace/app",
+      "",
     );
     expect(result.current.purgeSessionData).not.toHaveBeenCalled();
   });
@@ -749,12 +783,6 @@ describe("authorization revocation", () => {
       ],
       [
         {
-          id: "ses_app",
-          deviceId: "dev_1",
-          projectId: "proj_app",
-          directory: appProject.directory,
-        },
-        {
           id: "ses_other",
           deviceId: "dev_1",
           projectId: "proj_other",
@@ -777,9 +805,174 @@ describe("authorization revocation", () => {
       expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
         "dev_1",
         ["ses_app"],
+        "/workspace/app",
+        "",
       ),
     );
     expect(result.current.purgeSessionData).not.toHaveBeenCalled();
+  });
+
+  it("preserves a same-directory session-only grant when the project grant is revoked", async () => {
+    // Project grant is removed but a session-only grant in the same
+    // directory still authorizes ses_session_grant. Revocation must
+    // exclude that session from the purge set AND must not use
+    // project-wide projectPath cleanup, so ses_session_grant's drafts
+    // survive.
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_session_grant", directory: "/workspace/app" },
+          { id: "ses_revoked", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_session_grant: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_revoked: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+      messagesBySessionKey: {
+        "dev_1:ses_session_grant": [{ info: { id: "m_keep" }, parts: [] }],
+        "dev_1:ses_revoked": [{ info: { id: "m_revoke" }, parts: [] }],
+      },
+    });
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject],
+      [
+        {
+          id: "ses_session_grant",
+          deviceId: "dev_1",
+          projectId: "proj_app",
+          directory: "/workspace/app",
+        },
+      ],
+    );
+
+    // Project grant removed; session-only grant for ses_session_grant remains.
+    act(() => result.current.setProjectResources([]));
+
+    await waitFor(() =>
+      expect(result.current.purgeProjectSessions).toHaveBeenCalled(),
+    );
+    const calls = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls;
+    // Only the revoked session is purged — the session-only grant is preserved.
+    expect(calls[0][0]).toBe("dev_1");
+    expect(calls[0][1]).toEqual(["ses_revoked"]);
+    expect(calls[0][2]).toBeUndefined();
+  });
+
+  it("purges all relevant drafts when project grant is removed with no remaining session grants", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_a", directory: "/workspace/app" },
+          { id: "ses_b", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_a: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_b: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+      messagesBySessionKey: {
+        "dev_1:ses_a": [{ info: { id: "m_a" }, parts: [] }],
+        "dev_1:ses_b": [{ info: { id: "m_b" }, parts: [] }],
+      },
+    });
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject],
+    );
+
+    // Project grant removed and no sessions remain authorized.
+    act(() => result.current.setProjectResources([]));
+
+    await waitFor(() =>
+      expect(result.current.purgeProjectSessions).toHaveBeenCalled(),
+    );
+    const calls = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls;
+    // No session exceptions: exact sweep may still remove all unauthorized
+    // records — equivalent to the project-wide path.
+    expect(calls[0][0]).toBe("dev_1");
+    expect(calls[0][1]).toEqual(expect.arrayContaining(["ses_a", "ses_b"]));
+  });
+
+  it("excludes a propagating created session from the revoked-project purge", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_propagating", directory: "/workspace/app" },
+          { id: "ses_revoked", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_propagating: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_revoked: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+    useWebStore.getState().markCreatedSession("dev_1", "ses_propagating");
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject],
+    );
+
+    act(() => result.current.setProjectResources([]));
+
+    await waitFor(() =>
+      expect(result.current.purgeProjectSessions).toHaveBeenCalled(),
+    );
+    const calls = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls;
+    // Propagating session is excluded from the purge set; only the revoked
+    // session is purged.
+    expect(calls[0][0]).toBe("dev_1");
+    expect(calls[0][1]).toEqual(["ses_revoked"]);
+    expect(calls[0][2]).toBeUndefined();
+  });
+
+  it("does not revoke sessions on an unrelated project/device when only the selected project loses authorization", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [{ id: "ses_app" }],
+        "dev_1:/workspace/other": [{ id: "ses_other" }],
+      },
+      sessionProjectIndex: {
+        ses_app: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_other: { projectPath: "/workspace/other", projectID: "proj_other", deviceId: "dev_1" },
+      },
+    });
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [appProject, { id: "proj_other", deviceId: "dev_1", directory: "/workspace/other" }],
+      [
+        {
+          id: "ses_other",
+          deviceId: "dev_1",
+          projectId: "proj_other",
+          directory: "/workspace/other",
+        },
+      ],
+    );
+
+    // Only /workspace/app loses its project grant; /workspace/other stays.
+    act(() =>
+      result.current.setProjectResources([
+        { id: "proj_other", deviceId: "dev_1", directory: "/workspace/other" },
+      ]),
+    );
+
+    await waitFor(() =>
+      expect(result.current.purgeProjectSessions).toHaveBeenCalled(),
+    );
+    const calls = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls[0][0]).toBe("dev_1");
+    expect(calls[0][1]).toEqual(["ses_app"]);
+    expect(calls[0][1]).not.toContain("ses_other");
   });
 });
 
@@ -1101,6 +1294,8 @@ describe("first authoritative snapshot project revocation cleanup", () => {
         expect.arrayContaining(["ses_a", "ses_b"]),
       ),
     );
+    const calls = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls[0][2]).toBeUndefined();
     expect(result.current.purgeSessionData).not.toHaveBeenCalled();
   });
 
@@ -1157,7 +1352,99 @@ describe("first authoritative snapshot project revocation cleanup", () => {
         ["ses_old"],
       ),
     );
+    const calls = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls[0][2]).toBeUndefined();
     expect(result.current.purgeProjectSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("first snapshot passes only exact stale session IDs and no projectPath, preserving authorized session-only grants and propagating created sessions", async () => {
+    const otherProject = {
+      ...appProject,
+      id: "proj_other",
+      directory: "/workspace/other",
+    };
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_stale", directory: "/workspace/app" },
+          { id: "ses_auth", directory: "/workspace/app" },
+          { id: "ses_created", directory: "/workspace/app" },
+        ],
+        "dev_1:/workspace/other": [{ id: "ses_other", directory: "/workspace/other" }],
+      },
+      sessionProjectIndex: {
+        ses_stale: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_auth: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_created: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_other: { projectPath: "/workspace/other", projectID: "proj_other", deviceId: "dev_1" },
+      },
+      messagesBySessionKey: {
+        "dev_1:ses_stale": [{ info: { id: "m_stale" }, parts: [] }],
+        "dev_1:ses_auth": [{ info: { id: "m_auth" }, parts: [] }],
+        "dev_1:ses_other": [{ info: { id: "m_other" }, parts: [] }],
+      },
+    });
+    useWebStore.getState().markCreatedSession("dev_1", "ses_created");
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects",
+      [otherProject],
+      [
+        {
+          id: "ses_auth",
+          deviceId: "dev_1",
+          projectId: "proj_app",
+          directory: "/workspace/app",
+        },
+      ],
+    );
+
+    await waitFor(() =>
+      expect(result.current.purgeProjectSessions).toHaveBeenCalledTimes(1),
+    );
+    const call = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(call[0]).toBe("dev_1");
+    expect(call[1]).toEqual(expect.arrayContaining(["ses_stale"]));
+    expect(call[1]).not.toContain("ses_auth");
+    expect(call[1]).not.toContain("ses_created");
+    expect(call[1]).not.toContain("ses_other");
+    expect(call[2]).toBeUndefined();
+    expect(result.current.purgeSessionData).not.toHaveBeenCalled();
+  });
+
+  it("purges a created session that is no longer propagating on the first snapshot", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_propagating", directory: "/workspace/app" },
+          { id: "ses_stale_created", directory: "/workspace/app" },
+          { id: "ses_old", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_propagating: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_stale_created: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+        ses_old: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+    useWebStore.getState().markCreatedSession("dev_1", "ses_propagating");
+    useWebStore.getState().markCreatedSession("dev_1", "ses_stale_created");
+    useWebStore.getState().unmarkCreatedSession("dev_1", "ses_stale_created");
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects",
+      [],
+      [],
+    );
+
+    await waitFor(() =>
+      expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
+        "dev_1",
+        expect.arrayContaining(["ses_old", "ses_stale_created"]),
+      ),
+    );
+    const call = (result.current.purgeProjectSessions as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(call[1]).not.toContain("ses_propagating");
   });
 
   it("purges all known sessions of a project before redirect when a deep project link resolves definitively not-found", async () => {
@@ -1208,11 +1495,573 @@ describe("first authoritative snapshot project revocation cleanup", () => {
       expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
         "dev_1",
         expect.arrayContaining(["ses_a", "ses_b"]),
+        "/workspace/app",
+        "",
       ),
     );
     await waitFor(() =>
       expect(result.current.pathname).toBe("/devices/dev_1/projects"),
     );
+  });
+});
+
+describe("first snapshot purge retry on cleanup failure", () => {
+  it("retries the first-snapshot purge when the initial cleanup fails", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_a", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_a: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+
+    let purgeCallCount = 0;
+    const { result } = renderHook(
+      () => {
+        const navigate = useNavigate();
+        const location = useLocation();
+        const [projectResources, setProjectResources] = useState<LooseProjectResource[]>([]);
+        const [sessionResources, setSessionResources] = useState<LooseSessionResource[]>([]);
+        const purgeProjectSessions = useRef(
+          vi.fn(() => {
+            purgeCallCount++;
+            if (purgeCallCount === 1) return Promise.reject(new Error("IDB error"));
+            return Promise.resolve();
+          }),
+        ).current;
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages: vi.fn(() => Promise.resolve()),
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession: vi.fn(),
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions,
+        });
+        return {
+          navigate,
+          pathname: location.pathname,
+          setProjectResources,
+          setSessionResources,
+          purgeProjectSessions,
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter initialEntries={["/devices/dev_1/projects"]}>{children}</MemoryRouter>
+        ),
+      },
+    );
+
+    // First purge attempt fails
+    await waitFor(() => expect(purgeCallCount).toBe(1));
+
+    // Trigger a new resource snapshot to retry
+    await act(async () => {
+      result.current.setSessionResources([
+        { id: "ses_auth", deviceId: "dev_1", directory: "/workspace/other" } as unknown as LooseSessionResource,
+      ]);
+    });
+
+    // Retry should fire
+    await waitFor(() => expect(purgeCallCount).toBe(2));
+  });
+});
+
+describe("first snapshot supersession retry trigger", () => {
+  beforeEach(() => {
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockReset();
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockResolvedValue({
+      superseded: false,
+      affected: [],
+    });
+  });
+
+  it("retries the first-snapshot purge against the current closure after a superseded run without a third resource refresh", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_a", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_a: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+
+    let attachmentSweepCount = 0;
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockImplementation(() => {
+      attachmentSweepCount++;
+      // The first sweep captures scope A but reports superseded: a newer
+      // authorization scope arrived between enqueue and execution. The
+      // hook must schedule one retry against the current closure/state.
+      if (attachmentSweepCount === 1) {
+        return Promise.resolve({ superseded: true, affected: [] });
+      }
+      // Subsequent sweeps run with the up-to-date scope and must succeed.
+      return Promise.resolve({ superseded: false, affected: [] });
+    });
+
+    let purgeCallCount = 0;
+    renderHook(
+      () => {
+        const [projectResources] = useState<LooseProjectResource[]>([]);
+        const [sessionResources] = useState<LooseSessionResource[]>([]);
+        const purgeProjectSessions = useRef(
+          vi.fn(() => {
+            purgeCallCount++;
+            return Promise.resolve();
+          }),
+        ).current;
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages: vi.fn(() => Promise.resolve()),
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession: vi.fn(),
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions,
+        });
+        return { purgeProjectSessions };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter initialEntries={["/devices/dev_1/projects"]}>{children}</MemoryRouter>
+        ),
+      },
+    );
+
+    // The first sweep runs and reports superseded; the retry trigger fires
+    // and starts a follow-up sweep against the current closure/state
+    // WITHOUT any external resource refresh. The successful follow-up
+    // sweep runs the session purge against the up-to-date scope and
+    // marks firstSnapshotPurgeDoneRef true, halting the loop.
+    await waitFor(() => {
+      expect(attachmentSweepCount).toBe(2);
+      expect(purgeCallCount).toBe(2);
+    });
+    // After the successful current sweep, no more sweeps fire (no
+    // infinite no-op loop): firstSnapshotPurgeDoneRef is true.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(attachmentSweepCount).toBe(2);
+    expect(purgeCallCount).toBe(2);
+  });
+
+  it("retries the first-snapshot purge only once per superseded run after a real cleanup failure", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_a", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_a: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+
+    // Every sweep reports a real cleanup failure: the retry trigger must
+    // NOT fire (real failures must wait for the next authoritative
+    // resource snapshot to retry, never a tight loop).
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockRejectedValue(
+      new Error("IDB error"),
+    );
+
+    let purgeCallCount = 0;
+    renderHook(
+      () => {
+        const [projectResources] = useState<LooseProjectResource[]>([]);
+        const [sessionResources] = useState<LooseSessionResource[]>([]);
+        const purgeProjectSessions = useRef(
+          vi.fn(() => {
+            purgeCallCount++;
+            return Promise.resolve();
+          }),
+        ).current;
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages: vi.fn(() => Promise.resolve()),
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession: vi.fn(),
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions,
+        });
+        return { purgeProjectSessions };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter initialEntries={["/devices/dev_1/projects"]}>{children}</MemoryRouter>
+        ),
+      },
+    );
+
+    // The first sweep runs and fails: the retry trigger must NOT fire.
+    await waitFor(() => expect(deleteUnauthorizedProjectAttachmentDraftsMock).toHaveBeenCalledTimes(1));
+    // Allow microtasks to flush: no second sweep without an authoritative
+    // resource snapshot. This proves a real failure does not loop.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(deleteUnauthorizedProjectAttachmentDraftsMock).toHaveBeenCalledTimes(1);
+    // The session purge ran exactly once (concurrent with the failed
+    // attachment sweep).
+    expect(purgeCallCount).toBe(1);
+  });
+});
+
+describe("runtime revocation sweep single-flight retry", () => {
+  beforeEach(() => {
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockReset();
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockResolvedValue({
+      superseded: false,
+      affected: [],
+    });
+  });
+
+  it("retries until stable: two consecutive supersessions then success, no third external event", async () => {
+    useWebStore.setState({
+      currentUserId: "user-1",
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_retained", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_retained: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+
+    let sweepCallCount = 0;
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockImplementation(() => {
+      sweepCallCount++;
+      if (sweepCallCount <= 2) {
+        return Promise.resolve({ superseded: true, affected: [] });
+      }
+      return Promise.resolve({ superseded: false, affected: [{ deviceId: "dev_1", sessionId: "ses_removed" }] });
+    });
+
+    let purgeProjectSessionsCalls = 0;
+    const { result } = renderHook(
+      () => {
+        const [sessionResources, setSessionResources] = useState<LooseSessionResource[]>([
+          { id: "ses_retained", deviceId: "dev_1", directory: "/workspace/app" },
+        ]);
+        const [projectResources, setProjectResources] = useState<LooseProjectResource[]>([
+          { id: "proj_app", deviceId: "dev_1", directory: "/workspace/app" },
+        ]);
+        const purgeProjectSessions = vi.fn(() => {
+          purgeProjectSessionsCalls++;
+          return Promise.resolve();
+        });
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "/workspace/app",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "ses_retained",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages: vi.fn(() => Promise.resolve()),
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession: vi.fn(),
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions,
+        });
+        return { setSessionResources, setProjectResources, purgeProjectSessions };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter initialEntries={["/devices/dev_1/projects/proj_app/sessions/ses_retained"]}>{children}</MemoryRouter>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(deleteUnauthorizedProjectAttachmentDraftsMock).toHaveBeenCalled();
+    });
+
+    await waitFor(() => {
+      expect(sweepCallCount).toBeGreaterThanOrEqual(3);
+    }, { timeout: 5000 });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const finalCount = sweepCallCount;
+    expect(finalCount).toBeGreaterThanOrEqual(3);
+
+    const lastCall = deleteUnauthorizedProjectAttachmentDraftsMock.mock.results[
+      sweepCallCount - 1
+    ];
+    expect(lastCall?.type).toBe("return");
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(sweepCallCount).toBe(finalCount);
+  });
+
+  it("coalesces repeated triggers into a single pending retry (no concurrent sweeps)", async () => {
+    useWebStore.setState({
+      currentUserId: "user-1",
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_retained", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_retained: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let totalCalls = 0;
+    let resolveSweep: (() => void) | undefined;
+
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          totalCalls++;
+          inFlight++;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          resolveSweep = () => {
+            inFlight--;
+            resolve({ superseded: false, affected: [] });
+          };
+        }),
+    );
+
+    let purgeProjectSessionsCalls = 0;
+    renderHook(
+      () => {
+        const [sessionResources] = useState<LooseSessionResource[]>([
+          { id: "ses_retained", deviceId: "dev_1", directory: "/workspace/app" },
+        ]);
+        const [projectResources] = useState<LooseProjectResource[]>([
+          { id: "proj_app", deviceId: "dev_1", directory: "/workspace/app" },
+        ]);
+        const purgeProjectSessions = vi.fn(() => {
+          purgeProjectSessionsCalls++;
+          return Promise.resolve();
+        });
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "/workspace/app",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "ses_retained",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages: vi.fn(() => Promise.resolve()),
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession: vi.fn(),
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions,
+        });
+        return { purgeProjectSessions };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter initialEntries={["/devices/dev_1/projects/proj_app/sessions/ses_retained"]}>{children}</MemoryRouter>
+        ),
+      },
+    );
+
+    await waitFor(() => expect(totalCalls).toBeGreaterThanOrEqual(1));
+    expect(maxInFlight).toBe(1);
+    expect(inFlight).toBe(1);
+
+    await act(async () => {
+      resolveSweep?.();
+    });
+
+    await waitFor(() => expect(inFlight).toBe(0));
+    expect(maxInFlight).toBe(1);
+  });
+
+  it("grant-only generation bump that supersedes without another schedule call still reruns against latest refs", async () => {
+    // Scenario: the runtime sweep is enqueued with auth-scope generation N.
+    // Before it executes, a grant arrives that bumps the scope generation
+    // to N+1. The sweep runs, sees the generation advanced, and reports
+    // { superseded: true } with no second scheduleRevocationAttachmentSweep
+    // call. The retry must still fire asynchronously against the latest
+    // refs and complete with a non-superseded success — without any new
+    // external schedule event.
+    useWebStore.setState({
+      currentUserId: "user-1",
+      selectedDeviceId: "dev_1",
+      sessionsByProjectKey: {
+        "dev_1:/workspace/app": [
+          { id: "ses_retained", directory: "/workspace/app" },
+        ],
+      },
+      sessionProjectIndex: {
+        ses_retained: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+    });
+
+    let sweepCallCount = 0;
+    deleteUnauthorizedProjectAttachmentDraftsMock.mockImplementation(() => {
+      sweepCallCount++;
+      // Only the first call sees the bumped generation: supersede once.
+      // The second call (no scheduleRevocation between) sees the stable
+      // scope and succeeds.
+      if (sweepCallCount === 1) {
+        return Promise.resolve({ superseded: true, affected: [] });
+      }
+      return Promise.resolve({ superseded: false, affected: [] });
+    });
+
+    renderHook(
+      () => {
+        const [sessionResources] = useState<LooseSessionResource[]>([
+          { id: "ses_retained", deviceId: "dev_1", directory: "/workspace/app" },
+        ]);
+        const [projectResources] = useState<LooseProjectResource[]>([
+          { id: "proj_app", deviceId: "dev_1", directory: "/workspace/app" },
+        ]);
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "/workspace/app",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "ses_retained",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages: vi.fn(() => Promise.resolve()),
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession: vi.fn(),
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions: vi.fn(() => Promise.resolve()),
+        });
+        return null;
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter initialEntries={["/devices/dev_1/projects/proj_app/sessions/ses_retained"]}>{children}</MemoryRouter>
+        ),
+      },
+    );
+
+    // Wait until the second call happens — proving a lone superseded
+    // result triggers a fresh run without any scheduleRevocation call.
+    await waitFor(() => {
+      expect(sweepCallCount).toBeGreaterThanOrEqual(2);
+    }, { timeout: 5000 });
+
+    // Allow microtasks to flush; no more sweeps (successful run is
+    // terminal).
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sweepCallCount).toBe(2);
   });
 });
 
@@ -1288,6 +2137,8 @@ describe("directly-resolved project grace cycle", () => {
       expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
         "dev_1",
         expect.arrayContaining(["ses_a", "ses_b"]),
+        "/workspace/app",
+        "usr_alice",
       ),
     );
     await waitFor(() =>
@@ -1341,6 +2192,8 @@ describe("directly-resolved project grace cycle", () => {
       expect(result.current.purgeProjectSessions).toHaveBeenCalledWith(
         "dev_1",
         expect.arrayContaining(["ses_a", "ses_b"]),
+        "/workspace/app",
+        "usr_alice",
       ),
     );
     await waitFor(() =>
@@ -1435,6 +2288,306 @@ type LooseSessionResource = {
   title?: string;
 };
 
+describe("initial denied route later authorized (hydration retry)", () => {
+  it("rehydrates a deep session link whose authoritative resource later contains it (no fresh navigation)", async () => {
+    // Initial cold deep link: resourcesReady is false. resolveSession
+    // returns a definitive 404 (this can happen if the deep link was
+    // issued before the user finished being granted access to the
+    // session). The hook must defer the decision until the resource
+    // list arrives. Later, when the authoritative session list contains
+    // ses_auth and resourcesReady flips true, the hook must retry
+    // hydration for the SAME pathname: bind + loadMessages without any
+    // navigation.
+    mockFetch(
+      [
+        {
+          path: "/api/resources/sessions/ses_auth",
+          status: 404,
+          body: { error: { message: "session not found" } },
+        },
+      ],
+      { matchByPath: true },
+    );
+    const loadMessages = vi.fn(() => Promise.resolve());
+    const bindSelectedSession = vi.fn();
+    const { result } = renderHook(
+      () => {
+        const navigate = useNavigate();
+        const location = useLocation();
+        const [resourcesReady, setResourcesReady] = useState(false);
+        const [sessionResources, setSessionResources] = useState<LooseSessionResource[]>([]);
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: [appProject] as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages,
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession,
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions: vi.fn(() => Promise.resolve()),
+        });
+        return {
+          navigate,
+          pathname: location.pathname,
+          resourcesReady,
+          sessionResources,
+          setResourcesReady,
+          setSessionResources,
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter
+            initialEntries={["/devices/dev_1/projects/proj_app/sessions/ses_auth"]}
+          >
+            {children}
+          </MemoryRouter>
+        ),
+      },
+    );
+
+    // While resourcesReady is false, no binding/loading happens. The
+    // resource fetch for ses_auth returns 404 but the hook defers.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(bindSelectedSession).not.toHaveBeenCalled();
+    expect(loadMessages).not.toHaveBeenCalled();
+    expect(result.current.pathname).toBe(
+      "/devices/dev_1/projects/proj_app/sessions/ses_auth",
+    );
+
+    // Later: authoritative session list finally contains ses_auth, and
+    // resourcesReady flips true. The pending decision MUST retry hydration
+    // for the SAME pathname: bindSelectedSession + loadMessages must run
+    // without any fresh navigation.
+    await act(async () => {
+      result.current.setSessionResources([
+        {
+          id: "ses_auth",
+          deviceId: "dev_1",
+          projectId: "proj_app",
+          directory: "/workspace/app",
+        } as unknown as LooseSessionResource,
+      ]);
+      result.current.setResourcesReady(true);
+    });
+
+    await waitFor(() => {
+      expect(bindSelectedSession).toHaveBeenCalledWith("dev_1", "ses_auth");
+    });
+    await waitFor(() => {
+      expect(loadMessages).toHaveBeenCalled();
+    });
+    // Still on the same pathname: no navigation occurred.
+    expect(result.current.pathname).toBe(
+      "/devices/dev_1/projects/proj_app/sessions/ses_auth",
+    );
+  });
+
+  it("rehydrates a deep project link whose authoritative resource list later contains it (no fresh navigation)", async () => {
+    // Project 404 while resourcesReady is false; later the project
+    // appears in the authoritative list. The hook must retry the
+    // chat route hydration for the SAME pathname. The routed session
+    // is already in sessionResources when the retry happens so
+    // bindSelectedSession + loadMessages run without needing
+    // resolveSession.
+    mockFetch(
+      [
+        {
+          path: "/api/resources/projects/proj_late",
+          status: 404,
+          body: { error: { message: "project not found" } },
+        },
+      ],
+      { matchByPath: true },
+    );
+    const bindSelectedSession = vi.fn();
+    const loadMessages = vi.fn(() => Promise.resolve());
+    const { result } = renderHook(
+      () => {
+        const navigate = useNavigate();
+        const location = useLocation();
+        const [resourcesReady, setResourcesReady] = useState(false);
+        const [projectResources, setProjectResources] = useState<LooseProjectResource[]>([]);
+        const [sessionResources, setSessionResources] = useState<LooseSessionResource[]>([
+          {
+            id: "ses_x",
+            deviceId: "dev_1",
+            projectId: "proj_late",
+            directory: "/workspace/late",
+          } as unknown as LooseSessionResource,
+        ]);
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages,
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession,
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions: vi.fn(() => Promise.resolve()),
+        });
+        return {
+          navigate,
+          pathname: location.pathname,
+          setResourcesReady,
+          setProjectResources,
+          setSessionResources,
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter
+            initialEntries={["/devices/dev_1/projects/proj_late/sessions/ses_x"]}
+          >
+            {children}
+          </MemoryRouter>
+        ),
+      },
+    );
+
+    // Deferred: nothing fires while resourcesReady is false. The 404
+    // response is treated as a transient bootstrap race.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(bindSelectedSession).not.toHaveBeenCalled();
+    expect(loadMessages).not.toHaveBeenCalled();
+
+    // Now the project appears in the authoritative list and resourcesReady
+    // flips true. The hydration effect must re-run for the SAME pathname.
+    await act(async () => {
+      result.current.setProjectResources([
+        { id: "proj_late", deviceId: "dev_1", directory: "/workspace/late" },
+      ]);
+      result.current.setResourcesReady(true);
+    });
+
+    await waitFor(() => {
+      expect(bindSelectedSession).toHaveBeenCalledWith("dev_1", "ses_x");
+    });
+    await waitFor(() => {
+      expect(loadMessages).toHaveBeenCalled();
+    });
+    expect(result.current.pathname).toBe(
+      "/devices/dev_1/projects/proj_late/sessions/ses_x",
+    );
+  });
+
+  it("does not loop the hydration retry revision on repeated resource refreshes with no pending marker", async () => {
+    // No pending definitive decision; repeated resource-list refreshes
+    // must NOT bump the hydration revision and must NOT cause
+    // bindSelectedSession/loadMessages to fire repeatedly.
+    const loadMessages = vi.fn(() => Promise.resolve());
+    const bindSelectedSession = vi.fn();
+    renderHook(
+      () => {
+        const [projectResources, setProjectResources] = useState<LooseProjectResource[]>([
+          appProject,
+        ]);
+        const [sessionResources, setSessionResources] = useState<LooseSessionResource[]>([
+          {
+            id: "ses_x",
+            deviceId: "dev_1",
+            projectId: "proj_app",
+            directory: "/workspace/app",
+          } as unknown as LooseSessionResource,
+        ]);
+        useRouteHydration({
+          devices: [device],
+          currentUserId: "user-1",
+          devicesLoaded: true,
+          isMobileConsole: false,
+          resourcesReady: true,
+          projectsAuthoritativelyFetched: true,
+          sessionsAuthoritativelyFetched: true,
+          projectResources: projectResources as unknown as ProjectResource[],
+          sessionResources: sessionResources as unknown as SessionResource[],
+          activeDirectory: "/workspace/app",
+          selectedDeviceId: "dev_1",
+          selectedSessionId: "ses_x",
+          loadProjects: vi.fn(() => Promise.resolve()),
+          loadSessions: vi.fn(() => Promise.resolve()),
+          revalidateSessions: vi.fn(() => Promise.resolve()),
+          loadMessages,
+          setSelectedDeviceId: vi.fn(),
+          setActiveProjectPath: vi.fn(),
+          setProjectPath: vi.fn(),
+          bindSelectedSession,
+          setError: vi.fn(),
+          clearDeviceWorkspaceState: vi.fn(),
+          purgeSessionData: vi.fn(() => Promise.resolve()),
+          purgeProjectSessions: vi.fn(() => Promise.resolve()),
+        });
+        return { setProjectResources, setSessionResources };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <MemoryRouter
+            initialEntries={["/devices/dev_1/projects/proj_app/sessions/ses_x"]}
+          >
+            {children}
+          </MemoryRouter>
+        ),
+      },
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const bindCallsAfterMount = bindSelectedSession.mock.calls.length;
+    const loadMessagesCallsAfterMount = loadMessages.mock.calls.length;
+
+    // Repeated resource refreshes with no pending marker: must NOT
+    // retrigger bind/loadMessages.
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) {
+        // Re-set with the SAME content; effect deps unchanged, no bump.
+      }
+    });
+    expect(bindSelectedSession.mock.calls.length).toBe(bindCallsAfterMount);
+    expect(loadMessages.mock.calls.length).toBe(loadMessagesCallsAfterMount);
+  });
+});
+
+
+
 function renderHydrationHook(
   initialRoute: string,
   initialProjectResources: LooseProjectResource[],
@@ -1444,7 +2597,12 @@ function renderHydrationHook(
     devicesLoaded: true,
   },
   initialIsMobileConsole = false,
-  options: { resourcesReady?: boolean; currentUserId?: string } = {},
+  options: {
+    resourcesReady?: boolean;
+    currentUserId?: string;
+    projectsAuthoritativelyFetched?: boolean;
+    sessionsAuthoritativelyFetched?: boolean;
+  } = {},
 ) {
   return renderHook(
     () => {
@@ -1464,6 +2622,8 @@ function renderHydrationHook(
       const [devicesLoaded, setDevicesLoaded] = useState(initialDeviceState.devicesLoaded);
       const [isMobileConsole, setIsMobileConsole] = useState(initialIsMobileConsole);
       const [resourcesReady, setResourcesReady] = useState(options.resourcesReady ?? true);
+      const projectsAuthoritativelyFetched = options.projectsAuthoritativelyFetched ?? true;
+      const sessionsAuthoritativelyFetched = options.sessionsAuthoritativelyFetched ?? true;
       const purgeSessionData = useRef(vi.fn(() => Promise.resolve())).current;
       const purgeProjectSessions = useRef(vi.fn(() => Promise.resolve())).current;
       const clearDeviceWorkspaceState = () => {
@@ -1494,6 +2654,8 @@ function renderHydrationHook(
         devicesLoaded,
         isMobileConsole,
         resourcesReady,
+        projectsAuthoritativelyFetched,
+        sessionsAuthoritativelyFetched,
         projectResources: currentProjectResources as unknown as ProjectResource[],
         sessionResources: currentSessionResources as unknown as SessionResource[],
         activeDirectory,

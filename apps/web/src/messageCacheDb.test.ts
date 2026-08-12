@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, IDBObjectStore, indexedDB } from "fake-indexeddb";
 import {
+  DELETED_GLOBAL_STORE,
+  DELETED_SESSIONS_STORE,
+  GLOBAL_SCOPE_KEY,
   openCodeMirrorDB,
   publishIndexedDbPurgeSignal,
   subscribeToIndexedDbPurgeSignals,
@@ -711,7 +714,7 @@ describe("messageCacheDb", () => {
     ).toEqual(["kept"]);
   });
 
-  it("publishes the session purge signal even when IndexedDB is unavailable", async () => {
+  it("publishes the session purge signal carrying purgeAt even when IndexedDB is unavailable", async () => {
     vi.stubGlobal("indexedDB", undefined);
     const signals: IndexedDbPurgeSignal[] = [];
     const unsubscribe = subscribeToIndexedDbPurgeSignals((signal) => {
@@ -721,10 +724,14 @@ describe("messageCacheDb", () => {
       await deleteCachedSessionMessages("dev_1:ses_revoked");
       // The durable tombstone cannot be written without IndexedDB, but the
       // purge signal still fires so mounted same-tab and other-tab subscribers
-      // remove the session from hook-visible resources.
-      expect(signals).toEqual([
-        { scope: "session", deviceId: "dev_1", sessionId: "ses_revoked" },
-      ]);
+      // remove the session from hook-visible resources. The signal carries
+      // purgeAt so subscribers can compare against the mounted revision.
+      expect(signals).toHaveLength(1);
+      expect(signals[0].scope).toBe("session");
+      const sessionSignal = signals[0] as { scope: "session"; deviceId: string; sessionId: string; purgeAt?: number };
+      expect(sessionSignal.deviceId).toBe("dev_1");
+      expect(sessionSignal.sessionId).toBe("ses_revoked");
+      expect(typeof sessionSignal.purgeAt).toBe("number");
     } finally {
       unsubscribe();
     }
@@ -756,6 +763,452 @@ describe("messageCacheDb", () => {
         (item) => item.info.id,
       ),
     ).toEqual(["restored"]);
+  });
+
+  it("a device purge preserves a newer existing per-session tombstone", async () => {
+    // Pre-seed a newer session tombstone for dev_1:ses_target. A device
+    // purge must NOT erase it: the device tombstone already covers
+    // device-wide cleanup while present, and the session tombstone will
+    // continue to block any stale session writes that arrive after the
+    // device purge until an authoritative list started after the tombstone
+    // lifts it.
+    const newerTime = Date.now() + 60_000;
+    const db = await openCodeMirrorDB();
+    const seedTx = db.transaction(DELETED_SESSIONS_STORE, "readwrite");
+    seedTx.objectStore(DELETED_SESSIONS_STORE).put(
+      { createdAt: newerTime },
+      "dev_1:ses_target",
+    );
+    await new Promise<void>((resolve) => {
+      seedTx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    });
+
+    await deleteCachedDeviceSessionMessages("dev_1");
+
+    const db2 = await openCodeMirrorDB();
+    const checkTx = db2.transaction(DELETED_SESSIONS_STORE, "readonly");
+    const req = checkTx
+      .objectStore(DELETED_SESSIONS_STORE)
+      .get("dev_1:ses_target") as IDBRequest<{ createdAt: number } | undefined>;
+    const tombstone = await new Promise<{ createdAt: number } | undefined>((resolve) => {
+      req.onsuccess = () => resolve(req.result);
+      checkTx.oncomplete = () => db2.close();
+    });
+    expect(tombstone?.createdAt).toBe(newerTime);
+  });
+
+  it("a newer session tombstone continues to block stale session writes after an older device purge", async () => {
+    // Pre-seed a newer session tombstone for dev_1:ses_target, then trigger
+    // an older device purge. The session tombstone is preserved; a stale
+    // session write captured BEFORE both purges must NOT resurrect the
+    // session after the device purge runs.
+    const sessionTombstoneTime = Date.now() + 60_000;
+    const db = await openCodeMirrorDB();
+    const seedTx = db.transaction(DELETED_SESSIONS_STORE, "readwrite");
+    seedTx.objectStore(DELETED_SESSIONS_STORE).put(
+      { createdAt: sessionTombstoneTime },
+      "dev_1:ses_target",
+    );
+    await new Promise<void>((resolve) => {
+      seedTx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    });
+
+    const staleWrite = setCachedSessionMessages("dev_1:ses_target", [
+      message("stale_after_device_purge"),
+    ]);
+    await deleteCachedDeviceSessionMessages("dev_1");
+    await vi.advanceTimersByTimeAsync(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+    await flushPendingMessageCacheWrites();
+    await expect(staleWrite).resolves.toBeUndefined();
+
+    expect(await getCachedSessionMessages("dev_1:ses_target")).toEqual([]);
+  });
+
+  it("captures the global tombstone at invocation time, not when the writer chain transaction runs", async () => {
+    const T_CAPTURE = 5_000;
+    const T_LATER = 50_000;
+
+    await persist(setCachedSessionMessages("k_flush", [message("flush")]));
+
+    vi.setSystemTime(0);
+    setCachedSessionMessages("k_block", [message("block")]);
+    vi.advanceTimersByTime(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+
+    const storageMod = await import("./indexedDbStorage");
+    let now = T_CAPTURE;
+    const highResSpy = vi.spyOn(storageMod, "highResNow").mockImplementation(() => now);
+    try {
+      vi.setSystemTime(T_CAPTURE);
+      const clearPromise = clearCachedSessionMessages();
+
+      now = T_LATER;
+      vi.setSystemTime(T_LATER);
+      await clearPromise;
+    } finally {
+      highResSpy.mockRestore();
+    }
+
+    const db = await openCodeMirrorDB();
+    const tx = db.transaction(DELETED_GLOBAL_STORE, "readonly");
+    const req = tx.objectStore(DELETED_GLOBAL_STORE).get(GLOBAL_SCOPE_KEY) as IDBRequest<
+      { createdAt: number } | undefined
+    >;
+    const marker = await new Promise<{ createdAt: number } | undefined>(
+      (resolve) => {
+        req.onsuccess = () => resolve(req.result);
+        tx.oncomplete = () => db.close();
+      },
+    );
+    expect(marker?.createdAt).toBe(T_CAPTURE);
+  });
+
+  it("preserves a preseeded newer global tombstone marker across clear", async () => {
+    const T_NEWER = 100_000;
+    const T_CAPTURE = 5_000;
+    const T_LATER = 50_000;
+
+    const db = await openCodeMirrorDB();
+    const seedTx = db.transaction(DELETED_GLOBAL_STORE, "readwrite");
+    seedTx.objectStore(DELETED_GLOBAL_STORE).put(
+      { createdAt: T_NEWER },
+      GLOBAL_SCOPE_KEY,
+    );
+    await new Promise<void>((resolve) => {
+      seedTx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    });
+
+    await persist(setCachedSessionMessages("k_flush2", [message("flush2")]));
+
+    vi.setSystemTime(0);
+    setCachedSessionMessages("k_block2", [message("block2")]);
+    vi.advanceTimersByTime(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+
+    const storageMod = await import("./indexedDbStorage");
+    let now = T_CAPTURE;
+    const highResSpy = vi.spyOn(storageMod, "highResNow").mockImplementation(() => now);
+    try {
+      vi.setSystemTime(T_CAPTURE);
+      const clearPromise = clearCachedSessionMessages();
+
+      now = T_LATER;
+      vi.setSystemTime(T_LATER);
+      await clearPromise;
+    } finally {
+      highResSpy.mockRestore();
+    }
+
+    const db2 = await openCodeMirrorDB();
+    const tx = db2.transaction(DELETED_GLOBAL_STORE, "readonly");
+    const req = tx.objectStore(DELETED_GLOBAL_STORE).get(GLOBAL_SCOPE_KEY) as IDBRequest<
+      { createdAt: number } | undefined
+    >;
+    const marker = await new Promise<{ createdAt: number } | undefined>(
+      (resolve) => {
+        req.onsuccess = () => resolve(req.result);
+        tx.oncomplete = () => db2.close();
+      },
+    );
+    expect(marker?.createdAt).toBe(T_NEWER);
+  });
+
+  it("clear transaction failure leaves pending snapshot readable and flushable", async () => {
+    const pendingWrite = setCachedSessionMessages("dev_1:ses_pending", [message("pending_msg")]);
+
+    const storageMod = await import("./indexedDbStorage");
+    const openSpy = vi.spyOn(storageMod, "openCodeMirrorDB")
+      .mockRejectedValueOnce(new Error("Simulated IDB open failure"));
+
+    try {
+      await clearCachedSessionMessages();
+    } catch {
+      // expected: transaction fails
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    const readable = await getCachedSessionMessages("dev_1:ses_pending");
+    expect(readable.map((m) => m.info.id)).toEqual(["pending_msg"]);
+
+    await vi.advanceTimersByTimeAsync(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+    await flushPendingMessageCacheWrites();
+    await expect(pendingWrite).resolves.toBeUndefined();
+  });
+});
+
+describe("global durable barrier (DELETED_GLOBAL_STORE)", () => {
+  beforeEach(async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    cancelPendingMessageCacheAutoPrune();
+    await deleteDatabase(DB_NAME);
+  });
+
+  afterEach(async () => {
+    cancelPendingMessageCacheAutoPrune();
+    await deleteDatabase(DB_NAME);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("blocks a stale pending write captured before the global marker", async () => {
+    const storageMod = await import("./indexedDbStorage");
+    const captureTime = 1000;
+    const clearTime = 2000;
+
+    const setSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(captureTime);
+    try {
+      setCachedSessionMessages("dev_1:ses_1", [message("stale")]);
+    } finally {
+      setSpy.mockRestore();
+    }
+
+    const clearSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(clearTime);
+    try {
+      await clearCachedSessionMessages();
+    } finally {
+      clearSpy.mockRestore();
+    }
+
+    await vi.advanceTimersByTimeAsync(
+      SESSION_MESSAGE_PERSIST_DEBOUNCE_MS + PERSIST_FLUSH_BUFFER_MS,
+    );
+    await flushPendingMessageCacheWrites();
+
+    const result = await getCachedSessionMessages("dev_1:ses_1");
+    expect(result).toEqual([]);
+  });
+
+  it("allows a post-clear write captured strictly after the global marker", async () => {
+    const storageMod = await import("./indexedDbStorage");
+    const clearTime = 1000;
+    const writeTime = 2000;
+
+    const clearSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(clearTime);
+    try {
+      await clearCachedSessionMessages();
+    } finally {
+      clearSpy.mockRestore();
+    }
+
+    const writeSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(writeTime);
+    try {
+      await persist(
+        setCachedSessionMessages("dev_1:ses_1", [message("fresh")]),
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const result = await getCachedSessionMessages("dev_1:ses_1");
+    expect(result.map((m) => m.info.id)).toEqual(["fresh"]);
+  });
+
+  it("stale persisted read from a tab that missed the signal returns empty via durable global marker", async () => {
+    const storageMod = await import("./indexedDbStorage");
+    const writeTime = 1000;
+    const markerTime = 2000;
+
+    const writeSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(writeTime);
+    try {
+      await persist(setCachedSessionMessages("dev_1:ses_old", [message("old")]));
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const db = await openCodeMirrorDB();
+    const tx = db.transaction(DELETED_GLOBAL_STORE, "readwrite");
+    tx.objectStore(DELETED_GLOBAL_STORE).put(
+      { createdAt: markerTime },
+      GLOBAL_SCOPE_KEY,
+    );
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    });
+
+    const result = await getCachedSessionMessages("dev_1:ses_old");
+    expect(result).toEqual([]);
+  });
+
+  it("legacy record without opCreatedAt falls back to updatedAt (fail-closed)", async () => {
+    const db = await openCodeMirrorDB();
+    const tx = db.transaction(
+      [SESSION_MESSAGES_STORE_NAME, DELETED_GLOBAL_STORE],
+      "readwrite",
+    );
+    tx.objectStore(DELETED_GLOBAL_STORE).put(
+      { createdAt: 5000 },
+      GLOBAL_SCOPE_KEY,
+    );
+    tx.objectStore(SESSION_MESSAGES_STORE_NAME).put({
+      key: "dev_1:ses_legacy",
+      messages: [{ info: { id: "legacy", createdTime: 1 }, parts: [] }],
+      updatedAt: 4000,
+    });
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    });
+
+    const result = await getCachedSessionMessages("dev_1:ses_legacy");
+    expect(result).toEqual([]);
+  });
+
+  it("first read caches no marker; later durable global marker inserted without signal; second read returns empty", async () => {
+    // Set up the durable session record BEFORE any read happens. The
+    // readable snapshot is set via setCachedSessionMessages so it is
+    // available in-memory for both reads. The first read must consult
+    // the durable global marker store, see nothing, and NOT cache
+    // zero (so a future insert without a signal is not missed).
+    const storageMod = await import("./indexedDbStorage");
+    const writeTime = 1000;
+    const writeSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(writeTime);
+    try {
+      await persist(
+        setCachedSessionMessages("dev_1:ses_old", [message("old")]),
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    // First read: no durable global marker in DB yet. The hook consults
+    // getGlobalMarker(), gets undefined, leaves lastKnownGlobalMarker
+    // undefined (no zero-cache), and returns the readable snapshot.
+    const firstResult = await getCachedSessionMessages("dev_1:ses_old");
+    expect(firstResult.map((m) => m.info.id)).toEqual(["old"]);
+
+    // Now a durable global marker is inserted WITHOUT any
+    // BroadcastChannel/signal (simulating a different tab clearing
+    // the cache whose signal this tab did not receive — e.g. the tab
+    // was backgrounded, or the channel is unavailable).
+    const markerTime = 2000;
+    const db = await openCodeMirrorDB();
+    const tx = db.transaction(DELETED_GLOBAL_STORE, "readwrite");
+    tx.objectStore(DELETED_GLOBAL_STORE).put(
+      { createdAt: markerTime },
+      GLOBAL_SCOPE_KEY,
+    );
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    });
+
+    // Second read must consult the durable global marker (because the
+    // first read did NOT cache zero permanently) and return empty.
+    const secondResult = await getCachedSessionMessages("dev_1:ses_old");
+    expect(secondResult).toEqual([]);
+  });
+
+  it("IDB read error during global marker check fails closed (returns empty) for readable cache access", async () => {
+    // Pre-populate the readable snapshot.
+    const storageMod = await import("./indexedDbStorage");
+    const writeTime = 1000;
+    const writeSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(writeTime);
+    try {
+      await persist(
+        setCachedSessionMessages("dev_1:ses_err", [message("err")]),
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    // First read returns the snapshot normally (no marker in DB yet).
+    const firstResult = await getCachedSessionMessages("dev_1:ses_err");
+    expect(firstResult.map((m) => m.info.id)).toEqual(["err"]);
+
+    // Now force an IDB error during the global-marker check on the next
+    // read. The hook must fail closed (return empty) and NOT treat the
+    // error as "no durable marker exists" (which would falsely return
+    // the cached snapshot).
+    const originalGet = IDBObjectStore.prototype.get;
+    const errSpy = vi
+      .spyOn(IDBObjectStore.prototype, "get")
+      .mockImplementation(function (this: IDBObjectStore, ...args: unknown[]) {
+        if (this.name === DELETED_GLOBAL_STORE) {
+          throw new Error("Simulated IDB failure");
+        }
+        return originalGet.apply(this, args as Parameters<typeof originalGet>);
+      });
+    try {
+      const secondResult = await getCachedSessionMessages("dev_1:ses_err");
+      expect(secondResult).toEqual([]);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it("later durable marker M2 > readable op inserted without signal causes next read to return empty after earlier positive M1 was cached", async () => {
+    const storageMod = await import("./indexedDbStorage");
+    const writeTime = 5000;
+    const M1 = 3000;
+    const M2 = 10000;
+
+    const writeSpy = vi.spyOn(storageMod, "highResNow").mockReturnValue(writeTime);
+    try {
+      await persist(
+        setCachedSessionMessages("dev_1:ses_stale", [message("stale")]),
+      );
+    } finally {
+      writeSpy.mockRestore();
+    }
+
+    const db1 = await openCodeMirrorDB();
+    const tx1 = db1.transaction(DELETED_GLOBAL_STORE, "readwrite");
+    tx1.objectStore(DELETED_GLOBAL_STORE).put(
+      { createdAt: M1 },
+      GLOBAL_SCOPE_KEY,
+    );
+    await new Promise<void>((resolve) => {
+      tx1.oncomplete = () => {
+        db1.close();
+        resolve();
+      };
+    });
+
+    const firstResult = await getCachedSessionMessages("dev_1:ses_stale");
+    expect(firstResult.map((m) => m.info.id)).toEqual(["stale"]);
+
+    const db2 = await openCodeMirrorDB();
+    const tx2 = db2.transaction(DELETED_GLOBAL_STORE, "readwrite");
+    tx2.objectStore(DELETED_GLOBAL_STORE).put(
+      { createdAt: M2 },
+      GLOBAL_SCOPE_KEY,
+    );
+    await new Promise<void>((resolve) => {
+      tx2.oncomplete = () => {
+        db2.close();
+        resolve();
+      };
+    });
+
+    const secondResult = await getCachedSessionMessages("dev_1:ses_stale");
+    expect(secondResult).toEqual([]);
   });
 });
 
@@ -822,3 +1275,91 @@ async function putRawSessionMessages(key: string, messages: unknown[]) {
   });
   db.close();
 }
+
+describe("attachment-exact-delete signal isolation", () => {
+  it("does NOT purge message cache for the targeted session", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_target", [message("msg-1")]),
+    );
+    expect(
+      (await getCachedSessionMessages("dev_1:ses_target")).length,
+    ).toBeGreaterThan(0);
+
+    publishIndexedDbPurgeSignal({
+      scope: "attachment-exact-delete",
+      deviceId: "dev_1",
+      sessionId: "ses_target",
+      ownerUserId: "usr_1",
+      token: "any-token",
+    });
+    await flushPendingMessageCacheWrites();
+
+    const cached = await getCachedSessionMessages("dev_1:ses_target");
+    expect(cached).toHaveLength(1);
+    expect(cached[0].info.id).toBe("msg-1");
+  });
+
+  it("does NOT purge message cache for unrelated sessions on the same device", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_other", [message("msg-2")]),
+    );
+
+    publishIndexedDbPurgeSignal({
+      scope: "attachment-exact-delete",
+      deviceId: "dev_1",
+      sessionId: "ses_target",
+      ownerUserId: "usr_1",
+      token: "any-token",
+    });
+    await flushPendingMessageCacheWrites();
+
+    const cached = await getCachedSessionMessages("dev_1:ses_other");
+    expect(cached).toHaveLength(1);
+    expect(cached[0].info.id).toBe("msg-2");
+  });
+
+  it("does NOT clear the global message cache", async () => {
+    await persist(
+      setCachedSessionMessages("dev_1:ses_a", [message("msg-a")]),
+    );
+
+    publishIndexedDbPurgeSignal({
+      scope: "attachment-exact-delete",
+      deviceId: "dev_1",
+      sessionId: "ses_a",
+      ownerUserId: "usr_1",
+      token: "any-token",
+    });
+    await flushPendingMessageCacheWrites();
+
+    const stats = await getSessionMessageCacheStats();
+    expect(stats.sessionCount).toBe(1);
+  });
+
+  it("round-trips a well-formed attachment-exact-delete signal to subscribers", async () => {
+    const observed: IndexedDbPurgeSignal[] = [];
+    const unsub = subscribeToIndexedDbPurgeSignals((signal) => {
+      observed.push(signal);
+    });
+    try {
+      publishIndexedDbPurgeSignal({
+        scope: "attachment-exact-delete",
+        deviceId: "dev_1",
+        sessionId: "ses_1",
+        ownerUserId: "usr_1",
+        token: "tok-1",
+      });
+      expect(observed).toEqual([
+        {
+          scope: "attachment-exact-delete",
+          deviceId: "dev_1",
+          sessionId: "ses_1",
+          ownerUserId: "usr_1",
+          token: "tok-1",
+        },
+      ]);
+    } finally {
+      unsub();
+    }
+  });
+});

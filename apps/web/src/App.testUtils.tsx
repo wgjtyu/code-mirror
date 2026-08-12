@@ -13,6 +13,7 @@ import { expect, vi } from "vitest";
 import { App } from "./App";
 import { AuthProvider } from "./auth";
 import { useWebStore } from "./store";
+import { resetPromptAttachmentDraftStateForTests } from "./promptAttachmentDraftDb";
 import { IndexPage } from "./IndexPage";
 import { InboxPage } from "./InboxPage";
 import { SharesPage } from "./SharesPage";
@@ -741,6 +742,7 @@ export function user(username: string, role: string, email?: string) {
 }
 
 export function resetStore() {
+  resetPromptAttachmentDraftStateForTests();
   useWebStore.setState({
     devices: [],
     devicesLoaded: false,

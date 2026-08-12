@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
 import {
   deleteCachedSessionMessages,
@@ -7,7 +7,30 @@ import {
   setCachedSessionMessages,
 } from "./messageCacheDb";
 import { publishIndexedDbPurgeSignal } from "./indexedDbStorage";
+import {
+  createAttachmentDraftToken,
+  flushPromptAttachmentDraftWrites,
+  getPromptAttachmentDraftStats,
+  readPromptAttachmentDraft,
+  resetPromptAttachmentDraftStateForTests,
+  writePromptAttachmentDraft,
+} from "./promptAttachmentDraftDb";
+import * as promptAttachmentDraftDb from "./promptAttachmentDraftDb";
 import { useWebStore } from "./store";
+
+function makeFile(name: string, type: string, size: number): File {
+  return new File([new Uint8Array(size)], name, { type });
+}
+
+async function deleteDatabaseForTests(): Promise<void> {
+  const request = indexedDB.deleteDatabase("code-mirror-web-state");
+  await new Promise<void>((resolve, reject) => {
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error("Failed to delete test database"));
+    request.onblocked = () =>
+      reject(new Error("Test database delete blocked: unclosed IDB handles in prior test"));
+  });
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -26,6 +49,7 @@ afterEach(() => {
     sessionRuntimeStatusByProjectKey: {},
     mainSessionIDsByProjectKey: {},
     selectedSessionId: "",
+    currentUserId: "",
     messages: [],
     messagesBySessionKey: {},
     messageSyncAnchorBySessionKey: {},
@@ -612,6 +636,181 @@ describe("web store", () => {
       ),
     ).toEqual(["disk_kept"]);
     await deleteCachedSessionMessages(`dev_1:${keptSession}`);
+  });
+
+  it("purges attachment-only drafts for a revoked project while preserving authorized project drafts", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    resetPromptAttachmentDraftStateForTests();
+    const file = new File(
+      [new Blob([new Uint8Array(1000)], { type: "image/png" })],
+      "a.png",
+      { type: "image/png" },
+    );
+    const revokedToken = createAttachmentDraftToken();
+    const keptToken = createAttachmentDraftToken();
+    await writePromptAttachmentDraft(
+      "dev_1", "ses_revoked_orphan", "usr_1", [file],
+      "/workspace/app", revokedToken,
+    );
+    await writePromptAttachmentDraft(
+      "dev_1", "ses_kept_orphan", "usr_1", [file],
+      "/workspace/other", keptToken,
+    );
+    await flushPromptAttachmentDraftWrites();
+
+    // Verify both drafts exist before purge
+    const beforeRevoked = await readPromptAttachmentDraft("dev_1", "ses_revoked_orphan", "usr_1");
+    const beforeKept = await readPromptAttachmentDraft("dev_1", "ses_kept_orphan", "usr_1");
+    expect(beforeRevoked).not.toBeNull();
+    expect(beforeKept).not.toBeNull();
+
+    await useWebStore.getState().purgeProjectSessions(
+      "dev_1", [], "/workspace/app",
+    );
+    await flushPromptAttachmentDraftWrites();
+
+    const revokedDraft = await readPromptAttachmentDraft("dev_1", "ses_revoked_orphan", "usr_1");
+    expect(revokedDraft).toBeNull();
+
+    const keptDraft = await readPromptAttachmentDraft("dev_1", "ses_kept_orphan", "usr_1");
+    expect(keptDraft).not.toBeNull();
+  });
+
+  it("strips known session state synchronously even when attachment project purge fails", async () => {
+    resetPromptAttachmentDraftStateForTests();
+    const revokedSession = "ses_app";
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: revokedSession,
+      activeProjectPath: "/workspace/app",
+      sessions: [{ id: revokedSession }],
+      sessionsByProjectKey: { "dev_1:/workspace/app": [{ id: revokedSession }] },
+      sessionProjectIndex: {
+        [revokedSession]: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+      messages: [{ info: { id: "m1" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_app": [{ info: { id: "m1" }, parts: [] }] },
+      promptDraftBySessionId: { ses_app: "draft" },
+    });
+
+    await useWebStore.getState().purgeProjectSessions("dev_1", [revokedSession], "/workspace/app");
+
+    expect(useWebStore.getState().selectedSessionId).toBe("");
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({});
+  });
+
+  it("strips known session state synchronously before the attachment project scan resolves", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    resetPromptAttachmentDraftStateForTests();
+    const revokedSession = "ses_sync";
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: revokedSession,
+      activeProjectPath: "/workspace/app",
+      sessions: [{ id: revokedSession }],
+      sessionsByProjectKey: { "dev_1:/workspace/app": [{ id: revokedSession }] },
+      sessionProjectIndex: {
+        [revokedSession]: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+      messages: [{ info: { id: "m1" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_sync": [{ info: { id: "m1" }, parts: [] }] },
+      promptDraftBySessionId: { ses_sync: "draft sync" },
+    });
+
+    const writeSpy = vi
+      .spyOn(promptAttachmentDraftDb, "deletePromptAttachmentDraftsForProject")
+      .mockImplementation(() => new Promise<string[]>(() => {}));
+
+    void useWebStore.getState().purgeProjectSessions(
+      "dev_1", [revokedSession], "/workspace/app",
+    );
+
+    // Known state is gone BEFORE the deferred scan resolves.
+    expect(useWebStore.getState().selectedSessionId).toBe("");
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({});
+
+    writeSpy.mockRestore();
+  });
+
+  it("keeps known session state stripped when attachment project scan rejects", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    resetPromptAttachmentDraftStateForTests();
+    const revokedSession = "ses_fail";
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: revokedSession,
+      activeProjectPath: "/workspace/app",
+      sessions: [{ id: revokedSession }],
+      sessionsByProjectKey: { "dev_1:/workspace/app": [{ id: revokedSession }] },
+      sessionProjectIndex: {
+        [revokedSession]: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+      messages: [{ info: { id: "m1" }, parts: [] }],
+      messagesBySessionKey: { "dev_1:ses_fail": [{ info: { id: "m1" }, parts: [] }] },
+      promptDraftBySessionId: { ses_fail: "draft fail" },
+    });
+
+    const writeSpy = vi
+      .spyOn(promptAttachmentDraftDb, "deletePromptAttachmentDraftsForProject")
+      .mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+
+    await useWebStore.getState().purgeProjectSessions(
+      "dev_1", [revokedSession], "/workspace/app",
+    );
+
+    expect(useWebStore.getState().selectedSessionId).toBe("");
+    expect(useWebStore.getState().sessions).toEqual([]);
+    expect(useWebStore.getState().promptDraftBySessionId).toEqual({});
+    writeSpy.mockRestore();
+  });
+
+  it("purges message-cache records for known sessions before the attachment project scan resolves", async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    resetPromptAttachmentDraftStateForTests();
+    const revokedSession = "ses_msg_order";
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: revokedSession,
+      activeProjectPath: "/workspace/app",
+      sessions: [{ id: revokedSession }],
+      sessionsByProjectKey: { "dev_1:/workspace/app": [{ id: revokedSession }] },
+      sessionProjectIndex: {
+        [revokedSession]: { projectPath: "/workspace/app", projectID: "proj_app", deviceId: "dev_1" },
+      },
+      messages: [{ info: { id: "m1" }, parts: [] }],
+      messagesBySessionKey: { [`dev_1:${revokedSession}`]: [{ info: { id: "m1" }, parts: [] }] },
+    });
+    await setCachedSessionMessages(`dev_1:${revokedSession}`, [
+      { info: { id: "cached_msg", createdTime: 1 }, parts: [] },
+    ]);
+    await flushPendingMessageCacheWrites();
+
+    const scanPromise = new Promise<string[]>(() => {});
+    const writeSpy = vi
+      .spyOn(promptAttachmentDraftDb, "deletePromptAttachmentDraftsForProject")
+      .mockImplementation(() => scanPromise);
+
+    // Do NOT await: the scan mock never resolves, so purgeProjectSessions will
+    // hang. The message cache deletion must already be effective.
+    void useWebStore.getState().purgeProjectSessions(
+      "dev_1", [revokedSession], "/workspace/app",
+    );
+
+    // Give the message cache deletion + flush a chance to settle.
+    await flushPendingMessageCacheWrites();
+
+    // The message cache tombstone must be effective even though the attachment
+    // scan never resolves.
+    const cached = await getCachedSessionMessages(`dev_1:${revokedSession}`);
+    expect(cached).toEqual([]);
+
+    writeSpy.mockRestore();
   });
   it("strips a session from Zustand state when a remote session purge signal arrives, preserving other sessions", async () => {
     useWebStore.setState({
@@ -1967,5 +2166,264 @@ describe("web store", () => {
     });
     useWebStore.getState().resetWorkspaceState();
     expect(useWebStore.getState().observedSessionActivityByKey).toEqual({});
+  });
+
+  it("project purge signal does not clear Zustand session state, but global does", () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_a",
+      messages: [{ info: { id: "msg_a" }, parts: [] }],
+      messagesBySessionKey: {
+        "dev_1:ses_a": [{ info: { id: "msg_a" }, parts: [] }],
+        "dev_1:ses_b": [{ info: { id: "msg_b" }, parts: [] }],
+      },
+      promptDraftBySessionId: { ses_a: "draft_a", ses_b: "draft_b" },
+      promptAgentBySessionId: { ses_a: "plan", ses_b: "build" },
+    });
+
+    publishIndexedDbPurgeSignal({
+      scope: "project",
+      deviceId: "dev_1",
+      projectPath: "/workspace/app",
+    });
+
+    const state = useWebStore.getState();
+    expect(state.messages).toHaveLength(1);
+    expect(state.messagesBySessionKey).toEqual({
+      "dev_1:ses_a": [{ info: { id: "msg_a" }, parts: [] }],
+      "dev_1:ses_b": [{ info: { id: "msg_b" }, parts: [] }],
+    });
+    expect(state.promptDraftBySessionId).toEqual({
+      ses_a: "draft_a",
+      ses_b: "draft_b",
+    });
+    expect(state.promptAgentBySessionId).toEqual({
+      ses_a: "plan",
+      ses_b: "build",
+    });
+
+    publishIndexedDbPurgeSignal({ scope: "global" });
+
+    const cleared = useWebStore.getState();
+    expect(cleared.messages).toEqual([]);
+    expect(cleared.promptDraftBySessionId).toEqual({});
+    expect(cleared.promptAgentBySessionId).toEqual({});
+  });
+});
+
+describe("store.purgeSessionData deletes attachment drafts", () => {
+  beforeEach(async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.stubGlobal("BroadcastChannel", undefined);
+    await flushPromptAttachmentDraftWrites();
+    resetPromptAttachmentDraftStateForTests();
+    await deleteDatabaseForTests();
+  });
+  afterEach(async () => {
+    await flushPromptAttachmentDraftWrites();
+    resetPromptAttachmentDraftStateForTests();
+    vi.unstubAllGlobals();
+    await deleteDatabaseForTests();
+  });
+
+  it("removes attachment drafts for the purged session", async () => {
+    const file = makeFile("a.png", "image/png", 1000);
+    const writeOk = await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_target",
+      "usr_1",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await flushPromptAttachmentDraftWrites();
+    expect(writeOk).toBe(true);
+    expect(await readPromptAttachmentDraft("dev_1", "ses_target", "usr_1", "/proj")).not.toBeNull();
+
+    await useWebStore.getState().purgeSessionData("dev_1", "ses_target");
+    await flushPromptAttachmentDraftWrites();
+    const statsAfter = await getPromptAttachmentDraftStats();
+    expect(statsAfter.sessionCount).toBe(0);
+    expect(await readPromptAttachmentDraft("dev_1", "ses_target", "usr_1", "/proj")).toBeNull();
+  });
+
+  it("preserves attachment drafts for unrelated sessions on the same device", async () => {
+    const file = makeFile("kept.png", "image/png", 1000);
+    await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_kept",
+      "usr_1",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await flushPromptAttachmentDraftWrites();
+
+    await useWebStore.getState().purgeSessionData("dev_1", "ses_target");
+    await flushPromptAttachmentDraftWrites();
+
+    const kept = await readPromptAttachmentDraft("dev_1", "ses_kept", "usr_1");
+    expect(kept).not.toBeNull();
+  });
+
+  it("writes owner-qualified session barrier after purge, blocking stale writes", async () => {
+    useWebStore.setState({ currentUserId: "usr_1" });
+    const file = makeFile("a.png", "image/png", 1000);
+    await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_target",
+      "usr_1",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await flushPromptAttachmentDraftWrites();
+
+    await useWebStore.getState().purgeSessionData("dev_1", "ses_target");
+    await flushPromptAttachmentDraftWrites();
+
+    // A subsequent write captured AFTER the purge (now > barrier.createdAt)
+    // succeeds and replaces the purged state.
+    const newToken = createAttachmentDraftToken();
+    const ok = await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_target",
+      "usr_1",
+      [file],
+      "/proj",
+      newToken,
+    );
+    await flushPromptAttachmentDraftWrites();
+    expect(ok).toBe(true);
+    const read = await readPromptAttachmentDraft("dev_1", "ses_target", "usr_1");
+    expect(read?.token).toBe(newToken);
+  });
+});
+
+describe("store.purgeDeviceData deletes attachment drafts", () => {
+  beforeEach(async () => {
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    vi.stubGlobal("BroadcastChannel", undefined);
+    await flushPromptAttachmentDraftWrites();
+    resetPromptAttachmentDraftStateForTests();
+    await deleteDatabaseForTests();
+  });
+  afterEach(async () => {
+    await flushPromptAttachmentDraftWrites();
+    resetPromptAttachmentDraftStateForTests();
+    vi.unstubAllGlobals();
+    await deleteDatabaseForTests();
+  });
+
+  it("removes attachment drafts for the purged device", async () => {
+    const file = makeFile("a.png", "image/png", 1000);
+    await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_a",
+      "usr_1",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await writePromptAttachmentDraft(
+      "dev_2",
+      "ses_b",
+      "usr_1",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await flushPromptAttachmentDraftWrites();
+
+    await useWebStore.getState().purgeDeviceData("dev_1");
+    await flushPromptAttachmentDraftWrites();
+
+    expect(await readPromptAttachmentDraft("dev_1", "ses_a", "usr_1")).toBeNull();
+    const other = await readPromptAttachmentDraft("dev_2", "ses_b", "usr_1");
+    expect(other).not.toBeNull();
+  });
+
+  it("removes attachment drafts for current owner only when currentUserId is set", async () => {
+    useWebStore.setState({ currentUserId: "usr_alice" });
+    const file = makeFile("a.png", "image/png", 1000);
+    await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_alice",
+      "usr_alice",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await writePromptAttachmentDraft(
+      "dev_1",
+      "ses_bob",
+      "usr_bob",
+      [file],
+      "/proj",
+      createAttachmentDraftToken(),
+    );
+    await flushPromptAttachmentDraftWrites();
+
+    await useWebStore.getState().purgeDeviceData("dev_1");
+    await flushPromptAttachmentDraftWrites();
+
+    expect(await readPromptAttachmentDraft("dev_1", "ses_alice", "usr_alice")).toBeNull();
+    expect(await readPromptAttachmentDraft("dev_1", "ses_bob", "usr_bob")).not.toBeNull();
+  });
+});
+
+describe("owner-scoped purge signal handling", () => {
+  it("session signal with foreign ownerUserId does not clear createdSessionIds", async () => {
+    useWebStore.setState({
+      createdSessionIds: {
+        ses_alice: { deviceId: "dev_1", createdAt: Date.now() },
+      },
+    });
+
+    publishIndexedDbPurgeSignal({
+      scope: "session",
+      deviceId: "dev_1",
+      sessionId: "ses_alice",
+      ownerUserId: "usr_other",
+    });
+
+    const after = useWebStore.getState();
+    expect(after.createdSessionIds.ses_alice).toBeDefined();
+  });
+
+  it("device signal with foreign ownerUserId does not clear createdSessionIds", async () => {
+    useWebStore.setState({
+      createdSessionIds: {
+        ses_alice: { deviceId: "dev_1", createdAt: Date.now() },
+      },
+    });
+
+    publishIndexedDbPurgeSignal({
+      scope: "device",
+      deviceId: "dev_1",
+      ownerUserId: "usr_other",
+    });
+
+    const after = useWebStore.getState();
+    expect(after.createdSessionIds.ses_alice).toBeDefined();
+  });
+
+  it("session signal without ownerUserId still clears createdSessionIds (auth-style purge)", async () => {
+    useWebStore.setState({
+      createdSessionIds: {
+        ses_a: { deviceId: "dev_1", createdAt: Date.now() },
+      },
+    });
+
+    publishIndexedDbPurgeSignal({
+      scope: "session",
+      deviceId: "dev_1",
+      sessionId: "ses_a",
+    });
+
+    const after = useWebStore.getState();
+    expect(after.createdSessionIds.ses_a).toBeUndefined();
   });
 });

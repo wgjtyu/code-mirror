@@ -103,6 +103,7 @@ type UseConsoleLayoutPropsOptions = {
   projectsRefreshing: boolean;
   prompt: string;
   promptAttachments: File[];
+  attachmentsReady: boolean;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
   recentIdleProjectPaths: Set<string>;
   recentIdleSessionIds: Set<string>;
@@ -131,6 +132,7 @@ type UseConsoleLayoutPropsOptions = {
   setDeviceModalOpen: (open: boolean) => void;
   setProjectPath: (path: string) => void;
   setPromptAttachments: (files: File[]) => void;
+  onAttachmentError?: (message: string) => void;
   sharedDeviceIds: Set<string>;
   visibleProjects: OpencodeProject[];
   visibleSessions: Session[];
@@ -206,6 +208,7 @@ export function buildConsoleLayoutProps({
   projectsRefreshing,
   prompt,
   promptAttachments,
+  attachmentsReady,
   promptInputRef,
   recentIdleProjectPaths,
   recentIdleSessionIds,
@@ -234,6 +237,7 @@ export function buildConsoleLayoutProps({
   setDeviceModalOpen,
   setProjectPath,
   setPromptAttachments,
+  onAttachmentError,
   sharedDeviceIds,
   visibleProjects,
   visibleSessions,
@@ -340,7 +344,7 @@ export function buildConsoleLayoutProps({
     recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources, eventState },
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
-      attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly,
+      attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly || !attachmentsReady,
       contextUsage: selectedContextUsage,
       currentSessionPermissionCount: currentSessionPermissions.length,
       currentSessionQuestionCount: currentSessionQuestions.length,
@@ -348,7 +352,8 @@ export function buildConsoleLayoutProps({
       disabled:
         !selectedSessionId ||
         (!prompt.trim() && promptAttachments.length === 0) ||
-        selectedSessionViewOnly,
+        selectedSessionViewOnly ||
+        !attachmentsReady,
       eventState,
       handlePromptKeyDown,
       messageBlocks: (message: MessageBundle) =>
@@ -374,6 +379,7 @@ export function buildConsoleLayoutProps({
       olderMessagesLoading,
       onAgentChange: changePromptAgent,
       onAttachmentsChange: setPromptAttachments,
+      onAttachmentError,
       onLoadOlderMessages: () => void loadOlderMessages(),
       onModelChange: changeSessionModel,
       onPrintMessage: printMessage,

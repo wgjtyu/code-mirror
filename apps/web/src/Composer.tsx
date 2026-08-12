@@ -1,6 +1,10 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, RefObject, useRef } from "react";
 import { Badge, Box, Button, Group, SegmentedControl, Textarea, Tooltip } from "@mantine/core";
 import { IconPhotoPlus, IconSend2 } from "@tabler/icons-react";
+import {
+  ALLOWED_ATTACHMENT_MIME_TYPES,
+  validateAttachmentFiles,
+} from "./promptAttachmentDraftDb";
 import { PromptAgent, SendShortcut } from "./store";
 
 export function Composer({
@@ -9,9 +13,10 @@ export function Composer({
   disabled,
   onAgentChange,
   onAttachmentsChange,
+  onAttachmentError,
   onPromptBlur,
-  onKeyDown,
   onPromptFocus,
+  onKeyDown,
   onPromptChange,
   onSubmit,
   prompt,
@@ -26,6 +31,7 @@ export function Composer({
   disabled: boolean;
   onAgentChange: (value: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
+  onAttachmentError?: (message: string) => void;
   onPromptBlur?: () => void;
   onPromptFocus?: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -41,15 +47,16 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   function addAttachments(files: FileList | File[]) {
-    const images = Array.from(files).filter((file) => file.type.startsWith("image/"));
-    if (images.length === 0) return;
-    const existing = new Set(promptAttachments.map(fileKey));
-    const next = [...promptAttachments];
-    for (const image of images) {
-      if (existing.has(fileKey(image))) continue;
-      next.push(image);
+    if (attachmentsDisabled || busy) return;
+    const combined = [...promptAttachments, ...Array.from(files)];
+    const { valid, rejected } = validateAttachmentFiles(combined);
+    if (rejected.length > 0) {
+      const reasons = Array.from(new Set(rejected.map((r) => r.reason)));
+      onAttachmentError?.(`Could not add ${rejected.length} file${rejected.length > 1 ? "s" : ""}: ${reasons.join(", ")}.`);
     }
-    onAttachmentsChange(next.slice(0, 4));
+    if (valid.length !== promptAttachments.length) {
+      onAttachmentsChange(valid);
+    }
   }
 
   function removeAttachment(index: number) {
@@ -57,7 +64,9 @@ export function Composer({
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (event.clipboardData.files.length > 0) addAttachments(event.clipboardData.files);
+    if (attachmentsDisabled || busy) return;
+    if (event.clipboardData.files.length > 0)
+      addAttachments(event.clipboardData.files);
   }
 
   return (
@@ -100,7 +109,7 @@ export function Composer({
           />
         </Box>
         <div className="composer-bottom-row">
-          <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
+          <input ref={fileInputRef} type="file" accept={ALLOWED_ATTACHMENT_MIME_TYPES.join(",")} multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
           <Tooltip label="Attach image" withArrow>
             <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
               <IconPhotoPlus className="composer-action-icon" size={20} stroke={2.2} />

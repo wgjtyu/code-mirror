@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { ProjectResource, SessionResource, logFrontend, registerDevice } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
+import { clearAllPromptAttachmentDrafts } from "./promptAttachmentDraftDb";
 import { useWebStore } from "./store";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 
@@ -55,13 +56,24 @@ export function useAccountDeviceActions({
 
   async function submitLogout() {
     setError("");
+    let serverLogoutOk = true;
     try {
       await signOut();
     } catch (err) {
+      serverLogoutOk = false;
       void logFrontend("warn", "logout request failed", { error: errorMessage(err) });
       clearLocalAuth();
     } finally {
       resetWorkspaceState();
+      let attachmentClearOk = true;
+      try {
+        await clearAllPromptAttachmentDrafts();
+      } catch (err) {
+        attachmentClearOk = false;
+        void logFrontend("error", "logout attachment draft clear failed", {
+          message: errorMessage(err),
+        });
+      }
       resetAuthForms();
       setDevices([]);
       setProjectResources([]);
@@ -73,7 +85,23 @@ export function useAccountDeviceActions({
       setSessionStatusDetailValue({ type: "unknown" });
       setEventState("offline");
       resetPasswordForm();
-      notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
+      if (!serverLogoutOk) {
+        notifications.show({
+          title: "Sign-out incomplete",
+          message: attachmentClearOk
+            ? "Local session state was cleared, but the server sign-out failed. Reload the page to reconnect or re-authenticate."
+            : "Local session state was cleared, but the server sign-out failed and the attachment cache could not be cleared either. Reload the page to reconnect or re-authenticate.",
+          color: "red",
+        });
+      } else if (!attachmentClearOk) {
+        notifications.show({
+          title: "Partial cleanup",
+          message: "Sign-out succeeded, but saved attachments could not be cleared. They may reappear on next load.",
+          color: "orange",
+        });
+      } else {
+        notifications.show({ title: "Signed out", message: "Local session state was cleared.", color: "blue" });
+      }
     }
   }
 

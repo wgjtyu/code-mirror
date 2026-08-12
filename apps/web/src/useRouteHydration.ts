@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
   isNotFoundOrForbiddenError,
+  logFrontend,
   resolveProject,
   resolveSession,
   type ProjectResource,
@@ -10,6 +11,10 @@ import {
 import { AppRoute, WorkspaceRoute, isWorkspaceRoute, parseRoute, parentRoute, routeToPath } from "./routes";
 import type { LoadSessionsOptions } from "./useProjectSessions";
 import { useWebStore } from "./store";
+import {
+  bumpAuthorizationScopeGeneration,
+  deleteUnauthorizedProjectAttachmentDrafts,
+} from "./promptAttachmentDraftDb";
 
 type RouteHydrationOptions = {
   devices: Array<{ id: string; name: string }>;
@@ -17,6 +22,12 @@ type RouteHydrationOptions = {
   devicesLoaded: boolean;
   isMobileConsole: boolean;
   resourcesReady: boolean;
+  // True only after each resource fetch has actually returned authoritative
+  // data (not a swallowed 503). The first-snapshot attachment cleanup deletes
+  // durable drafts by absence from authorization and must never run unless
+  // both project and session fetches have authoritatively succeeded.
+  projectsAuthoritativelyFetched: boolean;
+  sessionsAuthoritativelyFetched: boolean;
   projectResources: ProjectResource[];
   sessionResources: SessionResource[];
   activeDirectory: string;
@@ -33,7 +44,7 @@ type RouteHydrationOptions = {
   setError: (error: string) => void;
   clearDeviceWorkspaceState: () => void;
   purgeSessionData: (deviceId: string, sessionId: string) => Promise<void>;
-  purgeProjectSessions: (deviceId: string, sessionIds: string[]) => Promise<void>;
+  purgeProjectSessions: (deviceId: string, sessionIds: string[], projectPath?: string, currentUserId?: string) => Promise<void>;
 };
 
 export function useRouteHydration({
@@ -42,6 +53,8 @@ export function useRouteHydration({
   devicesLoaded,
   isMobileConsole,
   resourcesReady,
+  projectsAuthoritativelyFetched,
+  sessionsAuthoritativelyFetched,
   projectResources,
   sessionResources,
   activeDirectory,
@@ -60,7 +73,8 @@ export function useRouteHydration({
   purgeSessionData,
   purgeProjectSessions,
 }: RouteHydrationOptions) {
-  const navigate = useNavigate();
+  const rawNavigate = useNavigate();
+  const navigate = rawNavigate;
   const location = useLocation();
   const requestIdRef = useRef(0);
   const previousPathnameRef = useRef<string | undefined>(undefined);
@@ -118,7 +132,32 @@ export function useRouteHydration({
   // may still be resolving its project, and that resolution is authoritative
   // even when the resource lists are momentarily empty.
   const firstSnapshotPurgeDoneRef = useRef(false);
+  const firstSnapshotPurgeInFlightRef = useRef(false);
   const settledPathnameRef = useRef<string | undefined>(undefined);
+  // Retry trigger for a superseded first-snapshot sweep: when a sweep aborts
+  // because a newer authorization scope arrived between enqueue and execution,
+  // it did not emit tombstones or signals and the cleanup is incomplete, so
+  // the same effect must run once against the current closure/state. A real
+  // IndexedDB/cleanup error leaves firstSnapshotPurgeDoneRef false and lets
+  // the next authoritative resource snapshot retry (no tight retry loop on
+  // persistent failure). The trigger is bumped only when the in-flight guard
+  // is fully cleared in finally, so a superseded run cannot schedule a retry
+  // before its own in-flight state is visible to the next effect run.
+  const firstSnapshotPurgeRetryPendingRef = useRef(false);
+  const [firstSnapshotPurgeRetryTrigger, setFirstSnapshotPurgeRetryTrigger] = useState(0);
+  // Hydration retry revision: bumped when a deferred initial-deep-link decision
+  // discovers the routed resource IS in the authoritative list (a transient
+  // bootstrap miss). Including it in hydrationKey forces the main hydration
+  // effect to run once more against the current authoritative list, so the
+  // session gets bound/loaded without requiring a fresh pathname change.
+  // Bumped at most once per pending marker — repeated resource-list refreshes
+  // while no pending marker is set must not loop.
+  const [hydrationRetryRevision, setHydrationRetryRevision] = useState(0);
+  // Stable signature of the current effective authorization (user + projects +
+  // sessions + grace). Used to bump the authorization-scope generation only
+  // when the set actually changed, so a no-op render does not invalidate an
+  // in-flight sweep.
+  const previousAuthSigRef = useRef<string>("");
   const [routeSettledPathname, setRouteSettledPathname] = useState<
     string | undefined
   >(undefined);
@@ -130,30 +169,182 @@ export function useRouteHydration({
   // because the deep-link resolution races the bootstrap resource lists.
   const resourcesReadyRef = useRef(resourcesReady);
   resourcesReadyRef.current = resourcesReady;
+  const projectsAuthoritativelyFetchedRef = useRef(projectsAuthoritativelyFetched);
+  projectsAuthoritativelyFetchedRef.current = projectsAuthoritativelyFetched;
+  const sessionsAuthoritativelyFetchedRef = useRef(sessionsAuthoritativelyFetched);
+  sessionsAuthoritativelyFetchedRef.current = sessionsAuthoritativelyFetched;
+  // Refs the runtime authorization sweep uses to read the CURRENT
+  // project/session/grace/user scope, not a stale closure. A runtime sweep
+  // can be queued (enqueued but not yet executed) when a newer authorization
+  // scope is established; the DB layer reports `{ superseded: true }` and the
+  // helper below re-runs once against the latest scope via these refs. This
+  // mirrors the first-snapshot retry trigger but stays inline to the runtime
+  // path so a revoked project cannot sit with a half-cleaned attachment
+  // record until the next revocation.
+  const currentProjectResourcesRef = useRef(projectResources);
+  currentProjectResourcesRef.current = projectResources;
+  const currentSessionResourcesRef = useRef(sessionResources);
+  currentSessionResourcesRef.current = sessionResources;
+  const currentResolvedProjectGraceRef = useRef(resolvedProjectGraceRef.current);
+  currentResolvedProjectGraceRef.current = resolvedProjectGraceRef.current;
+  const currentUserIdRef = useRef(currentUserId);
+  currentUserIdRef.current = currentUserId;
+  const revocationSweepRef = useRef<Map<string, { inFlight: boolean; retryPending: boolean }>>(
+    new Map(),
+  );
   const route = parseRoute(location.pathname);
   const routedDeviceId = route && "deviceId" in route ? route.deviceId : "";
   const routedDevicePresent = routedDeviceId ? devices.some((device) => device.id === routedDeviceId) : false;
-  const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}|${isMobileConsole ? "mobile" : "desktop"}`;
+  const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}|${isMobileConsole ? "mobile" : "desktop"}|hydration:${hydrationRetryRevision}`;
 
   // Purges every locally-known session of a project that just lost
   // authorization (or a never-authorized project resolved as definitively
   // revoked), while preserving sessions this tab explicitly created and is
   // still propagating. Backs both the definitive project-resolution path and
   // the deferred initial-deep-link decision.
-  const purgeProject = (deviceId: string, projectId: string) => {
-    const sessionIds = collectProjectSessionIds(
+  //
+  // When exact session grants remain in the revoked project's directory:
+  //   - Preserve those sessions and their drafts (session-only grants).
+  //   - Exclude propagating sessions from the purge set.
+  //   - Do NOT use project-wide projectPath cleanup (it would delete the
+  //     retained sessions' drafts).
+  //   - Run the authorization-aware attachment sweep instead, so
+  //     attachment-only revoked drafts are removed without deleting retained
+  //     session-only drafts.
+  // When no exceptions exist, exact sweep may still remove all unauthorized
+  // records — it is equivalent to the project-wide path when nothing is
+  // retained.
+  const purgeProject = (
+    deviceId: string,
+    projectId: string,
+    options?: { prevProjects?: ProjectResource[]; prevSessions?: SessionResource[]; forcePurgeSessionIds?: string[] },
+  ) => {
+    const prevProjects = options?.prevProjects ?? previousProjectResourcesRef.current;
+    const prevSessions = options?.prevSessions ?? previousSessionResourcesRef.current;
+    const forcePurge = new Set(options?.forcePurgeSessionIds ?? []);
+    const allProjectSessionIds = collectProjectSessionIds(
       deviceId,
       projectId,
-      previousProjectResourcesRef.current,
-      previousSessionResourcesRef.current,
+      prevProjects,
+      prevSessions,
       knownProjectSessionsRef.current,
-    ).filter(
-      (sessionId) =>
-        !useWebStore.getState().isCreatedSessionPropagating(deviceId, sessionId),
     );
-    if (sessionIds.length > 0) {
-      void purgeProjectSessions(deviceId, sessionIds);
+    const propagatingSessionIds = new Set(
+      allProjectSessionIds.filter((sessionId) =>
+        useWebStore.getState().isCreatedSessionPropagating(deviceId, sessionId),
+      ),
+    );
+    const retainedSessionIds = new Set<string>();
+    const revokedProject = [...prevProjects, ...projectResources].find(
+      (p) => p.deviceId === deviceId && p.id === projectId,
+    );
+    const projectDir = revokedProject?.directory || "";
+    if (projectDir) {
+      for (const session of sessionResources) {
+        if (session.deviceId === deviceId && session.directory === projectDir) {
+          retainedSessionIds.add(session.id);
+        }
+      }
     }
+    const revokedSessionIds = allProjectSessionIds.filter(
+      (sessionId) =>
+        (forcePurge.has(sessionId) ||
+          (!retainedSessionIds.has(sessionId) && !propagatingSessionIds.has(sessionId))),
+    );
+    const allProjects = [
+      ...prevProjects,
+      ...Array.from(resolvedProjectGraceRef.current.values()).map((e) => e.project),
+    ];
+    const project = allProjects.find(
+      (p) => p.deviceId === deviceId && p.id === projectId,
+    );
+    let projectPath = project?.directory;
+    if (!projectPath) {
+      const store = useWebStore.getState();
+      const indexInfo = store.sessionProjectIndex?.[revokedSessionIds[0] || ""];
+      if (indexInfo?.projectPath && indexInfo.deviceId === deviceId) {
+        projectPath = indexInfo.projectPath;
+      }
+    }
+    const hasExceptions = retainedSessionIds.size > 0 || propagatingSessionIds.size > 0;
+    if (!hasExceptions) {
+      if (projectPath || revokedSessionIds.length > 0) {
+        void purgeProjectSessions(deviceId, revokedSessionIds, projectPath, currentUserId);
+      }
+    } else {
+      if (revokedSessionIds.length > 0) {
+        void purgeProjectSessions(deviceId, revokedSessionIds);
+      }
+      if (projectPath && currentUserId) {
+        scheduleRevocationAttachmentSweep(deviceId);
+      }
+    }
+  };
+
+  // Runtime authorization-attachment sweep. The DB layer captures the
+  // authorization-scope generation at call time and rechecks it inside the
+  // IDB transaction; if a newer grant arrived between enqueue and execution,
+  // the sweep aborts and returns `{ superseded: true }` with no tombstones
+  // or session signals.
+  //
+  // Single-flight per-device retry: repeated triggers coalesce into one
+  // pending retry. A fulfilled superseded result ALWAYS asynchronously
+  // reruns against the latest refs, even when retryPending was not set by a
+  // second schedule call (e.g. when a grant-only authorization-scope
+  // generation bump supersedes without an additional schedule event). The
+  // loop terminates only on a non-superseded success, user/device
+  // invalidation, or a real DB error. There is no arbitrary attempt cap.
+  // Each retry is promise-chained (asynchronous via Promise.resolve().then)
+  // so we never spin the event loop synchronously.
+  const scheduleRevocationAttachmentSweep = (deviceId: string) => {
+    const state = revocationSweepRef.current;
+    const existing = state.get(deviceId);
+    if (existing?.inFlight) {
+      existing.retryPending = true;
+      return;
+    }
+    state.set(deviceId, { inFlight: true, retryPending: false });
+    const runOne = () => {
+      const userId = currentUserIdRef.current;
+      if (!userId) {
+        state.delete(deviceId);
+        return;
+      }
+      const graceProjects = Array.from(
+        currentResolvedProjectGraceRef.current.values(),
+      ).map((e) => e.project);
+      const scope = buildDeviceAuthorizationScope(
+        deviceId,
+        currentProjectResourcesRef.current,
+        currentSessionResourcesRef.current,
+        graceProjects,
+      );
+      deleteUnauthorizedProjectAttachmentDrafts(deviceId, scope, userId)
+        .then((result) => {
+          if (result.superseded) {
+            // A grant-only authorization-scope generation bump can supersede
+            // an in-flight sweep without a second scheduleRevocation call.
+            // In that case retryPending is still false, but the sweep must
+            // still asynchronously rerun against the latest refs until the
+            // scope stabilizes. Clear any pending flag and chain a fresh
+            // run; the loop terminates only when the run is not superseded
+            // or a real DB error fires.
+            const current = state.get(deviceId);
+            if (current) current.retryPending = false;
+            Promise.resolve().then(runOne);
+            return;
+          }
+          state.delete(deviceId);
+        })
+        .catch((err) => {
+          state.delete(deviceId);
+          void logFrontend("error", "project revocation attachment sweep failed", {
+            deviceId,
+            message: String((err as Error)?.message || err),
+          });
+        });
+    };
+    Promise.resolve().then(runOne);
   };
 
   // First authoritative snapshot after reload/login: purges every locally-known
@@ -161,19 +352,65 @@ export function useRouteHydration({
   // signals) before the live-refresh baseline is used for later revocations.
   // Directly-resolved projects count as authorized so a cold deep link is not
   // destroyed by an empty/transient resource list.
-  const runFirstSnapshotPurge = () => {
+  //
+  // The attachment sweep uses two distinct authorization scopes:
+  //   - Project-level grants: every draft in the directory is retained.
+  //   - Session-level grants: only the exact (deviceId, sessionId) draft is
+  //     retained. A session-only grant does NOT authorize every draft in its
+  //     directory.
+  // Propagating created sessions are added as exact authorized sessions so
+  // their drafts survive the first snapshot (they have not yet appeared in
+  // the authoritative list but this tab created them and they are still
+  // propagating).
+  const runFirstSnapshotPurge = async (): Promise<void> => {
     const graceProjects = Array.from(resolvedProjectGraceRef.current.values()).map(
       (entry) => entry.project,
     );
+    const purgePromises: Promise<unknown>[] = [];
     for (const purge of firstSnapshotRevokedSessionPurges(
       projectResources,
       sessionResources,
       graceProjects,
     )) {
       if (purge.sessionIds.length > 0) {
-        void purgeProjectSessions(purge.deviceId, purge.sessionIds);
+        purgePromises.push(purgeProjectSessions(purge.deviceId, purge.sessionIds));
       }
     }
+    if (currentUserId && devicesLoaded) {
+      for (const device of devices) {
+        const scope = buildDeviceAuthorizationScope(device.id, projectResources, sessionResources, graceProjects);
+        purgePromises.push(
+          deleteUnauthorizedProjectAttachmentDrafts(device.id, scope, currentUserId),
+        );
+      }
+    }
+    const results = await Promise.allSettled(purgePromises);
+    let firstError: unknown;
+    for (const result of results) {
+      if (result.status === "rejected" && !firstError) {
+        firstError = result.reason;
+        void logFrontend("error", "first snapshot cleanup failed", {
+          message: String((firstError as Error)?.message || firstError),
+        });
+      }
+    }
+    // A superseded sweep (the authorization-scope generation changed between
+    // enqueue and execution) means a new grant arrived; the sweep's deletes
+    // were rolled back and no tombstones or session signals were emitted. The
+    // caller distinguishes this from a real IndexedDB/cleanup error and
+    // schedules one retry against the current closure/state. A persistent
+    // real error leaves firstSnapshotPurgeDoneRef false so the next
+    // authoritative resource snapshot retries naturally without a tight loop.
+    if (results.some(
+      (r) =>
+        r.status === "fulfilled" &&
+        typeof r.value === "object" &&
+        r.value !== null &&
+        (r.value as { superseded?: boolean }).superseded === true,
+    )) {
+      throw new FirstSnapshotSupersededError();
+    }
+    if (firstError) throw firstError;
   };
 
   // The grace is scoped to the current user/device/project resolution: a route
@@ -357,11 +594,15 @@ export function useRouteHydration({
               // not-found/forbidden resolution is treated as an authorization
               // revocation. Transient network/agent errors are never definitive.
               const definitive = isNotFoundOrForbiddenError(err);
-              if (definitive && !resourcesReadyRef.current) {
-                // Initial unauthorized deep link: the authoritative resource
-                // lists are not ready yet, so defer the decision. A transient
-                // bootstrap miss must never purge or navigate; the deferred
-                // effect runs once resources are ready.
+              if (
+                definitive &&
+                (!resourcesReadyRef.current || !projectsAuthoritativelyFetchedRef.current)
+              ) {
+                // Initial unauthorized deep link: either the UI-side resources
+                // ready flag is still false or the project list has not been
+                // authoritatively fetched yet, so defer the decision. A
+                // transient bootstrap miss must never purge or navigate;
+                // the deferred effect runs once both flags are true.
                 pendingDefinitiveProjectRef.current = {
                   deviceId: route.deviceId,
                   projectId: route.projectId,
@@ -407,11 +648,15 @@ export function useRouteHydration({
               // not-found/forbidden resolution is treated as an authorization
               // revocation. Transient network/agent errors are never definitive.
               const definitive = isNotFoundOrForbiddenError(err);
-              if (definitive && !resourcesReadyRef.current) {
-                // Initial unauthorized deep link: the authoritative resource
-                // lists are not ready yet, so defer the decision. A transient
-                // bootstrap miss must never purge or navigate; the deferred
-                // effect runs once resources are ready.
+              if (
+                definitive &&
+                (!resourcesReadyRef.current || !sessionsAuthoritativelyFetchedRef.current)
+              ) {
+                // Initial unauthorized deep link: either the UI-side resources
+                // ready flag is still false or the session list has not been
+                // authoritatively fetched yet, so defer the decision. A
+                // transient bootstrap miss must never purge or navigate;
+                // the deferred effect runs once both flags are true.
                 pendingDefinitiveSessionRef.current = {
                   deviceId: route.deviceId,
                   sessionId: route.sessionId,
@@ -489,6 +734,36 @@ export function useRouteHydration({
   // reflected in the resource lists yet.
   useEffect(() => {
     if (!resourcesReady || !devicesLoaded) return;
+    // First-snapshot cleanup deletes durable drafts by absence from
+    // authorization, so it must only run after both resource fetches have
+    // returned authoritative data. A 503 leaves `resourcesReady` true but
+    // leaves both `*AuthoritativelyFetched` flags false; the live-refresh
+    // branch below still updates baselines correctly.
+    if (!projectsAuthoritativelyFetched || !sessionsAuthoritativelyFetched) return;
+    // Bump the authorization-scope generation for every visible device ONLY
+    // when the effective authorization set actually changed (new array refs
+    // with different project/session/grace content). This protects drafts
+    // that become newly authorized when a grant arrives between sweep
+    // enqueue and execution, without looping on no-op renders.
+    const projectSig = projectResources
+      .map((p) => `${p.deviceId}:${p.id}:${p.directory}`)
+      .sort()
+      .join("|");
+    const sessionSig = sessionResources
+      .map((s) => `${s.deviceId}:${s.id}`)
+      .sort()
+      .join("|");
+    const graceSig = Array.from(resolvedProjectGraceRef.current.values())
+      .map((e) => `${e.project.deviceId}:${e.project.id}:${e.project.directory}:${e.baselineSeen ? "b" : "p"}`)
+      .sort()
+      .join("|");
+    const authSig = `${currentUserId}|${projectSig}|${sessionSig}|${graceSig}`;
+    if (previousAuthSigRef.current !== authSig) {
+      previousAuthSigRef.current = authSig;
+      for (const device of devices) {
+        if (device?.id) bumpAuthorizationScopeGeneration(device.id);
+      }
+    }
     const projectKeys = new Set(
       projectResources.map((project) => `${project.deviceId}:${project.id}`),
     );
@@ -533,8 +808,8 @@ export function useRouteHydration({
         previousSessions,
         knownProjectSessionsRef.current,
       );
-      if (sessionIds.length > 0) {
-        void purgeProjectSessions(project.deviceId, sessionIds);
+      if (project.directory || sessionIds.length > 0) {
+        void purgeProjectSessions(project.deviceId, sessionIds, project.directory, currentUserId);
       }
       if (
         graceCurrentRoute &&
@@ -592,6 +867,38 @@ export function useRouteHydration({
     };
     previousProjectResourcesRef.current = projectResources;
     previousSessionResourcesRef.current = sessionResources;
+    const launchFirstSnapshotPurge = () => {
+      firstSnapshotPurgeInFlightRef.current = true;
+      firstSnapshotPurgeRetryPendingRef.current = false;
+      void runFirstSnapshotPurge()
+        .then(() => {
+          // Only mark done for a non-superseded successful current sweep so
+          // a superseded run (its deletes were rolled back) cannot short-
+          // circuit the retry the finally clause schedules below.
+          firstSnapshotPurgeDoneRef.current = true;
+        })
+        .catch((err: unknown) => {
+          if (isFirstSnapshotSupersededError(err)) {
+            // Schedule exactly one retry against the current closure/state.
+            // The trigger is bumped only after the in-flight guard clears,
+            // so the next effect run can consume it without racing the
+            // finally clause of the superseded run. A real IndexedDB/cleanup
+            // error leaves firstSnapshotPurgeDoneRef false so the next
+            // authoritative resource snapshot retries naturally without a
+            // tight loop.
+            firstSnapshotPurgeRetryPendingRef.current = true;
+            return;
+          }
+          // Leave firstSnapshotPurgeDoneRef false so the next resource
+          // snapshot can retry. The in-flight guard is cleared below.
+        })
+        .finally(() => {
+          firstSnapshotPurgeInFlightRef.current = false;
+          if (firstSnapshotPurgeRetryPendingRef.current) {
+            setFirstSnapshotPurgeRetryTrigger((n) => n + 1);
+          }
+        });
+    };
     if (!previous) {
       // First authoritative snapshot after reload/login: purge every
       // locally-known session of a project absent from authorization before the
@@ -603,22 +910,22 @@ export function useRouteHydration({
       // explicitly created and is still propagating are preserved.
       if (
         !firstSnapshotPurgeDoneRef.current &&
+        !firstSnapshotPurgeInFlightRef.current &&
         settledPathnameRef.current === location.pathname
       ) {
-        firstSnapshotPurgeDoneRef.current = true;
-        runFirstSnapshotPurge();
+        launchFirstSnapshotPurge();
       }
       return;
     }
     if (
       !firstSnapshotPurgeDoneRef.current &&
+      !firstSnapshotPurgeInFlightRef.current &&
       settledPathnameRef.current === location.pathname
     ) {
       // The baseline was established before route hydration settled (for
       // example resources became ready while a deep project link was still
       // resolving). Run the deferred cleanup now that authorization is known.
-      firstSnapshotPurgeDoneRef.current = true;
-      runFirstSnapshotPurge();
+      launchFirstSnapshotPurge();
     }
 
     const currentRoute = parseRoute(location.pathname);
@@ -631,9 +938,6 @@ export function useRouteHydration({
       return;
     }
 
-    // Every project on the routed device that lost authorization in this
-    // refresh. A project list or session list route must purge its sessions
-    // too, before any navigation.
     const revokedProjectKeys = Array.from(previous.projects).filter(
       (key) =>
         key.startsWith(`${currentRoute.deviceId}:`) &&
@@ -642,18 +946,11 @@ export function useRouteHydration({
     let routedProjectRevoked = false;
     for (const revokedKey of revokedProjectKeys) {
       const projectId = revokedKey.slice(revokedKey.indexOf(":") + 1);
-      const sessionIds = collectProjectSessionIds(
-        currentRoute.deviceId,
-        projectId,
-        previousProjects,
-        previousSessions,
-        knownProjectSessionsRef.current,
-      );
-      if (sessionIds.length > 0) {
-        // Creates per-session tombstones/cross-tab signals and strips
-        // messages/drafts/todos/models, preserving other projects and devices.
-        void purgeProjectSessions(currentRoute.deviceId, sessionIds);
-      }
+      const forcePurgeSessionIds =
+        "sessionId" in currentRoute && currentRoute.sessionId
+          ? [currentRoute.sessionId]
+          : [];
+      purgeProject(currentRoute.deviceId, projectId, { prevProjects: previousProjects, prevSessions: previousSessions, forcePurgeSessionIds });
       if ("projectId" in currentRoute && currentRoute.projectId === projectId) {
         routedProjectRevoked = true;
       }
@@ -702,21 +999,28 @@ export function useRouteHydration({
   }, [
     resourcesReady,
     devicesLoaded,
+    projectsAuthoritativelyFetched,
+    sessionsAuthoritativelyFetched,
+    currentUserId,
     location.pathname,
     projectResources,
     sessionResources,
     devices,
     isMobileConsole,
     routeSettledPathname,
+    firstSnapshotPurgeRetryTrigger,
   ]);
 
   // Deferred initial-deep-link decision. Once the authoritative resource lists
-  // are ready, a routed session that resolved as definitively not-found loses
-  // access: purge its stale local data and navigate away, unless this tab
-  // explicitly created it and it is still propagating (authoritative
-  // appearance, failure, or timeout clears that protection).
+  // are ready AND the UI's resource readiness flag is true, a routed session
+  // that resolved as definitively not-found loses access: purge its stale local
+  // data and navigate away, unless this tab explicitly created it and it is
+  // still propagating (authoritative appearance, failure, or timeout clears
+  // that protection). Both flags must be true: a 503 leaves
+  // sessionsAuthoritativelyFetched false, and a pending-first-snapshot state
+  // leaves resourcesReady false — either way, we must not act yet.
   useEffect(() => {
-    if (!resourcesReady) return;
+    if (!resourcesReady || !sessionsAuthoritativelyFetched) return;
     const pending = pendingDefinitiveSessionRef.current;
     if (!pending) return;
     pendingDefinitiveSessionRef.current = null;
@@ -731,7 +1035,11 @@ export function useRouteHydration({
     }
     // The session reached the authoritative resource list: it is authorized, so
     // the earlier definitive miss was a transient bootstrap race. Never purge
-    // an authorized session; the pending decision is simply stale.
+    // an authorized session; the pending decision is simply stale. Bump the
+    // hydration retry revision so the main hydration effect runs again with
+    // the current authoritative list and binds/loads messages for this
+    // session without requiring a fresh navigation. Bumped only once per
+    // pending marker so repeated resource-list refreshes never loop.
     if (
       sessionResources.some(
         (session) =>
@@ -739,6 +1047,7 @@ export function useRouteHydration({
           session.id === pending.sessionId,
       )
     ) {
+      setHydrationRetryRevision((n) => n + 1);
       return;
     }
     setError("Session not found or you don't have access");
@@ -752,15 +1061,18 @@ export function useRouteHydration({
       routeToPath(parentRoute(currentRoute as WorkspaceRoute)),
       { replace: true },
     );
-  }, [resourcesReady, location.pathname, sessionResources]);
+  }, [resourcesReady, sessionsAuthoritativelyFetched, location.pathname, sessionResources]);
 
   // Deferred initial-deep-link decision for a definitively revoked project.
-  // Once the authoritative resource lists are ready, a routed project that
-  // resolved as not-found loses access: purge every known session of that
-  // project and navigate away, unless the project reached the authoritative
-  // list (the earlier miss was a transient bootstrap race).
+  // Once the authoritative resource lists are ready AND the UI's resource
+  // readiness flag is true, a routed project that resolved as not-found loses
+  // access: purge every known session of that project and navigate away,
+  // unless the project reached the authoritative list (the earlier miss was a
+  // transient bootstrap race). Both flags must be true: a 503 leaves
+  // projectsAuthoritativelyFetched false, and a pending-first-snapshot state
+  // leaves resourcesReady false — either way, we must not act yet.
   useEffect(() => {
-    if (!resourcesReady) return;
+    if (!resourcesReady || !projectsAuthoritativelyFetched) return;
     const pending = pendingDefinitiveProjectRef.current;
     if (!pending) return;
     pendingDefinitiveProjectRef.current = null;
@@ -776,7 +1088,11 @@ export function useRouteHydration({
     }
     // The project reached the authoritative resource list: it is authorized, so
     // the earlier definitive miss was a transient bootstrap race. Never purge
-    // an authorized project; the pending decision is simply stale.
+    // an authorized project; the pending decision is simply stale. Bump the
+    // hydration retry revision so the main hydration effect runs again with
+    // the current authoritative list and binds/loads messages for this
+    // project without requiring a fresh navigation. Bumped only once per
+    // pending marker so repeated resource-list refreshes never loop.
     if (
       projectResources.some(
         (project) =>
@@ -784,6 +1100,7 @@ export function useRouteHydration({
           project.id === pending.projectId,
       )
     ) {
+      setHydrationRetryRevision((n) => n + 1);
       return;
     }
     setError("Project not found or you don't have access");
@@ -792,7 +1109,23 @@ export function useRouteHydration({
       routeToPath(parentRoute(currentRoute as WorkspaceRoute)),
       { replace: true },
     );
-  }, [resourcesReady, location.pathname, projectResources]);
+  }, [resourcesReady, projectsAuthoritativelyFetched, location.pathname, projectResources]);
+}
+
+// Marker error thrown by runFirstSnapshotPurge when its authorization-scope
+// sweep was superseded (a newer authorization scope arrived between enqueue
+// and execution). Distinct from real IndexedDB/cleanup failures so the caller
+// can schedule a single retry against the current closure/state instead of
+// waiting for a new authoritative resource snapshot.
+class FirstSnapshotSupersededError extends Error {
+  constructor() {
+    super("authorization scope superseded");
+    this.name = "FirstSnapshotSupersededError";
+  }
+}
+
+function isFirstSnapshotSupersededError(err: unknown): err is FirstSnapshotSupersededError {
+  return err instanceof FirstSnapshotSupersededError;
 }
 
 function nearestAuthorizedDeviceRoute(
@@ -805,6 +1138,43 @@ function nearestAuthorizedDeviceRoute(
       ? { name: "recentSessions", deviceId }
       : { name: "projects", deviceId }
     : { name: "devices" };
+}
+
+function buildDeviceAuthorizationScope(
+  deviceId: string,
+  projectResources: ProjectResource[],
+  sessionResources: SessionResource[],
+  graceProjects: ProjectResource[],
+): { authorizedProjects: Array<{ deviceId: string; directory: string }>; authorizedSessions: Array<{ deviceId: string; sessionId: string }> } {
+  const store = useWebStore.getState();
+  const authorizedProjects: Array<{ deviceId: string; directory: string }> = [];
+  const seenProjectKeys = new Set<string>();
+  for (const project of [...projectResources, ...graceProjects]) {
+    if (project.deviceId !== deviceId || !project.directory) continue;
+    const key = `${deviceId}:${project.directory}`;
+    if (seenProjectKeys.has(key)) continue;
+    seenProjectKeys.add(key);
+    authorizedProjects.push({ deviceId, directory: project.directory });
+  }
+  const authorizedSessions: Array<{ deviceId: string; sessionId: string }> = [];
+  const seenSessionKeys = new Set<string>();
+  for (const session of sessionResources) {
+    if (session.deviceId !== deviceId || !session.id) continue;
+    const key = `${deviceId}:${session.id}`;
+    if (seenSessionKeys.has(key)) continue;
+    seenSessionKeys.add(key);
+    authorizedSessions.push({ deviceId, sessionId: session.id });
+  }
+  for (const [sessionId, info] of Object.entries(store.createdSessionIds)) {
+    if (!info?.deviceId || !sessionId) continue;
+    if (info.deviceId !== deviceId) continue;
+    if (!store.isCreatedSessionPropagating(deviceId, sessionId)) continue;
+    const key = `${deviceId}:${sessionId}`;
+    if (seenSessionKeys.has(key)) continue;
+    seenSessionKeys.add(key);
+    authorizedSessions.push({ deviceId, sessionId });
+  }
+  return { authorizedProjects, authorizedSessions };
 }
 
 // Enumerates every session this tab knows belongs to a project that just lost
@@ -888,11 +1258,14 @@ function collectProjectSessionIds(
 // Enumerates every locally-known session that is no longer authorized on the
 // first authoritative snapshot after reload/login, grouped per device so a
 // single purgeProjectSessions pass writes tombstones and cross-tab signals for
-// all of them. A session is preserved only when it is listed by the
-// authoritative resources, or its project is authorized (including projects
-// confirmed through a direct deep-link resolution), or this tab explicitly
-// created it and it is still propagating. Never-authorized and orphaned
-// persisted sessions fail closed and are purged.
+// all of them. No projectPath is passed: exact stale sessions must never
+// trigger project-wide deletion, and attachment-only draft records for revoked
+// projects are cleaned separately via deleteUnauthorizedProjectAttachmentDrafts.
+// A session is preserved only when it is listed by the authoritative resources,
+// or its project is authorized (including projects confirmed through a direct
+// deep-link resolution), or this tab explicitly created it and it is still
+// propagating. Never-authorized and orphaned persisted sessions fail closed and
+// are purged.
 function firstSnapshotRevokedSessionPurges(
   projectResources: ProjectResource[],
   sessionResources: SessionResource[],
@@ -1011,7 +1384,7 @@ function firstSnapshotRevokedSessionPurges(
     );
   }
 
-  const revokedByDevice = new Map<string, Set<string>>();
+  const revokedByDevice = new Map<string, { deviceId: string; sessionIds: Set<string> }>();
   for (const [sessionId, info] of attribution) {
     if (!info || !info.deviceId) continue;
     const sessionKey = `${info.deviceId}:${sessionId}`;
@@ -1020,15 +1393,15 @@ function firstSnapshotRevokedSessionPurges(
     if (projectIsAuthorized(info.deviceId, info.projectId, info.directory)) {
       continue;
     }
-    let sessionIds = revokedByDevice.get(info.deviceId);
-    if (!sessionIds) {
-      sessionIds = new Set();
-      revokedByDevice.set(info.deviceId, sessionIds);
+    let group = revokedByDevice.get(info.deviceId);
+    if (!group) {
+      group = { deviceId: info.deviceId, sessionIds: new Set() };
+      revokedByDevice.set(info.deviceId, group);
     }
-    sessionIds.add(sessionId);
+    group.sessionIds.add(sessionId);
   }
-  return Array.from(revokedByDevice, ([deviceId, sessionIds]) => ({
-    deviceId,
-    sessionIds: Array.from(sessionIds),
+  return Array.from(revokedByDevice.values()).map((group) => ({
+    deviceId: group.deviceId,
+    sessionIds: Array.from(group.sessionIds),
   }));
 }

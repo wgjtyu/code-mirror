@@ -3,18 +3,23 @@ import { FilePartInput, Session, logFrontend, opencode, uploadAttachments } from
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { isSendShortcutEvent } from "./modelUtils";
-import { PromptAgent, SelectedModel, SendShortcut, useWebStore } from "./store";
+import { type AttachmentDraftIdentity, PromptAgent, type SelectedModel, type SendShortcut, useWebStore } from "./store";
 
-type UsePromptSubmissionOptions = {
+type AttachmentTarget = AttachmentDraftIdentity & { token: string };
+
+export type UsePromptSubmissionOptions = {
   activeDirectory: string;
   addPendingTaskSession: (sessionID: string, task: { title?: string; projectPath?: string; deviceId?: string }) => void;
   markPendingSessionActivity: (sessionID: string) => void;
+  attachmentsReady: boolean;
   busyAction: BusyAction | null;
   clearPromptDraft: (sessionID: string) => void;
+  clearPromptAttachments?: (target: AttachmentTarget) => Promise<boolean>;
   currentPromptAgent: PromptAgent;
   projectPathInput: string;
   prompt: string;
   promptAttachments: File[];
+  promptAttachmentToken: string;
   resolveSessionTitle: (sessionID: string) => string;
   scrollMessagesToEnd: () => void;
   selectedDeviceId: string;
@@ -25,7 +30,6 @@ type UsePromptSubmissionOptions = {
   sendShortcut: SendShortcut;
   setBusyAction: (action: BusyAction | null) => void;
   setError: (error: string) => void;
-  setPromptAttachments: (attachments: File[]) => void;
   setPromptDraft: (sessionID: string, draft: string) => void;
   setPromptWithoutSession: (draft: string | ((current: string) => string)) => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
@@ -37,12 +41,15 @@ export function usePromptSubmission({
   activeDirectory,
   addPendingTaskSession,
   markPendingSessionActivity,
+  attachmentsReady,
   busyAction,
   clearPromptDraft,
+  clearPromptAttachments,
   currentPromptAgent,
   projectPathInput,
   prompt,
   promptAttachments,
+  promptAttachmentToken,
   resolveSessionTitle,
   scrollMessagesToEnd,
   selectedDeviceId,
@@ -53,7 +60,6 @@ export function usePromptSubmission({
   sendShortcut,
   setBusyAction,
   setError,
-  setPromptAttachments,
   setPromptDraft,
   setPromptWithoutSession,
   setSessionStatus,
@@ -61,51 +67,122 @@ export function usePromptSubmission({
   currentUserId,
 }: UsePromptSubmissionOptions) {
   const currentUserIdRef = useRef(currentUserId);
-  const delayedRefreshTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   currentUserIdRef.current = currentUserId;
+  const submissionGenerationRef = useRef(0);
+  // The busy-action this hook owns. A new prompt submission always sets
+  // busyAction to "sendPrompt", but other hooks (createSession, abortSession,
+  // refreshDevices, etc.) may overwrite it to a different action while this
+  // prompt's request is still in flight. The useEffect below watches the
+  // busyAction prop: whenever it changes to something other than
+  // "sendPrompt", the ownership claim is dropped so the finally block will
+  // not clear a spinner owned by another hook.
+  const ownedBusyActionRef = useRef<BusyAction | null>(null);
+  const delayedRefreshTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  // When the busyAction prop changes to anything other than "sendPrompt",
+  // another hook has taken over the spinner — drop the ownership claim so a
+  // late finally block from this hook cannot clear the other hook's busy
+  // state. When it changes back to "sendPrompt", ownership stays released
+  // because a new submitPrompt call would re-claim it fresh.
+  useEffect(() => {
+    if (busyAction !== "sendPrompt") {
+      ownedBusyActionRef.current = null;
+    }
+  }, [busyAction]);
   useEffect(() => () => {
     for (const timer of delayedRefreshTimersRef.current) clearTimeout(timer);
     delayedRefreshTimersRef.current = [];
+    // A user switch invalidates the owned-busy-action mark so a slow prompt
+    // from the previous account cannot clear a spinner the new account
+    // owns. The generation guard already prevents the prompt from
+    // proceeding, but the ref is a defensive belt against the rare race
+    // where the finally fires after the unmount cleanup.
+    ownedBusyActionRef.current = null;
   }, [currentUserId]);
+
+  const promptRevisionBySessionRef = useRef<Map<string, number>>(new Map());
+  const lastPromptBySessionRef = useRef<Map<string, string>>(new Map());
+
+  if (selectedSessionId) {
+    const last = lastPromptBySessionRef.current.get(selectedSessionId);
+    if (last === undefined) {
+      lastPromptBySessionRef.current.set(selectedSessionId, prompt);
+      promptRevisionBySessionRef.current.set(selectedSessionId, 0);
+    } else if (last !== prompt) {
+      lastPromptBySessionRef.current.set(selectedSessionId, prompt);
+      const prev = promptRevisionBySessionRef.current.get(selectedSessionId) || 0;
+      promptRevisionBySessionRef.current.set(selectedSessionId, prev + 1);
+    }
+  }
+
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
     await submitPrompt();
   }
 
   async function submitPrompt() {
+    if (!attachmentsReady) return;
     if (!selectedDeviceId || !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0)) return;
     if (selectedSessionViewOnly) return;
     if (busyAction === "sendPrompt") return;
+    const requestGeneration = ++submissionGenerationRef.current;
     const requestDeviceId = selectedDeviceId;
+    const requestSessionId = selectedSessionId;
     const requestDirectory = activeDirectory || projectPathInput.trim();
     const requestUserId = currentUserId;
+    const requestRawDraft = prompt;
+    const requestRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
+    const requestText = prompt.trim();
+    const requestFiles = promptAttachments.slice();
+    const requestAttachmentTarget: AttachmentTarget = {
+      ownerUserId: requestUserId,
+      deviceId: requestDeviceId,
+      sessionId: requestSessionId,
+      token: promptAttachmentToken,
+    };
     const identityIsCurrent = () => currentUserIdRef.current === requestUserId
       && useWebStore.getState().selectedDeviceId === requestDeviceId
+      && useWebStore.getState().selectedSessionId === requestSessionId;
+    // Project-refresh guard is intentionally stricter: a delayed project
+    // catalog refresh must run only when the user is still viewing exactly
+    // the project whose active catalog should be refreshed. When
+    // requestDirectory falls back to projectPathInput because activeDirectory
+    // is empty, requestDirectory may legitimately differ from the live
+    // activeProjectPath; the identity guard above (user/device/session) is
+    // what protects busy/clear/error UI from leaking to a switched session,
+    // not the directory check.
+    const projectRefreshApplicable = () =>
+      identityIsCurrent()
       && useWebStore.getState().activeProjectPath === requestDirectory;
     setBusyAction("sendPrompt");
+    ownedBusyActionRef.current = "sendPrompt";
     setError("");
     try {
       let fileParts: FilePartInput[] = [];
-      if (promptAttachments.length > 0) {
+      if (requestFiles.length > 0) {
         const upload = await uploadAttachments(requestDeviceId, {
-          sessionId: selectedSessionId,
-          projectPath: activeDirectory || projectPathInput.trim(),
-          files: promptAttachments,
+          sessionId: requestSessionId,
+          projectPath: requestDirectory,
+          files: requestFiles,
         });
         fileParts = upload.attachments || [];
       }
+      if (currentUserIdRef.current !== requestUserId) {
+        return;
+      }
       const parts: Array<{ type: "text"; text: string } | FilePartInput> = [
-        { type: "text", text: prompt.trim() || "Please inspect the attached image." },
+        { type: "text", text: requestText || "Please inspect the attached image." },
         ...fileParts,
       ];
       await opencode(requestDeviceId, {
         method: "POST",
-        path: `/session/${selectedSessionId}/prompt_async`,
-        projectPath: activeDirectory || projectPathInput.trim(),
+        path: `/session/${requestSessionId}/prompt_async`,
+        projectPath: requestDirectory,
         body: { agent: currentPromptAgent, model: selectedPromptModel, parts },
       });
-      scrollMessagesToEnd();
-      if (refreshActiveProjectSessions && requestDirectory && identityIsCurrent()) {
+      if (currentUserIdRef.current !== requestUserId) {
+        return;
+      }
+      if (refreshActiveProjectSessions && requestDirectory && projectRefreshApplicable()) {
         void refreshActiveProjectSessions(requestDeviceId, requestDirectory).catch((err) => {
           void logFrontend("warn", "prompt active project catalog refresh failed", { deviceId: requestDeviceId, directory: requestDirectory, message: errorMessage(err) });
         });
@@ -120,22 +197,69 @@ export function usePromptSubmission({
         }, 500);
         delayedRefreshTimersRef.current.push(timer);
       }
-      const pendingTaskTitle = resolveSessionTitle(selectedSessionId);
-      const pendingTaskProjectPath = selectedSession?.directory || activeDirectory || projectPathInput.trim();
-      addPendingTaskSession(selectedSessionId, {
+      const pendingTaskTitle = resolveSessionTitle(requestSessionId);
+      const pendingTaskProjectPath = selectedSession?.directory || requestDirectory;
+      addPendingTaskSession(requestSessionId, {
         title: pendingTaskTitle,
         projectPath: pendingTaskProjectPath,
-        deviceId: selectedDeviceId,
+        deviceId: requestDeviceId,
       });
-      markPendingSessionActivity(selectedSessionId);
-      void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: selectedSessionId, title: pendingTaskTitle });
-      setSessionStatus("busy");
-      clearPromptDraft(selectedSessionId);
-      setPromptAttachments([]);
+      markPendingSessionActivity(requestSessionId);
+      void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: requestSessionId, title: pendingTaskTitle });
+      const isStillSelectedForSessionA =
+        useWebStore.getState().selectedDeviceId === requestDeviceId
+        && useWebStore.getState().selectedSessionId === requestSessionId;
+      // Clear A's text draft using the per-session revision + raw-value guard so
+      // it works regardless of whether the user is still on A or has already
+      // navigated to B. This is the "A finishes and clears only A" path.
+      const currentRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
+      const currentDraftForSession = useWebStore.getState().promptDraftBySessionId[requestSessionId];
+      if (
+        currentRevision === requestRevision
+        && (currentDraftForSession || "") === requestRawDraft
+      ) {
+        clearPromptDraft(requestSessionId);
+      }
+      // UI-facing scroll + session-status updates are guarded to current A only:
+      // switching to B while A is in flight must not scroll B or mark B busy.
+      if (isStillSelectedForSessionA) {
+        scrollMessagesToEnd();
+        setSessionStatus("busy");
+      }
+      if (clearPromptAttachments && requestFiles.length > 0 && requestAttachmentTarget.token) {
+        const cleared = await clearPromptAttachments(requestAttachmentTarget);
+        if (!cleared) {
+          if (identityIsCurrent()) {
+            setError("Could not clear saved attachments after send");
+          } else {
+            void logFrontend("warn", "stale attachment cleanup failed after identity change", {
+              deviceId: requestDeviceId,
+              sessionId: requestSessionId,
+            });
+          }
+        }
+      }
     } catch (err) {
-      setError(errorMessage(err));
+      if (identityIsCurrent()) {
+        setError(errorMessage(err));
+      } else {
+        void logFrontend("warn", "prompt submission failed after identity change", {
+          error: errorMessage(err),
+        });
+      }
     } finally {
-      setBusyAction(null);
+      // Busy-clear guard: only clear when (a) no newer prompt submission has
+      // started, AND (b) this hook still owns the spinner. Ownership is
+      // dropped whenever the busyAction prop changes to a non-"sendPrompt"
+      // value (another hook took over) or on user/account switch, so a
+      // stale prompt completion cannot wipe out another action's spinner.
+      if (
+        submissionGenerationRef.current === requestGeneration &&
+        ownedBusyActionRef.current === "sendPrompt"
+      ) {
+        ownedBusyActionRef.current = null;
+        setBusyAction(null);
+      }
     }
   }
 
@@ -143,6 +267,7 @@ export function usePromptSubmission({
     if (!isSendShortcutEvent(event, sendShortcut)) return;
     event.preventDefault();
     if (selectedSessionViewOnly) return;
+    if (!attachmentsReady) return;
     void submitPrompt();
   }
 

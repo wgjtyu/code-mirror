@@ -79,6 +79,7 @@ import { useProjectListMetrics } from "./useProjectListMetrics";
 import { useSessionStatusEffects } from "./useSessionStatusEffects";
 import { buildConsoleLayoutProps } from "./consoleLayoutProps";
 import { useIdleProjectPromotion } from "./useIdleProjectPromotion";
+import { usePromptAttachmentDraft } from "./usePromptAttachmentDraft";
 import { useAppStoreBindings } from "./useAppStoreBindings";
 import { buildAuthPageProps } from "./authPageProps";
 import { buildConsoleModalProps } from "./consoleModalProps";
@@ -205,6 +206,7 @@ export function App() {
     setPromptDraft,
     setSelectedDeviceId,
     setSelectedSessionId,
+    setCurrentUserId,
     bindSelectedSession,
     setSelectedSessionModel,
     setSendShortcut,
@@ -223,7 +225,6 @@ export function App() {
   const prompt = selectedSessionId
     ? promptDraftBySessionId[selectedSessionId] || ""
     : promptWithoutSession;
-  const [promptAttachments, setPromptAttachments] = useState<File[]>([]);
   const { changePromptAgent, currentPromptAgent } = usePromptAgentSelection({
     promptAgent,
     promptAgentBySessionId,
@@ -276,6 +277,7 @@ export function App() {
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const currentUserIdRef = useRef(currentUser?.id || "");
   currentUserIdRef.current = currentUser?.id || "";
+  setCurrentUserId(currentUser?.id || "");
   const openNotificationTargetRef = useRef<
     (target: NotificationTarget) => void
   >(() => undefined);
@@ -500,6 +502,8 @@ export function App() {
     devicesRefreshing,
     mySharedProjects,
     mySharedSessions,
+    projectsAuthoritativelyFetched,
+    sessionsAuthoritativelyFetched,
     projectResources,
     discoverRecentDeviceSessions,
     refreshDevices,
@@ -521,6 +525,45 @@ export function App() {
     refreshProjects,
   });
   refreshSessionResourcesRef.current = refreshSessionResources;
+
+  const routedSessionIdentity = (() => {
+    const route = currentRoute;
+    if (
+      !route ||
+      !("sessionId" in route) ||
+      !route.sessionId ||
+      !route.deviceId
+    ) {
+      return null;
+    }
+    return { deviceId: route.deviceId, sessionId: route.sessionId };
+  })();
+  const isRoutedSessionMatch =
+    Boolean(routedSessionIdentity) &&
+    routedSessionIdentity?.deviceId === selectedDeviceId &&
+    routedSessionIdentity?.sessionId === selectedSessionId;
+  const attachmentsAuthoritativelyReady =
+    projectsAuthoritativelyFetched && sessionsAuthoritativelyFetched;
+  const hookResourcesReady =
+    isRoutedSessionMatch && attachmentsAuthoritativelyReady && accessResourcesReady;
+  const {
+    files: promptAttachments,
+    ready: attachmentsReady,
+    token: attachmentToken,
+    setFiles: setPromptAttachments,
+    clearAfterSend: clearAttachmentsAfterSend,
+  } = usePromptAttachmentDraft({
+    currentUserId: currentUser?.id || "",
+    deviceId: isRoutedSessionMatch ? selectedDeviceId : "",
+    sessionId: isRoutedSessionMatch ? selectedSessionId : "",
+    projectPath: activeDirectory || projectPathInput.trim(),
+    authReady: auth === "authenticated",
+    resourcesReady: hookResourcesReady,
+    onPersistenceError: setError,
+  });
+  const composerAttachmentsReady =
+    isRoutedSessionMatch && attachmentsAuthoritativelyReady && attachmentsReady;
+  const composerAttachments = isRoutedSessionMatch ? promptAttachments : [];
 
   const recentDiscoveryRef = useRef<string>("");
   const recentDiscoveryPassRef = useRef(0);
@@ -629,6 +672,8 @@ export function App() {
     devicesLoaded,
     isMobileConsole: Boolean(isMobileConsole),
     resourcesReady: accessResourcesReady,
+    projectsAuthoritativelyFetched,
+    sessionsAuthoritativelyFetched,
     projectResources,
     sessionResources,
     activeDirectory,
@@ -901,7 +946,14 @@ export function App() {
           "project resources response contains malformed entries",
         );
       }
-      setProjectResources(validResources);
+      // The manual-open path lists the durable resources directly instead of
+      // going through refreshProjectResources, so the snapshot must be
+      // marked authoritative itself: the first-snapshot purge gate otherwise
+      // waits for a later refresh to land, but the manual application is
+      // already a valid snapshot of the current authorization. Logout/reset
+      // callers pass no flag, so a cleared state is never misread as a
+      // positive authorization.
+      setProjectResources(validResources, { authoritative: true });
       const resource = validResources.find(
         (entry) => entry.deviceId === deviceId && entry.directory === worktree,
       );
@@ -1151,12 +1203,15 @@ export function App() {
       addPendingTaskSession,
       markPendingSessionActivity: (sessionID: string) =>
         markPendingSessionActivityRef.current(sessionID),
+      attachmentsReady: composerAttachmentsReady,
       busyAction,
       clearPromptDraft,
+      clearPromptAttachments: clearAttachmentsAfterSend,
       currentPromptAgent,
       projectPathInput,
       prompt,
-      promptAttachments,
+      promptAttachments: composerAttachments,
+      promptAttachmentToken: isRoutedSessionMatch ? attachmentToken : "",
       resolveSessionTitle,
       scrollMessagesToEnd,
       selectedDeviceId,
@@ -1167,7 +1222,6 @@ export function App() {
       sendShortcut,
       setBusyAction,
       setError,
-      setPromptAttachments,
       setPromptDraft,
       setPromptWithoutSession,
       setSessionStatus,
@@ -1488,7 +1542,8 @@ export function App() {
     projectResourcesByDirectory: derived.projectResourcesByDirectory,
     projectsRefreshing,
     prompt,
-    promptAttachments,
+    promptAttachments: composerAttachments,
+    attachmentsReady: composerAttachmentsReady,
     promptInputRef,
     recentIdleProjectPaths: derived.recentIdleProjectPaths,
     recentIdleSessionIds: derived.recentIdleSessionIds,
@@ -1517,6 +1572,7 @@ export function App() {
     setDeviceModalOpen,
     setProjectPath,
     setPromptAttachments,
+    onAttachmentError: setError,
     sharedDeviceIds: derived.sharedDeviceIds,
     visibleProjects: derived.visibleProjects,
     visibleSessions: derived.visibleSessions,
