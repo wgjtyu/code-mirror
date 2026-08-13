@@ -581,6 +581,38 @@ describe("device lifecycle api", () => {
       expect.objectContaining({ method: "POST", cache: "no-store" }),
     );
   });
+
+  it("sends backendKind on the register request", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await registerDevice("Pi box", "pi");
+
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    const body = JSON.parse(call[1].body as string);
+    expect(body).toMatchObject({ name: "Pi box", backendKind: "pi" });
+  });
+
+  it("defaults backendKind to opencode when omitted", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await registerDevice("Mac");
+
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    const body = JSON.parse(call[1].body as string);
+    expect(body.backendKind).toBe("opencode");
+  });
 });
 
 describe("notification api", () => {

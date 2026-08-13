@@ -9,6 +9,7 @@ export type SettingsPageProps = {
   configured: boolean;
   connectionReady: boolean;
   connectionStatus: ConnectionStatus;
+  runtimeAvailable: boolean;
   message: MessageState | null;
   reloading: boolean;
   reload: () => Promise<void>;
@@ -21,7 +22,7 @@ export type SettingsPageProps = {
 };
 
 export function SettingsPage(props: SettingsPageProps) {
-  const { config, configured, connectionReady, connectionStatus, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots } = props;
+  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots } = props;
   const navigate = useNavigate();
 
   async function cancel() {
@@ -38,7 +39,7 @@ export function SettingsPage(props: SettingsPageProps) {
   return (
     <main className="shell settings-shell">
       <aside className="side-panel settings-summary">
-        <ConnectionCard configured={configured} connectionReady={connectionReady} connectionStatus={connectionStatus} cloudHost={cloudHost} version={version} />
+        <ConnectionCard configured={configured} connectionReady={connectionReady} connectionStatus={connectionStatus} runtimeAvailable={runtimeAvailable} cloudHost={cloudHost} version={version} />
       </aside>
 
       <form className="panel" onSubmit={submit}>
@@ -70,6 +71,22 @@ export function SettingsPage(props: SettingsPageProps) {
             <label className="field">
               <span>Device Token</span>
               <input type="password" value={config.deviceToken} onChange={(event) => setConfig({ ...config, deviceToken: event.target.value })} placeholder="token" />
+            </label>
+          </div>
+        </section>
+
+        <section className="form-section">
+          <div className="section-copy">
+            <h3>Coding Backend</h3>
+            <p>Select the backend this device runs. It must match the backend chosen when the device was registered in the Web console.</p>
+          </div>
+          <div className="field-grid">
+            <label className="field">
+              <span>Backend</span>
+              <select value={config.backendKind} onChange={(event) => setConfig({ ...config, backendKind: event.target.value as AgentConfig["backendKind"] })}>
+                <option value="opencode">OpenCode</option>
+                <option value="pi">Pi</option>
+              </select>
             </label>
           </div>
         </section>

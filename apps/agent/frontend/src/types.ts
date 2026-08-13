@@ -2,6 +2,7 @@ export type AgentConfig = {
   cloudUrl: string;
   deviceId: string;
   deviceToken: string;
+  backendKind: "opencode" | "pi";
   opencodePath: string;
   opencodeHost: string;
   portBase: number;
@@ -10,7 +11,7 @@ export type AgentConfig = {
   autoUpdate: boolean;
 };
 
-export type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting";
+export type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting" | "invalid_config";
 
 export type OpencodeServe = {
   serveRoot?: string;
@@ -35,6 +36,7 @@ export type AgentStatus = {
   workspaceRoots?: string[];
   configured?: boolean;
   connectionStatus?: ConnectionStatus;
+  runtimeAvailable?: boolean;
   opencodeServes?: OpencodeServe[];
 };
 

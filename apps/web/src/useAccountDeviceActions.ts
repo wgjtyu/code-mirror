@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { ProjectResource, SessionResource, logFrontend, registerDevice } from "./api";
+import type { BackendKind, ProjectResource, SessionResource } from "./api";
+import { logFrontend, registerDevice } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { clearAllPromptAttachmentDrafts } from "./promptAttachmentDraftDb";
@@ -45,6 +46,7 @@ export function useAccountDeviceActions({
   signOut,
 }: UseAccountDeviceActionsOptions) {
   const [deviceName, setDeviceName] = useState("");
+  const [deviceBackendKind, setDeviceBackendKind] = useState<BackendKind>("opencode");
   const [newDeviceId, setNewDeviceId] = useState("");
   const [newDeviceToken, setNewDeviceToken] = useState("");
   const setDevices = useWebStore((state) => state.setDevices);
@@ -110,10 +112,11 @@ export function useAccountDeviceActions({
     setBusyAction("registerDevice");
     setError("");
     try {
-      const data = await registerDevice(deviceName);
+      const data = await registerDevice(deviceName, deviceBackendKind);
       setNewDeviceId(data.device.id);
       setNewDeviceToken(data.token);
       setDeviceName("");
+      setDeviceBackendKind("opencode");
       await refreshDevices({ silent: true });
       setSelectedDeviceId(data.device.id);
     } catch (err) {
@@ -123,5 +126,5 @@ export function useAccountDeviceActions({
     }
   }
 
-  return { deviceName, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, submitDevice, submitLogout };
+  return { deviceName, deviceBackendKind, newDeviceId, newDeviceToken, resetRegisteredDevice, setDeviceName, setDeviceBackendKind, submitDevice, submitLogout };
 }

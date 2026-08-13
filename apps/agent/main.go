@@ -13,6 +13,7 @@ import (
 	agentlog "code-mirror/apps/agent/internal/logging"
 	"code-mirror/apps/agent/internal/update"
 	"code-mirror/apps/agent/internal/updater"
+	"code-mirror/packages/protocol"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -30,24 +31,25 @@ var (
 var assets embed.FS
 
 type DesktopApp struct {
-	ctx     context.Context
-	mu      sync.Mutex
-	config  agent.Config
-	cancel  context.CancelFunc
-	manager *agent.OpencodeManager
-	store   *agent.OpencodeServeStore
-	status  string
-	logger  *zap.Logger
-	logPath string
-	focused bool
-	pending bool
+	ctx              context.Context
+	mu               sync.Mutex
+	config           agent.Config
+	cancel           context.CancelFunc
+	manager          *agent.OpencodeManager
+	store            *agent.OpencodeServeStore
+	status           string
+	runtimeAvailable bool
+	logger           *zap.Logger
+	logPath          string
+	focused          bool
+	pending          bool
 }
 
 func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if logger == nil {
 		logger = zap.L()
 	}
-	return &DesktopApp{config: agent.LoadConfig(), status: "not_configured", logger: logger, logPath: logPath, focused: true}
+	return &DesktopApp{config: agent.LoadConfig(), status: "not_configured", runtimeAvailable: true, logger: logger, logPath: logPath, focused: true}
 }
 
 func (a *DesktopApp) Version() map[string]string {
@@ -81,6 +83,7 @@ func (a *DesktopApp) statusLocked() map[string]any {
 		"workspaceRoots":   a.config.WorkspaceRoots,
 		"configured":       a.config.CloudURL != "" && a.config.DeviceID != "" && a.config.DeviceToken != "",
 		"connectionStatus": connectionStatus,
+		"runtimeAvailable": a.runtimeAvailable,
 		"opencodeServes":   opencodeServes,
 	}
 }
@@ -151,7 +154,6 @@ func (a *DesktopApp) LogPath() string {
 
 func (a *DesktopApp) startup(ctx context.Context) {
 	a.logger.Info("agent desktop starting", zap.String("environment", Environment), zap.String("logPath", a.logPath))
-	agent.EnsureMCPRegistered()
 	a.mu.Lock()
 	a.ctx = ctx
 	a.restartLocked()
@@ -174,25 +176,38 @@ func (a *DesktopApp) restartLocked() {
 		a.store = nil
 	}
 	a.status = "not_configured"
+	a.runtimeAvailable = true
 	if a.ctx == nil {
+		return
+	}
+
+	config := a.config
+	a.status, a.runtimeAvailable = runtimeStateFor(config)
+	if a.status != "connecting" {
+		if a.status == "invalid_config" {
+			a.logger.Error("agent config invalid; tunnel disabled", zap.Error(agent.ValidateConfig(config)))
+		} else {
+			a.logger.Info("agent tunnel disabled: config incomplete", zap.Bool("hasCloudURL", config.CloudURL != ""), zap.Bool("hasDeviceID", config.DeviceID != ""), zap.Bool("hasDeviceToken", config.DeviceToken != ""))
+		}
 		return
 	}
 
 	runCtx, cancel := context.WithCancel(a.ctx)
 	a.cancel = cancel
-	config := a.config
 
 	if config.AutoUpdate && config.UpdateURL != "" {
 		a.logger.Info("agent update check scheduled", zap.String("updateURL", config.UpdateURL))
 		go a.checkUpdate(runCtx, config.UpdateURL)
 	}
 
-	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
-		a.logger.Info("agent tunnel disabled: config incomplete", zap.Bool("hasCloudURL", config.CloudURL != ""), zap.Bool("hasDeviceID", config.DeviceID != ""), zap.Bool("hasDeviceToken", config.DeviceToken != ""))
+	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
+
+	if config.BackendKind != string(protocol.BackendKindOpencode) {
+		a.startUnsupportedBackendTunnel(runCtx, config)
 		return
 	}
-	a.status = "connecting"
-	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
+
+	agent.EnsureMCPRegistered()
 
 	manager := agent.NewOpencodeManager(config, a.logger)
 	store, err := agent.OpenOpencodeServeStore()
@@ -212,11 +227,40 @@ func (a *DesktopApp) restartLocked() {
 		CloudURL:     config.CloudURL,
 		DeviceID:     config.DeviceID,
 		DeviceToken:  config.DeviceToken,
+		BackendKind:  config.BackendKind,
 		Handler:      direct.Handle,
 		EventHandler: proxy.SubscribeEvents,
 		OnDisconnect: direct.CloseAll,
 		OnStatus:     a.setConnectionStatus,
 		Logger:       a.logger,
+	}
+	go func() {
+		if err := tunnel.Run(runCtx); err != nil {
+			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
+		}
+	}()
+}
+
+func runtimeStateFor(config agent.Config) (status string, runtimeAvailable bool) {
+	if err := agent.ValidateConfig(config); err != nil {
+		return "invalid_config", true
+	}
+	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
+		return "not_configured", true
+	}
+	return "connecting", config.BackendKind == string(protocol.BackendKindOpencode)
+}
+
+func (a *DesktopApp) startUnsupportedBackendTunnel(runCtx context.Context, config agent.Config) {
+	a.logger.Warn("agent backend runtime not yet available; tunnel connects without local runtime", zap.String("backendKind", config.BackendKind))
+	tunnel := agent.TunnelClient{
+		CloudURL:    config.CloudURL,
+		DeviceID:    config.DeviceID,
+		DeviceToken: config.DeviceToken,
+		BackendKind: config.BackendKind,
+		Handler:     agent.UnsupportedBackendHandler,
+		OnStatus:    a.setConnectionStatus,
+		Logger:      a.logger,
 	}
 	go func() {
 		if err := tunnel.Run(runCtx); err != nil {

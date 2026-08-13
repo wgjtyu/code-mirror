@@ -1,11 +1,14 @@
 import { decodeCompressedValues } from "./compressedValue";
 import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, isEligibleDirectRead, tryDirectOpencode } from "./directTransport";
 
+export type BackendKind = "opencode" | "pi";
+
 export type Device = {
   id: string;
   name: string;
   ownerUserId?: string;
   accessRole?: "owner" | "operator" | "viewer";
+  backendKind?: BackendKind;
   revoked: boolean;
   online: boolean;
   createdAt: string;
@@ -872,11 +875,11 @@ export async function updateSessionPreference(
   });
 }
 
-export async function registerDevice(name: string) {
+export async function registerDevice(name: string, backendKind: BackendKind = "opencode") {
   return request<{ device: Device; token: string }>("/api/devices", {
     method: "POST",
     cache: "no-store",
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, backendKind }),
   });
 }
 

@@ -4,6 +4,7 @@ export const emptyConfig: AgentConfig = {
   cloudUrl: "",
   deviceId: "",
   deviceToken: "",
+  backendKind: "opencode",
   opencodePath: "opencode",
   opencodeHost: "127.0.0.1",
   portBase: 4096,

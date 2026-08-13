@@ -4,6 +4,7 @@ export namespace agent {
 	    cloudUrl: string;
 	    deviceId: string;
 	    deviceToken: string;
+	    backendKind: string;
 	    opencodePath: string;
 	    opencodeHost: string;
 	    portBase: number;
@@ -20,6 +21,7 @@ export namespace agent {
 	        this.cloudUrl = source["cloudUrl"];
 	        this.deviceId = source["deviceId"];
 	        this.deviceToken = source["deviceToken"];
+	        this.backendKind = source["backendKind"];
 	        this.opencodePath = source["opencodePath"];
 	        this.opencodeHost = source["opencodeHost"];
 	        this.portBase = source["portBase"];

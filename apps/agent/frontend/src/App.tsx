@@ -119,6 +119,7 @@ export function App() {
   const cloudHost = safeURLHost(config.cloudUrl) || "not linked";
   const connectionReady = Boolean(config.cloudUrl && config.deviceId && config.deviceToken);
   const connectionStatus = status.connectionStatus || (configured ? "connecting" : "not_configured");
+  const runtimeAvailable = status.runtimeAvailable !== false;
   const opencodeServes = Array.isArray(status.opencodeServes) ? status.opencodeServes : [];
 
   const dashboardProps = {
@@ -128,6 +129,7 @@ export function App() {
     configured,
     connectionReady,
     connectionStatus,
+    runtimeAvailable,
     logPath,
     message,
     reloading,
@@ -143,6 +145,7 @@ export function App() {
     configured,
     connectionReady,
     connectionStatus,
+    runtimeAvailable,
     message,
     reloading,
     reload,

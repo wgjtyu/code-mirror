@@ -2,8 +2,11 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+
+	"code-mirror/packages/protocol"
 )
 
 var Version = "dev"
@@ -12,6 +15,7 @@ type Config struct {
 	CloudURL       string   `json:"cloudUrl"`
 	DeviceID       string   `json:"deviceId"`
 	DeviceToken    string   `json:"deviceToken"`
+	BackendKind    string   `json:"backendKind,omitempty"`
 	OpencodePath   string   `json:"opencodePath"`
 	OpencodeHost   string   `json:"opencodeHost"`
 	PortBase       int      `json:"portBase"`
@@ -40,6 +44,9 @@ func LoadConfig() Config {
 }
 
 func SaveConfig(config Config) error {
+	if err := ValidateConfig(config); err != nil {
+		return err
+	}
 	config.applyDefaults()
 	config.normalizeWorkspaceRoots()
 	path, err := ConfigPath()
@@ -55,6 +62,17 @@ func SaveConfig(config Config) error {
 	}
 	data = append(data, '\n')
 	return os.WriteFile(path, data, 0o600)
+}
+
+func ValidateConfig(config Config) error {
+	kind := config.BackendKind
+	if kind == "" {
+		kind = string(protocol.BackendKindOpencode)
+	}
+	if !protocol.IsValidBackendKind(protocol.BackendKind(kind)) {
+		return fmt.Errorf("invalid backendKind %q", config.BackendKind)
+	}
+	return nil
 }
 
 func ConfigPath() (string, error) {
@@ -74,6 +92,9 @@ func DefaultConfig() Config {
 }
 
 func (c *Config) applyDefaults() {
+	if c.BackendKind == "" {
+		c.BackendKind = string(protocol.BackendKindOpencode)
+	}
 	if c.OpencodePath == "" {
 		c.OpencodePath = "opencode"
 	}

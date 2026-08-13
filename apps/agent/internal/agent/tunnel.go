@@ -22,6 +22,7 @@ type TunnelClient struct {
 	CloudURL     string
 	DeviceID     string
 	DeviceToken  string
+	BackendKind  string
 	HTTPClient   *http.Client
 	Reconnect    time.Duration
 	Heartbeat    time.Duration
@@ -485,6 +486,16 @@ func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn, 
 	}
 }
 
+func UnsupportedBackendHandler(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	return protocol.Envelope{
+		ID:     request.ID,
+		Type:   protocol.MessageTypeResponse,
+		Status: http.StatusNotImplemented,
+		OK:     false,
+		Error:  "backend runtime is not yet available",
+	}, nil
+}
+
 func (c *TunnelClient) setStatus(status string) {
 	if c.OnStatus != nil {
 		c.OnStatus(status)
@@ -504,6 +515,9 @@ func (c *TunnelClient) tunnelURL() (string, error) {
 	base.Path = "/agent/connect"
 	query := base.Query()
 	query.Set("deviceId", c.DeviceID)
+	if c.BackendKind != "" {
+		query.Set("backendKind", c.BackendKind)
+	}
 	base.RawQuery = query.Encode()
 	return base.String(), nil
 }

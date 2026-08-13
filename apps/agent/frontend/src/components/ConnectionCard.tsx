@@ -5,6 +5,7 @@ export type ConnectionCardProps = {
   configured: boolean;
   connectionReady: boolean;
   connectionStatus: ConnectionStatus;
+  runtimeAvailable: boolean;
   cloudHost: string;
   version: Record<string, string>;
 };
@@ -15,6 +16,7 @@ export function ConnectionCard(props: ConnectionCardProps) {
       <div className="status-row">
         <span className={`pill ${statusTone(props.connectionStatus)}`}>{statusLabel(props.connectionStatus)}</span>
         <span className={props.configured ? "pill ok" : "pill warn"}>{props.configured ? "Configured" : "Incomplete"}</span>
+        {props.runtimeAvailable ? null : <span className="pill warn">Runtime unavailable</span>}
       </div>
       <div>
         <span>Cloud</span>

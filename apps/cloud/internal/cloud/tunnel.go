@@ -2,6 +2,8 @@ package cloud
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -16,6 +18,14 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	token := bearerToken(r.Header.Get("Authorization"))
 	if !s.devices.authenticate(deviceID, token) {
 		writeError(w, http.StatusUnauthorized, "unauthorized_device", "device token is invalid")
+		return
+	}
+
+	// The Agent declares its backendKind before the upgrade. A persisted
+	// opencode device tolerates a missing declaration (legacy Agents) but
+	// rejects an explicit mismatch; a pi device requires an explicit "pi".
+	if err := s.checkBackendDeclaration(deviceID, r.URL.Query().Get("backendKind")); err != nil {
+		writeError(w, http.StatusBadRequest, "backend_declaration_rejected", err.Error())
 		return
 	}
 
@@ -104,6 +114,27 @@ func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *
 			s.events.send(message)
 		}
 	}
+}
+
+func (s *Server) checkBackendDeclaration(deviceID string, declared string) error {
+	deviceKind := s.devices.backendKind(deviceID)
+	if !protocol.IsValidBackendKind(deviceKind) {
+		return fmt.Errorf("device %s has an invalid persisted backendKind", deviceID)
+	}
+	if declared == "" {
+		if deviceKind == protocol.BackendKindPi {
+			return errors.New("pi device requires an explicit backendKind=pi declaration")
+		}
+		return nil
+	}
+	declaredKind := protocol.BackendKind(declared)
+	if !protocol.IsValidBackendKind(declaredKind) {
+		return fmt.Errorf("invalid backendKind %q", declared)
+	}
+	if declaredKind != deviceKind {
+		return fmt.Errorf("backendKind mismatch: device is %q but declared %q", deviceKind, declared)
+	}
+	return nil
 }
 
 func bearerToken(header string) string {

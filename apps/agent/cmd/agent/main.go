@@ -7,6 +7,7 @@ import (
 
 	"code-mirror/apps/agent/internal/agent"
 	agentlog "code-mirror/apps/agent/internal/logging"
+	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
 
@@ -28,11 +29,16 @@ func main() {
 	defer loggerInfo.Logger.Sync()
 	logger := loggerInfo.Logger
 
-	agent.EnsureMCPRegistered()
 	config := agent.LoadConfig()
-	manager := agent.NewOpencodeManager(config, logger)
-	proxy := &agent.OpencodeProxy{Manager: manager}
-	direct := agent.NewDirectManager(config.DeviceID, proxy)
+
+	if err := agent.ValidateConfig(config); err != nil {
+		logger.Fatal("agent config invalid; tunnel disabled", zap.Error(err))
+		return
+	}
+
+	if config.BackendKind == string(protocol.BackendKindOpencode) {
+		agent.EnsureMCPRegistered()
+	}
 
 	logger.Info("code-mirror agent ready", zap.String("cloudURL", config.CloudURL), zap.String("logPath", loggerInfo.Path))
 	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
@@ -44,12 +50,34 @@ func main() {
 		logger.Info("agent tunnel disabled until config is complete", zap.String("configPath", configPath))
 		return
 	}
+
+	if config.BackendKind != string(protocol.BackendKindOpencode) {
+		logger.Warn("agent backend runtime not yet available; tunnel connects without local runtime", zap.String("backendKind", config.BackendKind))
+		tunnel := agent.TunnelClient{
+			CloudURL:    config.CloudURL,
+			DeviceID:    config.DeviceID,
+			DeviceToken: config.DeviceToken,
+			BackendKind: config.BackendKind,
+			Handler:     agent.UnsupportedBackendHandler,
+			Logger:      logger,
+		}
+		if err := tunnel.Run(context.Background()); err != nil {
+			logger.Fatal("agent tunnel stopped with error", zap.Error(err))
+		}
+		return
+	}
+
+	manager := agent.NewOpencodeManager(config, logger)
+	proxy := &agent.OpencodeProxy{Manager: manager}
+	direct := agent.NewDirectManager(config.DeviceID, proxy)
+
 	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	tunnel := agent.TunnelClient{
 		CloudURL:     config.CloudURL,
 		DeviceID:     config.DeviceID,
 		DeviceToken:  config.DeviceToken,
+		BackendKind:  config.BackendKind,
 		Handler:      direct.Handle,
 		EventHandler: proxy.SubscribeEvents,
 		OnDisconnect: direct.CloseAll,

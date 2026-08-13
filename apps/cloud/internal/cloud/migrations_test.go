@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 22 {
-		t.Fatalf("expected 22 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 23 {
+		t.Fatalf("expected 23 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 22 {
-		t.Fatalf("expected 22 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 23 {
+		t.Fatalf("expected 23 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 22 {
-		t.Fatalf("expected 22 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 23 {
+		t.Fatalf("expected 23 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -251,6 +251,41 @@ func TestCloudMigrationsRejectChecksumDrift(t *testing.T) {
 	migrations[0].SQL = "CREATE TABLE test_migration (id TEXT, name TEXT);"
 	if err := runCloudMigrationList(context.Background(), db, migrations); err == nil {
 		t.Fatal("expected checksum drift error")
+	}
+}
+
+func TestDeviceBackendKindMigrationDefaultsLegacyRows(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(migrations) != 23 {
+		t.Fatalf("expected 23 embedded migrations, got %d", len(migrations))
+	}
+
+	if err := runCloudMigrationList(context.Background(), db, migrations[:22]); err != nil {
+		t.Fatalf("run pre-023 migrations: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO devices (id, name, token, owner_user_id, revoked, created_at) VALUES ('dev_legacy', 'Legacy Mac', 'token', '', 0, '2026-06-14T00:00:00Z')`); err != nil {
+		t.Fatalf("insert legacy device: %v", err)
+	}
+
+	if err := runCloudMigrationList(context.Background(), db, migrations[22:23]); err != nil {
+		t.Fatalf("run migration 023: %v", err)
+	}
+
+	var backendKind string
+	if err := db.QueryRow(`SELECT backend_kind FROM devices WHERE id = 'dev_legacy'`).Scan(&backendKind); err != nil {
+		t.Fatalf("query backend_kind: %v", err)
+	}
+	if backendKind != "opencode" {
+		t.Fatalf("legacy row backend_kind = %q, want opencode", backendKind)
+	}
+
+	if _, err := db.Exec(`INSERT INTO devices (id, name, token, owner_user_id, backend_kind, revoked, created_at) VALUES ('dev_bad', 'Bad', 'token', '', 'bogus', 0, '2026-06-14T00:00:00Z')`); err == nil {
+		t.Fatal("expected CHECK constraint to reject invalid backend_kind")
 	}
 }
 

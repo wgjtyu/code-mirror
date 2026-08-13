@@ -1,7 +1,9 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDBKeyRange, indexedDB } from "fake-indexeddb";
+import type { FormEvent } from "react";
 import { notifications } from "@mantine/notifications";
+import { registerDevice } from "./api";
 import { useWebStore } from "./store";
 import { useAccountDeviceActions } from "./useAccountDeviceActions";
 import { resetPromptAttachmentDraftStateForTests } from "./promptAttachmentDraftDb";
@@ -162,5 +164,38 @@ describe("useAccountDeviceActions submitLogout", () => {
     expect(clearLocalAuth).toHaveBeenCalled();
     expect(resetWorkspaceState).toHaveBeenCalled();
     expect(resetAuthForms).toHaveBeenCalled();
+  });
+
+  it("submitDevice sends the chosen backendKind and resets it afterwards", async () => {
+    const registerDeviceMock = vi.mocked(registerDevice);
+    registerDeviceMock.mockResolvedValue({
+      device: {
+        id: "dev_new",
+        name: "Pi box",
+        backendKind: "pi",
+        revoked: false,
+        online: false,
+        createdAt: "",
+      },
+      token: "tok_new",
+    });
+    const setSelectedDeviceId = vi.fn();
+    const refreshDevices = vi.fn(async () => {});
+    const { result } = renderHook(() =>
+      useAccountDeviceActions(makeOptions({ setSelectedDeviceId, refreshDevices })),
+    );
+
+    await act(async () => {
+      result.current.setDeviceName("Pi box");
+      result.current.setDeviceBackendKind("pi");
+    });
+
+    await act(async () => {
+      await result.current.submitDevice(new Event("submit") as unknown as FormEvent);
+    });
+
+    expect(registerDeviceMock).toHaveBeenCalledWith("Pi box", "pi");
+    expect(setSelectedDeviceId).toHaveBeenCalledWith("dev_new");
+    expect(result.current.deviceBackendKind).toBe("opencode");
   });
 });

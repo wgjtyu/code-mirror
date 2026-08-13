@@ -773,10 +773,12 @@ export function App() {
 
   const {
     deviceName,
+    deviceBackendKind,
     newDeviceId,
     newDeviceToken,
     resetRegisteredDevice,
     setDeviceName,
+    setDeviceBackendKind,
     submitDevice,
     submitLogout,
   } = useAccountDeviceActions({
@@ -1751,9 +1753,11 @@ export function App() {
     deviceRegisterModalProps: {
       busy: busyAction === "registerDevice",
       deviceName,
+      deviceBackendKind,
       newDeviceId,
       newDeviceToken,
       onClose: () => setDeviceModalOpen(false),
+      onBackendKindChange: setDeviceBackendKind,
       onDeviceNameChange: setDeviceName,
       onSubmit: submitDevice,
       opened: deviceModalOpen,

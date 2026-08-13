@@ -1219,7 +1219,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	device, token, err := s.devices.create(user.ID, request.Name)
+	device, token, err := s.devices.createWithBackendKind(user.ID, request.Name, request.BackendKind)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_device", err.Error())
 		return

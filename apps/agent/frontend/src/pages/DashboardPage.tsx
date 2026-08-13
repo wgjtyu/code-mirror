@@ -13,6 +13,7 @@ export type DashboardPageProps = {
   configured: boolean;
   connectionReady: boolean;
   connectionStatus: ConnectionStatus;
+  runtimeAvailable: boolean;
   logPath: string;
   message: MessageState | null;
   opencodeServes: OpencodeServe[];
@@ -23,7 +24,7 @@ export type DashboardPageProps = {
 };
 
 export function DashboardPage(props: DashboardPageProps) {
-  const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
+  const { cloudHost, config, configPath, configured, connectionReady, connectionStatus, runtimeAvailable, logPath, message, opencodeServes, reloading, reload, rootCount, version } = props;
   const attentionItems = serveAttentionItems(opencodeServes);
   const busyServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "busy");
   const idleServes = opencodeServes.filter((serve) => serve.running && serve.runtimeStatus === "idle");
@@ -34,7 +35,7 @@ export function DashboardPage(props: DashboardPageProps) {
   return (
     <main className="shell dashboard-shell">
       <aside className="side-panel">
-        <ConnectionCard configured={configured} connectionReady={connectionReady} connectionStatus={connectionStatus} cloudHost={cloudHost} version={version} />
+        <ConnectionCard configured={configured} connectionReady={connectionReady} connectionStatus={connectionStatus} runtimeAvailable={runtimeAvailable} cloudHost={cloudHost} version={version} />
         <div className="metric-grid compact-metrics">
           <div className="metric-card">
             <span>Workspace roots</span>
