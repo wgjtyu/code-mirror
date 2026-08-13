@@ -183,6 +183,9 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 		a.cancel = nil
 	}
 	if a.manager != nil {
+		// Disable the status callback before stopping so StopAll's change
+		// notification cannot re-enter emitStatus while a.mu is held.
+		a.manager.OnStatusChange = nil
 		a.manager.StopAll()
 		a.manager = nil
 	}
@@ -376,6 +379,9 @@ func (a *DesktopApp) shutdown(ctx context.Context) {
 		a.cancel()
 	}
 	if a.manager != nil {
+		// Disable the status callback before stopping so StopAll's change
+		// notification cannot re-enter emitStatus while a.mu is held.
+		a.manager.OnStatusChange = nil
 		a.manager.StopAll()
 	}
 	detached := a.piRuntime

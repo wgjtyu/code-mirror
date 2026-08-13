@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,10 +13,15 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.uber.org/zap"
 )
+
+// restoredPortWaitTimeout bounds how long invalidation/stop waits for a retired
+// restored process to release its port before giving up.
+const restoredPortWaitTimeout = 5 * time.Second
 
 type OpencodeManager struct {
 	config           Config
@@ -28,11 +34,25 @@ type OpencodeManager struct {
 	serves           map[string]*ServeInstance
 	processes        map[string]*exec.Cmd
 	processDone      map[string]chan struct{}
-	restored         map[string]int
+	restored         map[string]restoredProcess
 	serveEpochs      map[string]uint64
 	runtime          map[string]opencodeRuntimeState
 	sessionProjects  map[string]string
 	projectIDsByPath map[string]string
+	envReader        processEnvReader
+	// retireRetired kills a verified restored process and boundedly waits for
+	// its port. Overridable for tests to simulate kill/wait failures.
+	retireRetired func(proc restoredProcess, host string, port int) error
+	// newServeCmd builds the command for a managed serve, including the
+	// ownership token. Overridable for tests to launch a helper process.
+	newServeCmd func(instance *ServeInstance, token string) *exec.Cmd
+	// killProcess kills a directly-managed process. Overridable for tests to
+	// simulate kill failures without signaling a live process.
+	killProcess func(cmd *exec.Cmd) error
+	// managedTokens maps each live managed serve to its ownership token so a
+	// managed process that cannot be retired can be converted to a restored
+	// record instead of being orphaned.
+	managedTokens map[string]string
 }
 
 type ServeInstance struct {
@@ -72,19 +92,42 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
 	}
-	return &OpencodeManager{
+	m := &OpencodeManager{
 		config:           config,
 		logger:           logger,
 		healthy:          opencodeHealthy,
 		serves:           make(map[string]*ServeInstance),
 		processes:        make(map[string]*exec.Cmd),
 		processDone:      make(map[string]chan struct{}),
-		restored:         make(map[string]int),
+		restored:         make(map[string]restoredProcess),
 		serveEpochs:      make(map[string]uint64),
 		runtime:          make(map[string]opencodeRuntimeState),
 		sessionProjects:  make(map[string]string),
 		projectIDsByPath: make(map[string]string),
+		envReader:        readProcessEnv,
 	}
+	m.retireRetired = func(proc restoredProcess, host string, port int) error {
+		if !m.killRestored(proc) {
+			return fmt.Errorf("kill restored pid %d", proc.PID)
+		}
+		if err := waitPortAvailable(context.Background(), host, port, restoredPortWaitTimeout); err != nil {
+			return err
+		}
+		return nil
+	}
+	m.newServeCmd = func(instance *ServeInstance, token string) *exec.Cmd {
+		cmd := m.BuildServeCommand(instance)
+		cmd.Env = envWithOwnershipToken(os.Environ(), token)
+		return cmd
+	}
+	m.killProcess = func(cmd *exec.Cmd) error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return cmd.Process.Kill()
+	}
+	m.managedTokens = make(map[string]string)
+	return m
 }
 
 func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
@@ -102,35 +145,72 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 		absolutePath, err := filepath.Abs(serve.ServeRoot)
 		serveRoot, rootErr := m.serveRoot()
 		if err != nil || rootErr != nil || absolutePath != serveRoot || !m.isWorkspaceAllowed(absolutePath) {
+			// Not a workspace this agent will ever manage: the agent will never
+			// start a serve for this root, so the stale record can be dropped.
 			_ = store.delete(serve.ServeRoot)
 			continue
 		}
 		instance := &ServeInstance{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port, ProjectID: m.projectIDsByPath[absolutePath]}
 		ready, err := m.healthy(ctx, instance.BaseURL())
-		if err != nil || !ready {
-			_ = store.delete(serve.ServeRoot)
+		if err == nil && ready {
+			m.registerRestored(absolutePath, instance, serve)
 			continue
 		}
-		m.mu.Lock()
-		m.serves[absolutePath] = instance
-		m.restored[absolutePath] = serve.PID
-		if m.serveEpochs == nil {
-			m.serveEpochs = make(map[string]uint64)
-		}
-		m.serveEpochs[absolutePath]++
-		m.mu.Unlock()
-		if serve.ServeRoot != absolutePath {
+		// Unhealthy. Only retire if we can verify we launched this process;
+		// otherwise preserve it fail-closed so EnsureRunning keeps serving the
+		// endpoint and never starts a duplicate.
+		proc := restoredProcess{PID: serve.PID, Token: serve.OwnershipToken}
+		if m.verifyRestoredOwnership(proc) && m.retireRetired(proc, serve.Host, serve.Port) == nil {
 			_ = store.delete(serve.ServeRoot)
-			_ = store.upsert(persistedOpencodeServe{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt})
+			m.logger.Info("opencode serve retired on restore",
+				zap.String("serveRoot", absolutePath),
+				zap.String("baseURL", instance.BaseURL()),
+				zap.Int("pid", serve.PID),
+			)
+			continue
 		}
-		m.logger.Info("opencode serve restored",
-			zap.String("serveRoot", absolutePath),
-			zap.String("baseURL", instance.BaseURL()),
-			zap.Int("pid", serve.PID),
-		)
+		m.registerRestored(absolutePath, instance, serve)
+		if proc.Token == "" {
+			m.logger.Warn("opencode serve restored without verifiable ownership; preserved",
+				zap.String("serveRoot", absolutePath),
+				zap.String("baseURL", instance.BaseURL()),
+				zap.Int("pid", serve.PID),
+			)
+		} else {
+			m.logger.Warn("opencode serve retirement failed on restore; preserved",
+				zap.String("serveRoot", absolutePath),
+				zap.String("baseURL", instance.BaseURL()),
+				zap.Int("pid", serve.PID),
+			)
+		}
 	}
 	m.notifyServeChange()
 	return nil
+}
+
+// registerRestored records an unhealthy or healthy restored serve in memory and,
+// if the persisted path differs from the absolute workspace root, rewrites the
+// persisted row to the absolute path.
+func (m *OpencodeManager) registerRestored(absolutePath string, instance *ServeInstance, serve persistedOpencodeServe) {
+	m.mu.Lock()
+	m.serves[absolutePath] = instance
+	m.restored[absolutePath] = restoredProcess{PID: serve.PID, Token: serve.OwnershipToken}
+	if m.serveEpochs == nil {
+		m.serveEpochs = make(map[string]uint64)
+	}
+	m.serveEpochs[absolutePath]++
+	m.mu.Unlock()
+	if serve.ServeRoot != absolutePath && m.store != nil {
+		if err := m.store.delete(serve.ServeRoot); err != nil {
+			m.logger.Warn("delete persisted opencode serve failed", zap.String("serveRoot", serve.ServeRoot), zap.Error(err))
+		}
+		_ = m.store.upsert(persistedOpencodeServe{ServeRoot: absolutePath, Host: serve.Host, Port: serve.Port, PID: serve.PID, StartedAt: serve.StartedAt, OwnershipToken: serve.OwnershipToken})
+	}
+	m.logger.Info("opencode serve restored",
+		zap.String("serveRoot", absolutePath),
+		zap.String("baseURL", instance.BaseURL()),
+		zap.Int("pid", serve.PID),
+	)
 }
 
 func (m *OpencodeManager) InstanceForRequest(requestDirectory string) (*ServeInstance, error) {
@@ -326,7 +406,11 @@ func completed(done chan struct{}) bool {
 }
 
 func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInstance) (*exec.Cmd, error) {
-	cmd := m.BuildServeCommand(instance)
+	token, err := generateOwnershipToken()
+	if err != nil {
+		return nil, err
+	}
+	cmd := m.newServeCmd(instance, token)
 	m.logger.Info("opencode serve starting",
 		zap.String("serveRoot", instance.ServeRoot),
 		zap.String("host", instance.Host),
@@ -351,8 +435,9 @@ func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInst
 	done := make(chan struct{})
 	m.processDone[instance.ServeRoot] = done
 	delete(m.restored, instance.ServeRoot)
+	m.managedTokens[instance.ServeRoot] = token
 	m.mu.Unlock()
-	m.persist(instance, cmd.Process.Pid)
+	m.persist(instance, cmd.Process.Pid, token)
 
 	go func() {
 		err := cmd.Wait()
@@ -363,6 +448,7 @@ func (m *OpencodeManager) startInstance(ctx context.Context, instance *ServeInst
 		if current {
 			delete(m.processes, instance.ServeRoot)
 			delete(m.processDone, instance.ServeRoot)
+			delete(m.managedTokens, instance.ServeRoot)
 		}
 		m.mu.Unlock()
 		if current {
@@ -436,29 +522,64 @@ func (m *OpencodeManager) Restart(ctx context.Context) (OpencodeRestartResult, e
 
 	m.mu.Lock()
 	cmd := m.processes[instance.ServeRoot]
-	restoredPID, restored := m.restored[instance.ServeRoot]
+	restoredProc, restored := m.restored[instance.ServeRoot]
+	managedToken := m.managedTokens[instance.ServeRoot]
 	wasRunning := cmd != nil && cmd.Process != nil || restored
-	delete(m.processes, instance.ServeRoot)
-	delete(m.processDone, instance.ServeRoot)
-	delete(m.restored, instance.ServeRoot)
-	// sessionProjects and projectIDsByPath are durable identity mappings that
-	// survive a serve restart; only volatile runtime state is cleared here.
-	m.runtime = make(map[string]opencodeRuntimeState)
 	m.mu.Unlock()
-	m.deletePersisted(instance.ServeRoot)
 
+	// Retire the directly-managed process (we launched it). The entry is left in
+	// the maps while the kill runs so the wait goroutine can coordinate cleanup:
+	// on success we remove the entry ourselves (the goroutine then sees it absent
+	// and skips), on failure we leave it (process still running, still tracked).
 	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+		if err := m.killProcess(cmd); err != nil && !isProcessGone(err) {
+			// Kill failed: the entry is still present and the process is still
+			// running, so EnsureRunning keeps referencing it. Nothing to restore.
+			m.lifecycleMu.Unlock()
+			m.notifyServeChange()
+			return OpencodeRestartResult{}, fmt.Errorf("restart %s: kill managed process: %w", instance.ServeRoot, err)
+		}
+		// Kill succeeded (or process already gone): retire tracking so the wait
+		// goroutine treats it as externally retired and skips its own cleanup.
+		m.mu.Lock()
+		delete(m.processes, instance.ServeRoot)
+		delete(m.processDone, instance.ServeRoot)
+		delete(m.managedTokens, instance.ServeRoot)
+		m.mu.Unlock()
+		if err := waitPortAvailable(ctx, instance.Host, instance.Port, 5*time.Second); err != nil {
+			// Port not freed: convert managed -> restored so EnsureRunning won't
+			// start a duplicate on the occupied port.
+			m.mu.Lock()
+			m.restored[instance.ServeRoot] = restoredProcess{PID: cmd.Process.Pid, Token: managedToken}
+			m.mu.Unlock()
+			m.lifecycleMu.Unlock()
+			m.notifyServeChange()
+			return OpencodeRestartResult{}, err
+		}
+		m.deletePersisted(instance.ServeRoot)
 	}
-	if restored && restoredPID != 0 {
-		if process, err := os.FindProcess(restoredPID); err == nil {
-			_ = process.Kill()
+
+	// Retire the restored process only after verified ownership and confirmed
+	// port release. On any failure preserve restored+serve+store and return an
+	// error so the old serve is never orphaned.
+	if restored && restoredProc.PID != 0 {
+		if !m.verifyRestoredOwnership(restoredProc) {
+			return m.abortRestartLocked(instance.ServeRoot, restoredProc,
+				fmt.Errorf("restart %s: cannot verify ownership of restored pid %d", instance.ServeRoot, restoredProc.PID))
+		}
+		if err := m.retireRetired(restoredProc, instance.Host, instance.Port); err != nil {
+			return m.abortRestartLocked(instance.ServeRoot, restoredProc,
+				fmt.Errorf("restart %s: cannot retire restored pid %d: %w", instance.ServeRoot, restoredProc.PID, err))
 		}
 	}
-	if err := waitPortAvailable(ctx, instance.Host, instance.Port, 5*time.Second); err != nil {
-		m.lifecycleMu.Unlock()
-		m.notifyServeChange()
-		return OpencodeRestartResult{}, err
+
+	// Retirement confirmed: clear volatile runtime state and restored tracking.
+	m.mu.Lock()
+	delete(m.restored, instance.ServeRoot)
+	m.runtime = make(map[string]opencodeRuntimeState)
+	m.mu.Unlock()
+	if restored {
+		m.deletePersisted(instance.ServeRoot)
 	}
 
 	cmd, err = m.startInstance(ctx, instance)
@@ -483,6 +604,18 @@ func (m *OpencodeManager) Restart(ctx context.Context) (OpencodeRestartResult, e
 		PID:       cmd.Process.Pid,
 		Restarted: wasRunning,
 	}, nil
+}
+
+// abortRestartLocked restores the restored record that Restart had cleared,
+// releases the lifecycle mutex, and bails with err so the serve is left in its
+// pre-restart state instead of being orphaned.
+func (m *OpencodeManager) abortRestartLocked(serveRoot string, proc restoredProcess, err error) (OpencodeRestartResult, error) {
+	m.mu.Lock()
+	m.restored[serveRoot] = proc
+	m.mu.Unlock()
+	m.lifecycleMu.Unlock()
+	m.notifyServeChange()
+	return OpencodeRestartResult{}, err
 }
 
 func (m *OpencodeManager) Forget(requestDirectory string) {
@@ -519,6 +652,14 @@ func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
 
 // InvalidateRestored removes only an instance restored from persistence. A managed
 // process that started concurrently is left untouched.
+//
+// To avoid killing an unrelated process that reused a stale PID, the restored
+// process is retired only when the live target PID's environment proves the
+// ownership token we persisted when we launched it. A verified match kills the
+// process, boundedly waits for the port, then removes tracking and the store
+// row. Token absence, mismatch, unverifiable env, kill failure, or wait timeout
+// preserves tracking and the store row and returns false, so the proxy does not
+// retry into a duplicate serve.
 func (m *OpencodeManager) InvalidateRestored(requestDirectory string) bool {
 	m.lifecycleMu.Lock()
 	absolutePath, err := m.serveRootForRequest(requestDirectory)
@@ -526,33 +667,101 @@ func (m *OpencodeManager) InvalidateRestored(requestDirectory string) bool {
 		absolutePath = requestDirectory
 	}
 	m.mu.Lock()
-	_, restored := m.restored[absolutePath]
-	if restored {
-		delete(m.restored, absolutePath)
-		delete(m.serves, absolutePath)
-		delete(m.runtime, absolutePath)
-	}
+	restoredProc, restored := m.restored[absolutePath]
 	m.mu.Unlock()
 	if !restored {
 		m.lifecycleMu.Unlock()
 		return false
 	}
+
+	if !m.verifyRestoredOwnership(restoredProc) {
+		m.lifecycleMu.Unlock()
+		return false
+	}
+	m.mu.Lock()
+	instance := m.serves[absolutePath]
+	m.mu.Unlock()
+	if instance == nil {
+		m.lifecycleMu.Unlock()
+		return false
+	}
+	if err := m.retireRetired(restoredProc, instance.Host, instance.Port); err != nil {
+		m.lifecycleMu.Unlock()
+		return false
+	}
+
+	m.mu.Lock()
+	delete(m.restored, absolutePath)
+	delete(m.serves, absolutePath)
+	delete(m.runtime, absolutePath)
+	m.mu.Unlock()
 	m.deletePersisted(absolutePath)
 	m.lifecycleMu.Unlock()
 	m.notifyServeChange()
 	return true
 }
 
-func (m *OpencodeManager) persist(instance *ServeInstance, pid int) {
+// verifyRestoredOwnership reports whether the live target PID's environment
+// carries the ownership token we persisted. A missing/unverifiable token or a
+// mismatch returns false so callers fail closed.
+func (m *OpencodeManager) verifyRestoredOwnership(proc restoredProcess) bool {
+	if proc.PID == 0 || proc.Token == "" || m.envReader == nil {
+		return false
+	}
+	env, err := m.envReader(proc.PID)
+	if err != nil {
+		return false
+	}
+	return env[ownershipEnvVar] == proc.Token
+}
+
+// killRestored sends SIGKILL to a restored process. A missing process is not an
+// error: the process may have already exited.
+func (m *OpencodeManager) killRestored(proc restoredProcess) bool {
+	if proc.PID == 0 {
+		return true
+	}
+	process, err := os.FindProcess(proc.PID)
+	if err != nil {
+		return false
+	}
+	if err := process.Kill(); err != nil {
+		if !isProcessGone(err) {
+			m.logger.Warn("kill restored opencode serve failed",
+				zap.Int("pid", proc.PID),
+				zap.Error(err),
+			)
+			return false
+		}
+	}
+	return true
+}
+
+// isProcessGone reports whether an error from killing a process means the
+// process no longer exists, which is a successful no-op for retirement.
+func isProcessGone(err error) bool {
+	if err == nil {
+		return true
+	}
+	if strings.Contains(err.Error(), "process already finished") {
+		return true
+	}
+	return errors.Is(err, syscall.ESRCH)
+}
+
+func (m *OpencodeManager) persist(instance *ServeInstance, pid int, token string) {
 	if m.store == nil || pid == 0 {
 		return
 	}
-	if err := m.store.upsert(persistedOpencodeServe{ServeRoot: instance.ServeRoot, Host: instance.Host, Port: instance.Port, PID: pid}); err != nil {
+	if err := m.store.upsert(persistedOpencodeServe{ServeRoot: instance.ServeRoot, Host: instance.Host, Port: instance.Port, PID: pid, OwnershipToken: token}); err != nil {
 		m.logger.Warn("persist opencode serve failed", zap.String("serveRoot", instance.ServeRoot), zap.Error(err))
 	}
 }
 
 func (m *OpencodeManager) deletePersisted(serveRoot string) {
+	m.mu.Lock()
+	delete(m.managedTokens, serveRoot)
+	m.mu.Unlock()
 	if m.store == nil {
 		return
 	}
@@ -615,31 +824,193 @@ func opencodeHealthy(ctx context.Context, baseURL string) (bool, error) {
 	return response.StatusCode >= 200 && response.StatusCode < 300, nil
 }
 
+// StopAll retires every directly-managed process and every restored process
+// whose ownership can be verified. Restored processes whose ownership cannot be
+// verified (legacy record without a token, mismatched token, unverifiable
+// environment, or unsupported platform) are preserved: their tracking and store
+// row are left intact so the agent does not kill an unrelated process that
+// reused a stale PID.
+//
+// A restored process is removed from tracking and its store row is deleted only
+// after it has been killed and its port released successfully; a failed
+// retirement leaves the record restored+served+persistent. Store rows for
+// directly-managed serves are always safe to delete because the agent launched
+// them.
 func (m *OpencodeManager) StopAll() {
 	m.lifecycleMu.Lock()
 	m.mu.Lock()
-	processes := make([]*exec.Cmd, 0, len(m.processes))
-	for _, cmd := range m.processes {
-		processes = append(processes, cmd)
+	// Snapshot directly-managed processes to kill.
+	type managedCmd struct {
+		root  string
+		cmd   *exec.Cmd
+		done  chan struct{}
+		token string
+	}
+	managed := make([]managedCmd, 0, len(m.processes))
+	for root, cmd := range m.processes {
+		managed = append(managed, managedCmd{root: root, cmd: cmd, done: m.processDone[root], token: m.managedTokens[root]})
+	}
+	// Snapshot serves before clearing, so retired restored processes can wait
+	// for their port after being removed from tracking.
+	serves := make(map[string]*ServeInstance, len(m.serves))
+	for root, instance := range m.serves {
+		serves[root] = instance
+	}
+	// Partition restored processes: retire verified ones, preserve the rest so
+	// unverified records (and their store rows) survive.
+	retire := make(map[string]restoredProcess)
+	preserve := make(map[string]restoredProcess)
+	for root, proc := range m.restored {
+		if m.verifyRestoredOwnership(proc) {
+			retire[root] = proc
+		} else {
+			preserve[root] = proc
+		}
 	}
 	m.processes = make(map[string]*exec.Cmd)
 	m.processDone = make(map[string]chan struct{})
-	m.restored = make(map[string]int)
 	m.serves = make(map[string]*ServeInstance)
 	m.runtime = make(map[string]opencodeRuntimeState)
 	m.sessionProjects = make(map[string]string)
 	m.projectIDsByPath = make(map[string]string)
+	m.restored = preserve
+	for root, instance := range serves {
+		if _, ok := preserve[root]; ok {
+			m.serves[root] = instance
+		}
+	}
 	m.mu.Unlock()
-	if m.store != nil {
-		if err := m.store.deleteAll(); err != nil {
-			m.logger.Warn("delete persisted opencode serves failed", zap.Error(err))
+
+	// Kill directly-managed processes and boundedly wait for their ports so an
+	// immediate restart does not land on a port still held by the old process.
+	// A failed kill preserves the managed tracking/store row so EnsureRunning
+	// cannot start a duplicate serve. A successful kill whose port is not freed
+	// is converted to a restored (blocking) record for the same reason. A clean
+	// successful kill drops the entry from the maps; the wait goroutine then sees
+	// an absent entry and skips its own cleanup, so we delete managedTokens here.
+	failedManaged := make(map[string]struct{})
+	blockedManaged := make(map[string]restoredProcess)
+	for _, mc := range managed {
+		if err := m.killProcess(mc.cmd); err != nil && !isProcessGone(err) {
+			// Keep tracking only while the process is still alive. The maps were
+			// cleared at the start, so a process that already exited saw an absent
+			// entry and the wait goroutine skipped its cleanup; drop it here too.
+			if completed(mc.done) {
+				m.deletePersisted(mc.root)
+				continue
+			}
+			m.logger.Warn("kill managed opencode serve failed",
+				zap.String("serveRoot", mc.root),
+				zap.Int("pid", mc.cmd.Process.Pid),
+				zap.Error(err),
+			)
+			failedManaged[mc.root] = struct{}{}
+			continue
+		}
+		// Kill succeeded (or process already gone): the maps entry was already
+		// cleared at the start, so delete managedTokens here because the wait
+		// goroutine will see an absent entry and skip its own cleanup.
+		m.mu.Lock()
+		delete(m.managedTokens, mc.root)
+		m.mu.Unlock()
+		if instance := serves[mc.root]; instance != nil {
+			if err := waitPortAvailable(context.Background(), instance.Host, instance.Port, restoredPortWaitTimeout); err != nil {
+				m.logger.Warn("wait for managed opencode port failed",
+					zap.String("serveRoot", mc.root),
+					zap.Error(err),
+				)
+				blockedManaged[mc.root] = restoredProcess{PID: mc.cmd.Process.Pid, Token: mc.token}
+			}
 		}
 	}
 
-	for _, cmd := range processes {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
+	// Retire verified restored processes. A failure to kill or release the port
+	// means the record must remain restored+served+persistent, so we only delete
+	// the store row for processes we retired cleanly.
+	failed := make(map[string]restoredProcess)
+	for root, proc := range retire {
+		host, port := "", 0
+		if instance := serves[root]; instance != nil {
+			host, port = instance.Host, instance.Port
 		}
+		if err := m.retireRetired(proc, host, port); err != nil {
+			failed[root] = proc
+		}
+	}
+
+	// Restore managed processes whose kill failed so tracking, serves, and the
+	// store row remain consistent.
+	if len(failedManaged) > 0 {
+		m.mu.Lock()
+		for _, mc := range managed {
+			if _, ok := failedManaged[mc.root]; !ok {
+				continue
+			}
+			m.processes[mc.root] = mc.cmd
+			m.processDone[mc.root] = mc.done
+			m.managedTokens[mc.root] = mc.token
+			if instance, ok := serves[mc.root]; ok {
+				m.serves[mc.root] = instance
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	// Convert managed processes whose port was not freed into restored
+	// (blocking) records so EnsureRunning keeps referencing the endpoint and
+	// never starts a duplicate on the occupied port.
+	if len(blockedManaged) > 0 {
+		m.mu.Lock()
+		for root, proc := range blockedManaged {
+			delete(m.managedTokens, root)
+			m.restored[root] = proc
+			if instance, ok := serves[root]; ok {
+				m.serves[root] = instance
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	// Delete store rows for cleanly-killed managed serves and cleanly retired
+	// restored serves. Preserve rows for unverified restored serves, any restored
+	// serve whose retirement failed, any managed serve whose kill failed, and any
+	// managed serve whose port was not freed.
+	if m.store != nil {
+		if rows, err := m.store.list(); err == nil {
+			for _, row := range rows {
+				if _, keep := preserve[row.ServeRoot]; keep {
+					continue
+				}
+				if _, keep := failed[row.ServeRoot]; keep {
+					continue
+				}
+				if _, keep := failedManaged[row.ServeRoot]; keep {
+					continue
+				}
+				if _, keep := blockedManaged[row.ServeRoot]; keep {
+					continue
+				}
+				if err := m.store.delete(row.ServeRoot); err != nil {
+					m.logger.Warn("delete opencode serve row failed",
+						zap.String("serveRoot", row.ServeRoot),
+						zap.Error(err),
+					)
+				}
+			}
+		}
+	}
+
+	// Re-add restored processes whose retirement failed so tracking, serves, and
+	// the store row remain consistent.
+	if len(failed) > 0 {
+		m.mu.Lock()
+		for root, proc := range failed {
+			m.restored[root] = proc
+			if instance, ok := serves[root]; ok {
+				m.serves[root] = instance
+			}
+		}
+		m.mu.Unlock()
 	}
 	m.lifecycleMu.Unlock()
 	m.notifyServeChange()
@@ -658,10 +1029,10 @@ func (m *OpencodeManager) Status() []OpencodeServeStatus {
 		restored := false
 		if running {
 			pid = cmd.Process.Pid
-		} else if restoredPID, ok := m.restored[serveRoot]; ok {
+		} else if restoredProc, ok := m.restored[serveRoot]; ok {
 			running = true
 			restored = true
-			pid = restoredPID
+			pid = restoredProc.PID
 		}
 		status := OpencodeServeStatus{
 			ServeRoot:        instance.ServeRoot,

@@ -494,7 +494,7 @@ func setServeInstanceForTest(t *testing.T, manager *OpencodeManager, serveRoot s
 	projectID := "proj_" + filepath.Base(serveRoot)
 	manager.projectIDsByPath[serveRoot] = projectID
 	manager.serves[serveRoot] = &ServeInstance{ServeRoot: serveRoot, Host: host, Port: port, ProjectID: projectID}
-	manager.restored[serveRoot] = port
+	manager.restored[serveRoot] = restoredProcess{PID: port}
 	manager.mu.Unlock()
 	manager.notifyServeChange()
 }

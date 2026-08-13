@@ -14,12 +14,13 @@ type OpencodeServeStore struct {
 }
 
 type persistedOpencodeServe struct {
-	ServeRoot string
-	Host      string
-	Port      int
-	PID       int
-	StartedAt time.Time
-	UpdatedAt time.Time
+	ServeRoot      string
+	Host           string
+	Port           int
+	PID            int
+	StartedAt      time.Time
+	UpdatedAt      time.Time
+	OwnershipToken string
 }
 
 func OpenOpencodeServeStore() (*OpencodeServeStore, error) {
@@ -70,11 +71,48 @@ CREATE TABLE IF NOT EXISTS opencode_serves (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_opencode_serves_host_port ON opencode_serves(host, port);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	hasToken, err := s.columnExists("opencode_serves", "ownership_token")
+	if err != nil {
+		return err
+	}
+	if !hasToken {
+		if _, err := s.db.Exec(`ALTER TABLE opencode_serves ADD COLUMN ownership_token TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *OpencodeServeStore) columnExists(table, column string) (bool, error) {
+	rows, err := s.db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			typ     string
+			notnull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *OpencodeServeStore) list() ([]persistedOpencodeServe, error) {
-	rows, err := s.db.Query("SELECT project_path, host, port, pid, started_at, updated_at FROM opencode_serves ORDER BY started_at")
+	rows, err := s.db.Query("SELECT project_path, host, port, pid, started_at, updated_at, ownership_token FROM opencode_serves ORDER BY started_at")
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +122,7 @@ func (s *OpencodeServeStore) list() ([]persistedOpencodeServe, error) {
 	for rows.Next() {
 		var serve persistedOpencodeServe
 		var startedAtText, updatedAtText string
-		if err := rows.Scan(&serve.ServeRoot, &serve.Host, &serve.Port, &serve.PID, &startedAtText, &updatedAtText); err != nil {
+		if err := rows.Scan(&serve.ServeRoot, &serve.Host, &serve.Port, &serve.PID, &startedAtText, &updatedAtText, &serve.OwnershipToken); err != nil {
 			return nil, err
 		}
 		serve.StartedAt, _ = time.Parse(time.RFC3339Nano, startedAtText)
@@ -101,14 +139,16 @@ func (s *OpencodeServeStore) upsert(serve persistedOpencodeServe) error {
 		startedAt = now
 	}
 	_, err := s.db.Exec(`
-INSERT INTO opencode_serves (project_path, host, port, base_url, pid, started_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO opencode_serves (project_path, host, port, base_url, pid, started_at, updated_at, ownership_token)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(project_path) DO UPDATE SET
   host = excluded.host,
   port = excluded.port,
   base_url = excluded.base_url,
   pid = excluded.pid,
-  updated_at = excluded.updated_at`,
+  started_at = excluded.started_at,
+  updated_at = excluded.updated_at,
+  ownership_token = excluded.ownership_token`,
 		serve.ServeRoot,
 		serve.Host,
 		serve.Port,
@@ -116,6 +156,7 @@ ON CONFLICT(project_path) DO UPDATE SET
 		serve.PID,
 		startedAt.Format(time.RFC3339Nano),
 		now.Format(time.RFC3339Nano),
+		serve.OwnershipToken,
 	)
 	return err
 }

@@ -249,7 +249,11 @@ func TestAttachStoreRestoresValidServe(t *testing.T) {
 	}
 }
 
-func TestAttachStoreDeletesInvalidServe(t *testing.T) {
+// TestAttachStorePreservesInvalidServe verifies the fail-closed behavior: an
+// unhealthy restored record whose ownership cannot be verified is preserved
+// (tracking + store row) rather than deleted, so the agent never starts a
+// duplicate serve on a port that might be held by an unrelated process.
+func TestAttachStorePreservesInvalidServe(t *testing.T) {
 	workspace := t.TempDir()
 	store := newTestServeStore(t)
 	if err := store.upsert(persistedOpencodeServe{ServeRoot: workspace, Host: "127.0.0.1", Port: 4100, PID: 12345}); err != nil {
@@ -261,15 +265,15 @@ func TestAttachStoreDeletesInvalidServe(t *testing.T) {
 	if err := manager.AttachStore(store); err != nil {
 		t.Fatalf("attach store: %v", err)
 	}
-	if statuses := manager.Status(); len(statuses) != 0 {
-		t.Fatalf("expected invalid serve to be ignored, got %#v", statuses)
+	if statuses := manager.Status(); len(statuses) != 1 || !statuses[0].Restored {
+		t.Fatalf("expected invalid serve to be preserved as restored, got %#v", statuses)
 	}
 	serves, err := store.list()
 	if err != nil {
 		t.Fatalf("list store: %v", err)
 	}
-	if len(serves) != 0 {
-		t.Fatalf("expected invalid serve to be deleted, got %#v", serves)
+	if len(serves) != 1 {
+		t.Fatalf("expected invalid serve row to be preserved, got %#v", serves)
 	}
 }
 
