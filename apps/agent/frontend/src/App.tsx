@@ -6,7 +6,7 @@ import { EventsOn } from "../wailsjs/runtime/runtime";
 import { emptyConfig } from "./constants";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import type { AgentConfig, AgentStatus, MessageState } from "./types";
+import type { AgentConfig, AgentStatus, MessageState, PiRuntimeStatus } from "./types";
 import { safeURLHost, isClearingDeviceCredential, CLEAR_CREDENTIAL_CONFIRM_MESSAGE } from "./utils/config";
 
 export function App() {
@@ -122,6 +122,8 @@ export function App() {
   const runtimeAvailable = status.runtimeAvailable !== false;
   const opencodeServes = Array.isArray(status.opencodeServes) ? status.opencodeServes : [];
 
+  const piRuntime = status.piRuntime as PiRuntimeStatus | undefined;
+
   const dashboardProps = {
     cloudHost,
     config,
@@ -136,6 +138,7 @@ export function App() {
     reload,
     rootCount,
     opencodeServes,
+    piRuntime,
     version,
   };
 

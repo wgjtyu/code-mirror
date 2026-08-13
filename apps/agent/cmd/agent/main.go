@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"code-mirror/apps/agent/internal/agent"
 	agentlog "code-mirror/apps/agent/internal/logging"
@@ -51,6 +53,11 @@ func main() {
 		return
 	}
 
+	if config.BackendKind == string(protocol.BackendKindPi) {
+		runPiBackend(logger, config)
+		return
+	}
+
 	if config.BackendKind != string(protocol.BackendKindOpencode) {
 		logger.Warn("agent backend runtime not yet available; tunnel connects without local runtime", zap.String("backendKind", config.BackendKind))
 		tunnel := agent.TunnelClient{
@@ -61,7 +68,9 @@ func main() {
 			Handler:     agent.UnsupportedBackendHandler,
 			Logger:      logger,
 		}
-		if err := tunnel.Run(context.Background()); err != nil {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := tunnel.Run(ctx); err != nil {
 			logger.Fatal("agent tunnel stopped with error", zap.Error(err))
 		}
 		return
@@ -83,7 +92,46 @@ func main() {
 		OnDisconnect: direct.CloseAll,
 		Logger:       logger,
 	}
-	if err := tunnel.Run(context.Background()); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := tunnel.Run(ctx); err != nil {
+		logger.Fatal("agent tunnel stopped with error", zap.Error(err))
+	}
+}
+
+func runPiBackend(logger *zap.Logger, config agent.Config) {
+	logger.Info("agent pi backend starting", zap.String("piBridgePath", config.PiBridgePath), zap.String("piNodePath", config.PiNodePath))
+	piRuntime := agent.NewPiRuntime(config, logger)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	doneCh, err := piRuntime.StartAsync(ctx)
+	if err != nil {
+		logger.Warn("agent pi runtime failed to launch", zap.Error(err))
+	}
+	defer piRuntime.Stop()
+
+	// Log readiness asynchronously; tunnel connects immediately (health 503 until ready).
+	if doneCh != nil {
+		go func() {
+			<-doneCh
+			if piRuntime.IsReady() {
+				logger.Info("pi runtime ready", zap.String("category", string(piRuntime.Status().ErrorCategory)))
+			} else {
+				logger.Warn("pi runtime failed", zap.String("category", string(piRuntime.Status().ErrorCategory)))
+			}
+		}()
+	}
+
+	tunnel := agent.TunnelClient{
+		CloudURL:    config.CloudURL,
+		DeviceID:    config.DeviceID,
+		DeviceToken: config.DeviceToken,
+		BackendKind: config.BackendKind,
+		Handler:     piRuntime.Handle,
+		Logger:      logger,
+	}
+	if err := tunnel.Run(ctx); err != nil {
 		logger.Fatal("agent tunnel stopped with error", zap.Error(err))
 	}
 }

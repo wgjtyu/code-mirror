@@ -36,6 +36,7 @@ type DesktopApp struct {
 	config           agent.Config
 	cancel           context.CancelFunc
 	manager          *agent.OpencodeManager
+	piRuntime        *agent.PiRuntime
 	store            *agent.OpencodeServeStore
 	status           string
 	runtimeAvailable bool
@@ -76,16 +77,24 @@ func (a *DesktopApp) statusLocked() map[string]any {
 		connectionStatus = "not_configured"
 	}
 
-	return map[string]any{
+	runtimeAvailable := runtimeAvailableForPi(a.config, a.runtimeAvailable, a.piRuntime != nil && a.piRuntime.IsReady())
+
+	status := map[string]any{
 		"cloudUrl":         a.config.CloudURL,
 		"deviceId":         a.config.DeviceID,
 		"hasDeviceToken":   a.config.DeviceToken != "",
 		"workspaceRoots":   a.config.WorkspaceRoots,
 		"configured":       a.config.CloudURL != "" && a.config.DeviceID != "" && a.config.DeviceToken != "",
 		"connectionStatus": connectionStatus,
-		"runtimeAvailable": a.runtimeAvailable,
+		"runtimeAvailable": runtimeAvailable,
 		"opencodeServes":   opencodeServes,
 	}
+	if a.piRuntime != nil {
+		status["piRuntime"] = a.piRuntime.Status()
+	} else {
+		status["piRuntime"] = agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: a.config.PiBridgePath != ""}
+	}
+	return status
 }
 
 func (a *DesktopApp) emitStatus() {
@@ -138,8 +147,11 @@ func (a *DesktopApp) SaveConfig(config agent.Config) error {
 	a.mu.Lock()
 	a.config = agent.LoadConfig()
 	a.logger.Info("agent config saved", zap.String("cloudURL", a.config.CloudURL), zap.String("deviceID", a.config.DeviceID), zap.Int("workspaceRootCount", len(a.config.WorkspaceRoots)), zap.Bool("autoUpdate", a.config.AutoUpdate))
-	a.restartLocked()
+	detached := a.restartLocked()
 	a.mu.Unlock()
+	if detached != nil {
+		detached.Stop()
+	}
 	a.emitStatus()
 	return nil
 }
@@ -156,12 +168,15 @@ func (a *DesktopApp) startup(ctx context.Context) {
 	a.logger.Info("agent desktop starting", zap.String("environment", Environment), zap.String("logPath", a.logPath))
 	a.mu.Lock()
 	a.ctx = ctx
-	a.restartLocked()
+	detached := a.restartLocked()
 	a.mu.Unlock()
+	if detached != nil {
+		detached.Stop()
+	}
 	a.emitStatus()
 }
 
-func (a *DesktopApp) restartLocked() {
+func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 	if a.cancel != nil {
 		a.logger.Info("agent tunnel stopping before restart")
 		a.cancel()
@@ -171,6 +186,10 @@ func (a *DesktopApp) restartLocked() {
 		a.manager.StopAll()
 		a.manager = nil
 	}
+	// Detach the Pi runtime under lock; caller must stop it OUTSIDE the lock
+	// to avoid blocking reap under mutex.
+	detached := a.piRuntime
+	a.piRuntime = nil
 	if a.store != nil {
 		_ = a.store.Close()
 		a.store = nil
@@ -178,7 +197,7 @@ func (a *DesktopApp) restartLocked() {
 	a.status = "not_configured"
 	a.runtimeAvailable = true
 	if a.ctx == nil {
-		return
+		return detached
 	}
 
 	config := a.config
@@ -189,7 +208,7 @@ func (a *DesktopApp) restartLocked() {
 		} else {
 			a.logger.Info("agent tunnel disabled: config incomplete", zap.Bool("hasCloudURL", config.CloudURL != ""), zap.Bool("hasDeviceID", config.DeviceID != ""), zap.Bool("hasDeviceToken", config.DeviceToken != ""))
 		}
-		return
+		return detached
 	}
 
 	runCtx, cancel := context.WithCancel(a.ctx)
@@ -202,9 +221,14 @@ func (a *DesktopApp) restartLocked() {
 
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
+	if config.BackendKind == string(protocol.BackendKindPi) {
+		a.startPiBackend(runCtx, config)
+		return detached
+	}
+
 	if config.BackendKind != string(protocol.BackendKindOpencode) {
 		a.startUnsupportedBackendTunnel(runCtx, config)
-		return
+		return detached
 	}
 
 	agent.EnsureMCPRegistered()
@@ -239,8 +263,13 @@ func (a *DesktopApp) restartLocked() {
 			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
 		}
 	}()
+	return detached
 }
 
+// runtimeStateFor reports the connection status and whether the backend is
+// supported by this build. For Pi, runtimeAvailable here means "the backend
+// code path exists"; the frontend field is later overridden with actual
+// readiness from PiRuntime state.
 func runtimeStateFor(config agent.Config) (status string, runtimeAvailable bool) {
 	if err := agent.ValidateConfig(config); err != nil {
 		return "invalid_config", true
@@ -248,7 +277,71 @@ func runtimeStateFor(config agent.Config) (status string, runtimeAvailable bool)
 	if config.CloudURL == "" || config.DeviceID == "" || config.DeviceToken == "" {
 		return "not_configured", true
 	}
-	return "connecting", config.BackendKind == string(protocol.BackendKindOpencode)
+	return "connecting", true
+}
+
+// runtimeAvailableForPi computes the frontend runtimeAvailable flag. For non-Pi
+// backends it returns defaultAvailable unchanged. For Pi it reports the actual
+// child readiness (piReady), falling back to defaultAvailable when no runtime is
+// yet tracked. Pure: no locks, no I/O.
+func runtimeAvailableForPi(config agent.Config, defaultAvailable bool, piReady bool) bool {
+	if config.BackendKind != string(protocol.BackendKindPi) {
+		return defaultAvailable
+	}
+	return piReady
+}
+
+func (a *DesktopApp) startPiBackend(runCtx context.Context, config agent.Config) {
+	a.logger.Info("agent pi backend starting", zap.String("piBridgePath", config.PiBridgePath), zap.String("piNodePath", config.PiNodePath))
+	piRuntime := agent.NewPiRuntime(config, a.logger)
+	doneCh, err := piRuntime.StartAsync(runCtx)
+	if err != nil {
+		a.logger.Warn("agent pi runtime failed to launch", zap.Error(err))
+	}
+	a.piRuntime = piRuntime
+
+	// Capture identity so the goroutine never touches a replaced runtime.
+	rt := piRuntime
+
+	// Reflect readiness asynchronously, only if this runtime is still current.
+	go func() {
+		if doneCh != nil {
+			<-doneCh
+		}
+		a.mu.Lock()
+		stillCurrent := a.piRuntime == rt
+		a.mu.Unlock()
+		if stillCurrent {
+			a.emitStatus()
+		}
+	}()
+
+	tunnel := agent.TunnelClient{
+		CloudURL:    config.CloudURL,
+		DeviceID:    config.DeviceID,
+		DeviceToken: config.DeviceToken,
+		BackendKind: config.BackendKind,
+		Handler:     piRuntime.Handle,
+		OnStatus:    a.setConnectionStatus,
+		Logger:      a.logger,
+	}
+	go func() {
+		if err := tunnel.Run(runCtx); err != nil {
+			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
+		}
+		// Stop the runtime only if it is still the current one. Do the blocking
+		// Stop outside the app lock to avoid deadlock.
+		a.mu.Lock()
+		stillCurrent := a.piRuntime == rt
+		if stillCurrent {
+			a.piRuntime = nil
+		}
+		a.mu.Unlock()
+		if stillCurrent {
+			rt.Stop()
+		}
+		a.emitStatus()
+	}()
 }
 
 func (a *DesktopApp) startUnsupportedBackendTunnel(runCtx context.Context, config agent.Config) {
@@ -279,16 +372,22 @@ func (a *DesktopApp) setConnectionStatus(status string) {
 func (a *DesktopApp) shutdown(ctx context.Context) {
 	a.logger.Info("agent desktop shutting down")
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.cancel != nil {
 		a.cancel()
 	}
 	if a.manager != nil {
 		a.manager.StopAll()
 	}
+	detached := a.piRuntime
+	a.piRuntime = nil
 	if a.store != nil {
 		_ = a.store.Close()
 		a.store = nil
+	}
+	a.mu.Unlock()
+	// Stop outside lock to avoid blocking reap under mutex.
+	if detached != nil {
+		detached.Stop()
 	}
 }
 

@@ -120,6 +120,39 @@ func TestLoadConfigDefaultsMissingBackendKindToOpencode(t *testing.T) {
 	}
 }
 
+func TestLoadConfigDefaultsPiNodePath(t *testing.T) {
+	setConfigHome(t)
+	config := LoadConfig()
+	if config.PiNodePath != "node" {
+		t.Fatalf("expected default piNodePath %q, got %q", "node", config.PiNodePath)
+	}
+	if config.PiBridgePath != "" {
+		t.Fatalf("expected empty default piBridgePath, got %q", config.PiBridgePath)
+	}
+}
+
+func TestSaveConfigRoundTripsPiPaths(t *testing.T) {
+	setConfigHome(t)
+	config := Config{
+		CloudURL:     "https://cloud.example.com",
+		DeviceID:     "dev_pi",
+		DeviceToken:  "token_pi",
+		BackendKind:  "pi",
+		PiNodePath:   "/usr/local/bin/node",
+		PiBridgePath: "/opt/cm/pi-bridge/dist/main.js",
+	}
+	if err := SaveConfig(config); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	loaded := LoadConfig()
+	if loaded.PiNodePath != config.PiNodePath {
+		t.Fatalf("piNodePath round-trip failed: %q", loaded.PiNodePath)
+	}
+	if loaded.PiBridgePath != config.PiBridgePath {
+		t.Fatalf("piBridgePath round-trip failed: %q", loaded.PiBridgePath)
+	}
+}
+
 func TestLoadConfigIgnoresEnvironmentVariables(t *testing.T) {
 	setConfigHome(t)
 	t.Setenv("CODE_MIRROR_CLOUD_URL", "https://env.example.com")

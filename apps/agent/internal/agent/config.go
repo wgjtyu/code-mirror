@@ -18,6 +18,8 @@ type Config struct {
 	BackendKind    string   `json:"backendKind"`
 	OpencodePath   string   `json:"opencodePath"`
 	OpencodeHost   string   `json:"opencodeHost"`
+	PiNodePath     string   `json:"piNodePath"`
+	PiBridgePath   string   `json:"piBridgePath"`
 	PortBase       int      `json:"portBase"`
 	WorkspaceRoots []string `json:"workspaceRoots"`
 	UpdateURL      string   `json:"updateUrl"`
@@ -87,6 +89,7 @@ func DefaultConfig() Config {
 	return Config{
 		OpencodePath: "opencode",
 		OpencodeHost: "127.0.0.1",
+		PiNodePath:   "node",
 		PortBase:     4096,
 	}
 }
@@ -100,6 +103,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.OpencodeHost == "" {
 		c.OpencodeHost = "127.0.0.1"
+	}
+	if c.PiNodePath == "" {
+		c.PiNodePath = "node"
 	}
 	if c.PortBase == 0 {
 		c.PortBase = 4096

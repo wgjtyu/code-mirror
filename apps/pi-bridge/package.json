@@ -1,0 +1,23 @@
+{
+  "name": "code-mirror-pi-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code Mirror Pi SDK sidecar bridge (JSONL-over-stdio)",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/bridge.test.ts test/smoke_real_sdk.test.ts",
+    "test:protocol": "node --test test/bridge.test.ts"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "0.84.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "typescript": "5.6.3"
+  }
+}

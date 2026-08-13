@@ -102,26 +102,45 @@ export function SettingsPage(props: SettingsPageProps) {
           </label>
         </section>
 
-        <section className="form-section">
-          <div className="section-copy">
-            <h3>Opencode Runtime</h3>
-            <p>The Agent starts one shared local opencode serve behind the tunnel. Keep the host loopback-only.</p>
-          </div>
-          <div className="field-grid three">
-            <label className="field">
-              <span>Opencode Path</span>
-              <input value={config.opencodePath} onChange={(event) => setConfig({ ...config, opencodePath: event.target.value })} />
-            </label>
-            <label className="field">
-              <span>Opencode Host</span>
-              <input value={config.opencodeHost} onChange={(event) => setConfig({ ...config, opencodeHost: event.target.value })} />
-            </label>
-            <label className="field">
-              <span>Port Base</span>
-              <input type="number" value={config.portBase} onChange={(event) => setConfig({ ...config, portBase: Number(event.target.value) })} />
-            </label>
-          </div>
-        </section>
+        {config.backendKind === "opencode" ? (
+          <section className="form-section">
+            <div className="section-copy">
+              <h3>Opencode Runtime</h3>
+              <p>The Agent starts one shared local opencode serve behind the tunnel. Keep the host loopback-only.</p>
+            </div>
+            <div className="field-grid three">
+              <label className="field">
+                <span>Opencode Path</span>
+                <input value={config.opencodePath} onChange={(event) => setConfig({ ...config, opencodePath: event.target.value })} />
+              </label>
+              <label className="field">
+                <span>Opencode Host</span>
+                <input value={config.opencodeHost} onChange={(event) => setConfig({ ...config, opencodeHost: event.target.value })} />
+              </label>
+              <label className="field">
+                <span>Port Base</span>
+                <input type="number" value={config.portBase} onChange={(event) => setConfig({ ...config, portBase: Number(event.target.value) })} />
+              </label>
+            </div>
+          </section>
+        ) : (
+          <section className="form-section">
+            <div className="section-copy">
+              <h3>Pi Runtime</h3>
+              <p>The Agent spawns a local Pi SDK sidecar over JSONL-over-stdio. Paths are local to this machine.</p>
+            </div>
+            <div className="field-grid">
+              <label className="field">
+                <span>Pi Node Path</span>
+                <input value={config.piNodePath} onChange={(event) => setConfig({ ...config, piNodePath: event.target.value })} placeholder="node" />
+              </label>
+              <label className="field wide">
+                <span>Pi Bridge Path</span>
+                <input value={config.piBridgePath} onChange={(event) => setConfig({ ...config, piBridgePath: event.target.value })} placeholder="/path/to/apps/pi-bridge/dist/main.js" />
+              </label>
+            </div>
+          </section>
+        )}
 
         <section className="form-section compact-section">
           <div className="section-copy">

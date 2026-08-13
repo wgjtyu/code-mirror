@@ -185,8 +185,13 @@ func (s *Server) handleDirectConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	if !s.canAccessDevice(user, r.PathValue("id"), resourceRoleViewer) {
+	deviceID := r.PathValue("id")
+	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if s.devices.backendKind(deviceID) == protocol.BackendKindPi {
+		writeJSON(w, http.StatusOK, directConfigResponse{Enabled: false, STUNURLs: nil})
 		return
 	}
 	writeJSON(w, http.StatusOK, directConfigResponse{Enabled: len(s.config.DirectSTUNURLs) > 0, STUNURLs: s.config.DirectSTUNURLs})
@@ -202,6 +207,10 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if s.devices.backendKind(deviceID) == protocol.BackendKindPi {
+		writeError(w, http.StatusNotImplemented, "direct_not_supported", "direct mode is not supported for pi devices")
 		return
 	}
 	if len(s.config.DirectSTUNURLs) == 0 {

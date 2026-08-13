@@ -5,6 +5,8 @@ export type AgentConfig = {
   backendKind: "opencode" | "pi";
   opencodePath: string;
   opencodeHost: string;
+  piNodePath: string;
+  piBridgePath: string;
   portBase: number;
   workspaceRoots: string[];
   updateUrl: string;
@@ -29,6 +31,25 @@ export type OpencodeServe = {
   statusError?: string;
 };
 
+export type PiRuntimeStatus = {
+  state?: "starting" | "ready" | "unhealthy" | "stopped" | "not_configured";
+  sdkVersion?: string;
+  protocolVersion?: string;
+  pid?: number;
+  configured?: boolean;
+  capabilities?: {
+    health: boolean;
+    chat: boolean;
+    events: boolean;
+    direct: boolean;
+    sdkPackage: string;
+    sdkVersion: string;
+    protocolVersion: string;
+  };
+  error?: string;
+  errorCategory?: string;
+};
+
 export type AgentStatus = {
   cloudUrl?: string;
   deviceId?: string;
@@ -38,6 +59,7 @@ export type AgentStatus = {
   connectionStatus?: ConnectionStatus;
   runtimeAvailable?: boolean;
   opencodeServes?: OpencodeServe[];
+  piRuntime?: PiRuntimeStatus;
 };
 
 export type MessageState = {

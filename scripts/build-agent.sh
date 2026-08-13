@@ -7,6 +7,12 @@ VERSION="${VERSION:-$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || p
 
 mkdir -p "$OUT_DIR"
 
+# Build the Pi bridge only when explicitly requested via BUILD_PI_BRIDGE=1,
+# which delegates to build-pi-bridge.sh (fails clearly if prerequisites missing).
+if [ "${BUILD_PI_BRIDGE:-0}" = "1" ]; then
+  bash "$ROOT_DIR/scripts/build-pi-bridge.sh" "$ROOT_DIR"
+fi
+
 go build \
   -ldflags "-s -w -X code-mirror/apps/agent/internal/agent.Version=$VERSION" \
   -o "$OUT_DIR/code-mirror-agent" \

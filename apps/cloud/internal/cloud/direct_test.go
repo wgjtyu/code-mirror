@@ -35,6 +35,26 @@ func TestDirectConfigDisabledAndNoStore(t *testing.T) {
 	}
 }
 
+func TestDirectDisabledForPiDevice(t *testing.T) {
+	server := NewServer(Config{Username: "admin", Password: "secret", DirectSTUNURLs: []string{"stun:stun.example.com:3478"}})
+	cookie := login(t, server)
+	device := createDeviceForTestBackend(t, server, cookie, "pi-box", "pi").Device
+
+	recorder := directRequest(t, server, cookie, http.MethodGet, "/api/devices/"+device.ID+"/direct/config", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("config = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var response directConfigResponse
+	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil || response.Enabled || len(response.STUNURLs) != 0 {
+		t.Fatalf("pi direct config = %#v, %v", response, err)
+	}
+
+	recorder = directRequest(t, server, cookie, http.MethodPost, "/api/devices/"+device.ID+"/direct/offer", `{"offerSdp":"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\nc=IN IP4 0.0.0.0\r\na=sctp-port:5000\r\na=candidate:1 1 udp 1 192.0.2.1 9 typ host\r\n"}`)
+	if recorder.Code != http.StatusNotImplemented {
+		t.Fatalf("pi direct offer = %d, want 501", recorder.Code)
+	}
+}
+
 func TestDirectOfferForwardsAuthoritativeScopeAndSTUN(t *testing.T) {
 	server, cookie, device, testServer := newDirectTestServer(t)
 	defer testServer.Close()
