@@ -1,5 +1,4 @@
-import { Alert, Button, Code, Group, Modal, Stack, Text, TextInput } from "@mantine/core";
-import { FormEvent, useEffect, useState } from "react";
+import { Alert, Button, Code, Group, Modal, Stack, Text } from "@mantine/core";
 import { SessionDeletionState } from "./useSessionDeletion";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
 
@@ -13,23 +12,11 @@ export function SessionDeletionModal({ state, onClose, onConfirm }: Props) {
   const { target, busy, error } = state;
   const opened = Boolean(target);
   const { handleClose } = useMobileOverlay("session-deletion", opened, onClose);
-  const [confirm, setConfirm] = useState("");
-  useEffect(() => {
-    setConfirm("");
-  }, [target?.id]);
-  const expected = target?.title?.trim() || target?.id || "";
-  const confirmValue = confirm.trim();
-  const confirmDisabled = !expected || confirmValue !== expected;
   function close() {
     if (!busy) {
-      setConfirm("");
       handleClose();
     }
   }
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!confirmDisabled) onConfirm();
-  };
   return (
     <Modal
       opened={opened}
@@ -41,46 +28,34 @@ export function SessionDeletionModal({ state, onClose, onConfirm }: Props) {
       title="Delete session"
       closeButtonProps={{ "aria-label": "Close session deletion dialog" }}
     >
-      <form onSubmit={submit}>
-        <Stack gap="md">
-          {error && (
-            <Alert color="red" title="Request failed">
-              {error}
-            </Alert>
-          )}
-          <Alert color="red" title="This permanently deletes Cloud data">
-            <Text size="sm">
-              This will permanently delete the session <Code>{target?.id}</Code> and
-              any child sessions (sub-agents) it owns. Workspace files on the
-              Agent are not deleted.
-            </Text>
+      <Stack gap="md">
+        {error && (
+          <Alert color="red" title="Request failed">
+            {error}
           </Alert>
+        )}
+        <Alert color="red" title="This permanently deletes Cloud data">
           <Text size="sm">
-            Type <Code>{expected}</Code> to confirm.
+            This will permanently delete the session <Code>{target?.id}</Code> and
+            any child sessions (sub-agents) it owns. Workspace files on the
+            Agent are not deleted.
           </Text>
-          <TextInput
-            aria-label="Confirm session title"
-            value={confirm}
-            onChange={(event) => setConfirm(event.currentTarget.value)}
-            autoFocus
+        </Alert>
+        <Group justify="flex-end">
+          <Button variant="default" onClick={close} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            color="red"
+            loading={busy}
             disabled={busy}
-            placeholder={expected}
-          />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={close} disabled={busy}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              color="red"
-              loading={busy}
-              disabled={confirmDisabled}
-            >
-              Delete session
-            </Button>
-          </Group>
-        </Stack>
-      </form>
+            onClick={onConfirm}
+          >
+            Delete session
+          </Button>
+        </Group>
+      </Stack>
     </Modal>
   );
 }

@@ -33,7 +33,7 @@ describe("SessionDeletionModal", () => {
     expect(container.querySelector("[role='dialog']")).not.toBeInTheDocument();
   });
 
-  it("disables the confirm button until the title confirmation matches", () => {
+  it("deletes on click without typing the title", async () => {
     const onConfirm = vi.fn();
     renderModal(
       state({
@@ -41,39 +41,21 @@ describe("SessionDeletionModal", () => {
       }),
       onConfirm,
     );
-    const submit = screen.getByRole("button", { name: "Delete session" });
-    expect(submit).toBeDisabled();
-  });
-
-  it("accepts the title and falls back to the id when the title is missing", async () => {
-    const onConfirm = vi.fn();
-    renderModal(
-      state({
-        target: { id: "ses_target", deviceId: "dev_1", accessRole: "owner" },
-      }),
-      onConfirm,
-    );
-    const input = screen.getByLabelText("Confirm session title");
-    await userEvent.type(input, "ses_target");
+    expect(screen.queryByLabelText("Confirm session title")).not.toBeInTheDocument();
     const submit = screen.getByRole("button", { name: "Delete session" });
     expect(submit).not.toBeDisabled();
     await userEvent.click(submit);
     expect(onConfirm).toHaveBeenCalled();
   });
 
-  it("accepts the title when the user types the full title", async () => {
-    const onConfirm = vi.fn();
+  it("disables the delete button while busy", () => {
     renderModal(
       state({
         target: { id: "ses_target", title: "Target session", deviceId: "dev_1", accessRole: "owner" },
+        busy: true,
       }),
-      onConfirm,
     );
-    const input = screen.getByLabelText("Confirm session title");
-    await userEvent.type(input, "Target session");
-    const submit = screen.getByRole("button", { name: "Delete session" });
-    await userEvent.click(submit);
-    expect(onConfirm).toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Delete session" })).toBeDisabled();
   });
 
   it("surfaces the deletion error returned from the API", () => {
