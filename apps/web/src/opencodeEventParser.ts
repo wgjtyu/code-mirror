@@ -113,7 +113,38 @@ export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | 
       preferenceRevision: normalizePreferenceRevision(payload.revision),
     };
   }
+  if (type === "session_deleted") {
+    return {
+      ...event,
+      deviceId: stringPartValue(payload.deviceId) || stringPartValue(context.deviceId),
+      projectID: stringPartValue(payload.projectId) || event.projectID,
+      deletedSessionIDs: extractDeletedSessionIDs(payload),
+    };
+  }
   return event;
+}
+
+function extractDeletedSessionIDs(payload: Record<string, unknown>): string[] {
+  const candidates: unknown[] = [
+    payload.deletedSessionIds,
+    payload.deletedSessionIDs,
+    payload.sessionIds,
+    payload.sessionIDs,
+    payload.deleted_session_ids,
+  ];
+  if (isObject(payload.properties)) {
+    candidates.push(
+      payload.properties.deletedSessionIds,
+      payload.properties.deletedSessionIDs,
+      payload.properties.sessionIds,
+    );
+  }
+  for (const candidate of candidates) {
+    if (!Array.isArray(candidate)) continue;
+    const ids = candidate.filter((entry): entry is string => typeof entry === "string" && Boolean(entry));
+    if (ids.length > 0) return ids;
+  }
+  return [];
 }
 
 export function normalizeTodos(value: unknown): Todo[] {

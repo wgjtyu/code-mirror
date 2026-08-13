@@ -27,7 +27,7 @@ func TestBindAndCleanMessageBlobsAuthenticatesAndBinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clean, err := bindAndCleanMessageBlobs(out, generated, s, "project", "session", "m")
+	clean, err := bindAndCleanMessageBlobs(out, generated, s, "project", "session", "m", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestBindAndCleanMessageBlobsRejectsForgedAndMalformedDescriptors(t *testing
 		}
 		mutate(v)
 		b, _ := json.Marshal(v)
-		if _, err := bindAndCleanMessageBlobs(b, generated, s, "p", "s", "m"); err == nil {
+		if _, err := bindAndCleanMessageBlobs(b, generated, s, "p", "s", "m", false); err == nil {
 			t.Fatal("accepted mutated descriptor")
 		}
 		for token, g := range generated {
@@ -93,7 +93,7 @@ func TestBindAndCleanMessageBlobsRejectsForgedAndMalformedDescriptors(t *testing
 	delete(part, "diff")
 	part["forged"] = map[string]any{"type": messageBlobType, "blobID": d["blobID"], "size": d["size"], "field": "diff", "_cmToken": "unknown"}
 	b, _ := json.Marshal(v)
-	if _, err := bindAndCleanMessageBlobs(b, generated, s, "p", "s", "m"); err == nil {
+	if _, err := bindAndCleanMessageBlobs(b, generated, s, "p", "s", "m", false); err == nil {
 		t.Fatal("accepted missing generated token")
 	}
 	for _, g := range generated {
@@ -744,20 +744,25 @@ func TestAgentProxyRehydrateSlotBoundsDistinctCacheMisses(t *testing.T) {
 
 func TestSharedRehydrateDurationUsesOuterDeadlineMargin(t *testing.T) {
 	now := time.Unix(100, 0)
-	deadline := func(d time.Duration) context.Context {
-		ctx, _ := context.WithDeadline(context.Background(), now.Add(d))
-		return ctx
+	deadline := func(d time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithDeadline(context.Background(), now.Add(d))
 	}
 	if got, ok := sharedRehydrateDuration(context.Background(), now); !ok || got != sharedRehydrateTimeout {
 		t.Fatalf("no deadline=%s %v", got, ok)
 	}
-	if got, ok := sharedRehydrateDuration(deadline(2*time.Minute), now); !ok || got != sharedRehydrateTimeout {
+	ctx1, cancel1 := deadline(2 * time.Minute)
+	defer cancel1()
+	if got, ok := sharedRehydrateDuration(ctx1, now); !ok || got != sharedRehydrateTimeout {
 		t.Fatalf("long deadline=%s %v", got, ok)
 	}
-	if got, ok := sharedRehydrateDuration(deadline(30*time.Second), now); !ok || got != 25*time.Second {
+	ctx2, cancel2 := deadline(30 * time.Second)
+	defer cancel2()
+	if got, ok := sharedRehydrateDuration(ctx2, now); !ok || got != 25*time.Second {
 		t.Fatalf("short deadline=%s %v", got, ok)
 	}
-	if got, ok := sharedRehydrateDuration(deadline(rehydrateCompletionMargin), now); ok || got != 0 {
+	ctx3, cancel3 := deadline(rehydrateCompletionMargin)
+	defer cancel3()
+	if got, ok := sharedRehydrateDuration(ctx3, now); ok || got != 0 {
 		t.Fatalf("expired admission=%s %v", got, ok)
 	}
 }

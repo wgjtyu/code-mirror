@@ -90,6 +90,7 @@ type OpencodeProxy struct {
 	titleMu             sync.Mutex
 	titleInFlight       map[string]bool
 	titleSuppressed     map[string]bool
+	sessionDeleteGate   sessionDeleteGate
 }
 type rehydrateCall struct {
 	done chan struct{}
@@ -129,6 +130,13 @@ func (p *OpencodeProxy) Handle(ctx context.Context, request protocol.Envelope) (
 	}
 	if !protocol.IsAllowedOpencodeRequest(request.Method, request.Path) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "opencode request is not allowed"}, nil
+	}
+	if request.Method == http.MethodDelete {
+		sessionID, ok := protocol.IsCanonicalSessionDeletePath(request.Path)
+		if !ok {
+			return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "invalid session delete path"}, nil
+		}
+		return p.handleSessionDelete(ctx, request, sessionID)
 	}
 	if request.Method == http.MethodGet && request.Path == "/project/current" {
 		return p.handleCurrentProject(ctx, request)
@@ -654,7 +662,7 @@ func (p *OpencodeProxy) doRehydrateMessageBlob(ctx context.Context, request prot
 	if err = parser.space(); err != io.EOF {
 		return fmt.Errorf("invalid message response")
 	}
-	_, err = bindAndCleanMessageBlobs(compact, generated, p.MessageBlobs, request.ProjectPath, sessionID, messageID)
+	_, err = p.bindBlobsWithLease(compact, generated, request.ProjectPath, sessionID, messageID)
 	if err != nil {
 		return err
 	}
@@ -839,6 +847,15 @@ func (p *OpencodeProxy) pageCache() *messagePageCache {
 	return p.messagePageCache
 }
 
+func (p *OpencodeProxy) bindBlobsWithLease(compact []byte, generated map[string]generatedBlob, project, sessionID, messageID string) ([]byte, error) {
+	release, err := p.sessionDeleteGate.acquireMutation(sessionID)
+	skipBind := err != nil
+	if release != nil {
+		defer release()
+	}
+	return bindAndCleanMessageBlobs(compact, generated, p.MessageBlobs, project, sessionID, messageID, skipBind)
+}
+
 func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, retryRestored bool) (protocol.Envelope, error) {
 	baseURL, err := p.baseURL(ctx, request.ProjectPath)
 	if err != nil {
@@ -882,6 +899,13 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 		return protocol.Envelope{}, err
 	}
 	sessionID := messageSessionID(request.Path)
+	if request.Method == http.MethodPost && sessionID != "" {
+		release, gateErr := p.sessionDeleteGate.acquireMutation(sessionID)
+		if gateErr != nil {
+			return protocol.Envelope{OK: false, Status: http.StatusConflict, Error: "session is being deleted"}, nil
+		}
+		defer release()
+	}
 	var mutation messagePageCacheMutation
 	if request.Method == http.MethodPost {
 		mutation = p.pageCache().beginMutation(request.ProjectPath, sessionID)
@@ -1000,7 +1024,7 @@ func (p *OpencodeProxy) handle(ctx context.Context, request protocol.Envelope, r
 	if err == nil && envelope.OK && p.Manager != nil && request.Method == http.MethodGet && request.Path == "/session/status" {
 		envelope, stats = p.mergeSessionStatusResponse(request.ProjectPath, statusSessionIDs, envelope, stats)
 	}
-	if err == nil && envelope.OK && p.Manager != nil && strings.HasPrefix(request.Path, "/session") {
+	if err == nil && envelope.OK && p.Manager != nil && request.Method != http.MethodDelete && strings.HasPrefix(request.Path, "/session") {
 		p.Manager.RememberSessions(request.ProjectPath, envelope.Body)
 	}
 	if err == nil && envelope.OK && request.Method == http.MethodGet && request.Path == "/project" {
@@ -1886,7 +1910,7 @@ func (p *OpencodeProxy) readExactMessageResponse(response *http.Response, reques
 	if err = validateExactMessageIdentity(message, sessionID, messageID); err != nil {
 		return protocol.Envelope{}, stats, err
 	}
-	message, err = bindAndCleanMessageBlobs(message, generated, p.MessageBlobs, request.ProjectPath, sessionID, messageID)
+	message, err = p.bindBlobsWithLease(message, generated, request.ProjectPath, sessionID, messageID)
 	if err != nil {
 		return protocol.Envelope{}, stats, err
 	}
@@ -1980,7 +2004,7 @@ func (p *OpencodeProxy) readPagedMessageResponse(response *http.Response, paging
 		if done {
 			break
 		}
-		message, err = bindAndCleanMessageBlobs(message, generated, p.MessageBlobs, request.ProjectPath, messageSessionID(request.Path), "")
+		message, err = p.bindBlobsWithLease(message, generated, request.ProjectPath, messageSessionID(request.Path), "")
 		if err != nil {
 			return protocol.Envelope{}, stats, err
 		}

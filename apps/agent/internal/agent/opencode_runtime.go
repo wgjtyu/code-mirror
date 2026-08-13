@@ -158,6 +158,68 @@ func (m *OpencodeManager) SessionRuntimeStatuses(requestDirectory string, sessio
 	return statuses
 }
 
+// SessionRuntimeStatus returns the runtime status for a single session ID
+// without exposing the broader aggregate state. The lookup walks the
+// session->project map first so callers can route to the owning serve root
+// when the request directory is ambiguous.
+func (m *OpencodeManager) SessionRuntimeStatus(sessionID string) (string, bool) {
+	if m == nil || sessionID == "" {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if statusPath := m.sessionProjects[sessionID]; statusPath != "" {
+		state := m.runtimeStateLocked(statusPath)
+		if state.BusySessions[sessionID] {
+			return "busy", true
+		}
+		if state.RetrySessions[sessionID] {
+			return "retry", true
+		}
+		return "", false
+	}
+	for _, state := range m.runtime {
+		if state.BusySessions[sessionID] {
+			return "busy", true
+		}
+		if state.RetrySessions[sessionID] {
+			return "retry", true
+		}
+	}
+	return "", false
+}
+
+// ClearSessionRuntime removes every runtime entry for the given session ID
+// across all serve roots. It is safe to call after a session is gone,
+// including when the session had no prior mapping. The returned bool reports
+// whether any state was dropped, which the caller can use for logging.
+func (m *OpencodeManager) ClearSessionRuntime(sessionID string) bool {
+	if m == nil || sessionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cleared := false
+	for path, state := range m.runtime {
+		if _, ok := state.BusySessions[sessionID]; ok {
+			delete(state.BusySessions, sessionID)
+			cleared = true
+		}
+		if _, ok := state.RetrySessions[sessionID]; ok {
+			delete(state.RetrySessions, sessionID)
+			cleared = true
+		}
+		if path != "" {
+			updated := m.runtimeStateLocked(path)
+			updated.BusySessions = state.BusySessions
+			updated.RetrySessions = state.RetrySessions
+			updated.Status = runtimeActivityStatus(updated)
+			m.runtime[path] = updated
+		}
+	}
+	return cleared
+}
+
 func (m *OpencodeManager) runtimeStateLocked(requestDirectory string) opencodeRuntimeState {
 	state := m.runtime[requestDirectory]
 	if state.Status == "" {

@@ -115,8 +115,30 @@ import { effectiveAccessRole } from "./accessRoles";
 import { inboxInteractionKey } from "./inboxPresentation";
 import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
+import { useSessionDeletion } from "./useSessionDeletion";
+import { SessionDeletionModal } from "./SessionDeletionModal";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
+
+// Returns true when any returned deleted ID matches a routed chat/todos/tool
+// detail/subagent session for the given device. Sub-agent routes match on
+// subAgentSessionId; chat/todos/tool-detail match on sessionId. A non-current
+// route returns false so the caller can preserve the user's location.
+export function matchesRoutedRoute(
+  route: AppRoute | null,
+  deviceId: string,
+  deletedIds: string[],
+): boolean {
+  if (!route) return false;
+  if (!("deviceId" in route) || route.deviceId !== deviceId) return false;
+  if ("subAgentSessionId" in route) {
+    return deletedIds.includes(route.subAgentSessionId);
+  }
+  if ("sessionId" in route) {
+    return deletedIds.includes(route.sessionId);
+  }
+  return false;
+}
 
 export function App() {
   const {
@@ -664,6 +686,51 @@ export function App() {
     refreshMyShares,
     refreshProjectResources,
     refreshSessionResources,
+  });
+
+  const sessionDeletion = useSessionDeletion({
+    currentUserId: currentUser?.id,
+    currentDeviceId: selectedDeviceId,
+    addNotificationHistory,
+    onDeleted: async ({ deviceId: deletedDeviceId, sessionIds }) => {
+      // Purge every deleted session ID first (allSettled so one failure does
+      // not block navigation) so the catalog refresh cannot resurrect a
+      // session the server has already dropped.
+      await Promise.allSettled(
+        sessionIds.map((sessionId) =>
+          purgeSessionData(deletedDeviceId, sessionId),
+        ),
+      );
+      // Determine whether any returned deleted ID matches the currently routed
+      // chat/todos/tool/subagent session (or its sub-agent). Parse the route
+      // from pathnameRef at completion time so a navigation that happened
+      // mid-flight is honored rather than a stale closure over currentRoute.
+      const route = parseRoute(pathnameRef.current);
+      const matchesRouted = matchesRoutedRoute(route, deletedDeviceId, sessionIds);
+      if (matchesRouted) {
+        const projectId = route && "projectId" in route ? route.projectId : "";
+        if (projectId) {
+          navigate(
+            routeToPath({
+              name: "sessions",
+              deviceId: deletedDeviceId,
+              projectId,
+            }),
+            { replace: true },
+          );
+        } else {
+          navigate(routeToPath({ name: "devices" }), { replace: true });
+        }
+      }
+      // Refresh resource/catalog/preference/share/notification state scoped
+      // to the affected device only.
+      await Promise.allSettled([
+        refreshSessionResources(),
+        refreshProjectResources(),
+        refreshMyShares(),
+        revalidateSessions(activeDirectory, { deviceId: deletedDeviceId }),
+      ]);
+    },
   });
 
   useRouteHydration({
@@ -1336,6 +1403,17 @@ export function App() {
     refreshProjectResources,
     refreshSessionResources,
     refreshMyShares,
+    purgeSessionData,
+    onSessionsDeleted: (deviceId, sessionIds) => {
+      const route = currentRoute;
+      if (!matchesRoutedRoute(route, deviceId, sessionIds)) return;
+      const projectId = route && "projectId" in route ? route.projectId : "";
+      if (projectId) {
+        navigate(routeToPath({ name: "sessions", deviceId, projectId }), { replace: true });
+      } else {
+        navigate(routeToPath({ name: "devices" }), { replace: true });
+      }
+    },
     navigateHome: () => navigate("/", { replace: true }),
   });
   useSessionStatusEffects({
@@ -1524,6 +1602,34 @@ export function App() {
       ? preferencePendingSessionIds
       : undefined,
     toggleArchived: routeProjectResourceId ? toggleArchived : undefined,
+    onDeleteSession:
+      routeProjectResourceId &&
+      projectsAuthoritativelyFetched &&
+      sessionsAuthoritativelyFetched
+        ? (session) => {
+            const sessionResource = sessionResources.find(
+              (resource) => resource.id === session.id,
+            );
+            // Resolve effective role from the target session's resource,
+            // not from the selected session.
+            const accessRole =
+              sessionResource?.accessRole ||
+              derived.sessionAccessRoles[session.id];
+            // Fail-closed: only explicit owner or operator.
+            if (accessRole !== "owner" && accessRole !== "operator") return;
+            const runtimeStatus = sessionRuntimeStatuses[session.id];
+            const deviceId = sessionResource?.deviceId || selectedDeviceId;
+            if (!deviceId) return;
+            sessionDeletion.open({
+              id: session.id,
+              title: session.title,
+              accessRole,
+              deviceId,
+              runtimeStatus,
+            });
+          }
+        : undefined,
+    deletePendingSessionIds: sessionDeletion.pendingById,
     messages,
     messagesLoading,
     messagesRefreshing,
@@ -1843,6 +1949,11 @@ export function App() {
             target={deviceLifecycle.target}
           />
           <ResourceShareModal {...resourceShareModalProps} />
+          <SessionDeletionModal
+            state={sessionDeletion}
+            onClose={sessionDeletion.close}
+            onConfirm={sessionDeletion.remove}
+          />
           <ConsoleHeader {...consoleHeaderProps} />
           {!isMobileConsole &&
             inboxPresentation.hydrated &&

@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 21 {
-		t.Fatalf("expected 21 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 22 {
+		t.Fatalf("expected 22 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 21 {
-		t.Fatalf("expected 21 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 22 {
+		t.Fatalf("expected 22 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 21 {
-		t.Fatalf("expected 21 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 22 {
+		t.Fatalf("expected 22 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)

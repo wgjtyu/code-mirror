@@ -511,6 +511,61 @@ func (s *MessageBlobStore) evictRefsLocked() error {
 	}
 	return nil
 }
+
+// PurgeSessionRefs removes every ref slot that targets the given session and
+// any objects that become unreferenced after the ref set shrinks. The session
+// match is on the ref tuple key, so cross-session sharing of a blob (identical
+// hash, same object file) is preserved: an object is only removed when no
+// remaining ref points at it. Ref files are deleted from disk before the
+// in-memory map is updated; errors that surface here are returned as a single
+// joined error so callers can log without aborting the surrounding deletion.
+func (s *MessageBlobStore) PurgeSessionRefs(project, sessionID string) error {
+	if s == nil || sessionID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	type deletedRef struct {
+		key    string
+		blobID string
+	}
+	var deleted []deletedRef
+	for key, r := range s.refs {
+		if project != "" && r.Project != project {
+			continue
+		}
+		if r.Session != sessionID {
+			continue
+		}
+		path := filepath.Join(s.root, "refs", refFile(r))
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.mu.Unlock()
+			return err
+		}
+		deleted = append(deleted, deletedRef{key: key, blobID: r.Blob})
+		delete(s.refs, key)
+	}
+	remaining := make(map[string]int, len(s.refs))
+	for _, r := range s.refs {
+		remaining[r.Blob]++
+	}
+	var removeObjects []string
+	for _, d := range deleted {
+		if remaining[d.blobID] == 0 {
+			if _, ok := s.objects[d.blobID]; ok {
+				removeObjects = append(removeObjects, d.blobID)
+			}
+		}
+	}
+	for _, id := range removeObjects {
+		if err := os.Remove(filepath.Join(s.root, "objects", id)); err != nil && !os.IsNotExist(err) {
+			s.mu.Unlock()
+			return err
+		}
+		delete(s.objects, id)
+	}
+	s.mu.Unlock()
+	return nil
+}
 func (s *MessageBlobStore) evictLocked() error {
 	var a []blobObject
 	var total int64

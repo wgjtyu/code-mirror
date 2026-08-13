@@ -52,6 +52,16 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "opencode_request_denied", "opencode request is not allowed")
 		return
 	}
+	// Session deletion must only travel through the dedicated
+	// DELETE /api/resources/sessions/{id} route. Even if the protocol
+	// allowlist ever loosens to permit DELETE /session/{id} on this generic
+	// opencode route, Cloud must reject it here so the operator
+	// authorization, audience snapshot, durable tombstone, and the targeted
+	// session-deletion event hub stay authoritative on a single entry point.
+	if request.Method == http.MethodDelete && isSessionRootPath(request.Path) {
+		writeError(w, http.StatusForbidden, "session_delete_not_allowed", "session deletion must go through the dedicated session resource route")
+		return
+	}
 	requiredRole := opencodeRequiredRole(request)
 	if ok, insufficient := s.canAccessOpencodeResource(user, deviceID, request, requiredRole); !ok {
 		if insufficient {
@@ -754,6 +764,14 @@ func sessionIDFromPath(path string) string {
 		return id
 	}
 	return ""
+}
+
+// isSessionRootPath matches `/session/{id}` (and nothing else, like
+// `/session/{id}/message`) so the generic opencode handler can explicitly
+// reject Session DELETE without affecting unrelated Session subroutes.
+func isSessionRootPath(path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	return len(parts) == 2 && parts[0] == "session" && parts[1] != ""
 }
 
 func (s *Server) cacheOpencodeMetadata(ownerUserID string, deviceID string, request protocol.Envelope, response protocol.Envelope) {

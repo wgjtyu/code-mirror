@@ -776,7 +776,7 @@ func rewriteMessageBlobs(raw []byte, s *MessageBlobStore, project string) ([]byt
 }
 
 // bindAndCleanMessageBlobs authenticates only descriptors emitted by this parse.
-func bindAndCleanMessageBlobs(compact []byte, generated map[string]generatedBlob, store *MessageBlobStore, project, session, expectedMessageID string) ([]byte, error) {
+func bindAndCleanMessageBlobs(compact []byte, generated map[string]generatedBlob, store *MessageBlobStore, project, session, expectedMessageID string, skipBind bool) ([]byte, error) {
 	var root map[string]any
 	if err := json.Unmarshal(compact, &root); err != nil {
 		return nil, err
@@ -857,8 +857,10 @@ func bindAndCleanMessageBlobs(compact []byte, generated map[string]generatedBlob
 			return nil, fmt.Errorf("generated blob token count")
 		}
 	}
-	if err := store.BindBatch(refs); err != nil {
-		return nil, err
+	if !skipBind {
+		if err := store.BindBatch(refs); err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(root)
 }

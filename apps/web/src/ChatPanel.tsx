@@ -1,7 +1,7 @@
 import { RefObject, useState } from "react";
 import { Link } from "react-router";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
 import { MessageBundle, ModelInfo, Session, Todo } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
@@ -41,6 +41,8 @@ export function ChatPanel({
   onScrollMessagesToEnd,
   onViewedSelectedSession,
   onStopSession,
+  onDeleteSession,
+  deletePendingSessionIds,
   onSubmit,
   projectId,
   prompt,
@@ -89,6 +91,8 @@ export function ChatPanel({
   onScrollMessagesToEnd: () => void;
   onViewedSelectedSession?: (reason: "message-scroll" | "prompt-focus" | "prompt-blur" | "prompt-change") => void;
   onStopSession: () => void;
+  onDeleteSession?: (session: Session) => void;
+  deletePendingSessionIds?: Set<string>;
   onSubmit: (event: React.FormEvent) => void;
   projectId: string;
   prompt: string;
@@ -163,6 +167,36 @@ export function ChatPanel({
               status={sessionStatus}
               terminalError={Boolean(sessionTerminalError)}
             />
+            {onDeleteSession && selectedSession?.id && !stopSessionDisabled && (
+              <Tooltip
+                label={
+                  deletePendingSessionIds?.has(selectedSession.id)
+                    ? "Deleting session…"
+                    : sessionStatus === "busy" || sessionStatus === "retry"
+                      ? "Stop the session before deleting"
+                      : "Delete session"
+                }
+                openDelay={300}
+                withArrow
+              >
+                <ActionIcon
+                  size="sm"
+                  variant="subtle"
+                  color="red"
+                  className="session-delete-action"
+                  aria-label={`Delete session ${selectedSession.title || selectedSession.id}`}
+                  disabled={
+                    deletePendingSessionIds?.has(selectedSession.id) ||
+                    sessionStatus === "busy" ||
+                    sessionStatus === "retry"
+                  }
+                  loading={deletePendingSessionIds?.has(selectedSession.id)}
+                  onClick={() => onDeleteSession(selectedSession)}
+                >
+                  <IconTrash size={15} stroke={2} />
+                </ActionIcon>
+              </Tooltip>
+            )}
           </Group>
         </Group>
       </Group>

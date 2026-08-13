@@ -1262,9 +1262,27 @@ func (s *Server) enqueueOutboxTx(tx *sql.Tx, watch promptWatch, notification Not
 // initiating auth session inside the same transaction. A session invalidated
 // between the request check and this point can therefore never register a watch
 // under a dead identity: if the session is gone the watch is not inserted.
+// The device lock is acquired for the watch's device so a concurrent session
+// deletion on the same device either completes before the insert (the session
+// is gone, the watch is refused via tombstone check) or blocks until the
+// insert commits (the deletion then sweeps the watch in its cleanup
+// transaction).
 func (s *Server) insertWatchValidatingSession(watch promptWatch) error {
 	if s == nil || s.pushDB == nil {
 		return errors.New("watch store unavailable")
+	}
+	if watch.DeviceID != "" && s.deviceLocks != nil {
+		release, err := s.deviceLocks.lockContext(context.Background(), watch.DeviceID)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if s.resources != nil && s.resources.db != nil && watch.SessionID != "" {
+			var tombstoned int
+			if terr := s.resources.db.QueryRow("SELECT COUNT(*) FROM session_deletion_tombstones WHERE session_id = ? AND device_id = ?", watch.SessionID, watch.DeviceID).Scan(&tombstoned); terr == nil && tombstoned > 0 {
+				return errors.New("session was deleted before watch could be registered")
+			}
+		}
 	}
 	tx, err := s.pushDB.Begin()
 	if err != nil {
@@ -1274,8 +1292,6 @@ func (s *Server) insertWatchValidatingSession(watch promptWatch) error {
 	if !s.authSessionValidTx(tx, watch.UserID, watch.AuthSessionID) {
 		return errors.New("auth session is no longer valid")
 	}
-	// Defensively bound the snapshot so a constructed value can never exceed
-	// the durable title budget (ADR-0041).
 	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
 	if _, err := tx.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -559,5 +559,304 @@ describe("SessionList", () => {
     expect(
       screen.queryByRole("button", { name: "Back to projects" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionList delete action", () => {
+  beforeEach(() => {
+    intersectionObservers.length = 0;
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const session = {
+    id: "ses_target",
+    title: "Target session",
+    updatedAt: "2026-06-22T00:00:00Z",
+  };
+
+  async function openMenu() {
+    const trigger = await screen.findByRole("button", {
+      name: "Session menu for Target session",
+    });
+    fireEvent.click(trigger);
+    await waitFor(() => {
+      const dropdownId = trigger.getAttribute("aria-controls");
+      expect(dropdownId && document.getElementById(dropdownId)).toBeTruthy();
+    });
+    return trigger;
+  }
+
+  function queryMenuItem(name: string | RegExp) {
+    const trigger = screen.queryByRole("button", {
+      name: "Session menu for Target session",
+    });
+    const dropdownId = trigger?.getAttribute("aria-controls");
+    const matchingDropdowns = dropdownId
+      ? Array.from(document.querySelectorAll<HTMLElement>('[role="menu"]')).filter(
+          (menu) => menu.id === dropdownId,
+        )
+      : [];
+    const dropdown = matchingDropdowns[matchingDropdowns.length - 1] ?? null;
+    return Array.from(
+      dropdown?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+    )
+      .find((item) =>
+        typeof name === "string"
+          ? item.textContent === name
+          : name.test(item.textContent || ""),
+      ) ?? null;
+  }
+
+  function getMenuItem(name: string | RegExp) {
+    const item = queryMenuItem(name);
+    if (!item) throw new Error(`Menu item not found: ${String(name)}`);
+    return item;
+  }
+
+  function renderDelete(overrides: Record<string, unknown> = {}) {
+    const onDeleteSession = vi.fn();
+    const view = render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          sessionAccessRoles={{ ses_target: "owner" }}
+          sessionRuntimeStatuses={overrides.sessionRuntimeStatuses as never}
+          deletePendingSessionIds={
+            overrides.deletePendingSessionIds as Set<string> | undefined
+          }
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessions={[session]}
+        />
+      </MantineProvider>,
+    );
+    return { onDeleteSession, view };
+  }
+
+  it("exposes a delete menu item for operators when the runtime is idle", async () => {
+    renderDelete();
+    await openMenu();
+    const menuItem = getMenuItem(/Delete session Target session/);
+    expect(menuItem).toBeInTheDocument();
+    expect(menuItem).not.toHaveAttribute("data-disabled");
+  });
+
+  it("renders the delete menu item disabled when the raw runtime is busy", async () => {
+    renderDelete({ sessionRuntimeStatuses: { ses_target: "busy" } });
+    await openMenu();
+    const menuItem = getMenuItem(/Stop the session before deleting/);
+    expect(menuItem).toHaveAttribute("data-disabled");
+  });
+
+  it("renders the delete menu item disabled when the raw runtime is retry", async () => {
+    renderDelete({ sessionRuntimeStatuses: { ses_target: "retry" } });
+    await openMenu();
+    const menuItem = getMenuItem(/Stop the session before deleting/);
+    expect(menuItem).toHaveAttribute("data-disabled");
+  });
+
+  it("puts the menu trigger into loading state while the same session id is pending", () => {
+    renderDelete({ deletePendingSessionIds: new Set(["ses_target"]) });
+    const trigger = screen.getByRole("button", {
+      name: "Session menu for Target session",
+    });
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute("data-loading");
+  });
+
+  it("invokes the delete handler when the menu item is clicked and does not bubble to onLoadMessages", async () => {
+    const onLoadMessages = vi.fn();
+    const onDeleteSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onLoadMessages={onLoadMessages}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessionAccessRoles={{ ses_target: "owner" }}
+          sessions={[session]}
+        />
+      </MantineProvider>,
+    );
+    await openMenu();
+    const menuItem = getMenuItem(/Delete session Target session/);
+    fireEvent.click(menuItem);
+    expect(onDeleteSession).toHaveBeenCalledWith(session);
+    expect(onLoadMessages).not.toHaveBeenCalled();
+  });
+
+  it("hides the delete menu item for viewer role but still shows the archive menu", async () => {
+    const onDeleteSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessionAccessRoles={{ ses_target: "viewer" }}
+          sessions={[session]}
+        />
+      </MantineProvider>,
+    );
+    await openMenu();
+    expect(
+      queryMenuItem(/Delete session Target session/),
+    ).not.toBeInTheDocument();
+    expect(
+      getMenuItem("Archive session Target session"),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the delete menu item when the access role is undefined", async () => {
+    const onDeleteSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessionAccessRoles={{}}
+          sessions={[session]}
+        />
+      </MantineProvider>,
+    );
+    await openMenu();
+    expect(
+      queryMenuItem(/Delete session Target session/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("hides the entire menu when no onDeleteSession and no onPreferenceChange handler is provided", () => {
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          sessionAccessRoles={{ ses_target: "owner" }}
+          sessions={[session]}
+        />
+      </MantineProvider>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Session menu for Target session" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("SessionList archived delete action", () => {
+  beforeEach(() => {
+    intersectionObservers.length = 0;
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const archivedSession = {
+    id: "ses_archived",
+    title: "Archived session",
+    preferenceState: "archived" as const,
+    updatedAt: "2026-06-22T00:00:00Z",
+  };
+
+  async function openArchivedMenu() {
+    const trigger = await screen.findByRole("button", {
+      name: "Session menu for Archived session",
+    });
+    fireEvent.click(trigger);
+    return trigger;
+  }
+
+  it("exposes a delete menu item for archived cards when operator", async () => {
+    const onDeleteSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessionAccessRoles={{ ses_archived: "owner" }}
+          archivedCount={1}
+          archivedSessions={[archivedSession]}
+          archivedExpanded
+        />
+      </MantineProvider>,
+    );
+    const trigger = await openArchivedMenu();
+    await waitFor(() => {
+      const dropdownId = trigger.getAttribute("aria-controls");
+      expect(dropdownId && document.getElementById(dropdownId)).toBeTruthy();
+    });
+    const menuItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    )
+      .find((item) => item.textContent === "Delete session Archived session");
+    expect(menuItem).toBeInTheDocument();
+    fireEvent.click(menuItem!);
+    expect(onDeleteSession).toHaveBeenCalledWith(archivedSession);
+  });
+
+  it("hides the delete menu item for archived cards with viewer role", async () => {
+    const onDeleteSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessionAccessRoles={{ ses_archived: "viewer" }}
+          archivedCount={1}
+          archivedSessions={[archivedSession]}
+          archivedExpanded
+        />
+      </MantineProvider>,
+    );
+    const trigger = await openArchivedMenu();
+    await waitFor(() => {
+      const dropdownId = trigger.getAttribute("aria-controls");
+      expect(dropdownId && document.getElementById(dropdownId)).toBeTruthy();
+    });
+    const menuItems = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    expect(
+      menuItems.find(
+        (item) => item.textContent === "Delete session Archived session",
+      ),
+    ).toBeUndefined();
+    // Restore is still present so the operator can un-archive the session.
+    expect(
+      menuItems.find(
+        (item) => item.textContent === "Restore session Archived session",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("disables the delete menu item on archived cards while a delete is pending", async () => {
+    const onDeleteSession = vi.fn();
+    render(
+      <MantineProvider>
+        <SessionList
+          {...baseProps}
+          onDeleteSession={onDeleteSession}
+          onPreferenceChange={vi.fn()}
+          sessionAccessRoles={{ ses_archived: "owner" }}
+          archivedCount={1}
+          archivedSessions={[archivedSession]}
+          archivedExpanded
+          deletePendingSessionIds={new Set(["ses_archived"])}
+        />
+      </MantineProvider>,
+    );
+    const trigger = screen.getByRole("button", {
+      name: "Session menu for Archived session",
+    });
+    expect(trigger).toBeDisabled();
+    expect(trigger).toHaveAttribute("data-loading");
   });
 });

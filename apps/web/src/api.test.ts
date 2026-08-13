@@ -8,6 +8,7 @@ import {
   decodeMessageBlobUtf8,
   deleteDevice,
   deletePushSubscription,
+  deleteSessionResource,
   fetchCurrentProject,
   fetchMessageBlobChunk,
   getPushConfig,
@@ -796,6 +797,44 @@ describe("opencode api abort handling", () => {
     );
 
     await expect(listResourceProjects()).rejects.toBe(abortError);
+  });
+
+  it("issues DELETE for deleteSessionResource and returns the deletedSessionIds list", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          ok: true,
+          deletedSessionIds: ["ses_1", "ses_child"],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await deleteSessionResource("ses_1");
+    expect(result).toEqual({ ok: true, deletedSessionIds: ["ses_1", "ses_child"] });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit?];
+    expect(String(call[0])).toBe("/api/resources/sessions/ses_1");
+    expect(call[1]?.method).toBe("DELETE");
+    expect(call[1]?.credentials).toBe("include");
+  });
+
+  it("propagates RequestError on a non-2xx deleteSessionResource response", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({ error: { message: "viewer role cannot delete" } }),
+          { status: 403, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+
+    await expect(deleteSessionResource("ses_1")).rejects.toMatchObject({
+      name: "RequestError",
+      status: 403,
+    });
   });
 });
 

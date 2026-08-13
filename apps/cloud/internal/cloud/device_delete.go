@@ -57,6 +57,7 @@ WHERE (resource_type = ? AND resource_id = ?)
 		{"DELETE FROM session_preference_revisions WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM opencode_sessions WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM opencode_projects WHERE device_id = ?", []any{deviceID}},
+		{"DELETE FROM session_deletion_tombstones WHERE device_id = ?", []any{deviceID}},
 		{"DELETE FROM devices WHERE id = ?", []any{deviceID}},
 	}
 	for index, statement := range statements {

@@ -28,6 +28,10 @@ import {
   SessionPreferenceActions,
 } from "./SessionPreferenceActions";
 
+function canDeleteSession(role: ResourceAccessRole | undefined) {
+  return role === "owner" || role === "operator";
+}
+
 type MobileSessionListProps = {
   activeDirectory: string;
   canCreateSession?: boolean;
@@ -58,6 +62,8 @@ type MobileSessionListProps = {
   onShareSession: (session: Session) => void;
   onRegenerateSessionTitle?: (session: Session) => void;
   regeneratingSessionIds?: Set<string>;
+  onDeleteSession?: (session: Session) => void;
+  deletePendingSessionIds?: Set<string>;
   onVisibleSessionKeysChange?: (keys: string[]) => void;
   refreshing?: boolean;
   selectedDevice?: Device;
@@ -94,6 +100,8 @@ export function MobileSessionList({
   onShareSession,
   onRegenerateSessionTitle,
   regeneratingSessionIds = new Set(),
+  onDeleteSession,
+  deletePendingSessionIds = new Set(),
   onVisibleSessionKeysChange,
   refreshing = false,
   selectedDevice,
@@ -417,6 +425,24 @@ export function MobileSessionList({
                         session={session}
                         disabled={preferencePendingSessionIds.has(session.id)}
                         onPreferenceChange={onPreferenceChange}
+                        onDeleteSession={
+                          onDeleteSession && canDeleteSession(accessRole)
+                            ? onDeleteSession
+                            : undefined
+                        }
+                        deletePending={deletePendingSessionIds.has(session.id)}
+                        deleteDisabled={
+                          sessionRuntimeStatuses[session.id] === "busy" ||
+                          sessionRuntimeStatuses[session.id] === "retry"
+                        }
+                        deleteTooltip={
+                          deletePendingSessionIds.has(session.id)
+                            ? "Deleting session…"
+                            : sessionRuntimeStatuses[session.id] === "busy" ||
+                                sessionRuntimeStatuses[session.id] === "retry"
+                              ? "Stop the session before deleting"
+                              : `Delete session ${session.title || session.id}`
+                        }
                       />
                       {canShare(accessRole) && (
                         <Tooltip
@@ -511,6 +537,15 @@ export function MobileSessionList({
                       session={session}
                       disabled={preferencePendingSessionIds.has(session.id)}
                       onPreferenceChange={onPreferenceChange}
+                      onDeleteSession={
+                        onDeleteSession &&
+                        canDeleteSession(sessionAccessRoles[session.id])
+                          ? onDeleteSession
+                          : undefined
+                      }
+                      deletePending={deletePendingSessionIds.has(session.id)}
+                      deleteDisabled={false}
+                      deleteTooltip={`Delete session ${session.title || session.id}`}
                     />
                   </Group>
                 </div>

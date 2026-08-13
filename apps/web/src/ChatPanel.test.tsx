@@ -177,3 +177,115 @@ describe("ChatPanel", () => {
     expect(screen.getByText("Run final build")).toBeInTheDocument();
   });
 });
+
+describe("ChatPanel delete action", () => {
+  function renderPanel(overrides: {
+    onDeleteSession?: () => void;
+    deletePendingSessionIds?: Set<string>;
+    sessionStatus?: string;
+    stopSessionDisabled?: boolean;
+    selectedSession?: { id: string; title: string };
+    hasSelectedSession?: boolean;
+  } = {}) {
+    const hasSelectedSession = overrides.hasSelectedSession ?? true;
+    const selectedSession = hasSelectedSession
+      ? (overrides.selectedSession ?? { id: "ses_1", title: "Session" })
+      : undefined;
+    const onDeleteSession =
+      overrides.onDeleteSession === undefined && !("onDeleteSession" in overrides)
+        ? vi.fn()
+        : overrides.onDeleteSession;
+    return render(
+      <MantineProvider>
+        <ChatPanel
+          busy={false}
+          canPrintMessage={() => true}
+          attachmentsDisabled={false}
+          contextUsage={null}
+          currentSessionPermissionCount={0}
+          currentSessionQuestionCount={0}
+          deviceId="dev_1"
+          disabled={false}
+          eventState="live"
+          handlePromptKeyDown={vi.fn()}
+          messageBlocks={() => []}
+          messageViewport={createRef<HTMLDivElement>()}
+          hasOlderMessages={false}
+          messagesLoading={false}
+          messagesRefreshing={false}
+          messages={[]}
+          models={[]}
+          modelSelectDisabled={false}
+          olderMessagesLoading={false}
+          onAgentChange={vi.fn()}
+          onAttachmentsChange={vi.fn()}
+          onLoadOlderMessages={vi.fn()}
+          onModelChange={vi.fn()}
+          onPrintMessage={vi.fn()}
+          onPromptChange={vi.fn()}
+          onScrollMessagesToEnd={vi.fn()}
+          onStopSession={vi.fn()}
+          onSubmit={vi.fn()}
+          projectId="proj_1"
+          prompt=""
+          promptAttachments={[]}
+          promptAgent="build"
+          promptInputRef={createRef<HTMLTextAreaElement>()}
+          readOnlyNotice=""
+          selectedSession={selectedSession}
+          selectedModelKey=""
+          sendShortcut="shift-enter"
+          sendShortcutLabel={() => "Shift Enter"}
+          sessionStatus={overrides.sessionStatus ?? "idle"}
+          sessionStatusDetail={{ type: "idle" }}
+          sessionTerminalError={false}
+          stopSessionBusy={false}
+          stopSessionDisabled={overrides.stopSessionDisabled ?? false}
+          todos={[]}
+          onDeleteSession={onDeleteSession}
+          deletePendingSessionIds={overrides.deletePendingSessionIds ?? new Set()}
+        />
+      </MantineProvider>,
+    );
+  }
+
+  it("hides the delete button when no onDeleteSession handler is provided", () => {
+    renderPanel({ onDeleteSession: undefined });
+    expect(
+      screen.queryByRole("button", { name: "Delete session Session" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("disables the delete button while the raw runtime is busy", () => {
+    renderPanel({ sessionStatus: "busy" });
+    const button = screen.getByRole("button", { name: "Delete session Session" });
+    expect(button).toBeDisabled();
+  });
+
+  it("disables the delete button while the raw runtime is retry", () => {
+    renderPanel({ sessionStatus: "retry" });
+    const button = screen.getByRole("button", { name: "Delete session Session" });
+    expect(button).toBeDisabled();
+  });
+
+  it("renders a loading spinner while the same session id is pending", () => {
+    renderPanel({ deletePendingSessionIds: new Set(["ses_1"]) });
+    const button = screen.getByRole("button", { name: "Delete session Session" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("data-loading");
+  });
+
+  it("invokes the delete handler with the selected session when clicked", () => {
+    const onDeleteSession = vi.fn();
+    renderPanel({ onDeleteSession });
+    fireEvent.click(screen.getByRole("button", { name: "Delete session Session" }));
+    expect(onDeleteSession).toHaveBeenCalledWith({ id: "ses_1", title: "Session" });
+  });
+
+  it("hides the delete button when no session is selected", () => {
+    renderPanel({ hasSelectedSession: false });
+    expect(
+      screen.queryByRole("button", { name: /Delete session/ }),
+    ).not.toBeInTheDocument();
+  });
+});

@@ -193,6 +193,43 @@ export function purgeSessionState<T extends StateRecord>(
         ([candidate]) => candidate !== sessionId,
       ),
     );
+  const removeSessionIdFromMap = (value: unknown): StateRecord => {
+    const map = record(value);
+    const next: StateRecord = {};
+    let mutated = false;
+    for (const [mapKey, statuses] of Object.entries(map)) {
+      if (mapKey.startsWith(prefix) && isRecord(statuses) && sessionId in statuses) {
+        const pruned = { ...statuses };
+        delete pruned[sessionId];
+        if (Object.keys(pruned).length > 0) next[mapKey] = pruned;
+        mutated = true;
+      } else {
+        next[mapKey] = statuses;
+      }
+    }
+    return mutated ? next : map;
+  };
+  const removeSessionIdFromMainIDs = (value: unknown): StateRecord => {
+    const map = record(value);
+    const next: StateRecord = {};
+    let mutated = false;
+    for (const [mapKey, ids] of Object.entries(map)) {
+      if (mapKey.startsWith(prefix) && Array.isArray(ids)) {
+        const pruned = ids.filter(
+          (id) => typeof id !== "string" || id !== sessionId,
+        );
+        if (pruned.length !== ids.length) {
+          if (pruned.length > 0) next[mapKey] = pruned;
+          mutated = true;
+        } else {
+          next[mapKey] = ids;
+        }
+      } else {
+        next[mapKey] = ids;
+      }
+    }
+    return mutated ? next : map;
+  };
   const removeFromSessionLists = (value: unknown): unknown => {
     if (!Array.isArray(value)) return value;
     return value.filter(
@@ -201,6 +238,28 @@ export function purgeSessionState<T extends StateRecord>(
   };
   const selected =
     state.selectedDeviceId === deviceId && state.selectedSessionId === sessionId;
+  const notificationHistory = array(state.notificationHistory);
+  let removedUnreadCount = 0;
+  const retainedNotificationHistory = notificationHistory.filter((item) => {
+    if (!isRecord(item)) return true;
+    const target = isRecord(item.target) ? item.target : undefined;
+    if (!target || typeof target.sessionID !== "string" || target.sessionID !== sessionId)
+      return true;
+    // When the notification target has a deviceId, it must also match the
+    // purged device; otherwise a session-only match is sufficient.
+    if (target.deviceId !== undefined && target.deviceId !== deviceId) return true;
+    if (!item.readAt) removedUnreadCount += 1;
+    return false;
+  });
+  const notificationHistoryChanged =
+    retainedNotificationHistory.length !== notificationHistory.length;
+  const adjustedUnreadCount = Math.max(
+    0,
+    normalizeUnreadCount(
+      state.notificationUnreadCount,
+      notificationHistory.length,
+    ) - removedUnreadCount,
+  );
   return {
     ...state,
     ...(selected ? { messages: [], selectedSessionId: "" } : {}),
@@ -244,6 +303,12 @@ export function purgeSessionState<T extends StateRecord>(
     promptAgentBySessionId: removeSessionId(state.promptAgentBySessionId),
     observedSessionActivityByKey: removeKey(state.observedSessionActivityByKey),
     recentIdleSessions: removeSessionId(state.recentIdleSessions),
+    sessionRuntimeStatusByProjectKey: removeSessionIdFromMap(
+      state.sessionRuntimeStatusByProjectKey,
+    ),
+    mainSessionIDsByProjectKey: removeSessionIdFromMainIDs(
+      state.mainSessionIDsByProjectKey,
+    ),
     pendingTaskSessionIds: array(state.pendingTaskSessionIds).filter(
       (id) => typeof id !== "string" || id !== sessionId,
     ),
@@ -260,6 +325,19 @@ export function purgeSessionState<T extends StateRecord>(
         item.deviceId !== deviceId ||
         item.sessionID !== sessionId,
     ),
+    ...(notificationHistoryChanged
+      ? {
+          notificationHistory: retainedNotificationHistory,
+          notificationUnreadCount: adjustedUnreadCount,
+        }
+      : {}),
+    inboxHistory: array(state.inboxHistory).filter((item) => {
+      if (!isRecord(item) || !isRecord(item.item)) return true;
+      return item.item.deviceId !== deviceId || item.item.sessionID !== sessionId;
+    }),
+    // Deferred inbox keys (kind:encodedDeviceId:interactionId) do not encode
+    // session identity, so a session purge cannot safely correlate them. Leave
+    // them intact; they will expire through the existing inbox reconciliation.
   } as T;
 }
 

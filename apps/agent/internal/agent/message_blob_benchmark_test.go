@@ -44,7 +44,7 @@ func BenchmarkMessageBlobRewriteFixture(b *testing.B) {
 			if done {
 				break
 			}
-			if _, nextErr = bindAndCleanMessageBlobs(compact, generated, s, "benchmark", "benchmark", ""); nextErr != nil {
+			if _, nextErr = bindAndCleanMessageBlobs(compact, generated, s, "benchmark", "benchmark", "", false); nextErr != nil {
 				_ = f.Close()
 				b.Fatal(nextErr)
 			}

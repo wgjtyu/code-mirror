@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIsAllowedOpencodeRequest(t *testing.T) {
 	allowed := []struct{ method, path string }{
@@ -21,6 +24,7 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"POST", "/session/ses_123/title/regenerate"},
 		{"POST", "/question/que_123/reply"},
 		{"POST", "/question/que_123/reject"},
+		{"DELETE", "/session/ses_123"},
 	}
 	for _, test := range allowed {
 		if !IsAllowedOpencodeRequest(test.method, test.path) {
@@ -37,7 +41,6 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"POST", "/question"},
 		{"POST", "/question/que_123"},
 		{"POST", "/question/que_123/update"},
-		{"DELETE", "/session/ses_123"},
 		{"PATCH", "/session/ses_123"},
 		{"POST", "/session//title/regenerate"},
 		{"POST", "/session/id/title/regenerate"},
@@ -47,11 +50,61 @@ func TestIsAllowedOpencodeRequest(t *testing.T) {
 		{"POST", "/session/ses%ZZ/title/regenerate"},
 		{"POST", "/session/ses%5F123/title/regenerate"},
 		{"POST", "/session/ses%5C123/title/regenerate"},
+		{"DELETE", "/session"},
+		{"DELETE", "/session/"},
+		{"DELETE", "/session/ses_123/"},
+		{"DELETE", "/session/ses_123/children"},
+		{"DELETE", "/session/ses_123/message"},
+		{"DELETE", "/session//ses_123"},
+		{"DELETE", "/session/ses_123?force=true"},
+		{"DELETE", "/session/ses_123#fragment"},
+		{"DELETE", "/session/ses_123/extra"},
+		{"DELETE", "/session/ses_123/../message"},
+		{"DELETE", "/session/ses_123/./"},
+		{"DELETE", "/session/ses_123/."},
+		{"DELETE", "/session/ses_123/.."},
+		{"DELETE", "/session/ses%2F123"},
+		{"DELETE", "/session/ses%00123"},
+		{"DELETE", "/session/ses%5F123"},
+		{"DELETE", "/session/ses%5C123"},
+		{"DELETE", "/session/ses_123%2F"},
+		{"DELETE", "/session/ses_456\\foo"},
+		{"DELETE", "/session/session_123"},
+		{"DELETE", "/session/ses_"},
+		{"DELETE", "/session/ses_123/sub"},
+		{"DELETE", "/session//"},
+		{"DELETE", "/session//ses_123/"},
+		{"DELETE", ""},
+		{"DELETE", "//"},
+		{"DELETE", "//session/ses_123"},
+		{"DELETE", "/session/."},
+		{"DELETE", "/session/.."},
+		{"DELETE", "/session/ses_123 with space"},
+		{"DELETE", "/session/ses_123/..."},
+		{"DELETE", "/session/ses 123"},
+		{"DELETE", "/session/ses_123\n"},
+		{"DELETE", "/session/ses_123\r"},
+		{"DELETE", "/session/abc"},
+		{"DELETE", "/session/ses_123/sub/path"},
+		{"DELETE", "/session/ses_123;message"},
+		{"DELETE", "/session/ses_123%2G"},
 	}
 	for _, test := range denied {
 		if IsAllowedOpencodeRequest(test.method, test.path) {
 			t.Fatalf("expected %s %s to be denied", test.method, test.path)
 		}
+	}
+	if _, ok := IsCanonicalSessionDeletePath("/session/ses_123"); !ok {
+		t.Fatal("expected canonical delete path accepted for /session/ses_123")
+	}
+	if id, ok := IsCanonicalSessionDeletePath("/session/ses_abc-def_123"); !ok || id != "ses_abc-def_123" {
+		t.Fatalf("unexpected canonical delete parse: id=%q ok=%v", id, ok)
+	}
+	if id, ok := IsCanonicalSessionDeletePath("/session/ses_" + strings.Repeat("a", 252)); !ok || !strings.HasPrefix(id, "ses_") {
+		t.Fatalf("expected long canonical id accepted, got id=%q ok=%v", id, ok)
+	}
+	if id, ok := IsCanonicalSessionDeletePath("/session/ses_" + strings.Repeat("a", 254)); ok {
+		t.Fatalf("expected long canonical id rejected, got id=%q", id)
 	}
 }
 
@@ -89,7 +142,66 @@ func TestExactMessagePathIDs(t *testing.T) {
 	} {
 		session, message, ok := ExactMessagePathIDs(tc.method, tc.path)
 		if session != tc.session || message != tc.message || ok != tc.ok {
-			t.Errorf("%s %s = (%q, %q, %v), want (%q, %q, %v)", tc.method, tc.path, session, message, ok, tc.session, tc.message, tc.ok)
+			t.Errorf("%s %s = (%q, %q, %v), want (%q, %q, %v)", tc.method, tc.path, session, message, ok, tc.session, tc.message, ok)
 		}
+	}
+}
+
+func TestIsCanonicalSessionDeletePath(t *testing.T) {
+	for _, path := range []string{
+		"/session/ses_123",
+		"/session/ses_abc-def_123",
+		"/session/ses_" + strings.Repeat("a", 252),
+	} {
+		if _, ok := IsCanonicalSessionDeletePath(path); !ok {
+			t.Errorf("expected %q to be a canonical delete path", path)
+		}
+	}
+	for _, path := range []string{
+		"",
+		"session/ses_123",
+		"/session",
+		"/session/",
+		"/session/ses_",
+		"/session/ses_123/",
+		"/session/ses_123/children",
+		"/session/ses_123/message",
+		"/session/ses_123/.",
+		"/session/ses_123/..",
+		"/session/ses_123/../message",
+		"/session/ses_123/...",
+		"/session//ses_123",
+		"/session//ses_123/",
+		"/session//",
+		"//session/ses_123",
+		"/session/ses_123?force=true",
+		"/session/ses_123#frag",
+		"/session/ses_123%2F",
+		"/session/ses%2F123",
+		"/session/ses%00123",
+		"/session/ses%5F123",
+		"/session/ses%5C123",
+		"/session/ses_123%2G",
+		"/session/ses_123\n",
+		"/session/ses 123",
+		"/session/ses_123 with space",
+		"/session/ses_123;sub",
+		"/session/ses_\xff",
+		"/session/session_123",
+		"/session/abc",
+		"/session/ses_" + strings.Repeat("a", 253),
+		"/session/ses_" + strings.Repeat("a", 1024),
+		"/session/.",
+		"/session/..",
+		"/session//",
+		"/other/ses_123",
+		"/session//ses_123/extra",
+	} {
+		if id, ok := IsCanonicalSessionDeletePath(path); ok {
+			t.Errorf("expected %q to be rejected, got id=%q", path, id)
+		}
+	}
+	if id, ok := IsCanonicalSessionDeletePath("/session/ses_123"); !ok || id != "ses_123" {
+		t.Errorf("expected /session/ses_123 to parse to ses_123, got %q ok=%v", id, ok)
 	}
 }

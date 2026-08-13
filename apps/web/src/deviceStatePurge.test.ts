@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { purgeDeviceState, sanitizePersistedState } from "./deviceStatePurge";
+import { purgeDeviceState, purgeSessionState, sanitizePersistedState } from "./deviceStatePurge";
 
 describe("purgeDeviceState", () => {
   it("removes device and session-targeted notifications from the unread prefix", () => {
@@ -50,5 +50,143 @@ describe("purgeDeviceState", () => {
       notificationHistory: [{ id: "keep", target: { deviceId: "dev_kept" } }],
       notificationUnreadCount: 0,
     });
+  });
+});
+
+describe("purgeSessionState", () => {
+  it("removes the session from runtime status maps and main-session IDs while preserving other projects", () => {
+    const state = purgeSessionState(
+      {
+        sessionRuntimeStatusByProjectKey: {
+          "dev_1:/repo": { ses_target: "busy", ses_kept: "idle" },
+          "dev_1:/other": { ses_other: "busy" },
+        },
+        mainSessionIDsByProjectKey: {
+          "dev_1:/repo": ["ses_target", "ses_kept"],
+          "dev_1:/other": ["ses_other"],
+        },
+        sendShortcut: "ctrl-enter",
+      },
+      "dev_1",
+      "ses_target",
+    );
+
+    expect(state.sessionRuntimeStatusByProjectKey).toEqual({
+      "dev_1:/repo": { ses_kept: "idle" },
+      "dev_1:/other": { ses_other: "busy" },
+    });
+    expect(state.mainSessionIDsByProjectKey).toEqual({
+      "dev_1:/repo": ["ses_kept"],
+      "dev_1:/other": ["ses_other"],
+    });
+    expect(state.sendShortcut).toBe("ctrl-enter");
+  });
+
+  it("drops the runtime status map entry entirely when its last session is purged", () => {
+    const state = purgeSessionState(
+      {
+        sessionRuntimeStatusByProjectKey: {
+          "dev_1:/repo": { ses_target: "busy" },
+        },
+        mainSessionIDsByProjectKey: {
+          "dev_1:/repo": ["ses_target"],
+        },
+      },
+      "dev_1",
+      "ses_target",
+    );
+    expect(state.sessionRuntimeStatusByProjectKey).toEqual({});
+    expect(state.mainSessionIDsByProjectKey).toEqual({});
+  });
+
+  it("removes session-targeted notifications and decrements unread count by !readAt", () => {
+    const state = purgeSessionState(
+      {
+        notificationHistory: [
+          { id: "first", target: { sessionID: "ses_target" }, readAt: undefined },
+          { id: "read", target: { sessionID: "ses_target" }, readAt: "2026-01-01T00:00:00Z" },
+          { id: "second", target: { sessionID: "ses_kept" }, readAt: undefined },
+          { id: "third", target: { sessionID: "ses_target" }, readAt: undefined },
+          { id: "kept-other-device", target: { sessionID: "ses_target", deviceId: "dev_other" }, readAt: undefined },
+        ],
+        notificationUnreadCount: 3,
+      },
+      "dev_1",
+      "ses_target",
+    );
+    expect(state.notificationHistory).toEqual([
+      { id: "second", target: { sessionID: "ses_kept" }, readAt: undefined },
+      { id: "kept-other-device", target: { sessionID: "ses_target", deviceId: "dev_other" }, readAt: undefined },
+    ]);
+    // Only the two unread (no readAt) ses_target items are counted as removed
+    // unread; the one with readAt was already read. The notification targeted
+    // at dev_other is preserved because its deviceId does not match.
+    expect(state.notificationUnreadCount).toBe(1);
+  });
+
+  it("preserves session-targeted notifications when their target deviceId does not match the purged device", () => {
+    const state = purgeSessionState(
+      {
+        notificationHistory: [
+          { id: "other-device", target: { sessionID: "ses_target", deviceId: "dev_other" }, readAt: undefined },
+        ],
+        notificationUnreadCount: 1,
+      },
+      "dev_1",
+      "ses_target",
+    );
+    expect(state.notificationHistory).toHaveLength(1);
+    expect(state.notificationUnreadCount).toBe(1);
+  });
+
+  it("removes session-targeted inbox history but preserves unrelated deferred inbox keys", () => {
+    const state = purgeSessionState(
+      {
+        inboxHistory: [
+          { id: "perm", kind: "permission", item: { deviceId: "dev_1", sessionID: "ses_target", id: "p_1" }, response: "once", respondedAt: 1 },
+          { id: "kept", kind: "permission", item: { deviceId: "dev_1", sessionID: "ses_kept", id: "p_2" }, response: "once", respondedAt: 2 },
+        ],
+        deferredInboxKeys: [
+          `permission:${encodeURIComponent("dev_1")}:p_1`,
+          `permission:${encodeURIComponent("dev_2")}:p_3`,
+          `question:${encodeURIComponent("dev_1")}:q_other`,
+        ],
+      },
+      "dev_1",
+      "ses_target",
+    );
+    expect(state.inboxHistory).toHaveLength(1);
+    expect(state.inboxHistory[0].id).toBe("kept");
+    // Deferred inbox keys encode kind:deviceId:interactionId and do not
+    // carry session identity, so a session purge must not delete them. The
+    // existing inbox reconciliation handles their lifecycle.
+    expect(state.deferredInboxKeys).toEqual([
+      `permission:${encodeURIComponent("dev_1")}:p_1`,
+      `permission:${encodeURIComponent("dev_2")}:p_3`,
+      `question:${encodeURIComponent("dev_1")}:q_other`,
+    ]);
+  });
+
+  it("preserves unrelated state fields and other device data untouched", () => {
+    const state = purgeSessionState(
+      {
+        sessionRuntimeStatusByProjectKey: {
+          "dev_2:/repo": { ses_target: "busy" },
+        },
+        mainSessionIDsByProjectKey: {
+          "dev_2:/repo": ["ses_target"],
+        },
+        sendShortcut: "ctrl-enter",
+      },
+      "dev_1",
+      "ses_target",
+    );
+    expect(state.sessionRuntimeStatusByProjectKey).toEqual({
+      "dev_2:/repo": { ses_target: "busy" },
+    });
+    expect(state.mainSessionIDsByProjectKey).toEqual({
+      "dev_2:/repo": ["ses_target"],
+    });
+    expect(state.sendShortcut).toBe("ctrl-enter");
   });
 });

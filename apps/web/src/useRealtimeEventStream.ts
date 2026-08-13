@@ -32,6 +32,8 @@ type UseRealtimeEventStreamOptions = {
   refreshProjectResources: () => Promise<unknown>;
   refreshSessionResources: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
+  purgeSessionData: (deviceId: string, sessionId: string) => Promise<void>;
+  onSessionsDeleted: (deviceId: string, sessionIds: string[]) => void;
   navigateHome: () => void;
 };
 
@@ -122,6 +124,8 @@ export function useRealtimeEventStream({
   refreshProjectResources,
   refreshSessionResources,
   refreshMyShares,
+  purgeSessionData,
+  onSessionsDeleted,
   navigateHome,
 }: UseRealtimeEventStreamOptions) {
   const refreshSelectedSessionStatusRef = useRef(refreshSelectedSessionStatus);
@@ -135,6 +139,8 @@ export function useRealtimeEventStream({
   const refreshProjectResourcesRef = useRef(refreshProjectResources);
   const refreshSessionResourcesRef = useRef(refreshSessionResources);
   const refreshMySharesRef = useRef(refreshMyShares);
+  const purgeSessionDataRef = useRef(purgeSessionData);
+  const onSessionsDeletedRef = useRef(onSessionsDeleted);
   const applyOpencodeEventRef = useRef(applyOpencodeEvent);
 
   refreshSelectedSessionStatusRef.current = refreshSelectedSessionStatus;
@@ -148,6 +154,8 @@ export function useRealtimeEventStream({
   refreshProjectResourcesRef.current = refreshProjectResources;
   refreshSessionResourcesRef.current = refreshSessionResources;
   refreshMySharesRef.current = refreshMyShares;
+  purgeSessionDataRef.current = purgeSessionData;
+  onSessionsDeletedRef.current = onSessionsDeleted;
   applyOpencodeEventRef.current = applyOpencodeEvent;
 
   useEffect(() => {
@@ -288,7 +296,7 @@ export function useRealtimeEventStream({
         highestSequence = cursor.sequence;
       }
       const eventDeviceId = opencodeEvent.deviceId;
-      const isControl = opencodeEvent.type === "resource_grants_changed" || opencodeEvent.type === "session_preferences_changed";
+      const isControl = opencodeEvent.type === "resource_grants_changed" || opencodeEvent.type === "session_preferences_changed" || opencodeEvent.type === "session_deleted";
       const isCloudControl = opencodeEvent.cloudOrigin === true && isControl;
       if (isControl && !isCloudControl) return;
       if (!isCloudControl && eventDeviceId && eventDeviceId !== trustedDeviceId) return;
@@ -312,6 +320,39 @@ export function useRealtimeEventStream({
          if (deviceId !== selectedDeviceId) return;
          void refreshSessionResourcesRef.current();
          if (projectId && revision !== undefined) void refreshSessionPreferencesRef.current(deviceId, projectId, revision);
+        return;
+      }
+      if (opencodeEvent.type === "session_deleted") {
+        const deviceId = eventDeviceId || trustedDeviceId;
+        const deletedIds = (opencodeEvent.deletedSessionIDs || []).filter(Boolean);
+        if (deletedIds.length === 0) return;
+        void logFrontend("info", "session_deleted event from realtime", {
+          deviceId,
+          deletedCount: deletedIds.length,
+        });
+        // Purge each session locally (allSettled so one failure does not
+        // prevent navigation/refresh), then notify and refresh.
+        await Promise.allSettled(
+          deletedIds.map((id) => purgeSessionDataRef.current(deviceId, id)),
+        );
+        // Notify even if a purge rejects so navigation can still occur.
+        onSessionsDeletedRef.current(deviceId, deletedIds);
+        const refreshJobs: Array<Promise<unknown>> = [
+          refreshSessionResourcesRef.current(),
+          refreshProjectResourcesRef.current(),
+          refreshMySharesRef.current(),
+        ];
+        // Only revalidate the active project for this device; do not feed an
+        // unrelated active directory into a different event device.
+        if (deviceId === selectedDeviceId && activeDirectoryRef.current) {
+          refreshJobs.push(
+            refreshActiveProjectSessionsRef.current(
+              deviceId,
+              activeDirectoryRef.current,
+            ),
+          );
+        }
+        void Promise.allSettled(refreshJobs);
         return;
       }
       if (opencodeEvent.type === "resource_grants_changed") {
@@ -410,7 +451,7 @@ export function useRealtimeEventStream({
     const isControlFrame = (data: string) => {
       try {
         const event = JSON.parse(data) as { event?: unknown };
-        return ["connected", "keepalive", "agent_offline", "event_subscribe_failed", "resource_grants_changed", "session_preferences_changed"].includes(String(event.event));
+        return ["connected", "keepalive", "agent_offline", "event_subscribe_failed", "resource_grants_changed", "session_preferences_changed", "session_deleted"].includes(String(event.event));
       } catch {
         return false;
       }

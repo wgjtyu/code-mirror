@@ -30,6 +30,26 @@ type grantEventHub struct {
 	publish    chan grantEvent
 }
 
+// sessionDeletionEventHub fans out Cloud-origin targeted session-deletion
+// events to subscribed browsers. Unlike grantEventHub it is not lossy: a slow
+// subscriber that fills its channel is closed and forced to reconnect through
+// a snapshot, matching the deviceEventBridges semantics. Deletion events carry
+// the deleted session IDs and must reach the recipient so a reconnecting
+// browser can drop the cards; overloading the lossy grant hub would risk a
+// dropped session never leaving a browser cache.
+type sessionDeletionEventHub struct {
+	register   chan sessionDeletionEventSubscriber
+	unregister chan string
+	publish    chan sessionDeletionEvent
+	mu         sync.Mutex
+	pending    map[sessionDeletionPendingKey]*sessionDeletionEvent
+}
+
+type sessionDeletionPendingKey struct {
+	UserID   string
+	DeviceID string
+}
+
 type sessionPreferenceEventHub struct {
 	register   chan sessionPreferenceEventSubscriber
 	unregister chan string
@@ -76,6 +96,22 @@ type grantEvent struct {
 	ResourceID   string `json:"resourceId"`
 	Role         string `json:"role,omitempty"`
 	Action       string `json:"action"`
+}
+
+// sessionDeletionEvent is the Cloud-origin targeted deletion event. It carries
+// the deleted session IDs (not just the root) so a browser receiving the event
+// can drop every cached card in a single reconciliation pass.
+type sessionDeletionEvent struct {
+	TargetUserID      string   `json:"targetUserId"`
+	DeviceID          string   `json:"deviceId"`
+	ProjectID         string   `json:"projectId,omitempty"`
+	DeletedSessionIDs []string `json:"deletedSessionIds"`
+}
+
+type sessionDeletionEventSubscriber struct {
+	id     string
+	userID string
+	ch     chan sessionDeletionEvent
 }
 
 type eventSubscriber struct {
@@ -129,6 +165,17 @@ func newGrantEventHub() *grantEventHub {
 		register:   make(chan grantEventSubscriber),
 		unregister: make(chan string),
 		publish:    make(chan grantEvent, 128),
+	}
+	go hub.run()
+	return hub
+}
+
+func newSessionDeletionEventHub() *sessionDeletionEventHub {
+	hub := &sessionDeletionEventHub{
+		register:   make(chan sessionDeletionEventSubscriber),
+		unregister: make(chan string),
+		publish:    make(chan sessionDeletionEvent, 128),
+		pending:    map[sessionDeletionPendingKey]*sessionDeletionEvent{},
 	}
 	go hub.run()
 	return hub
@@ -391,6 +438,151 @@ func (h *grantEventHub) send(event grantEvent) {
 	}
 }
 
+func (h *sessionDeletionEventHub) run() {
+	subscribers := map[string]sessionDeletionEventSubscriber{}
+	for {
+		select {
+		case subscriber := <-h.register:
+			subscribers[subscriber.id] = subscriber
+			h.drainPendingFor(subscriber.userID)
+		case id := <-h.unregister:
+			if subscriber, ok := subscribers[id]; ok {
+				delete(subscribers, id)
+				close(subscriber.ch)
+			}
+		case event := <-h.publish:
+			for _, subscriber := range subscribers {
+				if subscriber.userID != event.TargetUserID {
+					continue
+				}
+				select {
+				case subscriber.ch <- event:
+				default:
+					h.coalescePending(event)
+					delete(subscribers, subscriber.id)
+					close(subscriber.ch)
+					zap.L().Warn("session deletion event hub dropped slow subscriber", zap.String("targetUserID", event.TargetUserID), zap.Int("sessionCount", len(event.DeletedSessionIDs)))
+				}
+			}
+		}
+	}
+}
+
+func (h *sessionDeletionEventHub) subscribe(userID string) (chan sessionDeletionEvent, func()) {
+	id, err := randomToken()
+	if err != nil {
+		id = fmt.Sprintf("deletesub_%d", time.Now().UnixNano())
+	} else {
+		id = "deletesub_" + id[:16]
+	}
+	ch := make(chan sessionDeletionEvent, 16)
+	h.register <- sessionDeletionEventSubscriber{id: id, userID: userID, ch: ch}
+	return ch, func() { h.unregister <- id }
+}
+
+// sessionDeletionSendTimeout bounds how long send() waits on a saturated
+// publish channel before coalescing into the pending map. Tests may override.
+var sessionDeletionSendTimeout = 2 * time.Second
+
+func (h *sessionDeletionEventHub) send(event sessionDeletionEvent) {
+	if event.TargetUserID == "" || len(event.DeletedSessionIDs) == 0 {
+		return
+	}
+	// Block briefly to enqueue so the event reaches a subscriber before we
+	// silently drop. A short timeout guards against a stuck hub goroutine; on
+	// timeout we coalesce into a pending entry keyed on the target user so the
+	// next drain still surfaces the deletion rather than dropping it
+	// entirely. The pending entry is coalesced per target so repeated
+	// overflows cannot grow without bound.
+	select {
+	case h.publish <- event:
+		return
+	case <-time.After(sessionDeletionSendTimeout):
+	}
+	h.coalescePending(event)
+	zap.L().Warn("session deletion event hub publish queue blocked; coalesced pending", zap.String("targetUserID", event.TargetUserID), zap.Int("sessionCount", len(event.DeletedSessionIDs)))
+}
+
+// coalescePending stores an overflow event keyed on the target user and device
+// so the next register/drain surfaces the deletion. Cross-device events are
+// never merged into one frame.
+func (h *sessionDeletionEventHub) coalescePending(event sessionDeletionEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.mergePendingLocked(event)
+}
+
+// mergePendingLocked merges event into the pending map under h.mu. If a
+// same-key entry already exists the session IDs are unioned and the project
+// is filled in when empty. New same-key events that arrive between a snapshot
+// deletion and a failed restoration are never overwritten.
+func (h *sessionDeletionEventHub) mergePendingLocked(event sessionDeletionEvent) {
+	if h.pending == nil {
+		h.pending = map[sessionDeletionPendingKey]*sessionDeletionEvent{}
+	}
+	key := sessionDeletionPendingKey{UserID: event.TargetUserID, DeviceID: event.DeviceID}
+	existing, ok := h.pending[key]
+	if !ok {
+		h.pending[key] = &sessionDeletionEvent{
+			TargetUserID:      event.TargetUserID,
+			DeviceID:          event.DeviceID,
+			ProjectID:         event.ProjectID,
+			DeletedSessionIDs: append([]string(nil), event.DeletedSessionIDs...),
+		}
+		return
+	}
+	seen := map[string]struct{}{}
+	for _, id := range existing.DeletedSessionIDs {
+		seen[id] = struct{}{}
+	}
+	for _, id := range event.DeletedSessionIDs {
+		if _, dup := seen[id]; !dup {
+			existing.DeletedSessionIDs = append(existing.DeletedSessionIDs, id)
+			seen[id] = struct{}{}
+		}
+	}
+	if event.ProjectID != "" {
+		existing.ProjectID = event.ProjectID
+	}
+}
+
+// drainPendingFor flushes any coalesced pending deletion events for the target
+// user by re-enqueuing them on the publish channel. It snapshots under h.mu
+// then sends without holding the mutex so the publish channel (read by this
+// same goroutine) cannot deadlock.
+func (h *sessionDeletionEventHub) drainPendingFor(targetUserID string) {
+	h.mu.Lock()
+	if h.pending == nil {
+		h.mu.Unlock()
+		return
+	}
+	var drained []*sessionDeletionEvent
+	var drainedKeys []sessionDeletionPendingKey
+	for key, event := range h.pending {
+		if key.UserID != targetUserID {
+			continue
+		}
+		drained = append(drained, event)
+		drainedKeys = append(drainedKeys, key)
+	}
+	for _, key := range drainedKeys {
+		delete(h.pending, key)
+	}
+	h.mu.Unlock()
+	for i, event := range drained {
+		select {
+		case h.publish <- *event:
+		default:
+			h.mu.Lock()
+			for j := i; j < len(drained); j++ {
+				h.mergePendingLocked(*drained[j])
+			}
+			h.mu.Unlock()
+			return
+		}
+	}
+}
+
 func (h *sessionPreferenceEventHub) run() {
 	subscribers := map[string]*sessionPreferenceEventSubscriber{}
 	flushTicker := time.NewTicker(sessionPreferenceCoalesceFlushInterval)
@@ -515,12 +707,14 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 	var release func()
 	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
 	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)
+	deletionEvents, releaseDeletionEvents := s.sessionDeletionEvents.subscribe(user.ID)
 	defer func() {
 		if release != nil {
 			release()
 		}
 		releaseGrantEvents()
 		releasePreferenceEvents()
+		releaseDeletionEvents()
 		zap.L().Info("opencode events stream closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
@@ -604,6 +798,16 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 			eventsSent++
 			writeCloudOpencodeSSE(w, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent)
 			flusher.Flush()
+		case deletionEvent, ok := <-deletionEvents:
+			if !ok {
+				return
+			}
+			if deletionEvent.DeviceID != deviceID {
+				continue
+			}
+			eventsSent++
+			writeCloudOpencodeSSE(w, "session_deleted", deletionEvent.ProjectID, "", deletionEvent)
+			flusher.Flush()
 		case event, ok := <-events:
 			if !ok {
 				if release != nil {
@@ -674,12 +878,14 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 	var release func()
 	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
 	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)
+	deletionEvents, releaseDeletionEvents := s.sessionDeletionEvents.subscribe(user.ID)
 	defer func() {
 		if release != nil {
 			release()
 		}
 		releaseGrantEvents()
 		releasePreferenceEvents()
+		releaseDeletionEvents()
 		zap.L().Info("opencode events websocket closed", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username), zap.Duration("duration", time.Since(startedAt)), zap.Int("eventsSent", eventsSent))...)
 	}()
 
@@ -770,6 +976,17 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 			if err := writeCloudOpencodeWS(r.Context(), conn, "session_preferences_changed", preferenceEvent.ProjectID, "", preferenceEvent); err != nil {
 				return
 			}
+		case deletionEvent, ok := <-deletionEvents:
+			if !ok {
+				return
+			}
+			if deletionEvent.DeviceID != deviceID {
+				continue
+			}
+			eventsSent++
+			if err := writeCloudOpencodeWS(r.Context(), conn, "session_deleted", deletionEvent.ProjectID, "", deletionEvent); err != nil {
+				return
+			}
 		case event, ok := <-events:
 			if !ok {
 				if release != nil {
@@ -839,8 +1056,10 @@ func (s *Server) handleDeviceControlEventsWS(w http.ResponseWriter, r *http.Requ
 
 	grantEvents, releaseGrantEvents := s.grantEvents.subscribe(user.ID)
 	preferenceEvents, releasePreferenceEvents := s.preferenceEvents.subscribe(user.ID)
+	deletionEvents, releaseDeletionEvents := s.sessionDeletionEvents.subscribe(user.ID)
 	defer releaseGrantEvents()
 	defer releasePreferenceEvents()
+	defer releaseDeletionEvents()
 	if err := writeOpencodeWS(r.Context(), conn, "connected", "", "", map[string]string{"deviceId": deviceID}); err != nil {
 		return
 	}
@@ -880,6 +1099,16 @@ func (s *Server) handleDeviceControlEventsWS(w http.ResponseWriter, r *http.Requ
 				continue
 			}
 			if err := writeCloudOpencodeWS(r.Context(), conn, "session_preferences_changed", event.ProjectID, "", event); err != nil {
+				return
+			}
+		case event, ok := <-deletionEvents:
+			if !ok {
+				return
+			}
+			if event.DeviceID != deviceID {
+				continue
+			}
+			if err := writeCloudOpencodeWS(r.Context(), conn, "session_deleted", event.ProjectID, "", event); err != nil {
 				return
 			}
 		}

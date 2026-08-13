@@ -177,6 +177,25 @@ func (c *messagePageCache) invalidate(project, session string) {
 	c.invalidateLocked(project, session)
 }
 
+// invalidateSessionAcrossProjects drops every cached page that came from the
+// given session regardless of which project path produced it. Session
+// identity is the cache's scope key, so a move between projects would
+// otherwise leave a stale entry that resurrects the deleted session on the
+// next page render.
+func (c *messagePageCache) invalidateSessionAcrossProjects(session string) {
+	if c == nil || session == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, entry := range c.entries {
+		if entry.session == session {
+			c.removeLocked(key)
+		}
+	}
+	c.generation++
+}
+
 func (c *messagePageCache) invalidateLocked(project, session string) {
 	for key := range c.entries {
 		e := c.entries[key]

@@ -26,6 +26,52 @@ const (
 	sessionUpsertColumns = 10
 )
 
+// tombstonedSessionIDsBatch returns the subset of rows whose session ID is
+// present in the durable tombstones. It runs inside the caller's transaction
+// so the filter commits atomically with the upsert.
+func (s *resourceStore) tombstonedSessionIDsBatch(ctx context.Context, tx *sql.Tx, rows []sessionUpsertRow) (map[string]bool, error) {
+	tombstoned := map[string]bool{}
+	if len(rows) == 0 {
+		return tombstoned, nil
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.id)
+	}
+	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
+		query := `SELECT session_id FROM session_deletion_tombstones WHERE session_id IN (` + sqlPlaceholders(len(chunk)) + `)`
+		resultRows, err := tx.QueryContext(ctx, query, sqlStringArgs(chunk)...)
+		if err != nil {
+			// The tombstone table may not exist on a pre-022 database during a
+			// rolling migration; in that case, there can be no tombstones, so
+			// treat the absence as "none tombstoned". The caller's upsert then
+			// proceeds normally.
+			var name string
+			checkErr := tx.QueryRow("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_deletion_tombstones'").Scan(&name)
+			if checkErr != nil || name == "" {
+				return map[string]bool{}, nil
+			}
+			return nil, err
+		}
+		for resultRows.Next() {
+			var id string
+			if err := resultRows.Scan(&id); err != nil {
+				resultRows.Close()
+				return nil, err
+			}
+			tombstoned[id] = true
+		}
+		if err := resultRows.Err(); err != nil {
+			resultRows.Close()
+			return nil, err
+		}
+		if err := resultRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return tombstoned, nil
+}
+
 const (
 	resourceTypeDevice   = "device"
 	resourceTypeProject  = "project"
@@ -573,6 +619,63 @@ LEFT JOIN opencode_projects p ON p.id = s.project_id
 	return session, err
 }
 
+// preliminarySessionDelete is the lightweight dataset captured before the
+// upstream Agent RPC so the final transaction has the Cloud-known recursive
+// IDs without re-running the recursive CTE. It also enumerates the
+// opencode_session_id values of prompt watches so push cleanup can cover
+// watches whose `session_id` is a CLI session id rather than the opencode
+// session id.
+type preliminarySessionDelete struct {
+	recursiveIDs          []string
+	opencodeWatchSessions map[string]struct{}
+}
+
+// beginPreliminaryDelete runs the cycle-safe recursive CTE and collects the
+// opencode_session_id values of every affected prompt watch. It runs before
+// the upstream Agent call so the final transaction can union its result with
+// the Agent-confirmed set.
+func (s *resourceStore) beginPreliminaryDelete(ctx context.Context, rootID string, deviceID string) (preliminarySessionDelete, error) {
+	preliminary := preliminarySessionDelete{opencodeWatchSessions: map[string]struct{}{}}
+	if s == nil || s.db == nil {
+		return preliminary, errors.New("preliminary delete requires resource store")
+	}
+	if _, ok := validCanonicalSessionID(rootID); !ok {
+		return preliminary, sql.ErrNoRows
+	}
+	recursiveIDs, err := recursiveSessionIDsForDelete(ctx, s.db, rootID, deviceID)
+	if err != nil {
+		return preliminary, err
+	}
+	if len(recursiveIDs) == 0 {
+		return preliminary, nil
+	}
+	preliminary.recursiveIDs = recursiveIDs
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(recursiveIDs)), ",")
+	args := make([]any, 0, len(recursiveIDs))
+	for _, id := range recursiveIDs {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+SELECT DISTINCT COALESCE(opencode_session_id, '') FROM prompt_watches
+WHERE session_id IN (`+placeholders+`) OR opencode_session_id IN (`+placeholders+`)`,
+		append(args, args...)...)
+	if err != nil {
+		return preliminary, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ocID string
+		if err := rows.Scan(&ocID); err != nil {
+			return preliminary, err
+		}
+		if ocID != "" {
+			preliminary.opencodeWatchSessions[ocID] = struct{}{}
+		}
+	}
+	return preliminary, rows.Err()
+}
+
 // sessionsByIDs fetches many sessions in chunked "WHERE id IN (...)" lookups so
 // per-session authorization avoids one query per card.
 func (s *resourceStore) sessionsByIDs(ctx context.Context, ids []string) (map[string]sessionResource, error) {
@@ -890,6 +993,27 @@ func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID stri
 		return err
 	}
 	defer tx.Rollback()
+	// Durable tombstones (migration 022) prevent stale metadata upserts from
+	// recreating a deleted Session. The filter runs inside the transaction so
+	// the upsert and tombstone check are atomic: a deletion that commits
+	// between the check and the insert cannot lose the guard.
+	tombstoned, tombErr := s.tombstonedSessionIDsBatch(ctx, tx, rows)
+	if tombErr != nil {
+		return tombErr
+	}
+	if len(tombstoned) > 0 {
+		filtered := make([]sessionUpsertRow, 0, len(rows))
+		for _, row := range rows {
+			if tombstoned[row.id] {
+				continue
+			}
+			filtered = append(filtered, row)
+		}
+		rows = filtered
+	}
+	if len(rows) == 0 {
+		return tx.Commit()
+	}
 	for start := 0; start < len(rows); start += sessionMetadataBatchSize {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -930,7 +1054,8 @@ ON CONFLICT(id) DO UPDATE SET
   updated_at = excluded.updated_at,
   last_activity_time = CASE WHEN excluded.last_activity_time = 0 THEN opencode_sessions.last_activity_time ELSE excluded.last_activity_time END,
   seen_at = excluded.seen_at,
-  parent_id = CASE WHEN excluded.parent_id IS NULL THEN opencode_sessions.parent_id ELSE excluded.parent_id END`
+  parent_id = CASE WHEN excluded.parent_id IS NULL THEN opencode_sessions.parent_id ELSE excluded.parent_id END
+WHERE opencode_sessions.device_id = excluded.device_id`
 	args := make([]any, 0, len(rows)*sessionUpsertColumns)
 	for _, row := range rows {
 		args = append(args, row.id, row.deviceID, nullString(row.projectID), row.ownerUserID, nullString(row.directory), nullString(row.title), nullString(row.updatedAt), row.lastActivityTime, now, row.parentID)
@@ -1029,4 +1154,615 @@ func roleRank(role string) int {
 	default:
 		return 0
 	}
+}
+
+// sessionDeletionAudience captures the per-user visibility audience for the
+// deleted sessions, grouped by (device, project, user). The Cloud publishes a
+// session_deleted event per audience entry, and bumps the per-user session
+// preference and notification revisions so any cached revision the browser
+// holds is forced to refresh on its next reconcile.
+type sessionDeletionAudience struct {
+	UserID    string
+	DeviceID  string
+	ProjectID string
+}
+
+// sessionDeletionResult captures everything the Cloud commits in a single
+// transaction so the HTTP handler can publish the targeted event only after
+// commit and so a partial failure leaves Cloud state retryable.
+type sessionDeletionResult struct {
+	SessionIDs            []string
+	DeviceID              string
+	ProjectID             string
+	RootID                string
+	Audience              []sessionDeletionAudience
+	PreferenceRevisions   map[string]int64 // "userID|deviceID|projectID" -> new revision
+	NotificationRevisions map[string]int64 // "userID" -> new revision
+	LockedSubscriptionIDs []string         // subscription IDs that were delivery-locked for this deletion
+}
+
+// recursiveSessionIDsForDelete returns the root session and every descendant
+// session constrained by device_id, using a recursive CTE over parent_id. The
+// CTE uses UNION (not UNION ALL) so a cycle in the parent_id graph terminates
+// without infinite recursion. It is bounded to the device's subtree so an
+// unrelated device's session cannot be reached by an ID collision or a stale
+// parent pointer. The root is always returned first so the audit log keeps a
+// stable order.
+//
+// A depth bound caps the recursion in case a cycle slips through (defense in
+// depth); SQLite's expression limit truncates further but a bounded walk is
+// cheaper than recovering from a runaway query.
+//
+// `dbOrTx` may be either a *sql.DB (for the pre-upstream preliminary walk) or
+// a *sql.Tx (for the in-transaction recursive walk). Nil returns no IDs.
+func recursiveSessionIDsForDelete(ctx context.Context, dbOrTx interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, rootID string, deviceID string) ([]string, error) {
+	if dbOrTx == nil {
+		return nil, nil
+	}
+	rows, err := dbOrTx.QueryContext(ctx, `
+WITH RECURSIVE descendants(id, parent_id, depth) AS (
+  SELECT id, parent_id, 0 FROM opencode_sessions WHERE id = ? AND device_id = ?
+  UNION
+  SELECT s.id, s.parent_id, d.depth + 1 FROM opencode_sessions s JOIN descendants d ON s.parent_id = d.id WHERE s.device_id = ? AND d.depth < 256
+)
+SELECT id FROM descendants ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id`, rootID, deviceID, deviceID, rootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// sessionDeletionAudienceFor computes the audience (device + project + user)
+// for the deleted sessions. Owner/admins and any explicit session grants are
+// included; project-level grants contribute as a single per-user project
+// audience entry. The audience is captured before the metadata is removed so
+// the deletion event can be published after commit and so each recipient's
+// preference and notification revisions are bumped atomically with the
+// deletion itself.
+func sessionDeletionAudienceFor(ctx context.Context, tx *sql.Tx, sessionIDs []string, deviceID string) ([]sessionDeletionAudience, error) {
+	audience := make([]sessionDeletionAudience, 0)
+	if len(sessionIDs) == 0 {
+		return audience, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sessionIDs)), ",")
+	args := make([]any, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		args = append(args, id)
+	}
+	rows, err := tx.QueryContext(ctx, `
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id
+FROM opencode_sessions s
+WHERE s.id IN (`+placeholders+`)
+ORDER BY s.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	type sessionAudienceRow struct {
+		DeviceID  string
+		ProjectID string
+		OwnerID   string
+	}
+	sessionRows := make(map[string]sessionAudienceRow, len(sessionIDs))
+	projectIDs := map[string]struct{}{}
+	deviceOwnerID := ""
+	for rows.Next() {
+		var id, devID, projectID, ownerID string
+		if err := rows.Scan(&id, &devID, &projectID, &ownerID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if devID != deviceID {
+			rows.Close()
+			return nil, fmt.Errorf("session %s does not belong to device %s", id, deviceID)
+		}
+		sessionRows[id] = sessionAudienceRow{DeviceID: devID, ProjectID: projectID, OwnerID: ownerID}
+		if projectID != "" {
+			projectIDs[projectID] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	// Look up the device owner so device-level audience has a concrete user.
+	deviceRows, err := tx.QueryContext(ctx, `SELECT owner_user_id FROM devices WHERE id = ?`, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	for deviceRows.Next() {
+		var ownerID string
+		if err := deviceRows.Scan(&ownerID); err != nil {
+			deviceRows.Close()
+			return nil, err
+		}
+		deviceOwnerID = ownerID
+	}
+	if err := deviceRows.Err(); err != nil {
+		deviceRows.Close()
+		return nil, err
+	}
+	if err := deviceRows.Close(); err != nil {
+		return nil, err
+	}
+
+	audienceSet := map[string]sessionDeletionAudience{}
+	adminAudience := map[string]sessionDeletionAudience{}
+
+	// 1) Device owner (single entry per device; their scope is the whole
+	// device and they do not depend on a specific project).
+	if deviceOwnerID != "" {
+		key := deviceOwnerID + "|" + deviceID + "|"
+		audienceSet[key] = sessionDeletionAudience{UserID: deviceOwnerID, DeviceID: deviceID, ProjectID: ""}
+	}
+
+	// 2) Direct device grants (resource_type = 'device').
+	{
+		deviceGrantRows, err := tx.QueryContext(ctx, `
+SELECT DISTINCT user_id FROM resource_grants WHERE resource_type = ? AND resource_id = ?`,
+			resourceTypeDevice, deviceID)
+		if err != nil {
+			return nil, err
+		}
+		for deviceGrantRows.Next() {
+			var userID string
+			if err := deviceGrantRows.Scan(&userID); err != nil {
+				deviceGrantRows.Close()
+				return nil, err
+			}
+			if userID == "" {
+				continue
+			}
+			key := userID + "|" + deviceID + "|"
+			audienceSet[key] = sessionDeletionAudience{UserID: userID, DeviceID: deviceID, ProjectID: ""}
+		}
+		if err := deviceGrantRows.Err(); err != nil {
+			deviceGrantRows.Close()
+			return nil, err
+		}
+		if err := deviceGrantRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 3) Session owners and direct session grants — scoped to each session's
+	// own project so we never cross-product project owners across projects.
+	for id, row := range sessionRows {
+		if row.OwnerID != "" {
+			key := row.OwnerID + "|" + deviceID + "|" + row.ProjectID
+			audienceSet[key] = sessionDeletionAudience{UserID: row.OwnerID, DeviceID: deviceID, ProjectID: row.ProjectID}
+		}
+		// Direct session grant for this specific session.
+		sgRows, err := tx.QueryContext(ctx, `
+SELECT user_id FROM resource_grants WHERE resource_type = ? AND resource_id = ?`,
+			resourceTypeSession, id)
+		if err != nil {
+			return nil, err
+		}
+		for sgRows.Next() {
+			var userID string
+			if err := sgRows.Scan(&userID); err != nil {
+				sgRows.Close()
+				return nil, err
+			}
+			if userID == "" {
+				continue
+			}
+			key := userID + "|" + deviceID + "|" + row.ProjectID
+			audienceSet[key] = sessionDeletionAudience{UserID: userID, DeviceID: deviceID, ProjectID: row.ProjectID}
+		}
+		if err := sgRows.Err(); err != nil {
+			sgRows.Close()
+			return nil, err
+		}
+		if err := sgRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 4) Project owners and direct project grants — one row per
+	// (project, user) pair; no cross-product across projects.
+	if len(projectIDs) > 0 {
+		projectList := make([]string, 0, len(projectIDs))
+		for pid := range projectIDs {
+			projectList = append(projectList, pid)
+		}
+		projectPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(projectList)), ",")
+		projectArgs := make([]any, 0, len(projectList))
+		for _, pid := range projectList {
+			projectArgs = append(projectArgs, pid)
+		}
+		projectRows, err := tx.QueryContext(ctx, `
+SELECT id, owner_user_id FROM opencode_projects WHERE id IN (`+projectPlaceholders+`)`,
+			projectArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for projectRows.Next() {
+			var projectID, ownerID string
+			if err := projectRows.Scan(&projectID, &ownerID); err != nil {
+				projectRows.Close()
+				return nil, err
+			}
+			if ownerID == "" {
+				continue
+			}
+			key := ownerID + "|" + deviceID + "|" + projectID
+			audienceSet[key] = sessionDeletionAudience{UserID: ownerID, DeviceID: deviceID, ProjectID: projectID}
+		}
+		if err := projectRows.Err(); err != nil {
+			projectRows.Close()
+			return nil, err
+		}
+		if err := projectRows.Close(); err != nil {
+			return nil, err
+		}
+		// Project grants.
+		projectGrantRows, err := tx.QueryContext(ctx, `
+SELECT resource_id, user_id FROM resource_grants WHERE resource_type = ? AND resource_id IN (`+projectPlaceholders+`)`,
+			append([]any{resourceTypeProject}, projectArgs...)...)
+		if err != nil {
+			return nil, err
+		}
+		for projectGrantRows.Next() {
+			var projectID, userID string
+			if err := projectGrantRows.Scan(&projectID, &userID); err != nil {
+				projectGrantRows.Close()
+				return nil, err
+			}
+			if userID == "" {
+				continue
+			}
+			key := userID + "|" + deviceID + "|" + projectID
+			audienceSet[key] = sessionDeletionAudience{UserID: userID, DeviceID: deviceID, ProjectID: projectID}
+		}
+		if err := projectGrantRows.Err(); err != nil {
+			projectGrantRows.Close()
+			return nil, err
+		}
+		if err := projectGrantRows.Close(); err != nil {
+			return nil, err
+		}
+	}
+
+	// 5) Active admins (device scope, project omitted).
+	adminRows, err := tx.QueryContext(ctx, `SELECT id FROM users WHERE role = 'admin' AND disabled = 0`)
+	if err != nil {
+		return nil, err
+	}
+	for adminRows.Next() {
+		var adminID string
+		if err := adminRows.Scan(&adminID); err != nil {
+			adminRows.Close()
+			return nil, err
+		}
+		if adminID == "" {
+			continue
+		}
+		key := adminID + "|" + deviceID + "|"
+		adminAudience[key] = sessionDeletionAudience{UserID: adminID, DeviceID: deviceID, ProjectID: ""}
+	}
+	if err := adminRows.Err(); err != nil {
+		adminRows.Close()
+		return nil, err
+	}
+	if err := adminRows.Close(); err != nil {
+		return nil, err
+	}
+
+	for _, entry := range audienceSet {
+		audience = append(audience, entry)
+	}
+	for _, entry := range adminAudience {
+		audience = append(audience, entry)
+	}
+	return audience, nil
+}
+
+// deleteSessionResourcesTx removes the per-session metadata atomically:
+// opencode_sessions rows for the IDs, the direct session grants, every user's
+// session_preferences for the IDs, the prompt_watches plus their associated
+// push_outbox rows and push_outbox_deliveries rows, the Session-targeted
+// notifications, and the durable tombstones. Revision ledgers and
+// web_push_subscriptions are preserved.
+//
+// The caller has already acquired the per-device lock, the deviceLifecycleMu,
+// the deliveryLocks for every affected subscription, AND notifications.mu.
+// This function only manipulates database rows and returns the audience plus
+// the bumped revisions so the caller can publish events only after commit.
+//
+// sessionIDs is the deduplicated union of Cloud-known recursive IDs and the
+// Agent-confirmed IDs; cleanup, tombstones, the returned SessionIDs, and the
+// event payload all use this union.
+//
+// watchIDs and notificationIDs are the affected watch + notification IDs the
+// caller revalidated under notifications.mu after locking deliveryLocks.
+// This function MUST NOT collect them again: the caller's locks guarantee
+// that the IDs are stable and the locked subscriptions cover every outbox
+// row we will delete.
+func (s *resourceStore) deleteSessionResourcesTx(ctx context.Context, tx *sql.Tx, rootID string, deviceID string, root sessionResource, deletedBy string, sessionIDs []string, watchIDs []string, notificationIDs []string) (sessionDeletionResult, error) {
+	result := sessionDeletionResult{DeviceID: deviceID, ProjectID: root.ProjectID, RootID: rootID, PreferenceRevisions: map[string]int64{}, NotificationRevisions: map[string]int64{}}
+	if tx == nil {
+		return result, errors.New("session deletion requires a transaction")
+	}
+	if len(sessionIDs) == 0 {
+		return result, sql.ErrNoRows
+	}
+	result.SessionIDs = sessionIDs
+
+	// Capture affected notification users BEFORE soft-deleting so the
+	// revision bump only fires for users who actually had a live notification
+	// at delete time.
+	notifiedUsers, err := sessionDeletionNotifyUsers(ctx, tx, sessionIDs, deviceID)
+	if err != nil {
+		return result, err
+	}
+
+	// Build the audience for event publishing. Use the device owner +
+	// device/project/session grants + active admins; avoid the
+	// project-owner cross-product by scoping each project owner to its own
+	// project.
+	audience, err := sessionDeletionAudienceFor(ctx, tx, sessionIDs, deviceID)
+	if err != nil {
+		return result, err
+	}
+	result.Audience = audience
+
+	now := time.Now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sessionIDs)), ",")
+	args := make([]any, 0, len(sessionIDs))
+	for _, id := range sessionIDs {
+		args = append(args, id)
+	}
+
+	// 1) Remove session_preferences across every user for the deleted
+	//    sessions and bump per-(user, device, project) preference revisions.
+	preferenceProjectRows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id, device_id, COALESCE(project_id, '') FROM session_preferences WHERE session_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return result, err
+	}
+	type prefKey struct {
+		UserID    string
+		DeviceID  string
+		ProjectID string
+	}
+	preferenceKeys := map[prefKey]struct{}{}
+	for preferenceProjectRows.Next() {
+		var userID, devID, projectID string
+		if err := preferenceProjectRows.Scan(&userID, &devID, &projectID); err != nil {
+			preferenceProjectRows.Close()
+			return result, err
+		}
+		preferenceKeys[prefKey{userID, devID, projectID}] = struct{}{}
+	}
+	if err := preferenceProjectRows.Err(); err != nil {
+		preferenceProjectRows.Close()
+		return result, err
+	}
+	if err := preferenceProjectRows.Close(); err != nil {
+		return result, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_preferences WHERE session_id IN (`+placeholders+`)`, args...); err != nil {
+		return result, err
+	}
+	for key := range preferenceKeys {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at)
+VALUES (?, ?, ?, 1, ?)
+ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at`,
+			key.UserID, key.DeviceID, key.ProjectID, nowText); err != nil {
+			return result, err
+		}
+		var revision int64
+		if err := tx.QueryRowContext(ctx, `SELECT revision FROM session_preference_revisions WHERE user_id = ? AND device_id = ? AND project_id = ?`, key.UserID, key.DeviceID, key.ProjectID).Scan(&revision); err != nil {
+			return result, err
+		}
+		result.PreferenceRevisions[key.UserID+"|"+key.DeviceID+"|"+key.ProjectID] = revision
+	}
+
+	// 2) Direct session grants. The audience snapshot above remains the
+	//    authoritative event recipient set even after the grants are gone,
+	//    so cached browsers receive the deletion.
+	{
+		grantArgs := make([]any, 0, len(sessionIDs)+1)
+		grantArgs = append(grantArgs, resourceTypeSession)
+		grantArgs = append(grantArgs, args...)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM resource_grants WHERE resource_type = ? AND resource_id IN (`+placeholders+`)`, grantArgs...); err != nil {
+			return result, err
+		}
+	}
+
+	// 3) Push safety: delete deliveries, outbox, and watches using the IDs
+	//    the caller collected and locked under notifications.mu +
+	//    deliveryLocks. Notification-only outbox rows (no watch) MUST be
+	//    deleted by notification_id so notification-driven pushes cannot
+	//    outlive the deleted notification.
+	if len(watchIDs) > 0 {
+		watchPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")
+		watchArgs := make([]any, 0, len(watchIDs))
+		for _, id := range watchIDs {
+			watchArgs = append(watchArgs, id)
+		}
+		// Deliveries for watch-driven outbox rows.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM push_outbox_deliveries WHERE outbox_id IN (SELECT id FROM push_outbox WHERE watch_id IN (`+watchPlaceholders+`))`, watchArgs...); err != nil {
+			return result, err
+		}
+	}
+	if len(notificationIDs) > 0 {
+		notifPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(notificationIDs)), ",")
+		notifArgs := make([]any, 0, len(notificationIDs))
+		for _, id := range notificationIDs {
+			notifArgs = append(notifArgs, id)
+		}
+		// Deliveries for notification-driven outbox rows.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM push_outbox_deliveries WHERE outbox_id IN (SELECT id FROM push_outbox WHERE notification_id IN (`+notifPlaceholders+`))`, notifArgs...); err != nil {
+			return result, err
+		}
+	}
+	if len(watchIDs) > 0 || len(notificationIDs) > 0 {
+		// Build the outbox delete query covering both watch- and
+		// notification-driven outbox rows.
+		var queryParts []string
+		var outboxArgs []any
+		if len(watchIDs) > 0 {
+			queryParts = append(queryParts, "watch_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")+")")
+			for _, id := range watchIDs {
+				outboxArgs = append(outboxArgs, id)
+			}
+		}
+		if len(notificationIDs) > 0 {
+			queryParts = append(queryParts, "notification_id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(notificationIDs)), ",")+")")
+			for _, id := range notificationIDs {
+				outboxArgs = append(outboxArgs, id)
+			}
+		}
+		outboxQuery := "DELETE FROM push_outbox WHERE " + strings.Join(queryParts, " OR ")
+		if _, err := tx.ExecContext(ctx, outboxQuery, outboxArgs...); err != nil {
+			return result, err
+		}
+	}
+	if len(watchIDs) > 0 {
+		watchPlaceholders := strings.TrimSuffix(strings.Repeat("?,", len(watchIDs)), ",")
+		watchArgs := make([]any, 0, len(watchIDs))
+		for _, id := range watchIDs {
+			watchArgs = append(watchArgs, id)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM prompt_watches WHERE id IN (`+watchPlaceholders+`)`, watchArgs...); err != nil {
+			return result, err
+		}
+	}
+
+	// 4) Soft-delete Session-targeted notifications. Capture user IDs
+	//    above to bump only those revisions after commit.
+	{
+		notifArgs := make([]any, 0, len(sessionIDs)+2)
+		notifArgs = append(notifArgs, nowText, deviceID)
+		notifArgs = append(notifArgs, args...)
+		if _, err := tx.ExecContext(ctx, `UPDATE notifications SET deleted_at = ? WHERE deleted_at IS NULL AND device_id = ? AND session_id IN (`+placeholders+`)`, notifArgs...); err != nil {
+			return result, err
+		}
+	}
+
+	// 5) Remove the sessions themselves, constrained by device. The tombstone
+	//    upsert records the durable authorization snapshot so a retry from
+	//    an authorized caller is idempotent and unauthorized callers see an
+	//    indistinguishable 404. Tombstones are PERMANENT — no expires_at
+	//    column.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM opencode_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
+		return result, err
+	}
+
+	deviceOwnerID := ""
+	projectID := root.ProjectID
+	sessionOwnerID := ""
+	if root.OwnerUserID != "" {
+		sessionOwnerID = root.OwnerUserID
+	}
+	if row := tx.QueryRowContext(ctx, `SELECT owner_user_id FROM devices WHERE id = ?`, deviceID); row != nil {
+		var owner string
+		if scanErr := row.Scan(&owner); scanErr == nil {
+			deviceOwnerID = owner
+		} else if !errors.Is(scanErr, sql.ErrNoRows) {
+			return result, scanErr
+		}
+	}
+
+	confirmed := strings.Join(sessionIDs, ",")
+	for _, id := range sessionIDs {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO session_deletion_tombstones (session_id, device_id, project_id, session_owner_user_id, device_owner_user_id, deleted_by_user_id, deleted_at, confirmed_session_ids)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET
+  device_id = excluded.device_id,
+  project_id = excluded.project_id,
+  session_owner_user_id = excluded.session_owner_user_id,
+  device_owner_user_id = excluded.device_owner_user_id,
+  deleted_by_user_id = excluded.deleted_by_user_id,
+  confirmed_session_ids = excluded.confirmed_session_ids`,
+			id, deviceID, projectID, nullString(sessionOwnerID), nullString(deviceOwnerID), nullString(deletedBy), nowText, confirmed); err != nil {
+			return result, err
+		}
+	}
+
+	// 6) Bump notification revisions only for the exact users who had a
+	//    live notification on the deleted sessions (req #8).
+	for userID := range notifiedUsers {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO notification_revisions (user_id, revision) VALUES (?, 0) ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
+			return result, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE notification_revisions SET revision = revision + 1 WHERE user_id = ?`, userID); err != nil {
+			return result, err
+		}
+		var revision int64
+		if err := tx.QueryRowContext(ctx, `SELECT revision FROM notification_revisions WHERE user_id = ?`, userID).Scan(&revision); err != nil {
+			return result, err
+		}
+		result.NotificationRevisions[userID] = revision
+	}
+	return result, nil
+}
+
+// sessionDeletionNotifyUsers returns the exact user IDs that had a live
+// notification matching the deleted sessions. Used to scope notification
+// revision bumps so unrelated users are not invalidated.
+func sessionDeletionNotifyUsers(ctx context.Context, tx *sql.Tx, sessionIDs []string, deviceID string) (map[string]struct{}, error) {
+	users := map[string]struct{}{}
+	if len(sessionIDs) == 0 {
+		return users, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sessionIDs)), ",")
+	args := make([]any, 0, len(sessionIDs)+1)
+	args = append(args, deviceID)
+	for _, id := range sessionIDs {
+		args = append(args, id)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id FROM notifications WHERE deleted_at IS NULL AND device_id = ? AND session_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return nil, err
+		}
+		users[userID] = struct{}{}
+	}
+	return users, rows.Err()
+}
+
+// isSessionTombstoned reports whether a session has a durable tombstone
+
+// isSessionTombstoned reports whether a session has a durable tombstone
+// (ADR-0048). The caller uses this to skip stale metadata upserts that would
+// otherwise recreate a deleted Session in the Cloud-owned catalog.
+//
+// This lookup fails CLOSED on DB error: callers must not silently let stale
+// metadata recreate a tombstoned session, so we surface the error and let the
+// caller treat it as tombstoned.
+func (s *resourceStore) isSessionTombstoned(sessionID string) (bool, error) {
+	if s == nil || s.db == nil || sessionID == "" {
+		return false, nil
+	}
+	var count int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM session_deletion_tombstones WHERE session_id = ?`, sessionID).Scan(&count)
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }

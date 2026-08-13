@@ -57,6 +57,7 @@ func (m *OpencodeManager) ForgetSession(sessionID string) {
 	m.mu.Lock()
 	delete(m.sessionProjects, sessionID)
 	m.mu.Unlock()
+	m.ClearSessionRuntime(sessionID)
 }
 
 func (m *OpencodeManager) ServeRootForEvent(fallbackDirectory string, body json.RawMessage) string {

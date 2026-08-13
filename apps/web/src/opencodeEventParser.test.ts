@@ -114,3 +114,79 @@ describe("opencodeEventParser", () => {
     });
   });
 });
+
+describe("opencodeEventParser session_deleted", () => {
+  it("parses the canonical Cloud session_deleted frame", async () => {
+    // The canonical Cloud frame: { deviceId, projectId?, deletedSessionIds }
+    // delivered via the opencode relay SSE wrapper.
+    const event = await parseOpencodeEvent(JSON.stringify({
+      event: "opencode",
+      cloudOrigin: true,
+      epoch: "abcdefghijklmnop",
+      sequence: 17,
+      projectPath: "/workspace/repo",
+      body: {
+        type: "session_deleted",
+        deviceId: "dev_1",
+        projectId: "proj_1",
+        deletedSessionIds: ["ses_a", "ses_b"],
+      },
+    }));
+    expect(event).toMatchObject({
+      type: "session_deleted",
+      cloudOrigin: true,
+      deviceId: "dev_1",
+      projectID: "proj_1",
+      projectPath: "/workspace/repo",
+      deletedSessionIDs: ["ses_a", "ses_b"],
+    });
+  });
+
+  it("tolerates the legacy sessionIds field name", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
+      event: "session_deleted",
+      cloudOrigin: true,
+      body: {
+        type: "session_deleted",
+        deviceId: "dev_1",
+        sessionIds: ["ses_legacy"],
+      },
+    }));
+    expect(event?.deletedSessionIDs).toEqual(["ses_legacy"]);
+  });
+
+  it("tolerates the legacy capitalized deletedSessionIDs field name", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
+      event: "session_deleted",
+      cloudOrigin: true,
+      body: {
+        type: "session_deleted",
+        deviceId: "dev_1",
+        deletedSessionIDs: ["ses_legacy_caps"],
+      },
+    }));
+    expect(event?.deletedSessionIDs).toEqual(["ses_legacy_caps"]);
+  });
+
+  it("returns an empty deletedSessionIDs when no IDs are present", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
+      event: "session_deleted",
+      cloudOrigin: true,
+      body: { type: "session_deleted", deviceId: "dev_1" },
+    }));
+    expect(event?.deletedSessionIDs).toEqual([]);
+  });
+
+  it("filters out non-string entries from deletedSessionIds", async () => {
+    const event = await parseOpencodeEvent(JSON.stringify({
+      event: "session_deleted",
+      cloudOrigin: true,
+      body: {
+        type: "session_deleted",
+        deviceId: "dev_1",
+        deletedSessionIds: ["ses_a", 0, null, "", "ses_b"],
+      },
+    }));
+    expect(event?.deletedSessionIDs).toEqual(["ses_a", "ses_b"]);
+  });
+});

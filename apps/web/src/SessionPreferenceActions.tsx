@@ -5,6 +5,7 @@ import {
   IconRestore,
   IconStar,
   IconStarFilled,
+  IconTrash,
 } from "@tabler/icons-react";
 import { Session } from "./api";
 import { formatCalendarTime } from "./timeUtils";
@@ -30,6 +31,10 @@ export function SessionPreferenceActions({
   disabled,
   mobile,
   onPreferenceChange,
+  onDeleteSession,
+  deleteDisabled,
+  deletePending,
+  deleteTooltip,
 }: {
   session: Session;
   disabled?: boolean;
@@ -38,8 +43,13 @@ export function SessionPreferenceActions({
     session: Session,
     state: "normal" | "starred" | "archived",
   ) => void;
+  onDeleteSession?: (session: Session) => void;
+  deleteDisabled?: boolean;
+  deletePending?: boolean;
+  deleteTooltip?: string;
 }) {
-  if (!onPreferenceChange) return null;
+  const showActions = onPreferenceChange || onDeleteSession;
+  if (!showActions) return null;
   const starred = session.preferenceState === "starred";
   const archived = session.preferenceState === "archived";
   const name = session.title || session.id;
@@ -48,53 +58,70 @@ export function SessionPreferenceActions({
   const size = mobile ? "lg" : "sm";
   return (
     <>
-      <Tooltip
-        label={starLabel}
-        openDelay={300}
-        withArrow
-      >
-        <ActionIcon
-          size={size}
-          variant="subtle"
-          className={`session-star-action${starred ? " starred" : ""}`}
-          aria-label={starLabel}
-          aria-pressed={starred}
-          disabled={disabled}
-          loading={disabled}
-          onClick={(event) => {
-            event.stopPropagation();
-            onPreferenceChange(session, starred ? "normal" : "starred");
-          }}
+      {onPreferenceChange && (
+        <Tooltip
+          label={starLabel}
+          openDelay={300}
+          withArrow
         >
-          {starred ? <IconStarFilled size={16} /> : <IconStar size={16} />}
-        </ActionIcon>
-      </Tooltip>
-      <Menu shadow="md" width={150} position="bottom-end">
-        <Menu.Target>
           <ActionIcon
             size={size}
             variant="subtle"
-            className="session-overflow-action"
-            aria-label={`Session menu for ${name}`}
+            className={`session-star-action${starred ? " starred" : ""}`}
+            aria-label={starLabel}
+            aria-pressed={starred}
             disabled={disabled}
-            onClick={(event) => event.stopPropagation()}
+            loading={disabled}
+            onClick={(event) => {
+              event.stopPropagation();
+              onPreferenceChange(session, starred ? "normal" : "starred");
+            }}
           >
-            <IconDots size={16} />
+            {starred ? <IconStarFilled size={16} /> : <IconStar size={16} />}
           </ActionIcon>
-        </Menu.Target>
-        <Menu.Dropdown onClick={(event) => event.stopPropagation()}>
-          <Menu.Item
-            leftSection={
-              archived ? <IconRestore size={15} /> : <IconArchive size={15} />
-            }
-            onClick={() =>
-              onPreferenceChange(session, archived ? "normal" : "archived")
-            }
-          >
-            {archiveLabel}
-          </Menu.Item>
-        </Menu.Dropdown>
-      </Menu>
+        </Tooltip>
+      )}
+      {(onPreferenceChange || onDeleteSession) && (
+        <Menu shadow="md" width={180} position="bottom-end">
+          <Menu.Target>
+            <ActionIcon
+              size={size}
+              variant="subtle"
+              className="session-overflow-action"
+              aria-label={`Session menu for ${name}`}
+              disabled={disabled || deletePending}
+              loading={deletePending}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <IconDots size={16} />
+            </ActionIcon>
+          </Menu.Target>
+          <Menu.Dropdown onClick={(event) => event.stopPropagation()}>
+            {onPreferenceChange && (
+              <Menu.Item
+                leftSection={
+                  archived ? <IconRestore size={15} /> : <IconArchive size={15} />
+                }
+                onClick={() =>
+                  onPreferenceChange(session, archived ? "normal" : "archived")
+                }
+              >
+                {archiveLabel}
+              </Menu.Item>
+            )}
+            {onDeleteSession && (
+              <Menu.Item
+                color="red"
+                leftSection={<IconTrash size={15} />}
+                disabled={deleteDisabled || deletePending}
+                onClick={() => onDeleteSession(session)}
+              >
+                {deleteTooltip || `Delete session ${name}`}
+              </Menu.Item>
+            )}
+          </Menu.Dropdown>
+        </Menu>
+      )}
     </>
   );
 }

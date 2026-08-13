@@ -37,6 +37,9 @@ func IsAllowedOpencodeRequest(method string, path string) bool {
 			(strings.HasPrefix(path, "/session/") &&
 				(strings.HasSuffix(path, "/message") || strings.HasSuffix(path, "/prompt_async") || strings.HasSuffix(path, "/abort") || isPermissionResponsePath(path))) ||
 			isQuestionResponsePath(path)
+	case "DELETE":
+		_, ok := IsCanonicalSessionDeletePath(path)
+		return ok
 	}
 	return false
 }
@@ -159,6 +162,46 @@ func safeSessionID(value string) bool {
 		return false
 	}
 	return true
+}
+
+// IsCanonicalSessionDeletePath returns the parsed session id only when the
+// path is the exact canonical DELETE /session/{id} route. The id must start
+// with "ses_", have a nonempty suffix, expose only ASCII letters/digits/_/-,
+// stay within 256 bytes, and not carry encoded aliases, query strings,
+// fragments, trailing characters, or extra path segments.
+func IsCanonicalSessionDeletePath(path string) (string, bool) {
+	if path == "" || !strings.HasPrefix(path, "/") {
+		return "", false
+	}
+	if strings.ContainsAny(path, "\\?#%") {
+		return "", false
+	}
+	if strings.Contains(path, "//") {
+		return "", false
+	}
+	if pathutil.Clean(path) != path {
+		return "", false
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) != 3 || parts[0] != "" || parts[1] != "session" || parts[2] == "" {
+		return "", false
+	}
+	for _, part := range parts {
+		if part == "." || part == ".." {
+			return "", false
+		}
+	}
+	decoded, err := url.PathUnescape(parts[2])
+	if err != nil || decoded != parts[2] || !strings.HasPrefix(decoded, "ses_") || len(parts[2]) <= len("ses_") || len(parts[2]) > 256 {
+		return "", false
+	}
+	for _, r := range decoded {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' {
+			continue
+		}
+		return "", false
+	}
+	return decoded, true
 }
 
 func isPermissionResponsePath(path string) bool {

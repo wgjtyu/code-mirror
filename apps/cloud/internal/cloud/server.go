@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
 
@@ -113,6 +114,7 @@ type Server struct {
 	events                 *eventHub
 	grantEvents            *grantEventHub
 	preferenceEvents       *sessionPreferenceEventHub
+	sessionDeletionEvents  *sessionDeletionEventHub
 	eventBridges           *deviceEventBridges
 	directLeases           *directLeaseRegistry
 	directCloseQueue       chan directCloseJob
@@ -168,27 +170,28 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		auth, _ = newAuthStore(config, nil)
 	}
 	server := &Server{
-		config:             config,
-		auth:               auth,
-		mailer:             newMailsDevMailer(config),
-		turnstile:          newTurnstileVerifier(config),
-		devices:            devices,
-		resources:          newResourceStore(db, config.ResourceHMACSecret),
-		tunnels:            newTunnelRegistry(),
-		events:             newEventHub(),
-		notifications:      newNotificationStore(db),
-		notificationEvents: newNotificationHub(),
-		grantEvents:        newGrantEventHub(),
-		preferenceEvents:   newSessionPreferenceEventHub(),
-		eventBridges:       newDeviceEventBridges(),
-		directLeases:       newDirectLeaseRegistry(),
-		directCloseQueue:   make(chan directCloseJob, directGlobalLeaseCap),
-		pushDB:             db,
-		promptWatchStore:   newPromptWatchStore(db),
-		deviceLocks:        newDeviceLockRegistry(),
-		mux:                http.NewServeMux(),
-		deliveryLocks:      newPushDeliveryRegistry(),
-		startupErr:         startupErr,
+		config:                config,
+		auth:                  auth,
+		mailer:                newMailsDevMailer(config),
+		turnstile:             newTurnstileVerifier(config),
+		devices:               devices,
+		resources:             newResourceStore(db, config.ResourceHMACSecret),
+		tunnels:               newTunnelRegistry(),
+		events:                newEventHub(),
+		notifications:         newNotificationStore(db),
+		notificationEvents:    newNotificationHub(),
+		grantEvents:           newGrantEventHub(),
+		preferenceEvents:      newSessionPreferenceEventHub(),
+		sessionDeletionEvents: newSessionDeletionEventHub(),
+		eventBridges:          newDeviceEventBridges(),
+		directLeases:          newDirectLeaseRegistry(),
+		directCloseQueue:      make(chan directCloseJob, directGlobalLeaseCap),
+		pushDB:                db,
+		promptWatchStore:      newPromptWatchStore(db),
+		deviceLocks:           newDeviceLockRegistry(),
+		mux:                   http.NewServeMux(),
+		deliveryLocks:         newPushDeliveryRegistry(),
+		startupErr:            startupErr,
 	}
 	server.promptWatchCoordinator = newPromptWatchCoordinator(server)
 	server.pushDispatcher = newPushDispatcher(server)
@@ -270,6 +273,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/resources/projects/{id}/sessions", s.requireAuth(s.handleListProjectSessions))
 	s.mux.HandleFunc("GET /api/resources/projects/{id}", s.requireAuth(s.handleResolveProject))
 	s.mux.HandleFunc("PUT /api/resources/sessions/{id}/preference", s.requireAuth(s.handleUpdateSessionPreference))
+	s.mux.HandleFunc("DELETE /api/resources/sessions/{id}", s.requireAuth(s.handleDeleteResourceSession))
 	s.mux.HandleFunc("GET /api/resources/sessions/{id}", s.requireAuth(s.handleResolveSession))
 	s.mux.HandleFunc("GET /api/shares/mine", s.requireAuth(s.handleListMyShares))
 	s.mux.HandleFunc("GET /api/shares", s.requireAuth(s.handleListShares))
@@ -599,6 +603,15 @@ func (s *Server) canAccessDevice(user User, deviceID string, minRole string) boo
 	return s.devices.canAccess(user, deviceID, s.resources.hasGrant(resourceTypeDevice, deviceID, user.ID, minRole))
 }
 
+// isActiveAdmin reports whether the user is a currently-enabled admin. Used
+// to authorize tombstone retries without revealing the tombstone's existence.
+func (s *Server) isActiveAdmin(user User) bool {
+	if user.ID == "" {
+		return false
+	}
+	return user.Role == "admin" && !user.Disabled
+}
+
 func (s *Server) canAccessProject(user User, projectID string, minRole string) bool {
 	project, err := s.resources.projectByID(projectID)
 	if err != nil {
@@ -728,6 +741,60 @@ func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	rawID := r.PathValue("id")
+	if _, ok := protocol.IsCanonicalSessionDeletePath("/session/" + rawID); !ok {
+		// Malformed session IDs (wrong prefix, illegal chars, extra segments)
+		// must return 404 consistently and never reach the Agent (req #1).
+		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), sessionDeleteTimeout)
+	defer cancel()
+
+	result, err := s.deleteSession(ctx, user, rawID)
+	if err != nil {
+		zap.L().Error("session deletion failed",
+			zap.String("sessionID", rawID),
+			zap.Error(err),
+		)
+		// Map known error sentinels to their HTTP equivalents. 409 only on
+		// confirmed busy/retry; 429 preserved distinctly; tunnel transport
+		// errors via tunnelHTTPError; offline surfaces 503 (req #11).
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+			return
+		}
+		if errors.Is(err, errSessionBusy) {
+			writeError(w, http.StatusConflict, "session_busy", "session is busy or in retry state")
+			return
+		}
+		if errors.Is(err, errSessionRetryTooMany) {
+			writeError(w, http.StatusTooManyRequests, "session_retry", "session retry-after limit reached")
+			return
+		}
+		if err.Error() == "agent is offline" {
+			writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+			return
+		}
+		if err.Error() == "device is no longer active" {
+			writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+			return
+		}
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, "session deletion failed")
+		return
+	}
+	s.publishSessionDeletionEvents(result)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedSessionIds": result.SessionIDs})
 }
 
 func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Request) {

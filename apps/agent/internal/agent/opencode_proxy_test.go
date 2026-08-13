@@ -1804,7 +1804,7 @@ type currentProjectHarness struct {
 	Workspace string
 	Project   string
 	Server    *httptest.Server
-	Proxy     OpencodeProxy
+	Proxy     *OpencodeProxy
 }
 
 func newCurrentProjectHarness(t *testing.T, responseBody string) *currentProjectHarness {
@@ -1820,7 +1820,7 @@ func newCurrentProjectHarness(t *testing.T, responseBody string) *currentProject
 	}))
 	t.Cleanup(server.Close)
 	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
-	proxy := OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return server.URL, nil }}
+	proxy := &OpencodeProxy{Manager: manager, ResolveBaseURL: func(projectPath string) (string, error) { return server.URL, nil }}
 	return &currentProjectHarness{Workspace: workspace, Project: project, Server: server, Proxy: proxy}
 }
 

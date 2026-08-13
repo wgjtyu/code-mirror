@@ -109,6 +109,8 @@ function setupHook(options: { webSocket?: boolean; snapshot?: ReturnType<typeof 
     refreshProjectResources: vi.fn(() => Promise.resolve()),
     refreshSessionResources: vi.fn(() => Promise.resolve()),
     refreshMyShares: vi.fn(() => Promise.resolve()),
+    purgeSessionData: vi.fn(() => Promise.resolve()),
+    onSessionsDeleted: vi.fn(),
     navigateHome: vi.fn(),
   }));
 
@@ -524,6 +526,8 @@ describe("useRealtimeEventStream frame queue", () => {
       refreshProjectResources: vi.fn(() => Promise.resolve()),
       refreshSessionResources: vi.fn(() => Promise.resolve()),
       refreshMyShares: vi.fn(() => Promise.resolve()),
+      purgeSessionData: vi.fn(() => Promise.resolve()),
+      onSessionsDeleted: vi.fn(),
       navigateHome: vi.fn(),
     });
     const hook = renderHook(renderHookFn);
@@ -860,5 +864,175 @@ describe("useRealtimeEventStream frame queue", () => {
 
     await act(async () => first.resolve({ type: "frame-1", sessionID: "session-1" }));
     expect(applyOpencodeEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("useRealtimeEventStream session_deleted", () => {
+  beforeEach(() => {
+    vi.mocked(parseOpencodeEvent).mockImplementation(
+      async (data) => {
+        try {
+          const wrapper = JSON.parse(String(data));
+          const body = wrapper.body || {};
+          const payload = body.payload || body;
+          if (payload.type === "session_deleted") {
+            return {
+              type: "session_deleted",
+              cloudOrigin: wrapper.cloudOrigin === true,
+              deviceId: payload.deviceId || body.deviceId,
+              deletedSessionIDs: payload.deletedSessionIDs || [],
+            };
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      },
+    );
+  });
+  afterEach(() => {
+    vi.mocked(parseOpencodeEvent).mockReset();
+  });
+
+  it("purges each deleted session id when a Cloud-origin session_deleted event arrives", async () => {
+    const purgeSessionData = vi.fn(() => Promise.resolve());
+    const onSessionsDeleted = vi.fn();
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/repo" });
+    renderHook(() =>
+      useRealtimeEventStream({
+        auth: "authenticated",
+        selectedDeviceId: "dev_1",
+        selectedDeviceIdRef: { current: "dev_1" },
+        selectedSessionIdRef: { current: "" },
+        activeDirectoryRef: { current: "/repo" },
+        sseAuthCheckInFlightRef: { current: false },
+        subAgentMessageListenersRef: { current: new Map() },
+        setEventState: vi.fn(),
+        applyOpencodeEvent: vi.fn(() => true),
+        scheduleIdleMessageRefresh: vi.fn(),
+        scrollMessagesToEndIfNearBottom: vi.fn(),
+        notifyTaskCompleted: vi.fn(),
+        refreshSelectedSessionStatus: vi.fn(() => Promise.resolve()),
+        refreshSelectedSessionSnapshot: vi.fn(() => Promise.resolve(snapshotBoundary)),
+        markPendingSessionActivity: vi.fn(),
+        refreshPendingPermissions: vi.fn(() => Promise.resolve(false)),
+        refreshPendingQuestions: vi.fn(() => Promise.resolve(false)),
+        refreshDevices: vi.fn(() => Promise.resolve()),
+        refreshProjects: vi.fn(() => Promise.resolve()),
+        refreshActiveProjectSessions: vi.fn(() => Promise.resolve()),
+        refreshSessionPreferences: vi.fn(() => Promise.resolve()),
+        refreshProjectResources: vi.fn(() => Promise.resolve()),
+        refreshSessionResources: vi.fn(() => Promise.resolve()),
+        refreshMyShares: vi.fn(() => Promise.resolve()),
+        purgeSessionData,
+        onSessionsDeleted,
+        navigateHome: vi.fn(),
+      }),
+    );
+
+    connectRelay(eventSources[0]);
+    await act(async () => { await Promise.resolve(); });
+
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+      data: JSON.stringify({
+        event: "opencode",
+        cloudOrigin: true,
+        body: {
+          type: "session_deleted",
+          deviceId: "dev_1",
+          deletedSessionIDs: ["ses_a", "ses_b"],
+        },
+      }),
+    }));
+
+    await waitFor(() => expect(purgeSessionData).toHaveBeenCalledTimes(2));
+    expect(purgeSessionData).toHaveBeenCalledWith("dev_1", "ses_a");
+    expect(purgeSessionData).toHaveBeenCalledWith("dev_1", "ses_b");
+    await waitFor(() => expect(onSessionsDeleted).toHaveBeenCalledWith("dev_1", ["ses_a", "ses_b"]));
+    vi.unstubAllGlobals();
+  });
+
+  it("ignores session_deleted events that are not Cloud-origin", async () => {
+    const purgeSessionData = vi.fn(() => Promise.resolve());
+    const onSessionsDeleted = vi.fn();
+    const eventSources: CapturingEventSource[] = [];
+    class CapturingEventSource extends EventTarget {
+      onopen: ((event: Event) => void) | null = null;
+      onerror: ((event: Event) => void) | null = null;
+      readyState = 1;
+      constructor(readonly url: string | URL) {
+        super();
+        eventSources.push(this);
+      }
+      close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("EventSource", CapturingEventSource);
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "/repo" });
+    renderHook(() =>
+      useRealtimeEventStream({
+        auth: "authenticated",
+        selectedDeviceId: "dev_1",
+        selectedDeviceIdRef: { current: "dev_1" },
+        selectedSessionIdRef: { current: "" },
+        activeDirectoryRef: { current: "/repo" },
+        sseAuthCheckInFlightRef: { current: false },
+        subAgentMessageListenersRef: { current: new Map() },
+        setEventState: vi.fn(),
+        applyOpencodeEvent: vi.fn(() => true),
+        scheduleIdleMessageRefresh: vi.fn(),
+        scrollMessagesToEndIfNearBottom: vi.fn(),
+        notifyTaskCompleted: vi.fn(),
+        refreshSelectedSessionStatus: vi.fn(() => Promise.resolve()),
+        refreshSelectedSessionSnapshot: vi.fn(() => Promise.resolve(snapshotBoundary)),
+        markPendingSessionActivity: vi.fn(),
+        refreshPendingPermissions: vi.fn(() => Promise.resolve(false)),
+        refreshPendingQuestions: vi.fn(() => Promise.resolve(false)),
+        refreshDevices: vi.fn(() => Promise.resolve()),
+        refreshProjects: vi.fn(() => Promise.resolve()),
+        refreshActiveProjectSessions: vi.fn(() => Promise.resolve()),
+        refreshSessionPreferences: vi.fn(() => Promise.resolve()),
+        refreshProjectResources: vi.fn(() => Promise.resolve()),
+        refreshSessionResources: vi.fn(() => Promise.resolve()),
+        refreshMyShares: vi.fn(() => Promise.resolve()),
+        purgeSessionData,
+        onSessionsDeleted,
+        navigateHome: vi.fn(),
+      }),
+    );
+    connectRelay(eventSources[0]);
+    await act(async () => { await Promise.resolve(); });
+
+    eventSources[0].dispatchEvent(new MessageEvent("opencode", {
+      data: JSON.stringify({
+        event: "opencode",
+        cloudOrigin: false,
+        body: {
+          type: "session_deleted",
+          deviceId: "dev_1",
+          deletedSessionIDs: ["ses_a"],
+        },
+      }),
+    }));
+
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(purgeSessionData).not.toHaveBeenCalled();
+    expect(onSessionsDeleted).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

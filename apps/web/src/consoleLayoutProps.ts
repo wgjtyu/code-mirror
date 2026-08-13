@@ -84,6 +84,8 @@ type UseConsoleLayoutPropsOptions = {
   ) => Promise<void> | void;
   preferencePendingSessionIds?: Set<string>;
   toggleArchived?: () => Promise<void> | void;
+  onDeleteSession?: (session: Session) => void;
+  deletePendingSessionIds?: Set<string>;
   messages: MessageBundle[];
   messagesLoading: boolean;
   messagesRefreshing?: boolean;
@@ -189,6 +191,8 @@ export function buildConsoleLayoutProps({
   onPreferenceChange,
   preferencePendingSessionIds,
   toggleArchived,
+  onDeleteSession,
+  deletePendingSessionIds,
   messages,
   messagesLoading,
   messagesRefreshing,
@@ -332,6 +336,8 @@ export function buildConsoleLayoutProps({
       onShareSession: openSessionShare,
       onRegenerateSessionTitle: regenerateSessionTitle,
       regeneratingSessionIds,
+      onDeleteSession,
+      deletePendingSessionIds,
       onVisibleSessionKeysChange: handleVisibleSessionKeysChange,
       idleSessionIds: recentIdleSessionIds,
       selectedDevice,
@@ -388,6 +394,8 @@ export function buildConsoleLayoutProps({
       onViewedSelectedSession: handleViewedSelectedSession,
       onStopSession: () => void abortSelectedSession(),
       onSubmit: sendPrompt,
+      onDeleteSession,
+      deletePendingSessionIds,
       projectId: sessionProjectId,
       prompt,
       promptAttachments,

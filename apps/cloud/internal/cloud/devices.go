@@ -183,6 +183,16 @@ func (s *deviceStore) active(id string) bool {
 	return device != nil && !device.Revoked
 }
 
+// deviceOwnerMatches returns whether the device's current owner user ID
+// equals the supplied user ID. Used to authorize a tombstone retry against
+// the durable device_owner_user_id snapshot recorded at delete time.
+func (s *deviceStore) deviceOwnerMatches(deviceID string, userID string) bool {
+	if deviceID == "" || userID == "" {
+		return false
+	}
+	return s.ownerUserID(deviceID) == userID
+}
+
 func (s *deviceStore) exists(id string) bool {
 	s.mu.Lock()
 	_, exists := s.devices[id]

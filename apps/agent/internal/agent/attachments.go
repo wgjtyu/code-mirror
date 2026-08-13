@@ -128,6 +128,11 @@ func (p *OpencodeProxy) handleAttachmentUpload(ctx context.Context, request prot
 	if p.Manager != nil && upload.ProjectPath != "" && !p.Manager.isWorkspaceAllowed(upload.ProjectPath) {
 		return protocol.Envelope{OK: false, Status: http.StatusForbidden, Error: "project path is outside allowed workspace roots"}, nil
 	}
+	mutationRelease, mutationErr := p.sessionDeleteGate.acquireMutation(upload.SessionID)
+	if mutationErr != nil {
+		return protocol.Envelope{OK: false, Status: http.StatusConflict, Error: "session is being deleted"}, nil
+	}
+	defer mutationRelease()
 
 	root := p.AttachmentDir
 	if root == "" {
@@ -342,6 +347,32 @@ func (p *OpencodeProxy) attachmentStore() *AttachmentStore {
 	return p.attachmentStoreInst
 }
 
+// PurgeSessionAttachments removes the on-disk attachment directory and any
+// binding metadata for the given session, and drops in-memory binding records
+// that point at it. Failures are returned to the caller as a single error so
+// the surrounding deletion can decide whether to continue.
+func (p *OpencodeProxy) PurgeSessionAttachments(sessionID string) error {
+	if p == nil || sessionID == "" {
+		return nil
+	}
+	root, err := p.attachmentRootDir()
+	if err != nil {
+		return err
+	}
+	if err := purgeSessionAttachments(root, sessionID); err != nil {
+		return err
+	}
+	sanitized := sanitizePathSegment(sessionID)
+	p.attachmentBindMu.Lock()
+	defer p.attachmentBindMu.Unlock()
+	for token, binding := range p.attachmentBindings {
+		if binding.SessionID == sessionID || sanitizePathSegment(binding.SessionID) == sanitized {
+			delete(p.attachmentBindings, token)
+		}
+	}
+	return nil
+}
+
 func (s *AttachmentStore) addPending(token, filename, mime string, size int64, sourcePath string) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
@@ -472,6 +503,11 @@ func (p *OpencodeProxy) bindTokenToSession(token, sessionID string) error {
 	if token == "" || sessionID == "" {
 		return fmt.Errorf("token and sessionId are required")
 	}
+	mutationRelease, mutationErr := p.sessionDeleteGate.acquireMutation(sessionID)
+	if mutationErr != nil {
+		return fmt.Errorf("session %s is being deleted", sessionID)
+	}
+	defer mutationRelease()
 	store := p.attachmentStore()
 	att, ok := store.consumePending(token)
 	if !ok {
@@ -881,6 +917,63 @@ func cleanupAttachments(root string, retention time.Duration, maxBytes int64) {
 	}
 	cleanupOrphanedBindings(root, retention, now)
 	removeEmptyAttachmentDirs(root)
+}
+
+// purgeSessionAttachments removes the session attachment directory and every
+// binding metadata entry pointing at it. The session-id segment is sanitized
+// the same way the upload path stores it, so the lookup matches what was
+// written during upload. Errors from removing individual files are aggregated
+// so a transient miss on one file does not block the rest of the cleanup.
+func purgeSessionAttachments(root string, sessionID string) error {
+	if root == "" || sessionID == "" {
+		return nil
+	}
+	sanitized := sanitizePathSegment(sessionID)
+	sessionDir := filepath.Join(root, sanitized)
+	bindDir := attachmentBindingDir(root)
+	removed := 0
+	var errs []string
+	entries, readDirErr := os.ReadDir(bindDir)
+	if readDirErr != nil {
+		if !os.IsNotExist(readDirErr) {
+			errs = append(errs, fmt.Sprintf("read bindings dir: %v", readDirErr))
+		}
+	} else {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			metaPath := filepath.Join(bindDir, entry.Name())
+			data, err := os.ReadFile(metaPath)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					errs = append(errs, fmt.Sprintf("read binding %s: %v", entry.Name(), err))
+				}
+				continue
+			}
+			var meta attachmentMetadataEnvelope
+			if unmarshalErr := json.Unmarshal(data, &meta); unmarshalErr != nil {
+				errs = append(errs, fmt.Sprintf("parse binding %s: %v", entry.Name(), unmarshalErr))
+				continue
+			}
+			if sanitizePathSegment(meta.SessionID) != sanitized {
+				continue
+			}
+			if err := os.Remove(metaPath); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err.Error())
+				continue
+			}
+			removed++
+		}
+	}
+	if err := os.RemoveAll(sessionDir); err != nil && !os.IsNotExist(err) {
+		errs = append(errs, err.Error())
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("purge session attachments: %s", strings.Join(errs, "; "))
+	}
+	_ = removed
+	return nil
 }
 
 func cleanupOrphanedBindings(root string, retention time.Duration, now time.Time) {

@@ -39,6 +39,7 @@ export type OpencodeEvent = {
   todos?: Todo[];
   permission?: PendingPermission;
   question?: PendingQuestion;
+  deletedSessionIDs?: string[];
 };
 
 type PendingMessageLookup = {

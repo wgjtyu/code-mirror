@@ -376,6 +376,11 @@ func (p *OpencodeProxy) streamEventsOnce(ctx context.Context, targetURL string, 
 		if strings.HasPrefix(debug.EventType, "message.") && debug.SessionID != "" {
 			p.pageCache().invalidate(requestDirectory, debug.SessionID)
 		}
+		if debug.EventType == "session.deleted" && debug.SessionID != "" {
+			if p.Manager != nil {
+				p.Manager.ForgetSession(debug.SessionID)
+			}
+		}
 		sanitizedBody, truncation, err := truncateImportantFieldsInRawJSON(body)
 		if err != nil {
 			zap.L().Warn("opencode event truncation failed", zap.String("requestDirectory", request.ProjectPath), zap.Error(err))
