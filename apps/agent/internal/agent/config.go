@@ -15,7 +15,7 @@ type Config struct {
 	CloudURL       string   `json:"cloudUrl"`
 	DeviceID       string   `json:"deviceId"`
 	DeviceToken    string   `json:"deviceToken"`
-	BackendKind    string   `json:"backendKind,omitempty"`
+	BackendKind    string   `json:"backendKind"`
 	OpencodePath   string   `json:"opencodePath"`
 	OpencodeHost   string   `json:"opencodeHost"`
 	PortBase       int      `json:"portBase"`
