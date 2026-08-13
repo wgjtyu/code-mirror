@@ -1,7 +1,7 @@
 ---
 description: Investigates Code Mirror local Agent runtime only - Agent detail logs, Agent process, state.db, opencode serve/proxy requests, tunnel websocket, local SSE/event subscription, request-level timing, and the local side of 524/timeouts. Use for local Agent diagnostics. Do NOT use for production Cloud, frontend, or other online service logs - delegate those to the global sub agent `logmansion-log-query`.
 mode: subagent
-model: tinycat-openai/gpt-5.6-tera
+model: tinycat-openai/gpt-5.6-terra
 permission:
   edit: deny
   bash: ask
