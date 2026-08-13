@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconBell, IconTrash } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
+import { formatLocalTime } from "./timeUtils";
 
 const NOTIFICATION_PAGE_SIZE = 50;
 
@@ -171,7 +172,7 @@ function NotificationHistoryDetails({ item }: { item: NotificationHistoryItem })
         <Text fw={800} size="sm" mb={4}>{item.title}</Text>
         {item.message && <Text size="sm">{item.message}</Text>}
       </Box>
-      <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatTime(item.createdAt)}</Text>
+      <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatLocalTime(item.createdAt)}</Text>
     </Group>
   );
 }
@@ -181,9 +182,4 @@ function notificationToneClass(color?: string) {
   if (color === "orange") return "tone-orange";
   if (color === "red") return "tone-red";
   return "tone-default";
-}
-
-function formatTime(value: number) {
-  if (!value) return "";
-  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }

@@ -5,6 +5,7 @@ import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
 import { WebPushStatus } from "./useWebPush";
+import { formatLocalDateTime } from "./timeUtils";
 
 export function SettingsModal({
   desktopNotificationsEnabled,
@@ -258,12 +259,12 @@ export function SettingsModal({
               <Text size="sm" c="dimmed">Message cache</Text>
               <Code>{storageStats.messageCacheSessions} sessions / {storageStats.messageCacheMessages} messages</Code>
             </Group>
-            {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {new Date(storageStats.messageCacheUpdatedAt).toLocaleString()}</Text>}
+            {storageStats.messageCacheUpdatedAt > 0 && <Text size="xs" c="dimmed">Last message cache write: {formatLocalDateTime(storageStats.messageCacheUpdatedAt)}</Text>}
             <Group gap="xs">
               <Text size="sm" c="dimmed">Attachment drafts</Text>
               <Code>{storageStats.attachmentDraftSessions} sessions / {formatBytes(storageStats.attachmentDraftBytes)}</Code>
             </Group>
-            {storageStats.attachmentDraftUpdatedAt > 0 && <Text size="xs" c="dimmed">Last attachment draft write: {new Date(storageStats.attachmentDraftUpdatedAt).toLocaleString()}</Text>}
+            {storageStats.attachmentDraftUpdatedAt > 0 && <Text size="xs" c="dimmed">Last attachment draft write: {formatLocalDateTime(storageStats.attachmentDraftUpdatedAt)}</Text>}
             <Group gap="xs">
               <Button variant="light" loading={storageBusy} onClick={onRefreshStorageStats}>Refresh storage stats</Button>
               <Button color="red" variant="light" loading={storageBusy} onClick={() => {

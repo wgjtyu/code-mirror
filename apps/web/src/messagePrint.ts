@@ -1,17 +1,12 @@
+import { formatLocalDateTime } from "./timeUtils";
+
 export function printDocumentHeaderHTML({ projectName, sessionName, printedAt }: { projectName: string; sessionName: string; printedAt: string }) {
   const title = [projectName, sessionName].map((value) => value.trim()).filter(Boolean).join(" / ") || "Code Mirror";
   return `<header class="print-document-header"><div class="print-document-title">${escapeHTML(title)}</div><div class="print-document-meta">Printed ${escapeHTML(printedAt)}</div></header>`;
 }
 
 export function formatPrintDateTime(date: Date) {
-  return date.toLocaleString([], {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatLocalDateTime(date, { seconds: true });
 }
 
 export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11 }: {

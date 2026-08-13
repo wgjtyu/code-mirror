@@ -20,6 +20,7 @@ import { pendingCountForDeviceSession } from "./pending";
 import { getSessionCardStatus } from "./sessionCardStatus";
 import { SessionStatusBadge } from "./SessionStatusBadge";
 import { useWebStore } from "./store";
+import { formatLocalDateTime } from "./timeUtils";
 
 export type RecentDeviceSessionsEventState =
   | "offline"
@@ -198,7 +199,7 @@ export function RecentDeviceSessionsPanel({
                     <time
                       dateTime={new Date(session.activityTime).toISOString()}
                     >
-                      {new Date(session.activityTime).toLocaleString()}
+                      {formatLocalDateTime(session.activityTime)}
                     </time>
                   </Text>
                   <Box className="recent-session-preview">

@@ -1,5 +1,5 @@
 import { MessageBundle, TokenUsage } from "./api";
-import { formatCalendarTime } from "./timeUtils";
+import { formatCalendarTime, formatLocalTime } from "./timeUtils";
 
 export function safeParts(message: MessageBundle) {
   return Array.isArray(message.parts) ? message.parts : [];
@@ -130,7 +130,7 @@ export function formatCompletedTime(value?: number, referenceTime = Date.now()) 
 
 export function formatTime(value: number) {
   if (!value) return "";
-  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatLocalTime(value);
 }
 
 export function normalizeTokens(value: unknown): TokenUsage | undefined {

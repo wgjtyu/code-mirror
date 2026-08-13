@@ -10,6 +10,7 @@ import { ContextUsage, ContextUsageBadge } from "./contextUsage";
 import { PromptAgent, SendShortcut } from "./store";
 import { SessionStatusDetail } from "./useOpencodeEvents";
 import { todosPath } from "./routes";
+import { formatLocalTime } from "./timeUtils";
 
 export function ChatPanel({
   busy,
@@ -379,5 +380,5 @@ function retryStatusLabel(detail: SessionStatusDetail) {
 }
 
 function formatRetryTime(value: number) {
-  return new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return formatLocalTime(value, { seconds: true });
 }

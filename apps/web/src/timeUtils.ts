@@ -17,3 +17,30 @@ export function formatCalendarTime(value?: number, referenceTime = Date.now()) {
   if (calendarDayDifference === 2) return `前天 ${time}`;
   return absoluteTime;
 }
+
+export function formatLocalTime(value: number | Date, options?: { seconds?: boolean }): string {
+  if (typeof value === "number" && (!Number.isFinite(value) || value <= 0)) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(options?.seconds ? { second: "2-digit" } : {}),
+    hourCycle: "h23",
+  }).format(date);
+}
+
+export function formatLocalDateTime(value: number | Date, options?: { seconds?: boolean }): string {
+  if (typeof value === "number" && (!Number.isFinite(value) || value <= 0)) return "";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(options?.seconds ? { second: "2-digit" } : {}),
+    hourCycle: "h23",
+  }).format(date);
+}
