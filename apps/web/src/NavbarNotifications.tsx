@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconBell, IconTrash } from "@tabler/icons-react";
 import { NotificationHistoryItem } from "./store";
-import { formatLocalTime } from "./timeUtils";
+import { formatCalendarTime } from "./timeUtils";
 
 const NOTIFICATION_PAGE_SIZE = 50;
 
@@ -172,7 +172,7 @@ function NotificationHistoryDetails({ item }: { item: NotificationHistoryItem })
         <Text fw={800} size="sm" mb={4}>{item.title}</Text>
         {item.message && <Text size="sm">{item.message}</Text>}
       </Box>
-      <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatLocalTime(item.createdAt)}</Text>
+      <Text size="xs" c="dimmed" style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{formatCalendarTime(item.createdAt)}</Text>
     </Group>
   );
 }

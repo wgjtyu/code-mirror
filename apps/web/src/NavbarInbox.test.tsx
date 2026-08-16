@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxSingleInteraction, NavbarInboxContent, NavbarInboxPopover, interactionSessionName } from "./NavbarInbox";
 
 describe("NavbarInboxPopover", () => {
@@ -109,6 +109,103 @@ describe("NavbarInboxPopover", () => {
       expect.objectContaining({ id: "q_custom_1" }),
       [["my custom text"]],
     );
+  });
+});
+
+describe("NavbarInboxContent calendar time", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const reference = new Date(2026, 6, 15, 12, 0, 0).getTime();
+  const earlierSameYear = new Date(2026, 0, 2, 18, 23, 0).getTime();
+  const priorYear = new Date(2025, 11, 28, 18, 23, 0).getTime();
+  const today = new Date(2026, 6, 15, 9, 8, 0).getTime();
+
+  it("renders history timestamps using the calendar progression (earlier same year and prior year)", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(reference);
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          count={0}
+          questions={[]}
+          permissions={[]}
+          inboxHistory={[
+            {
+              id: "permission:perm_hist",
+              kind: "permission",
+              item: { id: "perm_hist", deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "ses_1", title: "Approve write", createdAt: 1 },
+              response: "once",
+              respondedAt: earlierSameYear,
+            },
+            {
+              id: "question:q_hist",
+              kind: "question",
+              item: {
+                id: "q_hist",
+                deviceId: "dev_1",
+                projectPath: "/workspace/app",
+                sessionID: "ses_1",
+                questions: [{ question: "Pick one", header: "Choice", options: [{ label: "A", description: "Alpha" }] }],
+                createdAt: 1,
+              },
+              answers: [["A"]],
+              respondedAt: priorYear,
+            },
+          ]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("01-02 18:23")).toBeInTheDocument();
+    expect(screen.getByText("2025-12-28 18:23")).toBeInTheDocument();
+  });
+
+  it("renders pending question and permission timestamps using the calendar progression", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(reference);
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          count={2}
+          questions={[{
+            id: "q_active",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_active",
+            questions: [{ question: "Answer me", header: "Active", options: [{ label: "Yes", description: "" }] }],
+            createdAt: today,
+          }]}
+          permissions={[{
+            id: "perm_active",
+            deviceId: "dev_1",
+            projectPath: "/workspace/app",
+            sessionID: "ses_active",
+            title: "Approve",
+            createdAt: today,
+          }]}
+          inboxHistory={[]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(await screen.findByText("Answer me")).toBeInTheDocument();
+    expect(screen.getAllByText("09:08").length).toBeGreaterThanOrEqual(2);
   });
 });
 

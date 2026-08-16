@@ -2,7 +2,7 @@ import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NavbarNotificationsContent, NavbarNotificationsPopover } from "./NavbarNotifications";
 
 describe("NavbarNotificationsPopover", () => {
@@ -113,6 +113,8 @@ describe("NavbarNotificationsPopover", () => {
 });
 
 describe("NavbarNotificationsContent pagination", () => {
+  afterEach(() => vi.useRealTimers());
+
   function manyNotifications(count: number) {
     return Array.from({ length: count }, (_, i) => ({
       id: `n_${i}`,
@@ -195,6 +197,33 @@ describe("NavbarNotificationsContent pagination", () => {
     );
 
     expect(screen.queryByText(/Load more/)).not.toBeInTheDocument();
+  });
+
+  it("renders notification history timestamps using the calendar progression", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 6, 15, 12, 0, 0));
+    const today = new Date(2026, 6, 15, 9, 8, 0).getTime();
+    const yesterday = new Date(2026, 6, 14, 23, 59, 0).getTime();
+    const dayBefore = new Date(2026, 6, 13, 1, 2, 0).getTime();
+    render(
+      <MantineProvider>
+        <NavbarNotificationsContent
+          notifications={[
+            { id: "n_today", title: "Today note", message: "", createdAt: today },
+            { id: "n_yesterday", title: "Yesterday note", message: "", createdAt: yesterday },
+            { id: "n_daybefore", title: "Day before note", message: "", createdAt: dayBefore },
+          ]}
+          unreadCount={0}
+          onClear={vi.fn()}
+          onDeleteNotification={vi.fn()}
+          onOpen={vi.fn()}
+        />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByText("09:08")).toBeInTheDocument();
+    expect(screen.getByText("昨天 23:59")).toBeInTheDocument();
+    expect(screen.getByText("前天 01:02")).toBeInTheDocument();
   });
 
   it("wraps long notification titles and messages without truncating them", () => {

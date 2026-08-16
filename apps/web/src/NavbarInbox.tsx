@@ -5,7 +5,7 @@ import { isEditableTarget } from "./appHelpers";
 import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
-import { formatLocalTime } from "./timeUtils";
+import { formatCalendarTime } from "./timeUtils";
 import { getExactSessionProjectInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
 import { InboxHistoryItem, PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
@@ -283,7 +283,7 @@ function QuestionHistoryCard({ sessionName, item }: { sessionName: string; item:
           <Text fw={800}>opencode input handled</Text>
           <Text size="xs" c="dimmed" mt={4}>Session <Code>{sessionName}</Code></Text>
         </Box>
-        <Text size="xs" c="dimmed">{formatLocalTime(item.respondedAt)}</Text>
+        <Text size="xs" c="dimmed">{formatCalendarTime(item.respondedAt)}</Text>
       </Group>
       <Stack gap="sm" mt="md">
         {item.item.questions.map((question, index) => (
@@ -318,7 +318,7 @@ function PermissionHistoryCard({ context, item }: { context: InteractionDisplayC
             <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
           </Stack>
         </Box>
-        <Text size="xs" c="dimmed">{formatLocalTime(item.respondedAt)}</Text>
+        <Text size="xs" c="dimmed">{formatCalendarTime(item.respondedAt)}</Text>
       </Group>
       {permission.pattern && (
         <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
@@ -404,7 +404,7 @@ function QuestionCard({
           <Text fw={800}>opencode needs input</Text>
           <Text size="xs" c="dimmed" mt={4}>Session <Code>{sessionName}</Code></Text>
         </Box>
-        <Text size="xs" c="dimmed">{formatLocalTime(question.createdAt)}</Text>
+        <Text size="xs" c="dimmed">{formatCalendarTime(question.createdAt)}</Text>
       </Group>
       <Stack gap="sm" mt="md">
         {question.questions.map((item, index) => (
@@ -535,7 +535,7 @@ function PermissionCard({
             )}
           </Stack>
         </Box>
-        <Text size="xs" c="dimmed">{formatLocalTime(permission.createdAt)}</Text>
+        <Text size="xs" c="dimmed">{formatCalendarTime(permission.createdAt)}</Text>
       </Group>
       {permission.pattern && (
         <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
