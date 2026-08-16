@@ -17,16 +17,16 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		t.Fatalf("run migrations: %v", err)
 	}
 
-	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "notifications", "notification_revisions", "web_push_subscriptions", "prompt_watches", "prompt_watch_epochs", "push_outbox", "push_outbox_deliveries", "schema_migrations"} {
+	for _, table := range []string{"devices", "auth_sessions", "users", "email_verifications", "registration_invites", "app_settings", "opencode_projects", "opencode_sessions", "pi_sessions", "resource_grants", "session_preferences", "session_preference_revisions", "notifications", "notification_revisions", "web_push_subscriptions", "prompt_watches", "prompt_watch_epochs", "push_outbox", "push_outbox_deliveries", "schema_migrations"} {
 		if !testTableExists(t, db, table) {
 			t.Fatalf("expected table %s to exist", table)
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 23 {
-		t.Fatalf("expected 23 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 24 {
+		t.Fatalf("expected 24 applied migrations, got %d", count)
 	}
-	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created"} {
+	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created", "idx_pi_sessions_device_id", "idx_pi_sessions_project_id", "idx_pi_sessions_native_id"} {
 		if !testIndexExists(t, db, index) {
 			t.Fatalf("expected index %s to exist", index)
 		}
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 23 {
-		t.Fatalf("expected 23 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 24 {
+		t.Fatalf("expected 24 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 23 {
-		t.Fatalf("expected 23 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 24 {
+		t.Fatalf("expected 24 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -261,8 +261,8 @@ func TestDeviceBackendKindMigrationDefaultsLegacyRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 23 {
-		t.Fatalf("expected 23 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 24 {
+		t.Fatalf("expected 24 embedded migrations, got %d", len(migrations))
 	}
 
 	if err := runCloudMigrationList(context.Background(), db, migrations[:22]); err != nil {
@@ -355,4 +355,28 @@ func testIndexExists(t *testing.T, db *sql.DB, index string) bool {
 		t.Fatalf("query index %s: %v", index, err)
 	}
 	return name == index
+}
+
+func TestPiSessionMigrationConstraints(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	if err := runCloudMigrations(context.Background(), db); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	valid := `INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_valid', 'dev_1', 'proj_1', 'usr_1', 'native_1', '/workspace/app', 0, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`
+	if _, err := db.Exec(valid); err != nil {
+		t.Fatalf("valid insert should succeed: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_null_project', 'dev_1', NULL, 'usr_1', 'native_2', '/workspace/app', 0, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
+		t.Fatal("null project_id should fail")
+	}
+	if _, err := db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_neg_count', 'dev_1', 'proj_1', 'usr_1', 'native_3', '/workspace/app', -1, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
+		t.Fatal("negative message_count should fail")
+	}
+	if _, err := db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_bad_active', 'dev_1', 'proj_1', 'usr_1', 'native_4', '/workspace/app', 0, 0, 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
+		t.Fatal("active=2 should fail")
+	}
+	if _, err := db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_valid2', 'dev_1', 'proj_1', 'usr_1', 'native_1', '/workspace/app', 0, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
+		t.Fatal("duplicate (device_id, cwd, native_id) should fail")
+	}
 }

@@ -1,0 +1,1257 @@
+package cloud
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"code-mirror/packages/protocol"
+	"nhooyr.io/websocket"
+	"nhooyr.io/websocket/wsjson"
+)
+
+type fakePiAgent struct {
+	mu             sync.Mutex
+	envelopes      []protocol.Envelope
+	replies        map[string]protocol.Envelope
+	created        map[string]string // native -> cwd
+	listCallCount  int
+	strictEnvelope bool
+	envelopeErrors []string
+	seededSessions []seededSession
+}
+
+type seededSession struct {
+	nativeId string
+	cwd      string
+}
+
+func (a *fakePiAgent) setSeededSessions(sessions []seededSession) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.seededSessions = sessions
+}
+
+func (a *fakePiAgent) envelopeErrorsCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.envelopeErrors)
+}
+
+func (a *fakePiAgent) copyEnvelopeErrors() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]string, len(a.envelopeErrors))
+	copy(out, a.envelopeErrors)
+	return out
+}
+
+func (a *fakePiAgent) handle(ws *websocket.Conn) {
+	a.created = make(map[string]string)
+	for {
+		var req protocol.Envelope
+		if err := wsjson.Read(context.Background(), ws, &req); err != nil {
+			return
+		}
+		if a.strictEnvelope {
+			if err := validateFakeEnvelope(req); err != nil {
+				a.mu.Lock()
+				a.envelopeErrors = append(a.envelopeErrors, err.Error())
+				a.mu.Unlock()
+				writeFrame(ws, protocol.Envelope{ID: req.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusBadRequest, Error: err.Error()})
+				return
+			}
+		}
+		a.mu.Lock()
+		a.envelopes = append(a.envelopes, req)
+		a.mu.Unlock()
+
+		cmd, err := decodeFakeCommand(req.Body)
+		if err != nil {
+			writeFrame(ws, protocol.Envelope{ID: req.ID, Type: protocol.MessageTypeResponse, OK: false, Status: http.StatusBadRequest, Error: err.Error()})
+			return
+		}
+
+		resp := protocol.Envelope{ID: req.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+
+		switch cmd.Operation {
+		case protocol.PiOpProjectList:
+			resp.Body = json.RawMessage(`{"projects":[{"cwd":"/opt/cm-root/proj1"}]}`)
+		case protocol.PiOpSessionList:
+			a.mu.Lock()
+			a.listCallCount++
+			b, _ := json.Marshal(map[string]any{"sessions": a.fakeSessions()})
+			a.mu.Unlock()
+			resp.Body = b
+		case protocol.PiOpSessionCreate:
+			native := "019ffbb8-507a-7037-8a91-" + strings.ReplaceAll(time.Now().Format("20060102150405.999"), ".", "")
+			a.mu.Lock()
+			if a.created == nil {
+				a.created = make(map[string]string)
+			}
+			a.created[native] = cmd.Cwd
+			a.mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"session": map[string]any{
+				"nativeId": native, "cwd": cmd.Cwd, "title": cmd.Title, "messageCount": 0,
+				"createdAt": time.Now().UTC().Format(time.RFC3339Nano), "modifiedAt": time.Now().UTC().Format(time.RFC3339Nano),
+				"persisted": false, "active": true,
+			}})
+			resp.Body = b
+		case protocol.PiOpSessionGet:
+			var cwd string
+			a.mu.Lock()
+			cwd = a.created[cmd.NativeID]
+			if cwd == "" {
+				for _, s := range a.seededSessions {
+					if s.nativeId == cmd.NativeID {
+						cwd = s.cwd
+						break
+					}
+				}
+			}
+			a.mu.Unlock()
+			b, _ := json.Marshal(map[string]any{"session": map[string]any{
+				"nativeId": cmd.NativeID, "cwd": cwd, "title": "", "messageCount": 0,
+				"createdAt": time.Now().UTC().Format(time.RFC3339Nano), "modifiedAt": time.Now().UTC().Format(time.RFC3339Nano),
+				"persisted": true, "active": true,
+			}})
+			resp.Body = b
+		case protocol.PiOpSessionClose:
+			a.mu.Lock()
+			delete(a.created, cmd.NativeID)
+			a.mu.Unlock()
+			resp.Body = json.RawMessage(`{"ok":true,"sessionId":"` + cmd.NativeID + `"}`)
+		default:
+			resp.OK = false
+			resp.Status = http.StatusNotImplemented
+		}
+
+		a.mu.Lock()
+		a.replies[req.ID] = resp
+		a.mu.Unlock()
+		if err := writeFrame(ws, resp); err != nil {
+			return
+		}
+	}
+}
+
+func writeFrame(ws *websocket.Conn, env protocol.Envelope) error {
+	return wsjson.Write(context.Background(), ws, env)
+}
+
+func assertNoLeak(t *testing.T, body interface{ String() string }) {
+	t.Helper()
+	s := body.String()
+	for _, leak := range []string{"nativeId", "firstMessage", ".jsonl", "allMessagesText"} {
+		if strings.Contains(s, leak) {
+			t.Fatalf("response body leaks %q: %s", leak, s)
+		}
+	}
+}
+
+func validateFakeEnvelope(req protocol.Envelope) error {
+	if req.Method != http.MethodPost {
+		return fmt.Errorf("expected POST, got %q", req.Method)
+	}
+	if req.Path != "/cm/coding-agent" {
+		return fmt.Errorf("expected path /cm/coding-agent, got %q", req.Path)
+	}
+	if !req.CloudOrigin {
+		return errors.New("expected CloudOrigin true")
+	}
+	if req.Type != protocol.MessageTypeRequest {
+		return fmt.Errorf("expected envelope type %q, got %q", protocol.MessageTypeRequest, req.Type)
+	}
+	if req.Query != "" || len(req.Headers) > 0 || req.Event != "" || req.SubscriptionID != "" {
+		return fmt.Errorf("unexpected query/headers/event/subscription fields")
+	}
+	if len(req.Body) == 0 {
+		return errors.New("empty command body")
+	}
+	cmd, err := decodeFakeCommand(req.Body)
+	if err != nil {
+		return err
+	}
+	switch cmd.Operation {
+	case protocol.PiOpProjectList:
+		if req.ProjectPath != "" || req.ProjectID != "" {
+			return fmt.Errorf("project.list must not carry project path/ID")
+		}
+	default:
+		if req.ProjectID == "" {
+			return fmt.Errorf("scoped operation %q missing projectId", cmd.Operation)
+		}
+		if req.ProjectPath != cmd.Cwd {
+			return fmt.Errorf("scoped operation %q project path %q does not match cwd %q", cmd.Operation, req.ProjectPath, cmd.Cwd)
+		}
+	}
+	return nil
+}
+
+func decodeFakeCommand(body []byte) (protocol.PiAgentCommand, error) {
+	var cmd protocol.PiAgentCommand
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cmd); err != nil {
+		return cmd, fmt.Errorf("invalid command body: %w", err)
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != nil {
+		if err != io.EOF {
+			return cmd, fmt.Errorf("trailing command data: %w", err)
+		}
+	}
+	if err := cmd.Validate(); err != nil {
+		return cmd, err
+	}
+	return cmd, nil
+}
+
+func (a *fakePiAgent) fakeSessions() []map[string]any {
+	// Caller must hold a.mu.
+	sessions := make([]map[string]any, 0, len(a.created)+len(a.seededSessions))
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, s := range a.seededSessions {
+		sessions = append(sessions, map[string]any{
+			"nativeId": s.nativeId, "cwd": s.cwd, "title": "", "messageCount": 0,
+			"createdAt": now, "modifiedAt": now, "persisted": true, "active": true,
+		})
+	}
+	for native, cwd := range a.created {
+		sessions = append(sessions, map[string]any{
+			"nativeId": native, "cwd": cwd, "title": "", "messageCount": 0,
+			"createdAt": now, "modifiedAt": now, "persisted": false, "active": true,
+		})
+	}
+	return sessions
+}
+
+func newFakePiAgent() *fakePiAgent {
+	return &fakePiAgent{replies: make(map[string]protocol.Envelope)}
+}
+
+func (a *fakePiAgent) envelopesWithOperation(op string) []protocol.Envelope {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []protocol.Envelope
+	for _, e := range a.envelopes {
+		if len(e.Body) > 0 {
+			var cmd protocol.PiAgentCommand
+			if err := json.Unmarshal(e.Body, &cmd); err == nil && cmd.Operation == op {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+
+	fakeAgent := newFakePiAgent()
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go fakeAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	req1.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("project.list status = %d, body: %s", rec1.Code, rec1.Body.String())
+	}
+	var projResp struct {
+		Projects []struct {
+			ID  string `json:"id"`
+			Cwd string `json:"cwd"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(rec1.Body).Decode(&projResp); err != nil || len(projResp.Projects) == 0 {
+		t.Fatalf("decode projects: %v", err)
+	}
+	projectID := projResp.Projects[0].ID
+	projectCwd := projResp.Projects[0].Cwd
+
+	var projectRows int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE id = ?", projectID).Scan(&projectRows); err != nil {
+		t.Fatalf("count projects: %v", err)
+	}
+	if projectRows != 1 {
+		t.Fatalf("expected project row persisted after project.list, got %d", projectRows)
+	}
+	if strings.Contains(rec1.Body.String(), "nativeId") || strings.Contains(rec1.Body.String(), ".jsonl") {
+		t.Fatalf("project.list response leaks native/jsonl: %s", rec1.Body.String())
+	}
+	fakeErrors := fakeAgent.envelopeErrors
+	if len(fakeErrors) > 0 {
+		t.Fatalf("fake agent saw envelope errors: %v", fakeErrors)
+	}
+
+	createBody := `{"operation":"session.create","projectId":"` + projectID + `","title":"My Session"}`
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(createBody))
+	req2.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("session.create status = %d, body: %s", rec2.Code, rec2.Body.String())
+	}
+	var createResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	if err := json.NewDecoder(rec2.Body).Decode(&createResp); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	sessionID := createResp.Session.ID
+	if !strings.HasPrefix(sessionID, "pis_") {
+		t.Fatalf("session id = %q, want pis_ prefix", sessionID)
+	}
+
+	rec3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	req3.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("session.list status = %d, body: %s", rec3.Code, rec3.Body.String())
+	}
+	var listResp struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(rec3.Body).Decode(&listResp); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listResp.Sessions) != 1 || listResp.Sessions[0].ID != sessionID {
+		t.Fatalf("list sessions = %+v, want single session %s", listResp.Sessions, sessionID)
+	}
+	if strings.Contains(rec3.Body.String(), "nativeId") || strings.Contains(rec3.Body.String(), "firstMessage") {
+		t.Fatalf("list response leaks native/firstMessage: %s", rec3.Body.String())
+	}
+
+	rec4 := httptest.NewRecorder()
+	req4 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"`+sessionID+`"}`))
+	req4.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusOK {
+		t.Fatalf("session.get status = %d, body: %s", rec4.Code, rec4.Body.String())
+	}
+
+	rec5 := httptest.NewRecorder()
+	req5 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.close","sessionId":"`+sessionID+`"}`))
+	req5.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusOK {
+		t.Fatalf("session.close status = %d, body: %s", rec5.Code, rec5.Body.String())
+	}
+	var closeResp struct {
+		Ok        bool   `json:"ok"`
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(rec5.Body).Decode(&closeResp); err != nil {
+		t.Fatalf("decode close: %v", err)
+	}
+	if closeResp.SessionID != sessionID {
+		t.Fatalf("close sessionId = %q, want %q", closeResp.SessionID, sessionID)
+	}
+
+	fakeEnvs := fakeAgent.envelopesWithOperation(protocol.PiOpSessionCreate)
+	if len(fakeEnvs) == 0 {
+		t.Fatal("fake agent did not receive session.create")
+	}
+	var createCmd protocol.PiAgentCommand
+	if err := json.Unmarshal(fakeEnvs[0].Body, &createCmd); err != nil {
+		t.Fatalf("parse create cmd: %v", err)
+	}
+	if createCmd.Cwd != projectCwd {
+		t.Fatalf("create cmd cwd = %q, want %q", createCmd.Cwd, projectCwd)
+	}
+	if createCmd.Title != "My Session" {
+		t.Fatalf("create cmd title = %q, want 'My Session'", createCmd.Title)
+	}
+	if createCmd.NativeID != "" {
+		t.Fatalf("create cmd nativeId = %q, want empty", createCmd.NativeID)
+	}
+
+	getEnvs := fakeAgent.envelopesWithOperation(protocol.PiOpSessionGet)
+	if len(getEnvs) == 0 {
+		t.Fatal("fake agent did not receive session.get")
+	}
+	var getCmd protocol.PiAgentCommand
+	if err := json.Unmarshal(getEnvs[0].Body, &getCmd); err != nil {
+		t.Fatalf("parse get cmd: %v", err)
+	}
+	if getCmd.Cwd != projectCwd {
+		t.Fatalf("get cmd cwd = %q, want %q", getCmd.Cwd, projectCwd)
+	}
+	if getCmd.NativeID == "" {
+		t.Fatal("get cmd nativeId empty")
+	}
+
+	if server.resources == nil || server.resources.db == nil {
+		t.Fatal("no resource store")
+	}
+	var count int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", sessionID).Scan(&count); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected 1 pi_session, got %d", count)
+	}
+	var active int
+	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", sessionID).Scan(&active); err != nil {
+		t.Fatalf("check active: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("expected session to be inactive after close, got active=%d", active)
+	}
+}
+
+func TestEndToEndCreateUpsertFailureIssuesBestEffortClose(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+
+	fakeAgent := newFakePiAgent()
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go fakeAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	rec1 := httptest.NewRecorder()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	req1.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("project.list status = %d", rec1.Code)
+	}
+	var projResp struct {
+		Projects []struct {
+			ID string `json:"id"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(rec1.Body).Decode(&projResp); err != nil || len(projResp.Projects) == 0 {
+		t.Fatalf("decode projects: %v", err)
+	}
+	projectID := projResp.Projects[0].ID
+
+	if _, err := server.resources.db.Exec("CREATE TRIGGER IF NOT EXISTS fail_pi_insert BEFORE INSERT ON pi_sessions BEGIN SELECT RAISE(ABORT, 'forced failure'); END"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"`+projectID+`","title":"X"}`))
+	req2.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec2, req2)
+
+	if rec2.Code != http.StatusInternalServerError {
+		t.Fatalf("create status = %d, want 500", rec2.Code)
+	}
+
+	closeEnvs := fakeAgent.envelopesWithOperation(protocol.PiOpSessionClose)
+	createEnvs := fakeAgent.envelopesWithOperation(protocol.PiOpSessionCreate)
+	if len(createEnvs) == 0 {
+		t.Fatal("expected session.create to have been forwarded")
+	}
+	if len(closeEnvs) == 0 {
+		t.Fatal("expected best-effort session.close after upsert failure")
+	}
+}
+
+func TestEndToEndRejectsUnknownFields(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"p1","cwd":"/hack","nativeId":"x"}`))
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown fields status = %d, want 400", rec.Code)
+	}
+}
+
+func TestEndToEndRejectsClientCwd(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"p1","cwd":"/client/cwd"}`))
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("client cwd status = %d, want 400", rec.Code)
+	}
+}
+
+func TestEndToEndCrossDeviceSessionRejected(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	otherDev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := server.resources.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, created_at, modified_at, seen_at, active) VALUES ('pis_cross_test', ?, 'proj_x', 'usr_owner', 'native_x', '/work', ?, ?, ?, 1)`, otherDev.ID, now, now, now)
+	if err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"pis_cross_test"}`))
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("cross-device get status = %d, want 404", rec.Code)
+	}
+}
+
+func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/proj1")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/proj1", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	seededNative := "native_grant_seed"
+	now := time.Now().UTC()
+	seededSessionID := PiSessionID(dev.ID, "/opt/cm-root/proj1", seededNative, server.resources.hmacSecret)
+	deviceOwner := server.devices.ownerUserID(dev.ID)
+	row := &piSessionRow{ID: seededSessionID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: deviceOwner, NativeID: seededNative, Cwd: "/opt/cm-root/proj1", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	strictAgent := newFakePiAgent()
+	strictAgent.strictEnvelope = true
+	ungrantedNative := "native_ungranted"
+	projectDir := "/opt/cm-root/proj1"
+	strictAgent.setSeededSessions([]seededSession{
+		{nativeId: seededNative, cwd: projectDir},
+		{nativeId: ungrantedNative, cwd: projectDir},
+	})
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go strictAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	member := createUser(t, server, adminCookie, `{"username":"grantee","password":"password123","role":"member"}`)
+	memberCookie := loginWithCredentials(t, server, "grantee", "password123", http.StatusOK)
+
+	devicesBefore := listDevicesForTest(t, server, memberCookie)
+	for _, d := range devicesBefore {
+		if d.ID == dev.ID {
+			t.Fatalf("target should not see device before grant")
+		}
+	}
+
+	grant := shareResourceForTest(t, server, adminCookie, resourceTypeSession, seededSessionID, member.ID, resourceRoleViewer)
+
+	devicesAfter := listDevicesForTest(t, server, memberCookie)
+	found := false
+	for _, d := range devicesAfter {
+		if d.ID == dev.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("target should see device via pi session grant")
+	}
+
+	projRec := httptest.NewRecorder()
+	projReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	projReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(projRec, projReq)
+	if projRec.Code != http.StatusOK {
+		t.Fatalf("grantee project.list status = %d, body: %s", projRec.Code, projRec.Body.String())
+	}
+	var projResp struct {
+		Projects []struct {
+			ID string `json:"id"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(projRec.Body).Decode(&projResp); err != nil {
+		t.Fatalf("decode projects: %v", err)
+	}
+	foundProject := false
+	for _, p := range projResp.Projects {
+		if p.ID == projectID {
+			foundProject = true
+		}
+	}
+	if !foundProject {
+		t.Fatalf("grantee project.list = %+v, want project %s visible via session grant", projResp.Projects, projectID)
+	}
+
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	listReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("grantee session.list status = %d, body: %s", listRec.Code, listRec.Body.String())
+	}
+	var listResp struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(listRec.Body).Decode(&listResp); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listResp.Sessions) != 1 || listResp.Sessions[0].ID != seededSessionID {
+		t.Fatalf("grantee list = %+v, want only granted session %s", listResp.Sessions, seededSessionID)
+	}
+
+	getRec := httptest.NewRecorder()
+	getReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"`+seededSessionID+`"}`))
+	getReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("grantee session.get status = %d, want 200", getRec.Code)
+	}
+
+	closeRec := httptest.NewRecorder()
+	closeReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.close","sessionId":"`+seededSessionID+`"}`))
+	closeReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(closeRec, closeReq)
+	if closeRec.Code != http.StatusForbidden {
+		t.Fatalf("grantee viewer close status = %d, want 403", closeRec.Code)
+	}
+	closeEnvs := strictAgent.envelopesWithOperation(protocol.PiOpSessionClose)
+	if len(closeEnvs) != 0 {
+		t.Fatalf("viewer close must not reach tunnel, got %d ops", len(closeEnvs))
+	}
+
+	newRoleBody := `{"role":"` + resourceRoleOperator + `"}`
+	updateRec := httptest.NewRecorder()
+	updateReq := httptest.NewRequest(http.MethodPatch, "/api/shares/"+grant.ID, strings.NewReader(newRoleBody))
+	updateReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(updateRec, updateReq)
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("upgrade grant status = %d", updateRec.Code)
+	}
+
+	closeRec2 := httptest.NewRecorder()
+	closeReq2 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.close","sessionId":"`+seededSessionID+`"}`))
+	closeReq2.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(closeRec2, closeReq2)
+	if closeRec2.Code != http.StatusOK {
+		t.Fatalf("operator close status = %d, want 200", closeRec2.Code)
+	}
+	closeEnvs2 := strictAgent.envelopesWithOperation(protocol.PiOpSessionClose)
+	if len(closeEnvs2) != 1 {
+		t.Fatalf("operator close must reach tunnel exactly once, got %d", len(closeEnvs2))
+	}
+	if strictAgent.envelopeErrorsCount() > 0 {
+		t.Fatalf("fake agent saw envelope errors: %v", strictAgent.copyEnvelopeErrors())
+	}
+
+	var active int
+	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&active); err != nil {
+		t.Fatalf("check active: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("expected granted session inactive after operator close, active=%d", active)
+	}
+	assertNoLeak(t, listRec.Body)
+	assertNoLeak(t, projRec.Body)
+}
+
+// blockingPiAgent is a fake agent that can hold a tunnel request until released,
+// so tests can deterministically observe the per-device lock serialization
+// without sleeps.
+type blockingPiAgent struct {
+	mu        sync.Mutex
+	block     map[string]chan struct{}
+	arrived   map[string]chan struct{}
+	envelopes []protocol.Envelope
+}
+
+func newBlockingPiAgent() *blockingPiAgent {
+	return &blockingPiAgent{
+		block:   make(map[string]chan struct{}),
+		arrived: make(map[string]chan struct{}),
+	}
+}
+
+func (a *blockingPiAgent) handle(ws *websocket.Conn) {
+	for {
+		var req protocol.Envelope
+		if err := wsjson.Read(context.Background(), ws, &req); err != nil {
+			return
+		}
+		a.mu.Lock()
+		a.envelopes = append(a.envelopes, req)
+		var blockCh chan struct{}
+		var arrivedCh chan struct{}
+		cmd, err := decodeFakeCommand(req.Body)
+		if err == nil {
+			blockCh = a.block[cmd.Operation]
+			arrivedCh = a.arrived[cmd.Operation]
+		}
+		a.mu.Unlock()
+
+		// Signal that the request has arrived (the in-flight operation now holds
+		// the device lock), then block until the test releases it. Use a
+		// non-panicking close so multiple arrivals for the same operation (e.g.
+		// a second request that blocks on the user lock and never reaches the
+		// agent, then a later one that does) don't crash the handler.
+		if arrivedCh != nil {
+			select {
+			case <-arrivedCh:
+				// already closed by a previous arrival
+			default:
+				close(arrivedCh)
+			}
+		}
+		if blockCh != nil {
+			<-blockCh
+		}
+
+		resp := protocol.Envelope{ID: req.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK}
+		switch {
+		case err == nil && cmd.Operation == protocol.PiOpProjectList:
+			resp.Body = json.RawMessage(`{"projects":[{"cwd":"/opt/cm-root/blocked"}]}`)
+		case err == nil && cmd.Operation == protocol.PiOpSessionList:
+			resp.Body = json.RawMessage(`{"sessions":[]}`)
+		case err == nil && cmd.Operation == protocol.PiOpSessionCreate:
+			resp.Body = json.RawMessage(`{"session":{"nativeId":"native_blocked","cwd":"` + cmd.Cwd + `","title":"","messageCount":0,"createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z","persisted":false,"active":true}}`)
+		case err == nil && cmd.Operation == protocol.PiOpSessionClose:
+			resp.Body = json.RawMessage(`{"ok":true,"sessionId":"` + cmd.NativeID + `"}`)
+		default:
+			resp.Body = json.RawMessage(`{"ok":true}`)
+		}
+		if err := wsjson.Write(context.Background(), ws, resp); err != nil {
+			return
+		}
+	}
+}
+
+func (a *blockingPiAgent) enableBlocking(op string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.block[op] = make(chan struct{})
+	a.arrived[op] = make(chan struct{})
+}
+
+// waitArrived blocks until a request for the given operation has reached the
+// agent (and thus the in-flight operation holds the device lock).
+func (a *blockingPiAgent) waitArrived(op string) {
+	a.mu.Lock()
+	ch := a.arrived[op]
+	a.mu.Unlock()
+	if ch != nil {
+		<-ch
+	}
+}
+
+func (a *blockingPiAgent) resume(op string) {
+	a.mu.Lock()
+	ch := a.block[op]
+	a.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (a *blockingPiAgent) envelopeOps() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var ops []string
+	for _, e := range a.envelopes {
+		if len(e.Body) > 0 {
+			var cmd protocol.PiAgentCommand
+			if err := json.Unmarshal(e.Body, &cmd); err == nil {
+				ops = append(ops, cmd.Operation)
+			}
+		}
+	}
+	return ops
+}
+
+// TestCodingAgentDeleteWaitsForInFlightOperation verifies that a device delete
+// starting while a coding-agent operation holds the per-device lock must wait
+// for the operation to finish. After both complete, no device/project/
+// pi_session/grants orphan.
+func TestCodingAgentDeleteWaitsForInFlightOperation(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+
+	agent := newBlockingPiAgent()
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go agent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	// Run a project.list that blocks in the fake agent, holding the device lock.
+	agent.enableBlocking(protocol.PiOpProjectList)
+	listDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+		req.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(rec, req)
+		listDone <- rec.Code
+	}()
+
+	// Wait until the in-flight request has reached the agent (holds device lock).
+	agent.waitArrived(protocol.PiOpProjectList)
+
+	// Start a device delete. It must block behind the device lock.
+	deleteDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodDelete, "/api/devices/"+dev.ID, nil)
+		req.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(rec, req)
+		deleteDone <- rec.Code
+	}()
+
+	// Give the delete a moment to attempt to acquire the lock.
+	time.Sleep(50 * time.Millisecond)
+
+	// Resume the in-flight operation; the delete should then proceed.
+	agent.resume(protocol.PiOpProjectList)
+
+	if code := <-listDone; code != http.StatusOK {
+		t.Fatalf("project.list status = %d, want 200", code)
+	}
+	if code := <-deleteDone; code != http.StatusOK {
+		t.Fatalf("delete status = %d, want 200", code)
+	}
+
+	// Verify no orphans remain.
+	if server.devices.active(dev.ID) {
+		t.Fatal("device should be deleted")
+	}
+	var piCount, projCount, grantCount int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", dev.ID).Scan(&piCount); err != nil || piCount != 0 {
+		t.Fatalf("pi_session orphans: %d (err %v)", piCount, err)
+	}
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE device_id = ?", dev.ID).Scan(&projCount); err != nil || projCount != 0 {
+		t.Fatalf("project orphans: %d (err %v)", projCount, err)
+	}
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM resource_grants g JOIN pi_sessions ps ON ps.id = g.resource_id WHERE ps.device_id = ?", dev.ID).Scan(&grantCount); err != nil || grantCount != 0 {
+		t.Fatalf("grant orphans: %d (err %v)", grantCount, err)
+	}
+}
+
+// TestCodingAgentGrantRevocationDuringCreate verifies that a session.create
+// authorized under the device lock completes and persists even when a grant
+// revoke lands concurrently. In production the revoke goes through the share
+// mutation handler, which acquires the same per-device lock; it therefore
+// cannot commit between the coding request's authorization and its
+// persistence. The single authorization under the device lock is
+// authoritative, so the create succeeds and the session is persisted. (The
+// post-response reauthorization that previously caught a concurrent revoke was
+// redundant: the device lock already serializes the two.)
+func TestCodingAgentGrantRevocationDuringCreate(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/revoke")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/revoke", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	// Grant a member operator access so authorization under the device lock
+	// passes.
+	member := createUser(t, server, adminCookie, `{"username":"revoke_member","password":"password123","role":"member"}`)
+	grant := shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleOperator)
+	memberCookie := loginWithCredentials(t, server, "revoke_member", "password123", http.StatusOK)
+
+	agent := newBlockingPiAgent()
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go agent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	// Block session.create in the fake agent so the grant can be revoked while
+	// the create holds the device lock.
+	agent.enableBlocking(protocol.PiOpSessionCreate)
+	createDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"`+projectID+`","title":"Revoke Me"}`))
+		req.AddCookie(memberCookie)
+		server.Handler().ServeHTTP(rec, req)
+		createDone <- rec.Code
+	}()
+
+	// Wait until the create has reached the agent (device lock held).
+	agent.waitArrived(protocol.PiOpSessionCreate)
+
+	// Revoke the grant while the create is in flight. In production this goes
+	// through the share mutation handler and would block on the device lock;
+	// here the direct DB delete simulates the revoke having committed.
+	if _, err := server.resources.deleteGrant(grant.ID); err != nil {
+		t.Fatalf("revoke grant: %v", err)
+	}
+
+	// Resume the create. Authorization was already authoritative under the
+	// device lock, so the create succeeds and persists the session.
+	agent.resume(protocol.PiOpSessionCreate)
+
+	if code := <-createDone; code != http.StatusOK {
+		t.Fatalf("create status = %d, want 200 (authoritative authorization under device lock)", code)
+	}
+
+	// The session must have been persisted: the authorization was valid when
+	// acquired under the device lock and the device lock prevented the revoke
+	// from interleaving.
+	var count int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", dev.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected exactly 1 persisted session, got %d (err %v)", count, err)
+	}
+
+	// No compensation close: the operation succeeded, so no close was sent.
+	ops := agent.envelopeOps()
+	for _, op := range ops {
+		if op == protocol.PiOpSessionClose {
+			t.Fatal("unexpected session.close compensation: operation succeeded, no compensation needed")
+		}
+	}
+
+	// The grant must remain revocable after the coding request completes: a
+	// follow-up delete is a no-op (already deleted) and must not error.
+	if _, err := server.resources.getGrant(grant.ID); err == nil {
+		t.Fatal("expected grant to be deleted")
+	}
+}
+
+// TestCodingAgentProjectNonDisclosure verifies same-device project
+// non-disclosure: a missing viewer gets 404; a viewer lacking operator gets
+// 403; but session-list with an exact-session grant remains allowed.
+func TestCodingAgentProjectNonDisclosure(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/nodisclose")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/nodisclose", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	seededNative := "native_disclose"
+	now := time.Now().UTC()
+	seededSessionID := PiSessionID(dev.ID, "/opt/cm-root/nodisclose", seededNative, server.resources.hmacSecret)
+	row := &piSessionRow{ID: seededSessionID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: seededNative, Cwd: "/opt/cm-root/nodisclose", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	// Unrelated user with no access at all: must get 404 (no disclosure).
+	createUser(t, server, adminCookie, `{"username":"stranger","password":"password123","role":"member"}`)
+	strangerCookie := loginWithCredentials(t, server, "stranger", "password123", http.StatusOK)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	req.AddCookie(strangerCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("stranger list status = %d, want 404", rec.Code)
+	}
+
+	// Viewer (not operator): must get 403.
+	viewer := createUser(t, server, adminCookie, `{"username":"viewer_only","password":"password123","role":"member"}`)
+	viewerCookie := loginWithCredentials(t, server, "viewer_only", "password123", http.StatusOK)
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, viewer.ID, resourceRoleViewer)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"`+projectID+`"}`))
+	req.AddCookie(viewerCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer create status = %d, want 403", rec.Code)
+	}
+
+	// Session-list with exact-session grant remains allowed (reaches offline).
+	grantee := createUser(t, server, adminCookie, `{"username":"grantee_disclose","password":"password123","role":"member"}`)
+	granteeCookie := loginWithCredentials(t, server, "grantee_disclose", "password123", http.StatusOK)
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, seededSessionID, grantee.ID, resourceRoleViewer)
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	req.AddCookie(granteeCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("grantee list status = %d, want 503 (agent offline, access allowed)", rec.Code)
+	}
+}
+
+// TestCodingAgentSessionStateReconciliation proves the session.list
+// reconciliation marks previously active rows absent from the returned
+// canonical ID set as inactive. native_a is returned (stays active); native_b
+// is omitted (must be marked inactive); native_c is not in the DB.
+func TestCodingAgentSessionStateReconciliation(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/reconcile")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/reconcile", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	// Seed two active sessions. Use the device owner as the owner_user_id so
+	// the canonicalized session (which uses deviceOwner) matches on upsert.
+	deviceOwner := server.devices.ownerUserID(dev.ID)
+	now := time.Now().UTC()
+	seededIDs := make([]string, 0, 2)
+	for _, native := range []string{"native_a", "native_b"} {
+		sid := PiSessionID(dev.ID, "/opt/cm-root/reconcile", native, server.resources.hmacSecret)
+		row := &piSessionRow{ID: sid, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: deviceOwner, NativeID: native, Cwd: "/opt/cm-root/reconcile", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
+		if err := server.upsertPiSession(row); err != nil {
+			t.Fatalf("seed session: %v", err)
+		}
+		seededIDs = append(seededIDs, sid)
+	}
+
+	// Fake agent returns only native_a, omitting native_b.
+	strictAgent := newFakePiAgent()
+	strictAgent.strictEnvelope = true
+	strictAgent.setSeededSessions([]seededSession{
+		{nativeId: "native_a", cwd: "/opt/cm-root/reconcile"},
+	})
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go strictAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("session.list status = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	checkActive := func(id string) bool {
+		var active int
+		if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", id).Scan(&active); err != nil {
+			t.Fatalf("check active: %v", err)
+		}
+		return active == 1
+	}
+	if !checkActive(seededIDs[0]) {
+		t.Fatalf("native_a should still be active")
+	}
+	if checkActive(seededIDs[1]) {
+		t.Fatalf("native_b should be inactive after reconciliation (absent from returned set)")
+	}
+}
+
+// TestCodingAgentEmptyListReconciliation verifies that an empty session.list
+// marks all previously active rows for the device+project inactive.
+func TestCodingAgentEmptyListReconciliation(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/empty")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/empty", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+	now := time.Now().UTC()
+	sid := PiSessionID(dev.ID, "/opt/cm-root/empty", "native_empty", server.resources.hmacSecret)
+	row := &piSessionRow{ID: sid, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: admin.ID, NativeID: "native_empty", Cwd: "/opt/cm-root/empty", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	strictAgent := newFakePiAgent()
+	strictAgent.strictEnvelope = true
+	strictAgent.setSeededSessions([]seededSession{}) // empty list
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go strictAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("empty list status = %d, want 200", rec.Code)
+	}
+
+	var active int
+	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", sid).Scan(&active); err != nil {
+		t.Fatalf("check active: %v", err)
+	}
+	if active != 0 {
+		t.Fatalf("expected session inactive after empty-list reconciliation, got active=%d", active)
+	}
+}
+
+// TestCodingAgentReconcileRollback verifies that a reconcile failure after the
+// upserts rolls back the entire transaction, leaving no partial writes. A
+// trigger forces the reconciling UPDATE to fail.
+func TestCodingAgentReconcileRollback(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+
+	projectID := server.resources.projectMetadataID(dev.ID, "/opt/cm-root/rollback")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/opt/cm-root/rollback", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert project: %v", err)
+	}
+
+	// Seed native_b (active). The fake agent will return native_a, so native_b
+	// should be reconciled away — but a trigger will force the reconcile UPDATE
+	// to fail, rolling back everything including the native_a upsert.
+	now := time.Now().UTC()
+	devOwner := server.devices.ownerUserID(dev.ID)
+	seedID := PiSessionID(dev.ID, "/opt/cm-root/rollback", "native_b", server.resources.hmacSecret)
+	seedRow := &piSessionRow{ID: seedID, DeviceID: dev.ID, ProjectID: projectID, OwnerUserID: devOwner, NativeID: "native_b", Cwd: "/opt/cm-root/rollback", Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now}
+	if err := server.upsertPiSession(seedRow); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	// Install a trigger that aborts any UPDATE to pi_sessions during reconcile.
+	if _, err := server.resources.db.Exec(`CREATE TRIGGER fail_pi_reconcile BEFORE UPDATE ON pi_sessions BEGIN SELECT RAISE(ABORT, 'forced reconcile failure'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	strictAgent := newFakePiAgent()
+	strictAgent.strictEnvelope = true
+	strictAgent.setSeededSessions([]seededSession{
+		{nativeId: "native_a", cwd: "/opt/cm-root/rollback"},
+	})
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	wsURL := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + dev.ID + "&backendKind=pi"
+	wsHeaders := http.Header{}
+	wsHeaders.Set("Authorization", "Bearer "+dev.Token)
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	wsConn, _, err := websocket.Dial(wsCtx, wsURL, &websocket.DialOptions{HTTPHeader: wsHeaders})
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	go strictAgent.handle(wsConn)
+	waitForTunnel(t, server, dev.ID)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// native_a must NOT have been persisted (transaction rolled back).
+	var count int
+	canonA := PiSessionID(dev.ID, "/opt/cm-root/rollback", "native_a", server.resources.hmacSecret)
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", canonA).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("native_a should not exist after rollback, got %d (err %v)", count, err)
+	}
+	// native_b must still be active (its row was never modified).
+	var active int
+	if err := server.resources.db.QueryRow("SELECT active FROM pi_sessions WHERE id = ?", seedID).Scan(&active); err != nil || active != 1 {
+		t.Fatalf("native_b should still be active, got active=%d (err %v)", active, err)
+	}
+}

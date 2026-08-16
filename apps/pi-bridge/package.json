@@ -7,8 +7,10 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test test/bridge.test.ts test/smoke_real_sdk.test.ts",
-    "test:protocol": "node --test test/bridge.test.ts"
+    "pretest": "npm run build",
+    "test": "node --test test/bridge.test.ts test/smoke_real_sdk.test.ts test/pi_catalog_real_sdk.test.ts test/catalog.test.ts",
+    "test:protocol": "node --test test/bridge.test.ts",
+    "test:catalog": "node --test test/catalog.test.ts"
   },
   "engines": {
     "node": ">=22.19"

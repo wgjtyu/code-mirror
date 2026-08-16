@@ -1302,10 +1302,12 @@ func TestSessionDeletionContextCancellationDuringDeviceLockWait(t *testing.T) {
 	}
 }
 
-// TestSessionDeletionAccessRevocationDuringAgentRPC verifies that if access is
-// revoked between the Agent RPC and the final commit, the post-RPC
-// re-authorization returns sql.ErrNoRows (mapped to 404) and no Cloud
-// tombstone is written.
+// TestSessionDeletionAccessRevocationDuringAgentRPC verifies that a share
+// mutation made while a session delete holds the device lock is serialized
+// rather than racing the delete. The grant mutation blocks on the per-device
+// lock (matching the lock ordering), so it can only apply after the delete
+// commits. The post-RPC re-authorization therefore still sees operator access,
+// the delete succeeds, and the downgrade to viewer applies afterward.
 func TestSessionDeletionAccessRevocationDuringAgentRPC(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)
@@ -1346,15 +1348,34 @@ func TestSessionDeletionAccessRevocationDuringAgentRPC(t *testing.T) {
 		t.Fatal("Agent RPC was not reached")
 	}
 
-	shareDeviceForTest(t, server, adminCookie, device.ID, operator.ID, resourceRoleViewer)
+	// The downgrade blocks on the per-device lock held by deleteSession, so it
+	// must run in its own goroutine; otherwise it would deadlock the test by
+	// blocking the close(continueAgent) that unblocks the delete.
+	downgradeCh := make(chan error, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/shares", bytes.NewBufferString(`{"resourceType":"device","resourceId":"`+device.ID+`","userId":"`+operator.ID+`","role":"`+resourceRoleViewer+`"}`))
+		request.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusCreated {
+			downgradeCh <- fmt.Errorf("downgrade status = %d: %s", recorder.Code, recorder.Body.String())
+			return
+		}
+		downgradeCh <- nil
+	}()
+
 	close(continueAgent)
 
 	err = <-errCh
-	if !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("expected sql.ErrNoRows after access revocation, got %v", err)
+	if err != nil {
+		t.Fatalf("expected delete to succeed (revocation serialized after), got %v", err)
 	}
-	if count := tombstoneCount(t, server.resources.db, "ses_revoke"); count != 0 {
-		t.Fatalf("expected no tombstone after revocation, got %d", count)
+	// A successful deletion writes a durable tombstone for the root session.
+	if count := tombstoneCount(t, server.resources.db, "ses_revoke"); count != 1 {
+		t.Fatalf("expected one tombstone after successful delete, got %d", count)
+	}
+	if downgradeErr := <-downgradeCh; downgradeErr != nil {
+		t.Fatalf("downgrade after delete failed: %v", downgradeErr)
 	}
 	_ = operatorCookie
 }

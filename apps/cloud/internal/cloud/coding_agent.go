@@ -1,0 +1,1305 @@
+package cloud
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+)
+
+const (
+	piMaxRequestBody = 1 << 20
+	// maxPiListItems bounds the number of items Cloud accepts in a single
+	// project.list or session.list response from a Pi sidecar. The body bound
+	// (MaxSessionCatalogBodyBytes) limits raw bytes; this bounds decoded
+	// cardinality so a malicious or buggy sidecar cannot force unbounded
+	// in-memory work before persistence.
+	maxPiListItems = 100000
+	// maxCodedAgentBufferBody bounds the buffered response body so a
+	// successful coding-agent response is captured fully in memory before the
+	// per-device and lifecycle locks are released. It matches the sidecar body
+	// limit (MaxSessionCatalogBodyBytes); a response exceeding it is surfaced as
+	// a 502 rather than streamed under the locks.
+	maxCodedAgentBufferBody = protocol.MaxSessionCatalogBodyBytes
+)
+
+// codedAgentResponseWriter is a bounded in-memory http.ResponseWriter. coding
+// agents use it to build a complete response while still holding the per-device
+// and lifecycle locks (so persistence and reauthorization stay atomic), then
+// flush the captured status/headers/body to the real writer after both locks
+// are released. This prevents a slow or absent peer from holding the locks
+// during up to 8 MiB of network writes. If the body exceeds
+// maxCodedAgentBufferBody, overflow is flagged and flush writes a 502.
+type codedAgentResponseWriter struct {
+	header      http.Header
+	status      int
+	body        bytes.Buffer
+	wroteHeader bool
+	overflow    bool
+}
+
+func newCodedAgentResponseWriter() *codedAgentResponseWriter {
+	return &codedAgentResponseWriter{header: make(http.Header)}
+}
+
+func (w *codedAgentResponseWriter) Header() http.Header {
+	return w.header
+}
+
+func (w *codedAgentResponseWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
+	}
+	w.status = status
+	w.wroteHeader = true
+}
+
+func (w *codedAgentResponseWriter) Write(p []byte) (int, error) {
+	if w.overflow {
+		return 0, errCodedAgentResponseOverflow
+	}
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.body.Len()+len(p) > maxCodedAgentBufferBody {
+		w.overflow = true
+		w.body.Reset()
+		// Return a short write with a non-nil error so the io.Writer contract
+		// holds; flush maps overflow to a clean 502 so no partial body is ever
+		// emitted (req #6).
+		return 0, errCodedAgentResponseOverflow
+	}
+	return w.body.Write(p)
+}
+
+// errCodedAgentResponseOverflow signals that the buffered response exceeded the
+// bounded writer limit. flush maps it to a 502 instead of emitting a partial
+// body.
+var errCodedAgentResponseOverflow = errors.New("coding agent response exceeds buffer limit")
+
+func (w *codedAgentResponseWriter) flush(dst http.ResponseWriter) {
+	if w.overflow {
+		writeError(dst, http.StatusBadGateway, "coding_agent_response_too_large", "coding-agent response too large")
+		return
+	}
+	if w.wroteHeader {
+		out := dst.Header()
+		for k, vs := range w.header {
+			out[k] = vs
+		}
+		dst.WriteHeader(w.status)
+	}
+	if w.body.Len() > 0 {
+		_, _ = dst.Write(w.body.Bytes())
+	}
+}
+
+// piPublicRequest is the operation-only probe used to branch on the requested
+// operation without rejecting the fields each operation later allows.
+type piPublicRequest struct {
+	Operation string `json:"operation"`
+}
+
+type piSessionListRequest struct {
+	Operation string `json:"operation"`
+	ProjectID string `json:"projectId"`
+}
+
+type piSessionCreateRequest struct {
+	Operation string `json:"operation"`
+	ProjectID string `json:"projectId"`
+	Title     string `json:"title,omitempty"`
+}
+
+type piSessionActionRequest struct {
+	Operation string `json:"operation"`
+	SessionID string `json:"sessionId"`
+}
+
+type piSessionRow struct {
+	ID           string
+	DeviceID     string
+	ProjectID    string
+	NativeID     string
+	Cwd          string
+	Title        string
+	MessageCount int
+	Persisted    bool
+	Active       bool
+	CreatedAt    time.Time
+	ModifiedAt   time.Time
+	SeenAt       time.Time
+	OwnerUserID  string
+}
+
+type publicPiSession struct {
+	ID           string `json:"id"`
+	DeviceID     string `json:"deviceId"`
+	ProjectID    string `json:"projectId,omitempty"`
+	Cwd          string `json:"cwd"`
+	Title        string `json:"title,omitempty"`
+	MessageCount int    `json:"messageCount"`
+	CreatedAt    string `json:"createdAt,omitempty"`
+	ModifiedAt   string `json:"modifiedAt,omitempty"`
+	Persisted    bool   `json:"persisted"`
+	Active       bool   `json:"active"`
+}
+
+func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.PathValue("id")
+	user, ok := s.currentUser(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+		return
+	}
+	if !s.devices.active(deviceID) {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) && s.resources.visibleDeviceRoles(user.ID)[deviceID] == "" {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if s.devices.backendKind(deviceID) != protocol.BackendKindPi {
+		writeError(w, http.StatusForbidden, "unsupported_backend", "coding-agent works only for Pi backends")
+		return
+	}
+
+	operation, body, err := decodePiPublicRequest(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid coding-agent request")
+		return
+	}
+
+	// Lock order: per-user operation lock, then per-device lock, then
+	// deviceLifecycleMu. The user lock serializes a user's coding-agent
+	// operations with admin user disable/demotion of that user (req #2):
+	// disable/demotion acquires the same per-user lock and so waits for an
+	// in-flight operation before mutating. lockContext honors request
+	// cancellation so a disconnected client does not wait indefinitely.
+	// Acquiring the user lock before the device lock closes the pre-lock gap:
+	// a disable/demotion that committed before the request got the user lock
+	// is detected by the re-fetch below and fails the request before any
+	// tunnel/side effects.
+	unlockUser, err := s.userOpLocks.lockContext(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusRequestTimeout, "request_canceled", "request was canceled")
+		return
+	}
+
+	// Re-fetch the current user under the lock so a disable/demotion that
+	// committed before we acquired the user lock makes this request fail
+	// before any tunnel/side effects.
+	if s.auth != nil && s.auth.db != nil {
+		current, err := s.auth.getUser(user.ID)
+		if err != nil || current.ID == "" || current.Disabled {
+			unlockUser()
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		user = current
+	}
+
+	// Acquire the per-device lock BEFORE authorization so the authorization
+	// decision is made against current grant/project/session rows. A share
+	// mutation acquires the same per-device lock (and deviceLifecycleMu) and
+	// so cannot revoke/alter access between our authorization and our use of
+	// it: either it committed before we got the device lock (and we observe
+	// the new state) or it waits for us to release the device lock (and so
+	// cannot change state under us). This closes the window where coding
+	// could authorize against stale rows and then send a side-effecting
+	// tunnel command after a revoke committed.
+	unlockDevice, err := s.deviceLocks.lockContext(r.Context(), deviceID)
+	if err != nil {
+		unlockUser()
+		writeError(w, http.StatusRequestTimeout, "request_canceled", "request was canceled")
+		return
+	}
+
+	if !s.devices.active(deviceID) || s.devices.backendKind(deviceID) != protocol.BackendKindPi {
+		unlockDevice()
+		unlockUser()
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) && s.resources.visibleDeviceRoles(user.ID)[deviceID] == "" {
+		unlockDevice()
+		unlockUser()
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+
+	// Authoritative authorization under both locks. Any share mutation that
+	// committed before we acquired the device lock is visible here; any
+	// later mutation waits for us to release the device lock.
+	authCtx, err := s.authorizeAndResolve(user, deviceID, operation, body)
+	if err != nil {
+		unlockDevice()
+		unlockUser()
+		status, code, msg := piAuthErrorStatus(err)
+		writeError(w, status, code, msg)
+		return
+	}
+
+	cmd, err := s.buildAgentCommand(operation, authCtx, body)
+	if err != nil {
+		unlockDevice()
+		unlockUser()
+		writeError(w, http.StatusBadRequest, "invalid_params", err.Error())
+		return
+	}
+	if err := cmd.Validate(); err != nil {
+		unlockDevice()
+		unlockUser()
+		writeError(w, http.StatusBadRequest, "invalid_params", err.Error())
+		return
+	}
+
+	tunnel := s.tunnels.get(deviceID)
+	if tunnel == nil {
+		unlockDevice()
+		unlockUser()
+		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
+		return
+	}
+
+	cmdBody, err := json.Marshal(cmd)
+	if err != nil {
+		unlockDevice()
+		unlockUser()
+		writeError(w, http.StatusInternalServerError, "command_encode_failed", "could not encode command")
+		return
+	}
+
+	forward := protocol.Envelope{
+		Type:        protocol.MessageTypeRequest,
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		CloudOrigin: true,
+		ProjectPath: authCtx.projectPath,
+		ProjectID:   authCtx.projectID,
+		Body:        cmdBody,
+		TimeoutMS:   30000,
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	response, err := tunnel.request(ctx, forward)
+	if err != nil {
+		unlockDevice()
+		unlockUser()
+		status, code := tunnelHTTPError(err)
+		writeError(w, status, code, "coding-agent request failed")
+		return
+	}
+	if !response.OK || response.Status < 200 || response.Status >= 300 {
+		unlockDevice()
+		unlockUser()
+		msg := response.Error
+		if msg == "" {
+			msg = "coding-agent operation failed"
+		}
+		writeError(w, http.StatusBadGateway, "coding_agent_failed", msg)
+		return
+	}
+
+	// Post-response: hold the lifecycle lock through persistence so no
+	// lifecycle operation (device delete, session delete, etc.) can
+	// interleave between the authoritative authorization above and the
+	// metadata write. The device lock is held through the tunnel request
+	// and still held here, so no share mutation can commit between
+	// authorization and persistence; the single authorization above is
+	// authoritative.
+	s.deviceLifecycleMu.Lock()
+
+	// Build the response under both locks (persistence stays atomic) but
+	// capture it in a buffer so the real network write happens only after
+	// both locks are released. A slow or absent peer must never hold the
+	// per-device or lifecycle locks during up to 8 MiB of writes.
+	buf := newCodedAgentResponseWriter()
+	if err := s.respondCodingAgent(buf, operation, deviceID, user, authCtx, response, tunnel); err != nil {
+		// Compensation close must run outside both locks (network I/O).
+		var compensate *errPiCompensateSessionCreate
+		if errors.As(err, &compensate) {
+			s.deviceLifecycleMu.Unlock()
+			unlockDevice()
+			unlockUser()
+			s.bestEffortCloseSession(authCtx, compensate.nativeID, tunnel)
+			writeError(w, compensate.status, compensate.code, compensate.message)
+			return
+		}
+		s.deviceLifecycleMu.Unlock()
+		unlockDevice()
+		unlockUser()
+		status, code, msg := piAuthErrorStatus(err)
+		writeError(w, status, code, msg)
+		return
+	}
+	s.deviceLifecycleMu.Unlock()
+	unlockDevice()
+	unlockUser()
+	buf.flush(w)
+}
+
+var piOperationKeys = map[string]struct {
+	mandatory map[string]bool
+	optional  map[string]bool
+	// noNull lists optional keys that must not be null when present. A null is
+	// treated as a request violation (400) rather than decoded as omitted.
+	noNull map[string]bool
+}{
+	protocol.PiOpProjectList: {
+		mandatory: map[string]bool{"operation": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
+	protocol.PiOpSessionList: {
+		mandatory: map[string]bool{"operation": true, "projectId": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
+	protocol.PiOpSessionCreate: {
+		mandatory: map[string]bool{"operation": true, "projectId": true},
+		optional:  map[string]bool{"title": true},
+		noNull:    map[string]bool{"title": true},
+	},
+	protocol.PiOpSessionGet: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
+	protocol.PiOpSessionClose: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
+}
+
+func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, piMaxRequestBody+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(body) > piMaxRequestBody {
+		return "", nil, errors.New("request body too large")
+	}
+	if hasDuplicateJSONKeys(body) {
+		return "", nil, errors.New("duplicate JSON keys")
+	}
+	var probe piPublicRequest
+	if err := json.Unmarshal(body, &probe); err != nil {
+		return "", nil, err
+	}
+	if strings.TrimSpace(probe.Operation) == "" {
+		return "", nil, errors.New("missing operation")
+	}
+	if probe.Operation != strings.TrimSpace(probe.Operation) {
+		return "", nil, errors.New("noncanonical operation whitespace")
+	}
+	operation := probe.Operation
+	keySet, ok := piOperationKeys[operation]
+	if !ok {
+		return "", nil, fmt.Errorf("unsupported operation: %s", operation)
+	}
+	if err := validatePiRequestKeys(body, keySet.mandatory, keySet.optional, keySet.noNull); err != nil {
+		return "", nil, err
+	}
+	var dst any
+	switch operation {
+	case protocol.PiOpProjectList:
+		dst = &piPublicRequest{}
+	case protocol.PiOpSessionList:
+		dst = &piSessionListRequest{}
+	case protocol.PiOpSessionCreate:
+		dst = &piSessionCreateRequest{}
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+		dst = &piSessionActionRequest{}
+	default:
+		return "", nil, fmt.Errorf("unsupported operation: %s", operation)
+	}
+	if err := decodeJSONStrict(dst, body); err != nil {
+		return "", nil, err
+	}
+	return operation, json.RawMessage(body), nil
+}
+
+func validatePiRequestKeys(body []byte, mandatory, optional, noNull map[string]bool) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return err
+	}
+	allowed := make(map[string]bool, len(mandatory)+len(optional))
+	for k := range mandatory {
+		allowed[k] = true
+	}
+	for k := range optional {
+		allowed[k] = true
+	}
+	for key, val := range raw {
+		if !allowed[key] {
+			return fmt.Errorf("unexpected key %q", key)
+		}
+		if (mandatory[key] || noNull[key]) && isJSONNull(val) {
+			return fmt.Errorf("null value for key %q", key)
+		}
+	}
+	for key := range mandatory {
+		if _, ok := raw[key]; !ok {
+			return fmt.Errorf("missing required key %q", key)
+		}
+	}
+	return nil
+}
+
+func isJSONNull(val json.RawMessage) bool {
+	return len(val) == 4 && string(val) == "null"
+}
+
+func hasNonNullJSONMember(body []byte, member string) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return false
+	}
+	val, ok := raw[member]
+	if !ok {
+		return false
+	}
+	return !isJSONNull(val)
+}
+
+// decodeJSONStrict decodes into dst with DisallowUnknownFields and requires that
+// the body contain exactly one JSON value (io.EOF follows the first decode).
+func decodeJSONStrict(dst any, body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return errors.New("trailing data after JSON value")
+}
+
+// hasDuplicateJSONKeys recursively scans the JSON value and reports whether any
+// object contains a repeated key. Malformed input is reported as not having
+// duplicates (the strict decode surfaces the real error). Null, scalars, and
+// empty structures are clean.
+func hasDuplicateJSONKeys(body []byte) bool {
+	return hasDuplicateJSONKeysDec(json.NewDecoder(bytes.NewReader(body)))
+}
+
+func hasDuplicateJSONKeysDec(dec *json.Decoder) bool {
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	switch tv := tok.(type) {
+	case json.Delim:
+		if tv == '{' {
+			return hasDuplicateObjectKeys(dec)
+		}
+		if tv == '[' {
+			for dec.More() {
+				if hasDuplicateJSONKeysDec(dec) {
+					return true
+				}
+			}
+			_, _ = dec.Token()
+		}
+	}
+	return false
+}
+
+func hasDuplicateObjectKeys(dec *json.Decoder) bool {
+	seen := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return false
+		}
+		if _, dup := seen[key]; dup {
+			return true
+		}
+		seen[key] = struct{}{}
+		if hasDuplicateJSONKeysDec(dec) {
+			return true
+		}
+	}
+	_, _ = dec.Token()
+	return false
+}
+
+type piErrorCode string
+
+const (
+	piErrForbidden piErrorCode = "forbidden"
+	piErrNotFound  piErrorCode = "not_found"
+)
+
+type piAuthError struct {
+	code    piErrorCode
+	status  int
+	message string
+}
+
+func (e *piAuthError) Error() string {
+	return e.message
+}
+
+func piForbidden(msg string) *piAuthError {
+	return &piAuthError{code: piErrForbidden, status: http.StatusForbidden, message: msg}
+}
+
+func piNotFound(msg string) *piAuthError {
+	return &piAuthError{code: piErrNotFound, status: http.StatusNotFound, message: msg}
+}
+
+func piInternalServerError(msg string) error {
+	return &piAuthError{status: http.StatusInternalServerError, message: msg}
+}
+
+func piAuthErrorStatus(err error) (int, string, string) {
+	var pae *piAuthError
+	if errors.As(err, &pae) {
+		code := string(pae.code)
+		if code == "" {
+			code = "coding_agent_error"
+		}
+		return pae.status, code, pae.message
+	}
+	if err == sql.ErrNoRows {
+		return http.StatusNotFound, string(piErrNotFound), "resource not found"
+	}
+	return http.StatusForbidden, string(piErrForbidden), err.Error()
+}
+
+type piAuthContext struct {
+	projectID       string
+	projectPath     string
+	nativeID        string
+	canonicalID     string
+	deviceOwner     string
+	projectViewer   bool
+	grantedSessions map[string]bool
+}
+
+func (s *Server) authorizeAndResolve(user User, deviceID string, operation string, body json.RawMessage) (piAuthContext, error) {
+	ctx := piAuthContext{}
+	ownerUserID := s.devices.ownerUserID(deviceID)
+	if ownerUserID == "" {
+		ownerUserID = user.ID
+	}
+	ctx.deviceOwner = ownerUserID
+
+	switch operation {
+	case protocol.PiOpProjectList:
+		var req piPublicRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return ctx, err
+		}
+		return ctx, nil
+	case protocol.PiOpSessionList:
+		var req piSessionListRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return ctx, err
+		}
+		projectID := strings.TrimSpace(req.ProjectID)
+		if projectID == "" {
+			return ctx, piForbidden("projectId is required")
+		}
+		project, err := s.resources.projectByID(projectID)
+		if err != nil || project.DeviceID != deviceID {
+			return ctx, piNotFound("project not found")
+		}
+		ctx.projectID = project.ID
+		ctx.projectPath = project.Directory
+		if s.projectAccessRole(user, project) != "" {
+			ctx.projectViewer = true
+		} else {
+			grants := s.resources.piSessionGrantsForProject(user.ID, project.ID)
+			if len(grants) == 0 {
+				// No project role and no session grant on this project: the
+				// user cannot see it, so return 404 rather than disclose
+				// existence with 403.
+				return ctx, piNotFound("project not found")
+			}
+			ctx.grantedSessions = grants
+		}
+		return ctx, nil
+	case protocol.PiOpSessionCreate:
+		var req piSessionCreateRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return ctx, err
+		}
+		projectID := strings.TrimSpace(req.ProjectID)
+		if projectID == "" {
+			return ctx, piForbidden("projectId is required")
+		}
+		project, err := s.getProjectAndAuthorize(user, deviceID, projectID, resourceRoleOperator)
+		if err != nil {
+			return ctx, err
+		}
+		ctx.projectID = project.ID
+		ctx.projectPath = project.Directory
+		if len(req.Title) > protocol.MaxPiTitleBytes {
+			return ctx, piForbidden("title too long")
+		}
+		return ctx, nil
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+		var req piSessionActionRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return ctx, err
+		}
+		sessionID := strings.TrimSpace(req.SessionID)
+		if sessionID == "" || !strings.HasPrefix(sessionID, protocol.PiSessionIDPrefix) {
+			return ctx, piForbidden("sessionId is required")
+		}
+		meta, err := s.piSessionByID(sessionID)
+		if err != nil {
+			return ctx, piNotFound("session not found")
+		}
+		if meta.DeviceID != deviceID {
+			return ctx, piNotFound("session not found")
+		}
+		requiredRole := resourceRoleViewer
+		if operation == protocol.PiOpSessionClose {
+			requiredRole = resourceRoleOperator
+		}
+		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
+			return ctx, piForbidden("operator access required")
+		}
+		if !s.canAccessPiSession(user, meta, requiredRole) {
+			return ctx, piNotFound("session not found")
+		}
+		ctx.nativeID = meta.NativeID
+		ctx.projectID = meta.ProjectID
+		ctx.projectPath = meta.Cwd
+		ctx.canonicalID = meta.ID
+		return ctx, nil
+	default:
+		return ctx, piForbidden("unknown operation")
+	}
+}
+
+func (s *Server) getProjectAndAuthorize(user User, deviceID string, projectID string, role string) (projectResource, error) {
+	project, err := s.resources.projectByID(projectID)
+	if err != nil || project.DeviceID != deviceID {
+		return projectResource{}, piNotFound("project not found")
+	}
+	// Do not disclose project existence to someone who cannot see it at all: a
+	// user with no viewer access gets the same 404 as a nonexistent project.
+	// Only a viewer who lacks the required role is told about the shortfall.
+	if !s.canAccessProject(user, projectID, resourceRoleViewer) {
+		return projectResource{}, piNotFound("project not found")
+	}
+	if !s.canAccessProject(user, projectID, role) {
+		return projectResource{}, piForbidden("access denied")
+	}
+	return project, nil
+}
+
+func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body json.RawMessage) (protocol.PiAgentCommand, error) {
+	cmd := protocol.PiAgentCommand{Operation: operation}
+	switch operation {
+	case protocol.PiOpProjectList:
+		return cmd, nil
+	case protocol.PiOpSessionList:
+		cmd.Cwd = authCtx.projectPath
+		return cmd, nil
+	case protocol.PiOpSessionCreate:
+		cmd.Cwd = authCtx.projectPath
+		var req piSessionCreateRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return cmd, err
+		}
+		cmd.Title = req.Title
+		return cmd, nil
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+		cmd.Cwd = authCtx.projectPath
+		cmd.NativeID = authCtx.nativeID
+		return cmd, nil
+	default:
+		return cmd, errors.New("unknown operation")
+	}
+}
+
+func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation string, deviceID string, user User, authCtx piAuthContext, response protocol.Envelope, tunnel *agentTunnel) error {
+	if len(response.Body) == 0 {
+		return piInternalServerError("sidecar returned empty body")
+	}
+	switch operation {
+	case protocol.PiOpProjectList:
+		return s.respondProjectList(w, deviceID, user, response.Body)
+	case protocol.PiOpSessionList:
+		return s.respondSessionList(w, deviceID, user, authCtx, response.Body)
+	case protocol.PiOpSessionCreate:
+		return s.respondSessionCreate(w, deviceID, user, authCtx, response.Body, tunnel)
+	case protocol.PiOpSessionGet:
+		return s.respondSessionGet(w, deviceID, user, authCtx, response.Body)
+	case protocol.PiOpSessionClose:
+		return s.respondSessionClose(w, deviceID, user, authCtx, response.Body)
+	default:
+		return piInternalServerError("unknown operation")
+	}
+}
+
+// decodeSidecarResponse unwraps the sidecar body into the operation-specific
+// protocol struct with DisallowUnknownFields plus an EOF check. Any failure is a
+// 502 for the whole operation.
+func decodeSidecarResponse(dst any, body json.RawMessage) error {
+	if len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
+		return errors.New("sidecar response body too large")
+	}
+	if hasDuplicateJSONKeys(body) {
+		return errors.New("duplicate JSON keys")
+	}
+	return decodeJSONStrict(dst, body)
+}
+
+func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user User, body json.RawMessage) error {
+	if len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "project.list response too large")
+		return nil
+	}
+	// Require a non-null "projects" array; a missing or null member means the
+	// response schema is violated.
+	if !hasNonNullJSONMember(body, "projects") {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid project.list response")
+		return nil
+	}
+	var results protocol.PiProjectListResults
+	if err := decodeSidecarResponse(&results, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid project.list response")
+		return nil
+	}
+	if len(results.Projects) > maxPiListItems {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "project.list response too large")
+		return nil
+	}
+	type pub struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Cwd      string `json:"cwd"`
+		DeviceID string `json:"deviceId"`
+	}
+	validated := make([]pub, 0, len(results.Projects))
+	seen := make(map[string]struct{}, len(results.Projects))
+	for _, p := range results.Projects {
+		if err := p.Validate(); err != nil {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid project")
+			return nil
+		}
+		cwd := p.Cwd
+		canonicalID := s.resources.projectMetadataID(deviceID, cleanDirectory(cwd))
+		// Reject duplicate canonical ids (e.g. many projects collapsing onto the
+		// same cwd) so a malicious sidecar cannot force pointless 100k upserts.
+		if _, dup := seen[canonicalID]; dup {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "duplicate canonical project id")
+			return nil
+		}
+		seen[canonicalID] = struct{}{}
+		title := filepath.Base(cwd)
+		if title == "" || title == "/" {
+			title = "project"
+		}
+		validated = append(validated, pub{ID: canonicalID, Title: title, Cwd: cwd, DeviceID: deviceID})
+	}
+	owner := s.devices.ownerUserID(deviceID)
+
+	// Build the exact public response before any side effect, then preflight its
+	// size against the bounded response writer so a catalog that would overflow
+	// the buffer is rejected without persisting anything (req #4).
+	out := make([]pub, 0, len(validated))
+	for _, p := range validated {
+		role := s.projectAccessRole(user, projectResource{ID: p.ID, DeviceID: deviceID, OwnerUserID: owner, Directory: p.Cwd})
+		if role != "" {
+			out = append(out, p)
+		}
+	}
+	responseBody, err := json.Marshal(map[string]any{"projects": out})
+	if err != nil {
+		zap.L().Error("failed to encode project.list response", zap.Error(err))
+		return piInternalServerError("could not encode response")
+	}
+	if len(responseBody) > maxCodedAgentBufferBody {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "project.list response too large")
+		return nil
+	}
+
+	batch := make([]projectMetadata, 0, len(validated))
+	for _, p := range validated {
+		batch = append(batch, projectMetadata{ID: p.ID, Worktree: p.Cwd})
+	}
+	if err := s.resources.upsertProjectBatch(context.Background(), owner, deviceID, batch); err != nil {
+		zap.L().Error("failed to upsert pi projects", zap.Error(err))
+		return piInternalServerError("could not persist project")
+	}
+	// The body was preflighted to fit the bounded writer, so this cannot
+	// overflow; writing the exact bytes avoids a second marshal.
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(responseBody); err != nil {
+		zap.L().Error("failed to write project.list response", zap.Error(err))
+		return piInternalServerError("could not write response")
+	}
+	return nil
+}
+
+func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage) error {
+	if len(body) > int(protocol.MaxSessionCatalogBodyBytes) {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "session.list response too large")
+		return nil
+	}
+	// Require a non-null "sessions" array; a missing or null member means the
+	// response schema is violated.
+	if !hasNonNullJSONMember(body, "sessions") {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.list response")
+		return nil
+	}
+	var results protocol.PiSessionListResults
+	if err := decodeSidecarResponse(&results, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.list response")
+		return nil
+	}
+	if len(results.Sessions) > maxPiListItems {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "session.list response too large")
+		return nil
+	}
+	type pub = publicPiSession
+	metas := make([]*piSessionRow, 0, len(results.Sessions))
+	seenIDs := make(map[string]struct{}, len(results.Sessions))
+	for _, sc := range results.Sessions {
+		meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, sc)
+		if meta == nil {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
+			return nil
+		}
+		if _, dup := seenIDs[meta.ID]; dup {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "duplicate canonical session id")
+			return nil
+		}
+		seenIDs[meta.ID] = struct{}{}
+		metas = append(metas, meta)
+	}
+
+	// Build the exact public response before any side effect, then preflight its
+	// size against the bounded response writer so a catalog that would overflow
+	// the buffer is rejected without persisting anything (req #4).
+	publicSessions := make([]pub, 0, len(metas))
+	for _, meta := range metas {
+		if !s.canAccessPiSession(user, meta, resourceRoleViewer) {
+			continue
+		}
+		if !authCtx.projectViewer {
+			if authCtx.grantedSessions == nil || !authCtx.grantedSessions[meta.ID] {
+				continue
+			}
+		}
+		publicSessions = append(publicSessions, toPublicSession(meta))
+	}
+	responseBody, err := json.Marshal(map[string]any{"sessions": publicSessions})
+	if err != nil {
+		zap.L().Error("failed to encode session.list response", zap.Error(err))
+		return piInternalServerError("could not encode response")
+	}
+	if len(responseBody) > maxCodedAgentBufferBody {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "session.list response too large")
+		return nil
+	}
+
+	if err := s.upsertAndReconcilePiSessions(deviceID, authCtx, metas); err != nil {
+		zap.L().Error("failed to upsert pi sessions", zap.Error(err))
+		return piInternalServerError("could not persist session")
+	}
+	// The body was preflighted to fit the bounded writer, so this cannot
+	// overflow; writing the exact bytes avoids a second marshal.
+	w.Header().Set("Content-Type", "application/json")
+	if _, err := w.Write(responseBody); err != nil {
+		zap.L().Error("failed to write session.list response", zap.Error(err))
+		return piInternalServerError("could not write response")
+	}
+	return nil
+}
+
+// errPiCompensateSessionCreate signals that a session.create response was
+// successfully decoded but persistence failed, so the caller must release all
+// locks and send a best-effort close for the given native ID before returning
+// the wrapped status to the client. Performing the compensation close while
+// holding the device/lifecycle locks would block peers on the same device and
+// risks tunnel-level deadlock.
+type errPiCompensateSessionCreate struct {
+	nativeID string
+	status   int
+	code     string
+	message  string
+}
+
+func (e *errPiCompensateSessionCreate) Error() string { return e.message }
+
+func (s *Server) respondSessionCreate(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage, tunnel *agentTunnel) error {
+	var result protocol.PiSessionResult
+	if err := decodeSidecarResponse(&result, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.create response")
+		return nil
+	}
+	meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, result.Session)
+	if meta == nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
+		return nil
+	}
+	if meta.NativeID == "" {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned empty native id")
+		return nil
+	}
+	meta.Active = true
+	if err := s.upsertPiSession(meta); err != nil {
+		zap.L().Error("failed to upsert pi session on create", zap.Error(err))
+		return &errPiCompensateSessionCreate{
+			nativeID: result.Session.NativeID,
+			status:   http.StatusInternalServerError,
+			code:     "session_persist_failed",
+			message:  "could not persist session",
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": toPublicSession(meta)})
+	return nil
+}
+
+func (s *Server) bestEffortCloseSession(authCtx piAuthContext, nativeID string, tunnel *agentTunnel) {
+	if tunnel == nil || nativeID == "" || authCtx.projectPath == "" {
+		return
+	}
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpSessionClose, Cwd: authCtx.projectPath, NativeID: nativeID}
+	body, err := json.Marshal(cmd)
+	if err != nil {
+		return
+	}
+	forward := protocol.Envelope{
+		Type:        protocol.MessageTypeRequest,
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		CloudOrigin: true,
+		ProjectPath: authCtx.projectPath,
+		ProjectID:   authCtx.projectID,
+		Body:        body,
+		TimeoutMS:   5000,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = tunnel.request(ctx, forward)
+}
+
+func (s *Server) respondSessionGet(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage) error {
+	var result protocol.PiSessionResult
+	if err := decodeSidecarResponse(&result, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.get response")
+		return nil
+	}
+	if result.Session.NativeID == "" {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned empty native id")
+		return nil
+	}
+	meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, result.Session)
+	if meta == nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "sidecar returned invalid session")
+		return nil
+	}
+	if meta.NativeID != authCtx.nativeID {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "get returned unexpected native id")
+		return nil
+	}
+	if err := s.upsertPiSession(meta); err != nil {
+		zap.L().Error("failed to upsert pi session on get", zap.Error(err))
+		return piInternalServerError("could not persist session")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": toPublicSession(meta)})
+	return nil
+}
+
+func (s *Server) respondSessionClose(w http.ResponseWriter, deviceID string, user User, authCtx piAuthContext, body json.RawMessage) error {
+	var result protocol.PiSessionCloseResult
+	if err := decodeSidecarResponse(&result, body); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid session.close response")
+		return nil
+	}
+	if !result.Ok {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "close returned not ok")
+		return nil
+	}
+	if result.SessionID != authCtx.nativeID {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "close returned unexpected native id")
+		return nil
+	}
+	if authCtx.canonicalID == "" {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "close session not found")
+		return nil
+	}
+	// Clearing active for a row that was already inactive is not an error: the
+	// session is inactive either way. Only a query failure is fatal.
+	res, err := s.resources.db.Exec(
+		"UPDATE pi_sessions SET active = 0, seen_at = ? WHERE id = ? AND active = 1",
+		time.Now().UTC().Format(time.RFC3339Nano), authCtx.canonicalID)
+	if err != nil {
+		zap.L().Error("failed to mark pi session inactive", zap.Error(err))
+		return piInternalServerError("could not update session")
+	}
+	if _, err := res.RowsAffected(); err != nil {
+		zap.L().Error("failed to read pi session update rows", zap.Error(err))
+		return piInternalServerError("could not update session")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sessionId": authCtx.canonicalID})
+	return nil
+}
+
+func (s *Server) piSessionByID(id string) (*piSessionRow, error) {
+	if s.resources == nil || s.resources.db == nil {
+		return nil, errors.New("no resource store")
+	}
+	var row piSessionRow
+	var createdAt, modifiedAt, seenAt string
+	var projectID, title sql.NullString
+	err := s.resources.db.QueryRow(`
+SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, native_id, cwd, COALESCE(title, ''), message_count, persisted, active, created_at, modified_at, seen_at
+FROM pi_sessions WHERE id = ?`, id).Scan(
+		&row.ID, &row.DeviceID, &projectID, &row.OwnerUserID, &row.NativeID, &row.Cwd, &title,
+		&row.MessageCount, &row.Persisted, &row.Active, &createdAt, &modifiedAt, &seenAt)
+	if err != nil {
+		return nil, err
+	}
+	row.ProjectID = projectID.String
+	row.Title = title.String
+	row.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	row.ModifiedAt, _ = time.Parse(time.RFC3339Nano, modifiedAt)
+	row.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAt)
+	return &row, nil
+}
+
+func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAuthContext, sc protocol.PiSession) *piSessionRow {
+	if err := sc.Validate(); err != nil {
+		return nil
+	}
+	cwd := sc.Cwd
+	if authCtx.projectPath != "" && cwd != authCtx.projectPath {
+		return nil
+	}
+	nativeID := sc.NativeID
+	projectID := strings.TrimSpace(authCtx.projectID)
+	if projectID == "" {
+		return nil
+	}
+	canonicalID := PiSessionID(deviceID, cwd, nativeID, s.resources.hmacSecret)
+	title := sc.Title
+	if title == "" {
+		title = filepath.Base(cwd)
+	}
+	now := time.Now().UTC()
+	createdAt, _ := time.Parse(time.RFC3339Nano, sc.CreatedAt)
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	modifiedAt, _ := time.Parse(time.RFC3339Nano, sc.ModifiedAt)
+	if modifiedAt.IsZero() {
+		modifiedAt = now
+	}
+	return &piSessionRow{
+		ID:           canonicalID,
+		DeviceID:     deviceID,
+		ProjectID:    projectID,
+		NativeID:     nativeID,
+		Cwd:          cwd,
+		Title:        title,
+		MessageCount: sc.MessageCount,
+		Persisted:    sc.Persisted,
+		Active:       sc.Active,
+		CreatedAt:    createdAt,
+		ModifiedAt:   modifiedAt,
+		SeenAt:       now,
+		OwnerUserID:  authCtx.deviceOwner,
+	}
+}
+
+func (s *Server) upsertPiSession(meta *piSessionRow) error {
+	if strings.TrimSpace(meta.ProjectID) == "" {
+		return errors.New("pi session project id is required")
+	}
+	return s.upsertPiSessionBatch([]*piSessionRow{meta})
+}
+
+// upsertPiSessionBatch writes all rows in a single transaction. Immutable scope
+// (ID/device/project/owner/native/cwd) is preserved: if a conflicting row exists
+// whose immutable scope differs, the transaction rolls back. On success every
+// row must affect exactly one row.
+func (s *Server) upsertPiSessionBatch(metas []*piSessionRow) error {
+	if len(metas) == 0 {
+		return nil
+	}
+	if s.resources == nil || s.resources.db == nil {
+		return errors.New("pi session store unavailable")
+	}
+	for _, meta := range metas {
+		if strings.TrimSpace(meta.ProjectID) == "" {
+			return errors.New("pi session project id is required")
+		}
+	}
+	tx, err := s.resources.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, meta := range metas {
+		if err := piSessionUpsertTx(tx, meta); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func piSessionUpsertTx(tx *sql.Tx, meta *piSessionRow) error {
+	res, err := tx.Exec(`
+INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
+  title = excluded.title,
+  message_count = excluded.message_count,
+  persisted = excluded.persisted,
+  active = excluded.active,
+  modified_at = excluded.modified_at,
+  seen_at = excluded.seen_at
+WHERE device_id = excluded.device_id
+  AND project_id = excluded.project_id
+  AND owner_user_id = excluded.owner_user_id
+  AND native_id = excluded.native_id
+  AND cwd = excluded.cwd
+  AND id = excluded.id`,
+		meta.ID, meta.DeviceID, meta.ProjectID, meta.OwnerUserID, meta.NativeID,
+		meta.Cwd, nullString(meta.Title), meta.MessageCount, piBoolToInt(meta.Persisted), piBoolToInt(meta.Active),
+		meta.CreatedAt.Format(time.RFC3339Nano), meta.ModifiedAt.Format(time.RFC3339Nano), meta.SeenAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("pi session upsert scope conflict for %q: rows=%d err=%v", meta.ID, n, err)
+	}
+	return nil
+}
+
+// piSessionReconcileActiveTx marks every active row for the same
+// device+project as inactive. It runs at the start of the reconciling
+// transaction, before the sidecar results are upserted; the upserts then
+// restore each returned row to its supplied active value. Keeping the marker
+// unconditional avoids an unbounded IN (...) clause while preserving the same
+// end state, and rollback atomicity is intact because everything shares one
+// transaction. The session.list request is serialized behind the per-device
+// lock, so the returned set is authoritative.
+func piSessionReconcileActiveTx(tx *sql.Tx, deviceID, projectID string) error {
+	if deviceID == "" || projectID == "" {
+		return nil
+	}
+	_, err := tx.Exec(`UPDATE pi_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND active = 1`,
+		time.Now().UTC().Format(time.RFC3339Nano), deviceID, projectID)
+	return err
+}
+
+// upsertAndReconcilePiSessions upserts listed sessions and reconciles active
+// state in a single transaction. Any previously active row for the same
+// device+project absent from the returned canonical ID set is marked inactive.
+func (s *Server) upsertAndReconcilePiSessions(deviceID string, authCtx piAuthContext, metas []*piSessionRow) error {
+	if s.resources == nil || s.resources.db == nil {
+		return errors.New("pi session store unavailable")
+	}
+	for _, meta := range metas {
+		if strings.TrimSpace(meta.ProjectID) == "" {
+			return errors.New("pi session project id is required")
+		}
+	}
+	projectID := strings.TrimSpace(authCtx.projectID)
+	tx, err := s.resources.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Mark all active rows inactive first; the upserts below restore the
+	// active value for each returned row. This ordering is what lets the
+	// reconciliation stay bounded (no unbounded IN clause).
+	if projectID != "" {
+		if err := piSessionReconcileActiveTx(tx, deviceID, projectID); err != nil {
+			return err
+		}
+	}
+	for _, meta := range metas {
+		if err := piSessionUpsertTx(tx, meta); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Server) canAccessPiSession(user User, row *piSessionRow, minRole string) bool {
+	if row == nil {
+		return false
+	}
+	if user.Role == "admin" || row.OwnerUserID == user.ID {
+		return true
+	}
+	if s.canAccessDevice(user, row.DeviceID, minRole) {
+		return true
+	}
+	if row.ProjectID != "" && s.canAccessProject(user, row.ProjectID, minRole) {
+		return true
+	}
+	if s.resources.hasGrant(resourceTypeSession, row.ID, user.ID, minRole) {
+		return true
+	}
+	return false
+}
+
+func toPublicSession(meta *piSessionRow) publicPiSession {
+	return publicPiSession{
+		ID:           meta.ID,
+		DeviceID:     meta.DeviceID,
+		ProjectID:    meta.ProjectID,
+		Cwd:          meta.Cwd,
+		Title:        meta.Title,
+		MessageCount: meta.MessageCount,
+		CreatedAt:    meta.CreatedAt.Format(time.RFC3339Nano),
+		ModifiedAt:   meta.ModifiedAt.Format(time.RFC3339Nano),
+		Persisted:    meta.Persisted,
+		Active:       meta.Active,
+	}
+}
+
+func PiSessionID(deviceID string, cwd string, nativeID string, hmacSecret string) string {
+	mac := hmac.New(sha256.New, []byte(hmacSecret))
+	mac.Write([]byte(deviceID + "\x00" + cwd + "\x00" + nativeID))
+	sum := mac.Sum(nil)
+	return "pis_" + base64.RawURLEncoding.EncodeToString(sum[:24])
+}
+
+func piBoolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

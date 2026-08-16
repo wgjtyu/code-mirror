@@ -27,17 +27,14 @@ function startRealBridge() {
   })
 }
 
-// readLines returns a single shared line iterator and a resolver so multiple
-// consumers read sequentially from one buffered interface without losing lines.
-// If the child exits before satisfying a pending read, the promise rejects.
-function readLines(child) {
+function readLines(child: import('node:child_process').ChildProcess) {
   const rl = createInterface({ input: child.stdout, terminal: false, crlfDelay: Infinity })
-  let pending = []
-  let waiters = []
+  const pending: string[] = []
+  const waiters: Array<{ resolve: (s: string) => void; reject: (e: Error) => void }> = []
   let exited = false
-  rl.on('line', (line) => {
+  rl.on('line', (line: string) => {
     if (waiters.length > 0) {
-      waiters.shift().resolve(line)
+      waiters.shift()!.resolve(line)
     } else {
       pending.push(line)
     }
@@ -46,12 +43,12 @@ function readLines(child) {
     exited = true
     const err = new Error('child exited (code ' + (code ?? 'null') + ') before line read')
     for (const w of waiters) w.reject(err)
-    waiters = []
+    waiters.length = 0
     rl.close()
   })
-  const next = () => new Promise((resolve, reject) => {
+  const next = () => new Promise<string>((resolve, reject) => {
     if (pending.length > 0) {
-      resolve(pending.shift())
+      resolve(pending.shift()!)
     } else if (exited) {
       reject(new Error('child already exited'))
     } else {
@@ -61,7 +58,7 @@ function readLines(child) {
   return { rl, next }
 }
 
-function waitForExit(child, timeout = 10000) {
+function waitForExit(child: import('node:child_process').ChildProcess, timeout = 10000) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(false), timeout)
     child.on('exit', () => {
@@ -71,7 +68,11 @@ function waitForExit(child, timeout = 10000) {
   })
 }
 
-test('real SDK bridge: ready handshake under PI_OFFLINE', async () => {
+function failAfter(ms: number) {
+  return new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
+}
+
+test('real SDK bridge: ready handshake under PI_OFFLINE (v2)', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
@@ -79,28 +80,31 @@ test('real SDK bridge: ready handshake under PI_OFFLINE', async () => {
     const frame = JSON.parse(line)
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v1')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v2')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, false)
+    assert.equal(frame.capabilities.projects, true)
+    assert.equal(frame.capabilities.sessionCatalog, true)
   } finally {
     child.kill()
     await waitForExit(child)
   }
 })
 
-test('real SDK bridge: capabilities and health queries', async () => {
+test('real SDK bridge: capabilities and health queries via operation/params', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
     await Promise.race([next(), failAfter(15000)]) // ready
-    child.stdin.write(JSON.stringify({ type: 'request', id: 'cap', method: 'GET', path: '/cm/backend-capabilities' }) + '\n')
+    child.stdin.write(JSON.stringify({ type: 'request', id: 'cap', operation: 'diagnostics.capabilities' }) + '\n')
     const cap = JSON.parse(await Promise.race([next(), failAfter(10000)]))
     assert.equal(cap.kind, 'result')
     assert.equal(cap.ok, true)
     assert.equal(cap.status, 200)
     assert.equal(cap.body.sdkVersion, '0.84.1')
+    assert.equal(cap.body.projects, true)
 
-    child.stdin.write(JSON.stringify({ type: 'request', id: 'health', method: 'GET', path: '/global/health' }) + '\n')
+    child.stdin.write(JSON.stringify({ type: 'request', id: 'health', operation: 'diagnostics.health' }) + '\n')
     const health = JSON.parse(await Promise.race([next(), failAfter(10000)]))
     assert.equal(health.ok, true)
     assert.equal(health.body.status, 'ok')
@@ -110,7 +114,7 @@ test('real SDK bridge: capabilities and health queries', async () => {
   }
 })
 
-test('real SDK bridge: PI_OFFLINE honored', async () => {
+test('real SDK bridge: PI_OFFLINE honored (v2)', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
@@ -121,7 +125,3 @@ test('real SDK bridge: PI_OFFLINE honored', async () => {
     await waitForExit(child)
   }
 })
-
-function failAfter(ms) {
-  return new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
-}

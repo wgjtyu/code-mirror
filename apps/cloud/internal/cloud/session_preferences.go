@@ -261,6 +261,12 @@ func (s *Server) handleListSessionPreferences(w http.ResponseWriter, r *http.Req
 	}
 	project, err := s.resources.projectByID(r.PathValue("id"))
 	deviceID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	// A Pi project must not surface through the generic OpenCode route; return
+	// the same non-disclosing 404 as the other generic project routes.
+	if err == nil && s.isPiBackendProject(project) {
+		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+		return
+	}
 	if err != nil || deviceID == "" || project.DeviceID != deviceID || !s.canAccessProject(user, project.ID, resourceRoleViewer) {
 		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
 		return

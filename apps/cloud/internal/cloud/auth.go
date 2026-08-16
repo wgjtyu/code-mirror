@@ -41,6 +41,10 @@ type authStore struct {
 	// invalidate all of them atomically with the password update. A cleanup
 	// failure rolls back the whole transaction, including the password change.
 	userPushInvalidatorTx func(tx *sql.Tx, userID string) error
+	// updateUserReadHook is a test-only hook invoked after getUser and before
+	// the UPDATE in updateUser, so a test can observe or delay the write of a
+	// value read from a concurrent transaction. nil in production.
+	updateUserReadHook func()
 }
 
 type sessionDiagnostic struct {
@@ -907,6 +911,9 @@ func (a *authStore) updateUser(userID string, req updateUserRequest) (User, erro
 	emailVerified := 0
 	if email != "" {
 		emailVerified = 1
+	}
+	if a.updateUserReadHook != nil {
+		a.updateUserReadHook()
 	}
 	_, err = a.db.Exec(
 		"UPDATE users SET username = ?, email = ?, role = ?, email_verified = ?, updated_at = ? WHERE id = ?",

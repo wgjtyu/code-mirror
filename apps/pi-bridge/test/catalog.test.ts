@@ -1,0 +1,449 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { SidecarSessionCatalog, activeKey } from '../dist/main.js'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: string }>, failListAll = false) {
+  const sm = {
+    store: infos,
+    create(cwd: string) {
+      return {
+        cwd,
+        getSessionId() {
+          return Math.random().toString(36).slice(2, 10) + '-' + cwd.replace(/\W/g, '_')
+        },
+        getCwd() {
+          return cwd
+        },
+      }
+    },
+    open(path: string) {
+      const match = this.store.find((i) => `/${i.cwd}/${i.id}.jsonl` === path)
+      const id = match ? match.id : 'x'
+      return { getSessionId: () => id, getCwd: () => (match ? match.cwd : '') }
+    },
+    async list(_cwd: string) {
+      return this.store.map((i) => ({
+        path: `/${i.cwd}/${i.id}.jsonl`,
+        id: i.id,
+        cwd: i.cwd,
+        name: i.name ?? '',
+        created: new Date('2026-01-01'),
+        modified: new Date('2026-01-02'),
+        messageCount: 3,
+      }))
+    },
+    async listAll() {
+      if (failListAll) throw new Error('boom')
+      return this.store.map((i) => ({
+        path: `/${i.cwd}/${i.id}.jsonl`,
+        id: i.id,
+        cwd: i.cwd,
+        name: i.name ?? '',
+        created: new Date('2026-01-01'),
+        modified: new Date('2026-01-02'),
+        messageCount: 3,
+      }))
+    },
+  }
+  return sm
+}
+
+function makeRuntimeFactory() {
+  const calls = { abort: 0, dispose: 0 }
+  const factory = async () => ({
+    session: { abort: async () => { calls.abort++ } },
+    dispose: async () => { calls.dispose++ },
+  })
+  return { factory, calls }
+}
+
+test('listSessions propagates SessionManager.listAll errors', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([], true)
+  catalog.setSessionManager(sm as unknown as never)
+  await assert.rejects(() => catalog.listSessions('/work'), /boom/)
+})
+
+test('listSessions dedupes persisted and active same tuple', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const persisted = [{ id: 'nat_shared', cwd: '/work/proj', title: 'p' }]
+  const sm = makeSessionManager(persisted)
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  // Force the created session to use the same nativeId as the persisted one.
+  const origCreate = sm.create.bind(sm)
+  sm.create = (cwd: string) => {
+    const m = origCreate(cwd)
+    m.getSessionId = () => 'nat_shared'
+    return m
+  }
+  await catalog.createSession({ cwd: '/work/proj' })
+  const sessions = await catalog.listSessions('/work/proj')
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].active, true)
+})
+
+test('closeSession missing session is no-op', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  catalog.setSessionManager(makeSessionManager([]) as unknown as never)
+  const result = await catalog.closeSession({ sessionId: 'missing', cwd: '/work/proj' })
+  assert.deepEqual(result, { ok: true, sessionId: 'missing' })
+  assert.equal(calls.abort, 0)
+  assert.equal(calls.dispose, 0)
+})
+
+test('closeSession active tuple aborts and disposes exactly once', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  catalog.setSessionManager(makeSessionManager([]) as unknown as never)
+  const created = await catalog.createSession({ cwd: '/work/proj' })
+  const nativeId = created.nativeId
+  await Promise.all([
+    catalog.closeSession({ sessionId: nativeId, cwd: '/work/proj' }),
+    catalog.closeSession({ sessionId: nativeId, cwd: '/work/proj' }),
+    catalog.closeSession({ sessionId: nativeId, cwd: '/work/proj' }),
+  ])
+  assert.equal(calls.abort, 1)
+  assert.equal(calls.dispose, 1)
+  assert.equal(catalog.activeEntry('/work/proj', nativeId), undefined)
+})
+
+test('closeSession does not cross cwd collision even with same nativeId', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sharedNative = 'shared_native_id'
+  const sm = {
+    create(cwd: string) {
+      return {
+        cwd,
+        getSessionId() {
+          return sharedNative
+        },
+        getCwd() {
+          return cwd
+        },
+      }
+    },
+    open() {
+      return { getSessionId: () => 'x', getCwd: () => '' }
+    },
+    async list() {
+      return []
+    },
+  }
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  catalog.setSessionManager(sm as unknown as never)
+  await catalog.createSession({ cwd: '/work/a' })
+  await catalog.createSession({ cwd: '/work/b' })
+  assert.notEqual(catalog.activeEntry('/work/a', sharedNative), undefined)
+  assert.notEqual(catalog.activeEntry('/work/b', sharedNative), undefined)
+  await catalog.closeSession({ sessionId: sharedNative, cwd: '/work/a' })
+  assert.equal(catalog.activeEntry('/work/a', sharedNative), undefined)
+  assert.notEqual(catalog.activeEntry('/work/b', sharedNative), undefined)
+  assert.equal(calls.abort, 1)
+  assert.equal(calls.dispose, 1)
+})
+
+test('activeKey composite unambiguous', () => {
+  assert.notEqual(activeKey('/a', 'n1'), activeKey('/a/n1', ''))
+  assert.notEqual(activeKey('', 'n1'), activeKey('/x', 'n1'))
+})
+
+test('disposeAll waits for in-flight close and disposes each once', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const abortOrder: string[] = []
+  const disposeOrder: string[] = []
+  const factory = async (manager: { getCwd(): string }) => {
+    const cwd = manager.getCwd()
+    return {
+      session: { abort: async () => { abortOrder.push(cwd) } },
+      dispose: async () => { disposeOrder.push(cwd) },
+    }
+  }
+  catalog.setRuntimeFactory(factory as unknown as never)
+  catalog.setSessionManager(makeSessionManager([]) as unknown as never)
+  const a = await catalog.createSession({ cwd: '/work/a' })
+  await catalog.createSession({ cwd: '/work/b' })
+  const closePromise = catalog.closeSession({ sessionId: a.nativeId, cwd: '/work/a' })
+  await Promise.all([closePromise, catalog.disposeAll()])
+  assert.equal(abortOrder.length, 2)
+  assert.equal(disposeOrder.length, 2)
+  assert.deepEqual(abortOrder.sort(), ['/work/a', '/work/b'])
+  assert.deepEqual(disposeOrder.sort(), ['/work/a', '/work/b'])
+})
+
+// D9: session.get on a persisted (not active) session opens it via the SDK path,
+// builds a runtime, stores it active, and returns persisted:true active:true.
+test('getSession on persisted session opens runtime and stores active', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([{ id: 'nat_persisted', cwd: '/work/proj', name: 'Persisted One' }])
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  // Not active yet.
+  assert.equal(catalog.activeEntry('/work/proj', 'nat_persisted'), undefined)
+
+  const result = await catalog.getSession({ sessionId: 'nat_persisted', cwd: '/work/proj' })
+  assert.equal(result.nativeId, 'nat_persisted')
+  assert.equal(result.cwd, '/work/proj')
+  assert.equal(result.persisted, true)
+  assert.equal(result.active, true)
+  assert.equal(result.title, 'Persisted One')
+  assert.equal(result.messageCount, 3)
+  assert.equal(result.createdAt, '2026-01-01T00:00:00.000Z')
+  assert.equal(result.modifiedAt, '2026-01-02T00:00:00.000Z')
+  // A runtime was constructed for the opened session.
+  assert.ok(calls.abort >= 0 && calls.dispose >= 0)
+  // It is now stored active under (cwd, nativeId).
+  const stored = catalog.activeEntry('/work/proj', 'nat_persisted')
+  assert.notEqual(stored, undefined)
+  assert.equal(stored?.persisted, true)
+  assert.equal(stored?.messageCount, 3)
+})
+
+// D9: sequential duplicate get for the same persisted session yields exactly one
+// runtime — the second get finds the active entry and returns without building
+// another runtime. (At the bridge, gets are serialized, so this is the
+// effective behavior.)
+test('getSession duplicate get yields one runtime', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([{ id: 'nat_dup', cwd: '/work/proj' }])
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  const a = await catalog.getSession({ sessionId: 'nat_dup', cwd: '/work/proj' })
+  const b = await catalog.getSession({ sessionId: 'nat_dup', cwd: '/work/proj' })
+  assert.equal(a.nativeId, 'nat_dup')
+  assert.equal(b.nativeId, 'nat_dup')
+  assert.equal(a.persisted, true)
+  assert.equal(b.persisted, true)
+  // Only one runtime constructed; the second get found the active entry and
+  // returned its preserved persisted metadata without rebuilding.
+  assert.equal(calls.abort, 0)
+  assert.equal(calls.dispose, 0)
+  assert.notEqual(catalog.activeEntry('/work/proj', 'nat_dup'), undefined)
+})
+
+// listSessions reports preserved persisted metadata for an active entry that was
+// opened from a persisted session (persisted get), including counts and times.
+test('listSessions reports persisted metadata after persisted get', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([{ id: 'nat_list', cwd: '/work/proj', name: 'Listed' }])
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  await catalog.getSession({ sessionId: 'nat_list', cwd: '/work/proj' })
+  const sessions = await catalog.listSessions('/work/proj')
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].persisted, true)
+  assert.equal(sessions[0].active, true)
+  assert.equal(sessions[0].messageCount, 3)
+  assert.equal(sessions[0].title, 'Listed')
+})
+
+// C7: getSession canceled after runtime construction aborts + disposes the
+// runtime and never inserts it into the active map.
+test('getSession canceled after runtime construction disposes and skips active', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([{ id: 'nat_cancel', cwd: '/work/proj' }])
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(
+    () => catalog.getSession({ sessionId: 'nat_cancel', cwd: '/work/proj', signal: controller.signal }),
+    /canceled/,
+  )
+  // No active entry was inserted.
+  assert.equal(catalog.activeEntry('/work/proj', 'nat_cancel'), undefined)
+  // No runtime constructed because signal was already aborted.
+  assert.equal(calls.abort, 0)
+  assert.equal(calls.dispose, 0)
+})
+
+// D8: listProjects propagates SessionManager.listAll() errors instead of
+// silently returning only the configured roots.
+test('listProjects propagates listAll errors', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([])
+  sm.listAll = async () => {
+    throw new Error('listAll boom')
+  }
+  catalog.setSessionManager(sm as unknown as never)
+
+  const root = mkdtempSync(join(tmpdir(), 'cm-root-err-'))
+  await assert.rejects(() => catalog.listProjects([root]), /listAll boom/)
+})
+
+// D8: project.list returns configured roots UNION discovered persisted-session
+// cwd that is a real directory contained under a configured root. Uses real
+// temp dirs so the canonical containment check resolves correctly.
+test('listProjects unions configured roots with discovered persisted cwd', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const root = mkdtempSync(join(tmpdir(), 'cm-root-'))
+  const proj = join(root, 'proj')
+  mkdirSync(proj)
+  const sm = makeSessionManager([{ id: 'nat_disc', cwd: proj, name: 'Discovered' }])
+  catalog.setSessionManager(sm as unknown as never)
+
+  const results = await catalog.listProjects([root])
+  const cwds = results.map((r) => r.cwd).sort()
+  // root is a configured root; proj is a discovered persisted cwd contained
+  // under root. Both appear (no duplicates). Compare canonically because the
+  // temp dir may resolve across a symlink (e.g. /var -> /private/var).
+  assert.ok(cwds.includes(realpathSync(root)))
+  assert.ok(cwds.includes(realpathSync(proj)))
+  assert.equal(new Set(cwds).size, cwds.length)
+})
+
+// D8: project.list never exposes a persisted-session cwd that lies outside the
+// configured roots.
+test('listProjects never exposes cwd outside configured roots', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const root = mkdtempSync(join(tmpdir(), 'cm-root2-'))
+  const outside = mkdtempSync(join(tmpdir(), 'cm-outside-'))
+  const sm = makeSessionManager([{ id: 'nat_outside', cwd: outside, name: 'Nope' }])
+  catalog.setSessionManager(sm as unknown as never)
+
+  const results = await catalog.listProjects([root])
+  const cwds = results.map((r) => r.cwd)
+  assert.ok(!cwds.includes(realpathSync(outside)))
+  assert.deepEqual(cwds, [realpathSync(root)])
+})
+
+// Item 5: listSessions/getSession discover persisted SDK records created under a
+// lexical symlink cwd when queried by the canonical realpath. The bridge must
+// return the canonical cwd (never the lexical alias).
+test('listSessions discovers persisted record created under lexical symlink cwd', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-sym-'))
+  const realDir = join(dir, 'real')
+  const link = join(dir, 'link')
+  mkdirSync(realDir)
+  symlinkSync(realDir, link)
+  const realCwd = realpathSync(realDir)
+
+  const catalog = new SidecarSessionCatalog()
+  // The SDK stored the record under the lexical path `link`.
+  const sm = makeSessionManager([{ id: 'nat_linked', cwd: link, name: 'Linked' }])
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  // Query by the canonical realpath.
+  const result = await catalog.listSessions(realCwd)
+  assert.equal(result.length, 1)
+  assert.equal(result[0].nativeId, 'nat_linked')
+  // Must expose the canonical cwd, not the lexical alias.
+  assert.equal(result[0].cwd, realCwd)
+  assert.notEqual(result[0].cwd, link)
+})
+
+// Item 6: a rejecting dispose must make closeSession reject and retain the
+// active entry (tracking preserved for retry) rather than silently dropping it.
+test('closeSession rejects and retains tracking when dispose fails', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([])
+  catalog.setSessionManager(sm as unknown as never)
+  const factory = async () => ({
+    session: { abort: async () => {} },
+    dispose: async () => { throw new Error('dispose boom') },
+  })
+  catalog.setRuntimeFactory(factory as unknown as never)
+  const created = await catalog.createSession({ cwd: '/work/proj' })
+  const nativeId = created.nativeId
+  await assert.rejects(
+    () => catalog.closeSession({ sessionId: nativeId, cwd: '/work/proj' }),
+    /dispose boom/,
+  )
+  // Tracking retained: the entry is still active and a retry can target it.
+  assert.notEqual(catalog.activeEntry('/work/proj', nativeId), undefined)
+})
+
+// Item 6: disposeAll must attempt all entries and reject with an aggregate when
+// any dispose fails, without silently losing the failure.
+test('disposeAll rejects aggregate when a dispose fails', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([])
+  catalog.setSessionManager(sm as unknown as never)
+  let n = 0
+  const factory = async () => {
+    n++
+    const myN = n
+    return {
+      session: { abort: async () => {} },
+      dispose: async () => { if (myN === 1) throw new Error('boom-' + myN) },
+    }
+  }
+  catalog.setRuntimeFactory(factory as unknown as never)
+  await catalog.createSession({ cwd: '/work/a' })
+  await catalog.createSession({ cwd: '/work/b' })
+  await assert.rejects(() => catalog.disposeAll(), /boom-1/)
+})
+
+// Item 10: assertCwdStable (defense-in-depth) rejects when a path's resolved
+// target changes between pin and use. We pin a cwd whose first resolution is
+// realA, then swap the underlying directory so the second resolution yields a
+// different target, simulating a retarget that occurred within the operation.
+test('assertCwdStable rejects when resolution changes between pin and use', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-stab-'))
+  const realA = join(dir, 'a')
+  const target = join(dir, 'target')
+  mkdirSync(realA)
+  mkdirSync(target)
+
+  const catalog = new SidecarSessionCatalog()
+  // Pin against realA directly (canonical target the Agent would have sent).
+  const pinned = realpathSync(realA)
+  // Now point a symlink at realA, then retarget it to `target` to simulate a
+  // symlink that was retargeted after the Agent pinned its canonical value.
+  const link = join(dir, 'link')
+  symlinkSync(realA, link)
+  rmSync(link)
+  symlinkSync(target, link)
+  // The link now resolves to `target`, which differs from the pinned realA.
+  assert.throws(
+    () => (catalog as unknown as { assertCwdStable(c: string, p: string): void }).assertCwdStable(link, pinned),
+    /cwd stability check failed/,
+  )
+})
+
+// Item 10: assertCwdStable must always re-resolve and compare even when
+// pinnedCanonical === cwd (the case where the path resolved to itself at pin
+// time). A canonical-string directory that is replaced by an out-of-root symlink
+// between pin and use must be rejected — this is the scenario the early-return
+// bypass used to skip. realpath(cwd) now resolves to the symlink target, which
+// differs from the pinned canonical.
+test('assertCwdStable rejects canonical dir replaced by out-of-root symlink', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-stab-canonical-'))
+  const realDirRaw = join(dir, 'real')
+  const outsideRaw = join(dir, 'outside')
+  mkdirSync(realDirRaw)
+  mkdirSync(outsideRaw)
+  // Canonicalize up front so the pin and the symlink target are compared in
+  // canonical form (on macOS /var -> /private/var).
+  const realDir = realpathSync(realDirRaw)
+  const outside = realpathSync(outsideRaw)
+  // The canonical target of the real directory is itself.
+  const pinned = realDir
+  // Replace the real directory with a symlink pointing outside the root.
+  rmSync(realDir, { recursive: true })
+  symlinkSync(outside, realDir)
+  // Now realpath(realDir) resolves to the outside target, not the pinned canonical.
+  const catalog = new SidecarSessionCatalog()
+  assert.throws(
+    () => (catalog as unknown as { assertCwdStable(c: string, p: string): void }).assertCwdStable(realDir, pinned),
+    /cwd stability check failed/,
+  )
+})

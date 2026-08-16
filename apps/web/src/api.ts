@@ -789,6 +789,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+// OpenCode-only: this endpoint lists OpenCode sessions and must not be
+// overloaded with Pi catalog semantics. Pi sessions are served exclusively by
+// the typed /api/devices/{id}/coding-agent operation union (see ADR-0051).
 export async function listResourceSessions(options: RequestSignalOptions = {}) {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions", { signal: options.signal });
 }
@@ -1264,4 +1267,148 @@ async function request<T = unknown>(
     throw new RequestError(message, response.status);
   }
   return data as T;
+}
+
+export type PiProject = {
+  id: string;
+  deviceId: string;
+  title: string;
+  cwd: string;
+};
+
+export type PiSession = {
+  id: string;
+  deviceId: string;
+  projectId: string;
+  cwd: string;
+  title?: string;
+  messageCount: number;
+  createdAt?: string;
+  modifiedAt?: string;
+  persisted: boolean;
+  active: boolean;
+};
+
+export type PiCodingAgentOperation =
+  | 'project.list'
+  | 'session.list'
+  | 'session.create'
+  | 'session.get'
+  | 'session.close';
+
+// Discriminated request union: each operation accepts only its legal public
+// fields. The public request never carries cwd/nativeId — those are resolved
+// authoritatively on the Cloud side from the canonical session ID.
+export type PiCodingAgentRequest =
+  | { operation: 'project.list' }
+  | { operation: 'session.list'; projectId: string }
+  | { operation: 'session.create'; projectId: string; title?: string }
+  | { operation: 'session.get'; sessionId: string }
+  | { operation: 'session.close'; sessionId: string };
+
+async function piCodingAgentSend<T>(
+  deviceId: string,
+  request: PiCodingAgentRequest,
+  options: RequestSignalOptions = {},
+): Promise<T> {
+  const response = await withAbortError(
+    fetch(`/api/devices/${deviceId}/coding-agent`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal: options.signal,
+    }),
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401)
+      window.dispatchEvent(new CustomEvent(unauthorizedEventName));
+    throw new RequestError(
+      data?.error?.message || `coding-agent failed: ${response.status}`,
+      response.status,
+    );
+  }
+  if (data && data.error) {
+    throw new RequestError(data.error.message || 'coding-agent error', response.status);
+  }
+  return data as T;
+}
+
+export async function listPiProjects(
+  deviceId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiProject[]> {
+  const data = await piCodingAgentSend<{ projects: PiProject[] }>(
+    deviceId,
+    { operation: 'project.list' },
+    options,
+  );
+  return data.projects ?? [];
+}
+
+export async function listPiSessions(
+  deviceId: string,
+  projectId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiSession[]> {
+  const data = await piCodingAgentSend<{ sessions: PiSession[] }>(
+    deviceId,
+    { operation: 'session.list', projectId },
+    options,
+  );
+  return data.sessions ?? [];
+}
+
+export async function createPiSession(
+  deviceId: string,
+  projectId: string,
+  title?: string,
+  options: RequestSignalOptions = {},
+): Promise<PiSession> {
+  const data = await piCodingAgentSend<{ session: PiSession }>(
+    deviceId,
+    { operation: 'session.create', projectId, title },
+    options,
+  );
+  return data.session;
+}
+
+export async function getPiSession(
+  deviceId: string,
+  sessionId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiSession> {
+  const data = await piCodingAgentSend<{ session: PiSession }>(
+    deviceId,
+    { operation: 'session.get', sessionId },
+    options,
+  );
+  return data.session;
+}
+
+export async function closePiSession(
+  deviceId: string,
+  sessionId: string,
+  options: RequestSignalOptions = {},
+): Promise<{ ok: true; sessionId: string }> {
+  return await piCodingAgentSend<{ ok: true; sessionId: string }>(
+    deviceId,
+    { operation: 'session.close', sessionId },
+    options,
+  );
+}
+
+export function isValidPiSessionId(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('pis_');
+}
+
+export function isValidPiOperation(value: unknown): value is PiCodingAgentOperation {
+  return (
+    value === 'project.list' ||
+    value === 'session.list' ||
+    value === 'session.create' ||
+    value === 'session.get' ||
+    value === 'session.close'
+  );
 }

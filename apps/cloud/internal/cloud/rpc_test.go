@@ -33,7 +33,7 @@ func TestDeviceRPC(t *testing.T) {
 
 	cookie := login(t, server)
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/rpc", bytes.NewBufferString(`{"id":"caller_123","method":"GET","path":"/global/health","cloudOrigin":true}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+device.ID+"/rpc", bytes.NewBufferString(`{"id":"caller_123","method":"GET","path":"/global/health"}`))
 	request.AddCookie(cookie)
 	server.Handler().ServeHTTP(recorder, request)
 
@@ -113,6 +113,83 @@ func runTestAgent(t *testing.T, ctx context.Context, serverURL string, deviceID 
 		}
 		if err := wsjson.Write(ctx, conn, response); err != nil {
 			return
+		}
+	}
+}
+
+func TestRPCRouteRejectsForgedCloudOrigin(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestOpencodeDevice(t, server)
+	cookie := login(t, server)
+	rec := httptest.NewRecorder()
+	// A caller claiming cloudOrigin:true must be rejected by the route before
+	// the value is cleared; otherwise a client could forge cloud-originated
+	// diagnostics requests.
+	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(`{"id":"rpc-1","method":"GET","path":"/global/health","cloudOrigin":true}`))
+	req.AddCookie(cookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want 501 (body: %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRPCRouteRejectsDuplicateKeys(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestOpencodeDevice(t, server)
+	cookie := login(t, server)
+	cases := []string{
+		`{"id":"rpc-1","method":"GET","method":"GET","path":"/global/health"}`,
+		`{"id":"rpc-1","method":"GET","path":"/global/health","path":"/cm/backend-capabilities"}`,
+	}
+	for _, body := range cases {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(body))
+		req.AddCookie(cookie)
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("duplicate keys %q: status = %d, want 400 (body: %s)", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRPCRouteRejectsCaseAliasedKeys(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestOpencodeDevice(t, server)
+	cookie := login(t, server)
+	cases := []string{
+		`{"Id":"rpc-1","method":"GET","path":"/global/health"}`,
+		`{"id":"rpc-1","Method":"GET","path":"/global/health"}`,
+		`{"id":"rpc-1","method":"GET","Path":"/global/health"}`,
+		`{"id":"rpc-1","method":"GET","path":"/global/health","CloudOrigin":true}`,
+		`{"id":"rpc-1","method":"GET","path":"/global/health","ProjectId":"p1"}`,
+	}
+	for _, body := range cases {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(body))
+		req.AddCookie(cookie)
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("case alias %q: status = %d, want 400 (body: %s)", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRPCRouteRejectsTrailingData(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestOpencodeDevice(t, server)
+	cookie := login(t, server)
+	cases := []string{
+		`{"id":"rpc-1","method":"GET","path":"/global/health"}{}`,
+		`{"id":"rpc-1","method":"GET","path":"/global/health"}garbage`,
+		`{"id":"rpc-1","method":"GET","path":"/global/health"} {"extra":true}`,
+	}
+	for _, body := range cases {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/rpc", strings.NewReader(body))
+		req.AddCookie(cookie)
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("trailing data %q: status = %d, want 400 (body: %s)", body, rec.Code, rec.Body.String())
 		}
 	}
 }

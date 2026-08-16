@@ -206,7 +206,10 @@ func TestDeleteDevicePublishesGrantSnapshotsAndPreventsOrphans(t *testing.T) {
 	if _, err := server.devices.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES ('owner', ?, 'ses_target', ?, 'starred', 'now', 'now'); INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES ('owner', ?, ?, 1, 'now')`, target.ID, targetProject, target.ID, targetProject); err != nil {
 		t.Fatal(err)
 	}
-	for _, resource := range []struct{ kind, id string }{{resourceTypeDevice, target.ID}, {resourceTypeProject, targetProject}, {resourceTypeSession, "ses_target"}} {
+	if _, err := server.devices.db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_target', ?, ?, 'owner', 'native_target', '/workspace/app', 0, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, target.ID, targetProject); err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []struct{ kind, id string }{{resourceTypeDevice, target.ID}, {resourceTypeProject, targetProject}, {resourceTypeSession, "ses_target"}, {resourceTypeSession, "pis_target"}} {
 		if _, err := server.resources.createGrant(createShareRequest{ResourceType: resource.kind, ResourceID: resource.id, UserID: member.ID, Role: resourceRoleViewer}, target.OwnerUserID); err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +231,7 @@ func TestDeleteDevicePublishesGrantSnapshotsAndPreventsOrphans(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing deletion grant event")
 	}
-	for _, resource := range []struct{ kind, id string }{{resourceTypeDevice, target.ID}, {resourceTypeProject, targetProject}, {resourceTypeSession, "ses_target"}} {
+	for _, resource := range []struct{ kind, id string }{{resourceTypeDevice, target.ID}, {resourceTypeProject, targetProject}, {resourceTypeSession, "ses_target"}, {resourceTypeSession, "pis_target"}} {
 		if server.canManageResource(User{Role: "admin"}, resource.kind, resource.id) {
 			t.Fatalf("deleted %s remained shareable", resource.kind)
 		}
@@ -245,10 +248,10 @@ func TestDeleteDevicePublishesGrantSnapshotsAndPreventsOrphans(t *testing.T) {
 	if err := server.devices.db.QueryRow("SELECT COUNT(*) FROM resource_grants").Scan(&grants); err != nil || grants != 0 {
 		t.Fatalf("orphan grants remain: %d, %v", grants, err)
 	}
-	for _, table := range []string{"session_preferences", "session_preference_revisions"} {
+	for _, table := range []string{"session_preferences", "session_preference_revisions", "pi_sessions"} {
 		var count int
 		if err := server.devices.db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE device_id = ?", target.ID).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("deleted device preference rows remain in %s: %d, %v", table, count, err)
+			t.Fatalf("deleted device rows remain in %s: %d, %v", table, count, err)
 		}
 	}
 }

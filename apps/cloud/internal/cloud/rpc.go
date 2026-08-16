@@ -1,10 +1,15 @@
 package cloud
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +17,73 @@ import (
 	"nhooyr.io/websocket"
 	"nhooyr.io/websocket/wsjson"
 )
+
+// envelopeJSONKeys is the exact set of JSON object keys the diagnostics
+// Envelope accepts, keyed by their canonical JSON tag. Matching against this
+// set is case-sensitive so that case-aliased keys (e.g. "Id", "Method") are
+// rejected as unknown rather than folded into the canonical field. The struct
+// keeps its known-but-forbidden claims (cloudOrigin, body, status, ...) so the
+// diagnostics-only policy can still reject them with its intended 501.
+var envelopeJSONKeys = func() map[string]struct{} {
+	keys := make(map[string]struct{})
+	t := reflect.TypeOf(protocol.Envelope{})
+	for i := 0; i < t.NumField(); i++ {
+		tag := t.Field(i).Tag.Get("json")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name := strings.Split(tag, ",")[0]
+		if name == "" {
+			continue
+		}
+		keys[name] = struct{}{}
+	}
+	return keys
+}()
+
+// readDiagnosticsEnvelope decodes a diagnostics Envelope with strict one-object
+// JSON rules: it rejects duplicate keys (anywhere in the value), keys that are
+// not an exact known Envelope tag (case-sensitive, so case-aliased keys are
+// rejected), and trailing data after the first object. Known-but-forbidden
+// claims such as cloudOrigin/body/status are still decoded so the
+// diagnostics-only policy can reject them with its intended 501. The returned
+// raw map records exactly which keys are present (with unconverted values) so
+// the diagnostics policy can reject forbidden keys by presence rather than by
+// value.
+func readDiagnosticsEnvelope(r *http.Request, dst *protocol.Envelope) (map[string]json.RawMessage, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > 1<<20 {
+		return nil, errors.New("request body too large")
+	}
+	if hasDuplicateJSONKeys(body) {
+		return nil, errors.New("duplicate JSON keys")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, err
+	}
+	for key := range raw {
+		if _, ok := envelopeJSONKeys[key]; !ok {
+			return nil, fmt.Errorf("unexpected key %q", key)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return nil, err
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != nil {
+		if errors.Is(err, io.EOF) {
+			return raw, nil
+		}
+		return nil, err
+	}
+	return nil, errors.New("trailing data after JSON value")
+}
 
 type tunnelRegistry struct {
 	mu      sync.Mutex
@@ -241,19 +313,30 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
+	var request protocol.Envelope
+	raw, err := readDiagnosticsEnvelope(r, &request)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "invalid rpc request")
+		return
+	}
+
+	// The generic /rpc route is narrowed to exact diagnostics only. All other
+	// requests return 501 before any tunnel lookup. Lifecycle operations must
+	// use the dedicated /coding-agent route. Check BEFORE clearing
+	// CloudOrigin so a caller-supplied cloudOrigin:true claim is rejected by
+	// isAllowedDiagnosticsRPC rather than silently stripped.
+	if !isAllowedDiagnosticsRPC(raw, request) {
+		writeError(w, http.StatusNotImplemented, "rpc_unsupported", "generic rpc is restricted to diagnostics; use /coding-agent for lifecycle")
+		return
+	}
+	// Client/operator RPC payloads are never trusted to claim Cloud provenance.
+	request.CloudOrigin = false
+
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
 	}
-
-	var request protocol.Envelope
-	if err := readJSON(r, &request); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", "invalid rpc request")
-		return
-	}
-	// Client/operator RPC payloads are never trusted to claim Cloud provenance.
-	request.CloudOrigin = false
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -265,4 +348,25 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// isAllowedDiagnosticsRPC reports whether the request is one of the exact
+// diagnostics operations permitted on the narrowed /rpc route: GET
+// /global/health and GET /cm/backend-capabilities. The only allowed public
+// keys are id, method and path; any other key is rejected based on presence
+// (even when its value is a zero value, empty map or empty string), so a
+// caller cannot smuggle a forbidden claim by setting it to its zero value. An
+// ID alone is permitted for response correlation.
+func isAllowedDiagnosticsRPC(raw map[string]json.RawMessage, request protocol.Envelope) bool {
+	if request.Method != http.MethodGet {
+		return false
+	}
+	for key := range raw {
+		switch key {
+		case "id", "method", "path":
+		default:
+			return false
+		}
+	}
+	return request.Path == "/global/health" || request.Path == "/cm/backend-capabilities"
 }

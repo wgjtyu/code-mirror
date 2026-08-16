@@ -15,11 +15,19 @@ func piFakeBridgeScript(t *testing.T) string {
 		t.Fatal("caller info unavailable")
 	}
 	dir := filepath.Dir(file)
-	script := filepath.Join(dir, "..", "..", "..", "..", "apps", "pi-bridge", "test", "fixtures", "fake-bridge.js")
-	if _, err := os.Stat(script); err != nil {
-		t.Fatalf("fake bridge script not found at %s: %v", script, err)
+	// Try the standard checkout layout first, then fall back to the worktree
+	// layout where the agent and pi-bridge live under the same root.
+	candidates := []string{
+		filepath.Join(dir, "..", "..", "..", "..", "apps", "pi-bridge", "test", "fixtures", "fake-bridge.js"),
+		filepath.Join(dir, "..", "..", "..", "..", "..", "pi-bridge", "test", "fixtures", "fake-bridge.js"),
 	}
-	return script
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	t.Fatalf("fake bridge script not found; tried %v", candidates)
+	return ""
 }
 
 func writeFile(path string, content string) error {

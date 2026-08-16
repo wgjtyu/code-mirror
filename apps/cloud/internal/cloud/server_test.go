@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -713,6 +714,51 @@ func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	}
 }
 
+// TestPiProjectHiddenFromGenericOpenCodeRoutes verifies that a Pi project
+// persisted in opencode_projects by the coding-agent path does not leak into
+// the generic OpenCode project list/resolve routes (which would forward it to
+// OpenCode), while the dedicated Pi project API remains functional.
+func TestPiProjectHiddenFromGenericOpenCodeRoutes(t *testing.T) {
+	server := newTestServerWithDB(t)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	dev := createTestPiDevice(t, server)
+
+	// Persist a Pi project directly into opencode_projects, as the
+	// coding-agent project.list path does.
+	projectID := server.resources.projectMetadataID(dev.ID, "/work/pi-proj")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, admin.ID, "/work/pi-proj", "Pi Project", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("insert pi project: %v", err)
+	}
+
+	// Generic list must exclude the Pi project.
+	projects := listResourceProjectsForTest(t, server, adminCookie)
+	for _, p := range projects {
+		if p.ID == projectID {
+			t.Fatalf("Pi project %q leaked into generic project list", projectID)
+		}
+	}
+
+	// Generic resolve must 404 the Pi project.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+projectID, nil)
+	req.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("resolve Pi project status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
+	}
+
+	// The dedicated Pi project.list API must still see the project.
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	listReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("Pi project.list status = %d, want 503 (access granted, agent offline); body: %s", listRec.Code, listRec.Body.String())
+	}
+}
+
 func TestUpdateShareRole(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
 	adminCookie := login(t, server)
@@ -733,6 +779,52 @@ func TestUpdateShareRole(t *testing.T) {
 	updateShareRoleForTest(t, server, adminCookie, share.ID, "owner", http.StatusBadRequest)
 	updateShareRoleForTest(t, server, memberCookie, share.ID, resourceRoleViewer, http.StatusForbidden)
 
+}
+
+// TestShareMutationSerializesOnDeviceLock verifies that a share mutation blocks
+// while the affected device's per-device lock is held, matching the lock
+// ordering used by the coding-agent path. Without the per-device lock, a grant
+// delete could sneak in between a coding-agent operation releasing the
+// per-device lock and acquiring deviceLifecycleMu, revoking authorization after
+// the sidecar was already affected.
+func TestShareMutationSerializesOnDeviceLock(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
+	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
+	share := shareResourceForTest(t, server, adminCookie, resourceTypeDevice, device.ID, member.ID, resourceRoleViewer)
+
+	// Hold the per-device lock, emulating an in-flight coding-agent operation.
+	unlockDevice := server.deviceLocks.lock(device.ID)
+
+	// Attempt the share delete in the background; it must block on the per-device
+	// lock instead of racing ahead.
+	done := make(chan int, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodDelete, "/api/shares/"+share.ID, nil)
+		request.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		done <- recorder.Code
+	}()
+
+	select {
+	case <-done:
+		unlockDevice()
+		t.Fatal("share delete completed while per-device lock was held; it did not serialize")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	// Releasing the per-device lock lets the delete proceed.
+	unlockDevice()
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Fatalf("share delete status = %d, want 200", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("share delete did not complete after per-device lock release")
+	}
 }
 
 func updateShareRoleForTest(t *testing.T, server *Server, cookie *http.Cookie, shareID string, role string, expectedStatus int) ResourceGrant {
@@ -1119,6 +1211,66 @@ func TestAdminCanRemoveNonDefaultAdmin(t *testing.T) {
 	disabledUser := setUserEnabledForTest(t, server, adminCookie, secondAdmin.ID, false)
 	if !disabledUser.Disabled {
 		t.Fatalf("expected disabled non-default admin, got %#v", disabledUser)
+	}
+}
+
+func TestAdminUpdateUserDemotionWinsOverProfileOnlyRace(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
+	adminCookie := login(t, server)
+	target := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"admin"}`)
+
+	// Hook blocks the first updateUser caller (the profile-only PATCH) after it
+	// reads the user row but before it writes, so the demotion PATCH can interleave.
+	// sync.Once ensures only the first caller blocks; the demotion proceeds.
+	readSignal := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	server.auth.updateUserReadHook = func() {
+		once.Do(func() {
+			close(readSignal)
+			<-release
+		})
+	}
+
+	profileDone := make(chan int, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPatch, "/api/admin/users/"+target.ID, bytes.NewBufferString(`{"username":"bob"}`))
+		request.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		profileDone <- recorder.Code
+	}()
+
+	// Wait until the profile-only PATCH has read admin and is blocked pre-write.
+	<-readSignal
+
+	demoteDone := make(chan int, 1)
+	go func() {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPatch, "/api/admin/users/"+target.ID, bytes.NewBufferString(`{"role":"member"}`))
+		request.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		demoteDone <- recorder.Code
+	}()
+
+	// Release the profile PATCH; with the fix it held the lock so demotion waited
+	// for it and now overwrites with member. Without the fix the demotion committed
+	// member first, then the profile PATCH restored stale admin.
+	close(release)
+
+	if code := <-profileDone; code != http.StatusOK {
+		t.Fatalf("profile PATCH status: expected %d, got %d", http.StatusOK, code)
+	}
+	if code := <-demoteDone; code != http.StatusOK {
+		t.Fatalf("demotion PATCH status: expected %d, got %d", http.StatusOK, code)
+	}
+
+	finalUser, err := server.auth.getUser(target.ID)
+	if err != nil {
+		t.Fatalf("get user: %v", err)
+	}
+	if finalUser.Role != "member" {
+		t.Fatalf("expected final role member, got %q (profile PATCH restored stale admin after demotion)", finalUser.Role)
 	}
 }
 

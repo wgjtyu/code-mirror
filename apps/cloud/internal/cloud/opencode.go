@@ -71,6 +71,10 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
+	if s.devices.backendKind(deviceID) == protocol.BackendKindPi {
+		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
+		return
+	}
 	if request.Path == "/cm/model-limits" {
 		zap.L().Info("opencode model limits request received",
 			zap.String("deviceID", deviceID),

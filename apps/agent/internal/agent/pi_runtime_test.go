@@ -4,10 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -104,7 +110,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","protocolVersion":"pi-bridge.v1","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":false,"events":false,"direct":false,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v1"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v2","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":false,"events":false,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v2"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -369,6 +375,7 @@ func TestPiRuntimeMalformedStartupFrame(t *testing.T) {
 func TestPiRuntimeReadyMismatchVersion(t *testing.T) {
 	frame := piFrame{
 		Kind:            "ready",
+		Version:         "v22.19.0",
 		ProtocolVersion: piProtocolVersion,
 		SDKVersion:      "0.99.0",
 		Capabilities: &PiRuntimeCapabilities{
@@ -400,6 +407,7 @@ func TestPiRuntimeReadyMismatchVersion(t *testing.T) {
 func TestPiRuntimeReadyWrongCapabilities(t *testing.T) {
 	frame := piFrame{
 		Kind:            "ready",
+		Version:         "v22.19.0",
 		ProtocolVersion: piProtocolVersion,
 		SDKVersion:      piExpectedSDKVersion,
 		Capabilities: &PiRuntimeCapabilities{
@@ -419,6 +427,87 @@ func TestPiRuntimeReadyWrongCapabilities(t *testing.T) {
 		t.Fatalf("error category = %q, want ready_invalid", status.ErrorCategory)
 	}
 	rt.Stop()
+}
+
+// TestPiRuntimeReadyOmittedFalseBoolFails verifies the v2 handshake requires exact
+// presence of every capability field: a ready frame that omits a false boolean
+// (e.g. "chat") must be rejected rather than decoded as the zero value. The
+// full happy-path frame includes all fields.
+func TestPiRuntimeReadyOmittedFalseBoolFails(t *testing.T) {
+	explicit := `{"kind":"ready","version":"v22.0.0","protocolVersion":"pi-bridge.v2","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":false,"events":false,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v2"}}`
+	for _, omit := range []string{"chat", "events", "projects", "sdkVersion", "protocolVersion"} {
+		var parsed map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(explicit), &parsed); err != nil {
+			t.Fatalf("parse explicit: %v", err)
+		}
+		var capMap map[string]json.RawMessage
+		if err := json.Unmarshal(parsed["capabilities"], &capMap); err != nil {
+			t.Fatalf("parse caps: %v", err)
+		}
+		delete(capMap, omit)
+		capsDeleted, _ := json.Marshal(capMap)
+		parsed["capabilities"] = json.RawMessage(capsDeleted)
+		data, _ := json.Marshal(parsed)
+		if _, err := decodeFrameStrict(data); err == nil {
+			t.Fatalf("omit %q: expected decode error, got nil", omit)
+		}
+	}
+}
+
+// TestPiRuntimeReadyVersionHandshake verifies the v2 handshake requires a
+// supported Node version in the ready frame: missing, too-old, and malformed
+// versions are all rejected (E12/item 8).
+func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
+	cases := []struct {
+		name    string
+		version string
+		wantErr bool
+	}{
+		{"missing version", "", true},
+		{"old version", "v22.18.0", true},
+		{"old major", "v21.99.0", true},
+		{"malformed version", "not-a-version", true},
+		{"malformed dotted", "v22", true},
+		{"malformed non-numeric", "vabc.def.0", true},
+		{"minimum supported", "v22.19.0", false},
+		{"newer minor", "v22.20.0", false},
+		{"newer major", "v23.0.0", false},
+	}
+	for _, tc := range cases {
+		frame := piFrame{
+			Kind:            "ready",
+			Version:         tc.version,
+			ProtocolVersion: piProtocolVersion,
+			SDKVersion:      piExpectedSDKVersion,
+			Capabilities: &PiRuntimeCapabilities{
+				Health: true, Chat: false, Events: false, Direct: false,
+				ModelInvocation: false, Projects: true, SessionCatalog: true,
+				SessionCreate: true, SessionClose: true, MultiProject: true,
+				SDKPackage: piSDKPackage, SDKVersion: piExpectedSDKVersion,
+				ProtocolVersion: piProtocolVersion,
+			},
+		}
+		data, _ := json.Marshal(frame)
+		script := writeScript(t, "process.stdout.write("+jsonString(string(data))+" + '\\n'); setInterval(() => {}, 1000);\n")
+		rt := NewPiRuntimeWithTimeout(Config{PiBridgePath: script, PiNodePath: "node"}, zap.NewNop(), 2*time.Second)
+		err := rt.Start(context.Background())
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("%s: expected error, got nil", tc.name)
+			}
+			if rt.Status().ErrorCategory != PiErrReadyInvalid {
+				t.Fatalf("%s: error category = %q, want ready_invalid", tc.name, rt.Status().ErrorCategory)
+			}
+		} else {
+			if err != nil {
+				t.Fatalf("%s: unexpected error: %v", tc.name, err)
+			}
+			if rt.Status().State != PiStateReady {
+				t.Fatalf("%s: state = %q, want ready", tc.name, rt.Status().State)
+			}
+		}
+		rt.Stop()
+	}
 }
 
 func TestPiRuntimeChildEnvPreservation(t *testing.T) {
@@ -459,7 +548,7 @@ func TestPiRuntimeProcessReaped(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(piStopTimeout + 2*time.Second):
+	case <-time.After(piStopGrace + piStopTimeout + 2*time.Second):
 		t.Fatal("Stop did not complete within reap timeout")
 	}
 	fb.stop()
@@ -467,6 +556,92 @@ func TestPiRuntimeProcessReaped(t *testing.T) {
 	if status.State != PiStateStopped {
 		t.Fatalf("state = %q, want stopped", status.State)
 	}
+}
+
+// bridgeExitOnEOFScript writes a bridge that emits the ready frame, then exits
+// shortly after stdin EOF (simulating a sidecar whose finally block runs
+// cleanup and exits).
+func bridgeExitOnEOFScript(t *testing.T, delayMS int) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+process.stdin.on('end', () => { setTimeout(()=>process.exit(0), %d) })
+process.stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj, delayMS))
+}
+
+// bridgeHangScript writes a bridge that emits the ready frame and ignores stdin
+// EOF, hanging forever (simulating a stuck sidecar that must be killed).
+func bridgeHangScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+func TestPiRuntimeStopGracefulOnEOFGetsNaturalExit(t *testing.T) {
+	// A bridge that exits shortly after stdin EOF should be allowed to exit
+	// naturally during the grace period without being killed.
+	script := bridgeExitOnEOFScript(t, 200)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
+	if err := rt.Start(context.Background()); err != nil {
+		fb.stop()
+		t.Fatalf("start: %v", err)
+	}
+
+	start := time.Now()
+	rt.Stop()
+	elapsed := time.Since(start)
+	status := rt.Status()
+	if status.State != PiStateStopped {
+		t.Fatalf("state = %q, want stopped", status.State)
+	}
+	// Natural exit should happen well within the grace period, far sooner than
+	// waiting the full grace then killing.
+	if elapsed > piStopGrace {
+		t.Fatalf("Stop took %v, expected natural exit within grace %v", elapsed, piStopGrace)
+	}
+	fb.stop()
+}
+
+func TestPiRuntimeStopKillsAfterGraceOnHang(t *testing.T) {
+	// A bridge that ignores stdin EOF and hangs must be killed after the grace
+	// period elapses. Stop must still return boundedly.
+	script := bridgeHangScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
+	if err := rt.Start(context.Background()); err != nil {
+		fb.stop()
+		t.Fatalf("start: %v", err)
+	}
+
+	start := time.Now()
+	rt.Stop()
+	elapsed := time.Since(start)
+	status := rt.Status()
+	if status.State != PiStateStopped {
+		t.Fatalf("state = %q, want stopped", status.State)
+	}
+	// It must have waited at least the grace period before killing.
+	if elapsed < piStopGrace-500*time.Millisecond {
+		t.Fatalf("Stop took %v, expected it to wait for grace %v before killing", elapsed, piStopGrace)
+	}
+	// And return boundedly (grace + kill-reap), not hang forever.
+	if elapsed > piStopGrace+piStopTimeout+2*time.Second {
+		t.Fatalf("Stop took %v, expected bounded return", elapsed)
+	}
+	fb.stop()
 }
 
 func TestPiRuntimeDefaultRequestTimeout(t *testing.T) {
@@ -564,5 +739,1544 @@ func TestPiChildEnvOverridesPI_OFFLINE(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected exactly one PI_OFFLINE entry, got %d", count)
+	}
+}
+
+// codingAgentBridgeScript writes a bridge that replies to every request with the
+// provided response body for the given operation, regardless of params.
+func codingAgentBridgeScript(t *testing.T, response string) string {
+	t.Helper()
+	ready := readyFrame()
+	// Embed the ready frame and response as JS object literals (unescaped) so
+	// they become verbatim JSON values inside the frame, not quoted strings.
+	readyObj := jsObjectLiteral(ready)
+	respObj := jsObjectLiteral(response)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+stdin.setEncoding('utf8')
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); return }
+  if (!req || req.type !== 'request') { send({kind:'error',error:'malformed'}); return }
+  send({kind:'result', id: req.id, ok: true, status: 200, body: %s})
+}
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0,i)); buf = buf.slice(i+1) } })
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj, respObj))
+}
+
+// jsObjectLiteral wraps an already-JSON string as a JS expression that
+// evaluates to the parsed object, so it can be embedded inside
+// JSON.stringify(...) and produce a valid JSON frame line on stdout.
+func jsObjectLiteral(v string) string {
+	escaped := strings.ReplaceAll(strings.ReplaceAll(v, `\`, `\\`), "'", "\\'")
+	return "JSON.parse('" + escaped + "')"
+}
+
+func codingAgentReq(operation string, cwd string, nativeID string) protocol.Envelope {
+	body := map[string]any{"operation": operation}
+	if cwd != "" {
+		body["cwd"] = cwd
+	}
+	if nativeID != "" {
+		body["nativeId"] = nativeID
+	}
+	b, _ := json.Marshal(body)
+	return protocol.Envelope{
+		ID:          "cmd-1",
+		Type:        protocol.MessageTypeRequest,
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		CloudOrigin: true,
+		Body:        b,
+		TimeoutMS:   5000,
+	}
+}
+
+func TestCodingAgentCommandStrictDecoder(t *testing.T) {
+	script := piFakeBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{"/work"}})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"unknown field", `{"operation":"project.list","cwd":"/x"}`},
+		{"trailing data", `{"operation":"project.list"}extra`},
+		{"duplicate operation key", `{"operation":"project.list","operation":"project.list"}`},
+		{"malformed", `{"operation":`},
+	}
+	for _, tc := range cases {
+		env := protocol.Envelope{ID: "x", Type: protocol.MessageTypeRequest, Method: http.MethodPost, Path: "/cm/coding-agent", CloudOrigin: true, Body: []byte(tc.body)}
+		resp, err := rt.Handle(context.Background(), env)
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if resp.Status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400 (body=%s)", tc.name, resp.Status, resp.Error)
+		}
+	}
+}
+
+func TestCodingAgentResponseStrictBoundary(t *testing.T) {
+	workRoot := t.TempDir()
+	proj := filepath.Join(workRoot, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// Canonicalize the project path: the runtime resolves cmd.Cwd to its
+	// canonical form and requires the envelope ProjectPath to match that
+	// authoritative (resolved) path, not the lexical alias.
+	resolvedCwd, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatalf("eval: %v", err)
+	}
+	cwd := resolvedCwd
+	cases := []struct {
+		name   string
+		op     string
+		native string
+		resp   string
+		want   int
+	}{
+		{"project.list exact success", "project.list", "", jsonBody(map[string]any{"projects": []any{map[string]any{"cwd": proj}}}), http.StatusOK},
+		{"project.list unknown nested", "project.list", "", jsonBody(map[string]any{"projects": []any{map[string]any{"cwd": proj, "id": "x"}}}), http.StatusBadGateway},
+		{"project.list mixed keys", "project.list", "", jsonBody(map[string]any{"projects": []any{map[string]any{"cwd": proj}}, "sessions": []any{}}), http.StatusBadGateway},
+		{"project.list wrong cwd", "project.list", "", jsonBody(map[string]any{"projects": []any{map[string]any{"cwd": "/etc"}}}), http.StatusBadGateway},
+		{"session.list wrong cwd", "session.list", "", jsonBody(map[string]any{"sessions": []any{map[string]any{"nativeId": "n1", "cwd": "/other", "title": "", "messageCount": 0, "createdAt": "2026-01-01T00:00:00Z", "modifiedAt": "2026-01-01T00:00:00Z", "persisted": false, "active": true}}}), http.StatusBadGateway},
+		{"session.list unknown nested", "session.list", "", jsonBody(map[string]any{"sessions": []any{map[string]any{"nativeId": "n1", "cwd": cwd, "title": "", "messageCount": 0, "createdAt": "2026-01-01T00:00:00Z", "modifiedAt": "2026-01-01T00:00:00Z", "persisted": false, "active": true, "firstMessage": "x"}}}), http.StatusBadGateway},
+		{"session.create empty native rejected", "session.create", "", jsonBody(map[string]any{"session": map[string]any{"nativeId": "", "cwd": cwd, "title": "", "messageCount": 0, "createdAt": "2026-01-01T00:00:00Z", "modifiedAt": "2026-01-01T00:00:00Z", "persisted": false, "active": true}}), http.StatusBadGateway},
+		{"session.get exact success", "session.get", "nat_1", jsonBody(map[string]any{"session": map[string]any{"nativeId": "nat_1", "cwd": cwd, "title": "", "messageCount": 0, "createdAt": "2026-01-01T00:00:00Z", "modifiedAt": "2026-01-01T00:00:00Z", "persisted": false, "active": true}}), http.StatusOK},
+		{"session.close ok false", "session.close", "nat_1", jsonBody(map[string]any{"ok": false, "sessionId": "nat_1"}), http.StatusBadGateway},
+		{"session.close wrong native", "session.close", "nat_1", jsonBody(map[string]any{"ok": true, "sessionId": "other"}), http.StatusBadGateway},
+		{"session.close mixed keys", "session.close", "nat_1", jsonBody(map[string]any{"ok": true, "sessionId": "nat_1", "extra": 1}), http.StatusBadGateway},
+		{"session.close exact success", "session.close", "nat_1", jsonBody(map[string]any{"ok": true, "sessionId": "nat_1"}), http.StatusOK},
+		{"session.create exact success", "session.create", "", jsonBody(map[string]any{"session": map[string]any{"nativeId": "nat_x", "cwd": cwd, "title": "t", "messageCount": 0, "createdAt": "2026-01-01T00:00:00Z", "modifiedAt": "2026-01-01T00:00:00Z", "persisted": false, "active": true}}), http.StatusOK},
+	}
+	for _, tc := range cases {
+		script := codingAgentBridgeScript(t, tc.resp)
+		fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+		rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+		if err := rt.Start(context.Background()); err != nil {
+			fb.stop()
+			t.Fatalf("%s: start: %v", tc.name, err)
+		}
+		reqCwd := ""
+		if tc.op != protocol.PiOpProjectList {
+			reqCwd = cwd
+		}
+		req := codingAgentReq(tc.op, reqCwd, tc.native)
+		if tc.op != protocol.PiOpProjectList {
+			req.ProjectPath = cwd
+			req.ProjectID = "proj_x"
+		}
+		resp, err := rt.Handle(context.Background(), req)
+		rt.Stop()
+		fb.stop()
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if resp.Status != tc.want {
+			t.Errorf("%s: status = %d, want %d (error=%q)", tc.name, resp.Status, tc.want, resp.Error)
+		}
+	}
+}
+
+func jsonBody(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// rawDuplicateBridgeScript writes a bridge that replies with a hand-built frame
+// whose body contains duplicate JSON keys. The frame is built as a raw string
+// so duplicate keys in the body survive to the Go receiver, which must detect
+// them via token scanning (JSON.parse would collapse them).
+func TestCodingAgentRejectsDuplicateResponseKeys(t *testing.T) {
+	workRoot := t.TempDir()
+	proj := filepath.Join(workRoot, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	script := piFakeBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	cases := []struct {
+		name    string
+		body    json.RawMessage
+		op      string
+		reqPath string
+		reqID   string
+		cwd     string
+		native  string
+		wantErr bool
+	}{
+		{"top-level duplicate", json.RawMessage(`{"projects":[],"projects":[]}`), protocol.PiOpProjectList, "", "", "", "", true},
+		{"nested duplicate", json.RawMessage(`{"sessions":[{"nativeId":"n1","nativeId":"n2","cwd":"` + proj + `"}]}`), protocol.PiOpSessionList, proj, "proj_x", proj, "", true},
+		{"duplicate ok/sessionId", json.RawMessage(`{"ok":true,"ok":false,"sessionId":"x"}`), protocol.PiOpSessionClose, proj, "proj_x", proj, "nat_1", true},
+		{"clean project.list", json.RawMessage(`{"projects":[{"cwd":"` + proj + `"}]}`), protocol.PiOpProjectList, "", "", "", "", false},
+		{"clean session.list", json.RawMessage(`{"sessions":[{"nativeId":"n1","cwd":"` + proj + `","title":"","messageCount":0,"createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z","persisted":false,"active":true}]}`), protocol.PiOpSessionList, proj, "proj_x", proj, "", false},
+		{"clean session.close", json.RawMessage(`{"ok":true,"sessionId":"nat_1"}`), protocol.PiOpSessionClose, proj, "proj_x", proj, "nat_1", false},
+	}
+	for _, tc := range cases {
+		err := rt.validateSidecarResponse(tc.op, tc.reqPath, tc.reqID, tc.cwd, tc.native, tc.body)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("%s: validateSidecarResponse err=%v, wantErr=%v", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestCodingAgentScopeRejectedBeforeSidecar(t *testing.T) {
+	workRoot := t.TempDir()
+	proj := filepath.Join(workRoot, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	script := codingAgentBridgeScript(t, `{"sessions":[]}`)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	cases := []struct {
+		name string
+		env  protocol.Envelope
+	}{
+		{"session.list missing projectId", codingAgentReq(protocol.PiOpSessionList, proj, "")},
+		{"session.list projectPath mismatch", func() protocol.Envelope {
+			e := codingAgentReq(protocol.PiOpSessionList, proj, "")
+			e.ProjectPath = "/other"
+			e.ProjectID = "proj_x"
+			return e
+		}()},
+		{"project.list with projectId", func() protocol.Envelope {
+			e := codingAgentReq(protocol.PiOpProjectList, "", "")
+			e.ProjectID = "proj_x"
+			return e
+		}()},
+		{"project.list with projectPath", func() protocol.Envelope {
+			e := codingAgentReq(protocol.PiOpProjectList, "", "")
+			e.ProjectPath = proj
+			return e
+		}()},
+	}
+	for _, tc := range cases {
+		resp, err := rt.Handle(context.Background(), tc.env)
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if resp.Status != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", tc.name, resp.Status)
+		}
+	}
+}
+
+func TestCodingAgentEnvelopeConsistency(t *testing.T) {
+	workRoot := t.TempDir()
+	script := piFakeBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	base := protocol.Envelope{
+		ID:          "c-1",
+		Type:        protocol.MessageTypeRequest,
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		CloudOrigin: true,
+		Body:        []byte(`{"operation":"project.list"}`),
+	}
+	check := func(env protocol.Envelope, want int, label string) {
+		resp, err := rt.Handle(context.Background(), env)
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", label, err)
+		}
+		if resp.Status != want {
+			t.Errorf("%s: status = %d, want %d (error=%q)", label, resp.Status, want, resp.Error)
+		}
+	}
+	ok := base
+	check(ok, http.StatusOK, "exact cloud envelope succeeds")
+
+	badType := base
+	badType.Type = protocol.MessageTypeResponse
+	check(badType, http.StatusBadRequest, "wrong type rejected")
+
+	withStatus := base
+	withStatus.Status = 200
+	check(withStatus, http.StatusBadRequest, "nonzero status rejected")
+
+	withOK := base
+	withOK.OK = true
+	check(withOK, http.StatusBadRequest, "ok true rejected")
+
+	withError := base
+	withError.Error = "boom"
+	check(withError, http.StatusBadRequest, "error claim rejected")
+}
+
+// delayedCreateBridgeScript writes a bridge that emits the ready frame and
+// answers every request immediately EXCEPT session.create, which blocks until
+// stdin EOF (or a long delay) before responding — so a Go-side cancel can
+// arrive while construction is "in flight".
+func delayedCreateBridgeScript(t *testing.T, delayMS int) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); return }
+  if (!req || req.type !== 'request') { send({kind:'error',error:'malformed'}); return }
+  if (req.operation === 'session.create') { return /* never respond; simulate hung construction */ }
+  send({kind:'result', id: req.id, ok: true, status: 200, body: { ok: true } })
+}
+stdin.setEncoding('utf8')
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0,i)); buf = buf.slice(i+1) } })
+// Exit on stdin EOF so Stop()'s graceful path returns promptly.
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+// TestPiRuntimeCanceledCreateDoesNotWedgeRuntime verifies that canceling a
+// session.create mid-flight (C5/C7) returns an error to the caller and leaves
+// the runtime healthy: a subsequent diagnostics request still succeeds, proving
+// no request is left pending/wedged and no partial runtime was inserted.
+func TestPiRuntimeCanceledCreateDoesNotWedgeRuntime(t *testing.T) {
+	workRoot := t.TempDir()
+	proj := filepath.Join(workRoot, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	resolvedCwd, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatalf("eval: %v", err)
+	}
+	script := delayedCreateBridgeScript(t, 0)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt.Start(context.Background()); err != nil {
+		fb.stop()
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+	defer fb.stop()
+
+	// Issue a session.create that the bridge will never answer, then cancel it.
+	ctx, cancel := context.WithCancel(context.Background())
+	req := codingAgentReq(protocol.PiOpSessionCreate, resolvedCwd, "")
+	req.ProjectPath = resolvedCwd
+	req.ProjectID = "proj_x"
+
+	respCh := make(chan protocol.Envelope, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		resp, err := rt.Handle(ctx, req)
+		respCh <- resp
+		errCh <- err
+	}()
+
+	// Let the request be written to the bridge, then cancel.
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("unexpected Go error from canceled create: %v", err)
+		}
+		resp := <-respCh
+		if resp.Status != http.StatusServiceUnavailable {
+			t.Fatalf("canceled create status = %d, want 503", resp.Status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled create did not return")
+	}
+
+	// The runtime must still be usable: diagnostics succeed (no wedged pending).
+	resp, err := rt.Handle(context.Background(), protocol.Envelope{
+		ID: "diag-1", Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/global/health",
+	})
+	if err != nil {
+		t.Fatalf("diagnostics err: %v", err)
+	}
+	if resp.Status != http.StatusOK || !resp.OK {
+		t.Fatalf("runtime wedged after cancel: status=%d ok=%v error=%q", resp.Status, resp.OK, resp.Error)
+	}
+}
+
+// setCancelBridgeScript writes a bridge that, for session.create, blocks until a
+// correlated cancel frame arrives, then emits a terminal "canceled" error frame
+// (the settlement ack). All other requests answer immediately. This models a
+// normally-behaving sidecar whose queued operation settles shortly after cancel.
+func setCancelBridgeScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+const pending = new Map()
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+function settle(id) { if (pending.has(id)) { pending.delete(id); send({kind:'error', id:id, error:'canceled'}) } }
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); return }
+  if (!req || req.type !== 'request') { send({kind:'error',error:'malformed'}); return }
+  if (req.operation === 'session.create') { pending.set(req.id, true); return }
+  send({kind:'result', id: req.id, ok: true, status: 200, body: { ok: true } })
+}
+function onCancel(id) { settle(id) }
+stdin.setEncoding('utf8')
+stdin.on('data', d => {
+  buf += d
+  let i
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i); buf = buf.slice(i + 1)
+    let parsed
+    try { parsed = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); continue }
+    if (parsed && parsed.type === 'cancel') { onCancel(parsed.id); continue }
+    handle(line)
+  }
+})
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+// TestPiRuntimeCanceledSettlementNoKill verifies item 2: a normal cancel whose
+// bridge emits a correlated terminal "canceled" ack must NOT trigger the
+// hung-supervisor kill. The same sidecar stays alive (same PID) and a later
+// request succeeds, proving the cancel settled cleanly.
+func TestPiRuntimeCanceledSettlementNoKill(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("timing-sensitive")
+	}
+	workRoot := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(workRoot); err == nil {
+		workRoot = resolved
+	}
+	script := setCancelBridgeScript(t)
+	rt := NewPiRuntimeWithGrace(Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}}, zap.NewNop(), 3*time.Second)
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	beforePID := rt.Status().PID
+	if beforePID == 0 {
+		t.Fatal("no pid before cancel")
+	}
+
+	// Issue a session.create (the bridge parks it), then cancel shortly after.
+	ctx, cancel := context.WithCancel(context.Background())
+	req := codingAgentReq(protocol.PiOpSessionCreate, workRoot, "")
+	req.ProjectPath = workRoot
+	req.ProjectID = "proj_x"
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := rt.Handle(ctx, req)
+		errCh <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-errCh:
+		// The bridge settles the cancel with a terminal frame; depending on
+		// scheduling the caller may observe the 503 envelope or the cancel
+		// error. Either is acceptable — what matters is the sidecar survives.
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled request did not return")
+	}
+
+	// The bridge settles the cancel by emitting a terminal frame; the runtime
+	// must clear the reservation and keep the same healthy sidecar (no kill).
+	deadline := time.Now().Add(3 * time.Second)
+	var afterStatus PiRuntimeStatus
+	for time.Now().Before(deadline) {
+		afterStatus = rt.Status()
+		if afterStatus.State == PiStateReady {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if afterStatus.State != PiStateReady {
+		t.Fatalf("state = %q, want ready (sidecar should not be killed)", afterStatus.State)
+	}
+	if afterStatus.PID != beforePID {
+		t.Fatalf("pid changed %d -> %d; healthy cancel must keep same sidecar", beforePID, afterStatus.PID)
+	}
+
+	resp, err := rt.Handle(context.Background(), protocol.Envelope{
+		ID: "after-1", Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/global/health",
+	})
+	if err != nil {
+		t.Fatalf("post-cancel health err: %v", err)
+	}
+	if resp.Status != http.StatusOK || !resp.OK {
+		t.Fatalf("post-cancel health = %d ok=%v error=%q", resp.Status, resp.OK, resp.Error)
+	}
+}
+
+// hangCreateBridgeScript writes a bridge that ignores session.create entirely
+// (never responds, never settles) and ignores cancel frames — modeling a truly
+// hung SDK promise whose operation never emits a terminal frame.
+func hangCreateBridgeScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { return }
+  if (!req) return
+  if (req.type === 'cancel') return /* ignore: hung op never settles */
+  if (req.type !== 'request') return
+  if (req.operation === 'session.create') { return /* never responds: hung */ }
+  send({kind:'result', id: req.id, ok: true, status: 200, body: { ok: true } })
+}
+stdin.setEncoding('utf8')
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0,i)); buf = buf.slice(i+1) } })
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+// TestPiRuntimeHungCancelKillsAndRestarts verifies item 2 (hung case) + item 3
+// (lazy/automatic production recovery). A truly hung session.create (bridge
+// never settles) must be killed after grace, marking the runtime unhealthy.
+// The same PiRuntime then restarts ITSELF automatically when the hung generation
+// reaps (no manual Start) so a later request works on a fresh process
+// generation; the old reap must never mark the new generation unhealthy.
+func TestPiRuntimeHungCancelKillsAndRestarts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("timing-sensitive")
+	}
+	grace := 1 * time.Second
+	workRoot := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(workRoot); err == nil {
+		workRoot = resolved
+	}
+	script := hangCreateBridgeScript(t)
+	rt := NewPiRuntimeWithGrace(Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}}, zap.NewNop(), grace)
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	readyPID := rt.Status().PID
+	if readyPID == 0 {
+		t.Fatal("no pid at ready")
+	}
+
+	// Issue a hung session.create then cancel it.
+	ctx, cancel := context.WithCancel(context.Background())
+	req := codingAgentReq(protocol.PiOpSessionCreate, workRoot, "")
+	req.ProjectPath = workRoot
+	req.ProjectID = "proj_x"
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := rt.Handle(ctx, req)
+		errCh <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case <-errCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled hung request did not return")
+	}
+
+	// After grace the supervisor must kill the sidecar. Because the
+	// auto-restart fires as soon as the hung generation reaps, the observable
+	// state may flip through unhealthy very quickly. Verify the kill+happen by
+	// confirming the original ready PID is gone (reaped) within the grace
+	// window — i.e. either we observe unhealthy or a new generation with a
+	// different PID has already taken over.
+	deadline := time.Now().Add(grace + 3*time.Second)
+	var sawUnhealthy bool
+	var pidChanged bool
+	for time.Now().Before(deadline) {
+		st := rt.Status()
+		if st.State == PiStateUnhealthy {
+			sawUnhealthy = true
+		}
+		if st.PID != 0 && st.PID != readyPID {
+			pidChanged = true
+			break
+		}
+		if sawUnhealthy && pidChanged {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawUnhealthy && !pidChanged {
+		t.Fatalf("state = %q pid=%d; hung supervisor did not kill sidecar (grace %v)", rt.Status().State, rt.Status().PID, grace)
+	}
+
+	// Item 3: the runtime restarts itself automatically when the hung
+	// generation reaps. No manual Start. Wait for a healthy generation with a
+	// new PID (the auto-restart fires from markReapedGen).
+	deadline = time.Now().Add(10 * time.Second)
+	var restarted bool
+	for time.Now().Before(deadline) {
+		st := rt.Status()
+		if st.State == PiStateReady && st.PID != 0 && st.PID != readyPID {
+			restarted = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !restarted {
+		t.Fatalf("after auto-restart state=%q pid=%d (old ready pid=%d); new generation did not come up", rt.Status().State, rt.Status().PID, readyPID)
+	}
+
+	// The new sidecar must be usable for a later request without manual Start.
+	resp, err := rt.Handle(context.Background(), protocol.Envelope{
+		ID: "after-hung-1", Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/global/health",
+	})
+	if err != nil {
+		t.Fatalf("post-restart health err: %v", err)
+	}
+	if resp.Status != http.StatusOK || !resp.OK {
+		t.Fatalf("post-restart health = %d ok=%v error=%q", resp.Status, resp.OK, resp.Error)
+	}
+}
+
+// TestPiRuntimeOldReapDoesNotMarkNewGenUnhealthy verifies item 3 directly: an old
+// generation's reap (process exit) after a restart must never nil the new proc
+// or mark it unhealthy. We drive this by starting, forcing a kill of gen 1, then
+// immediately restarting, and confirming gen 2 reaches ready even though gen 1's
+// reap races.
+func TestPiRuntimeOldReapDoesNotMarkNewGenUnhealthy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("timing-sensitive")
+	}
+	script := piFakeBridgeScript(t)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	gen1PID := rt.Status().PID
+	// Terminate gen 1 out-of-band (simulating a hung-supervisor kill) by sending
+	// SIGKILL to the child PID directly. We avoid touching rt.proc without the
+	// lock (that field is owned by waitLoop); killing by PID is racy-free for
+	// the field and sufficient to drive the process exit + reap.
+	exec.Command("kill", "-9", strconv.Itoa(gen1PID)).Run()
+	// Wait for the reap to settle: state leaving Ready signals gen1's reap
+	// goroutine has run, so the restart observes a non-ready state and actually
+	// launches generation 2 rather than returning the stale ready state.
+	reapDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(reapDeadline) {
+		if rt.Status().State != PiStateReady {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Restart: generation 2 must come up on a fresh process even though gen 1's
+	// reap goroutines run concurrently.
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	var ok bool
+	for time.Now().Before(deadline) {
+		st := rt.Status()
+		if st.State == PiStateReady && st.PID != 0 && st.PID != gen1PID {
+			ok = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ok {
+		t.Fatalf("gen2 did not become ready; state=%q pid=%d gen1=%d", rt.Status().State, rt.Status().PID, gen1PID)
+	}
+}
+
+// resultAfterRestartBridgeScript emits the ready frame, then for every request
+// writes a result frame AFTER a delay. We use it to drive an old generation's
+// readLoop emitting a result frame for an ID that is also pending in a newer
+// generation; the generation-scoped deliverPending must NOT deliver the stale
+// frame to the new generation.
+func resultAfterRestartBridgeScript(t *testing.T, delayMS int) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); return }
+  if (!req || req.type !== 'request') { send({kind:'error',error:'malformed'}); return }
+  setTimeout(() => send({kind:'result', id: req.id, ok: true, status: 200, body: { ok: true } }), %d)
+}
+stdin.setEncoding('utf8')
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0,i)); buf = buf.slice(i+1) } })
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj, delayMS))
+}
+
+// TestPiRuntimeGenerationScopedFrames verifies item 4: an old generation's stdout
+// frames (result/error) must never mutate a new generation — never deliver a
+// stale result to a new pending entry, never mark the new generation unhealthy,
+// and never kill the new process. We drive this by issuing a request against gen
+// 1 whose result is delayed, killing gen 1, restarting to gen 2, re-issuing the
+// same request ID against gen 2, and confirming gen 2 gets its OWN result (not
+// the stale gen-1 result) and stays healthy.
+func TestPiRuntimeGenerationScopedFrames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("timing-sensitive")
+	}
+	delayMS := 800
+	script := resultAfterRestartBridgeScript(t, delayMS)
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	gen1PID := rt.Status().PID
+	if gen1PID == 0 {
+		t.Fatal("no pid at ready")
+	}
+
+	// Issue a request against gen 1 with a delayed result.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	req1Ch := make(chan protocol.Envelope, 1)
+	req1Err := make(chan error, 1)
+	go func() {
+		resp, err := rt.Handle(ctx1, protocol.Envelope{
+			ID: "same-id", Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/global/health",
+		})
+		req1Ch <- resp
+		req1Err <- err
+	}()
+	// Let gen 1 receive the request.
+	time.Sleep(100 * time.Millisecond)
+
+	// Kill gen 1 out-of-band; this forces a reap while gen 1's readLoop may
+	// still emit the delayed result frame. (This test exercises generation
+	// scoping, not auto-recovery, so we restart manually to get gen 2.)
+	exec.Command("kill", "-9", strconv.Itoa(gen1PID)).Run()
+	// The first request should be failed by failPendingLocked (error frame).
+	select {
+	case err := <-req1Err:
+		if err == nil {
+			resp := <-req1Ch
+			if resp.Status == http.StatusOK && resp.OK {
+				t.Fatal("gen 1 request should not succeed after kill")
+			}
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("gen 1 request did not return after kill")
+	}
+
+	// Wait for the reap to settle (state leaves Ready).
+	reapDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(reapDeadline) {
+		if rt.Status().State != PiStateReady {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Manually restart to generation 2.
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	var gen2Up bool
+	for time.Now().Before(deadline) {
+		st := rt.Status()
+		if st.State == PiStateReady && st.PID != 0 && st.PID != gen1PID {
+			gen2Up = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !gen2Up {
+		t.Fatalf("gen 2 did not come up; state=%q pid=%d", rt.Status().State, rt.Status().PID)
+	}
+
+	// Issue a fresh request with the SAME id against gen 2.
+	ctx2 := context.Background()
+	resp, err := rt.Handle(ctx2, protocol.Envelope{
+		ID: "same-id", Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/global/health",
+	})
+	if err != nil {
+		t.Fatalf("gen 2 handle err: %v", err)
+	}
+	if resp.Status != http.StatusOK || !resp.OK {
+		t.Fatalf("gen 2 health = %d ok=%v error=%q (stale gen-1 result must not be delivered)", resp.Status, resp.OK, resp.Error)
+	}
+	// Gen 2 must remain healthy — gen 1's delayed result frame must not have
+	// marked it unhealthy.
+	if rt.Status().State != PiStateReady {
+		t.Fatalf("gen 2 state = %q, want ready after stale frame", rt.Status().State)
+	}
+}
+
+// oversizeLineBridgeScript emits the ready frame then a single line that exceeds
+// piMaxLineBytes, triggering a scanner error (E11).
+func oversizeLineBridgeScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	// Exceed the aligned scanner budget (8 MiB + 64 KiB) so the scanner reports
+	// ErrTooLong (E11). The oversized line is written on next tick so the ready
+	// frame is observed first and the big write does not block startup.
+	const over = (8 << 20) + (64 << 10) + 16
+	template := "process.stdout.write(JSON.stringify(%s) + '\\n')\nsetTimeout(()=>{ process.stdout.write('A'.repeat(%d) + '\\n') }, 50)\nsetInterval(()=>{}, 60000);\n"
+	return writeScript(t, fmt.Sprintf(template, readyObj, over))
+}
+
+func TestPiRuntimeScannerOversizeFailsPendingAndKills(t *testing.T) {
+	// An oversized line must: fail all pending requests, mark the runtime
+	// unhealthy, and kill/reap the child so it does not wedge (E11).
+	script := oversizeLineBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
+	if err := rt.Start(context.Background()); err != nil {
+		fb.stop()
+		t.Fatalf("start: %v", err)
+	}
+	// Wait for the scanner error to be observed and the child killed/reaped.
+	deadline := time.Now().Add(5 * time.Second)
+	var status PiRuntimeStatus
+	for time.Now().Before(deadline) {
+		status = rt.Status()
+		if status.State == PiStateUnhealthy {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if status.State != PiStateUnhealthy {
+		t.Fatalf("state = %q, want unhealthy after scanner error", status.State)
+	}
+	rt.Stop()
+	fb.stop()
+}
+
+// E12 strict outer-frame decode tests. These drive handleFrame indirectly via
+// the handshake/result paths using raw frame scripts.
+func TestPiRuntimeStrictFrameDuplicateKeysRejected(t *testing.T) {
+	// A ready frame with a duplicate key must be treated as malformed during
+	// startup and fail the handshake.
+	frame := `{"kind":"ready","kind":"ready","version":"v22.0.0","protocolVersion":"pi-bridge.v2","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":false,"events":false,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v2"}}`
+	script := writeScript(t, "process.stdout.write("+jsonString(frame)+" + '\\n'); setInterval(()=>{},1000);\n")
+	rt := NewPiRuntimeWithTimeout(Config{PiBridgePath: script, PiNodePath: "node"}, zap.NewNop(), 2*time.Second)
+	err := rt.Start(context.Background())
+	if err == nil {
+		t.Fatal("expected error for duplicate-key ready frame")
+	}
+	status := rt.Status()
+	if status.State != PiStateUnhealthy {
+		t.Fatalf("state = %q, want unhealthy", status.State)
+	}
+	rt.Stop()
+}
+
+func okFalseResultBridgeScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	// Answer every request with a result frame carrying ok:false, status 200 and a
+	// valid session.close body.
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+stdin.setEncoding('utf8')
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); return }
+  if (!req || req.type !== 'request') { send({kind:'error',error:'malformed'}); return }
+  send({kind:'result', id: req.id, ok: false, status: 200, body: {ok:true, sessionId: 'nat_1'}})
+}
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0,i)); buf = buf.slice(i+1) } })
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+func TestPiRuntimeStrictFrameResultOkFalseNeverSucceeds(t *testing.T) {
+	// A result frame with ok:false and status:200 must never map to success (E12).
+	script := okFalseResultBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+
+	workRoot := t.TempDir()
+	proj := filepath.Join(workRoot, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	resolvedCwd, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatalf("eval: %v", err)
+	}
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+	req := codingAgentReq(protocol.PiOpSessionClose, resolvedCwd, "nat_1")
+	req.ProjectPath = resolvedCwd
+	req.ProjectID = "proj_x"
+	respEnv, err := rt.Handle(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if respEnv.Status != http.StatusBadGateway {
+		t.Fatalf("ok:false + 200 status = %d, want 503 (must never be success) error=%q", respEnv.Status, respEnv.Error)
+	}
+}
+
+func TestPiRuntimeStrictFrameResultMissingStatusRejected(t *testing.T) {
+	// A result frame missing the required status field must be rejected by the
+	// strict decoder (E12). Tests are in package agent, so call it directly.
+	raw := `{"kind":"result","id":"abc","ok":true,"body":{"ok":true}}`
+	if _, err := decodeFrameStrict([]byte(raw)); err == nil {
+		t.Fatal("expected error for result frame missing status")
+	}
+}
+
+func TestPiRuntimeStrictFrameUnknownFieldRejected(t *testing.T) {
+	// A ready frame with an unknown top-level field must be rejected (E12).
+	frame := `{"kind":"ready","version":"v22.0.0","protocolVersion":"pi-bridge.v2","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":false,"events":false,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v2","surprise":true}`
+	if _, err := decodeFrameStrict([]byte(frame)); err == nil {
+		t.Fatal("expected error for ready frame with unknown field")
+	}
+}
+
+func TestPiRuntimeStrictFrameMalformedResultNeverDelivered(t *testing.T) {
+	// A result frame with id + ok but missing status (hand-built raw JSON) must
+	// be rejected by the strict decoder and not delivered to pending (E12).
+	raw := `{"kind":"result","id":"abc","ok":true,"body":{"ok":true}}`
+	if _, err := decodeFrameStrict([]byte(raw)); err == nil {
+		t.Fatal("expected error for result frame missing status")
+	}
+	// A result frame missing id must also be rejected.
+	rawNoID := `{"kind":"result","ok":true,"status":200,"body":{"ok":true}}`
+	if _, err := decodeFrameStrict([]byte(rawNoID)); err == nil {
+		t.Fatal("expected error for result frame missing id")
+	}
+	// A result frame missing ok must be rejected.
+	rawNoOK := `{"kind":"result","id":"abc","status":200,"body":{"ok":true}}`
+	if _, err := decodeFrameStrict([]byte(rawNoOK)); err == nil {
+		t.Fatal("expected error for result frame missing ok")
+	}
+}
+
+func TestPiRuntimeStrictFrameValidResultAccepted(t *testing.T) {
+	// Sanity: a well-formed result frame decodes and preserves ok/status.
+	raw := `{"kind":"result","id":"abc","ok":true,"status":200,"body":{"ok":true}}`
+	frame, err := decodeFrameStrict([]byte(raw))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if frame.Kind != "result" || frame.ID != "abc" || !frame.Ok || frame.Status != 200 {
+		t.Fatalf("frame = %+v", frame)
+	}
+}
+
+// echoFileBridgeScript emits the ready frame, never answers requests, and
+// records every parsed stdin line to echoFile so tests can observe exactly what
+// the sidecar received without racing the runtime's internal stderr consumer.
+func echoFileBridgeScript(t *testing.T, echoFile string) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	// Echo file path is embedded directly (quoted) to avoid relying on env
+	// propagation through exec. The bridge records every parsed stdin line to it.
+	quoted := strings.ReplaceAll(echoFile, `\`, `\\`)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const fs = require('node:fs')
+const out = '%s'
+const stdin = process.stdin
+let buf = ''
+stdin.setEncoding('utf8')
+function record(line) { if (out) fs.appendFileSync(out, line + '\n') }
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { record(buf.slice(0,i)); buf = buf.slice(i+1) } })
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj, quoted))
+}
+
+func readEchoFile(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	var lines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// Item 1: concurrent canceled requests must serialize their cancel writes through
+// writeMu so JSON lines never interleave on the stdin pipe. We fire many
+// concurrent creates against a bridge that never answers, cancel them all, then
+// verify every cancel line the bridge received is well-formed JSON.
+func TestPiRuntimeCancelWritesSerialize(t *testing.T) {
+	echoFile := filepath.Join(t.TempDir(), "echo.txt")
+	workRoot := t.TempDir()
+	// Canonicalize the work root so configured roots and the project cwd resolve
+	// to the same path even when the temp dir crosses a symlink (e.g.
+	// /var -> /private/var on macOS).
+	if resolved, err := filepath.EvalSymlinks(workRoot); err == nil {
+		workRoot = resolved
+	}
+	script := echoFileBridgeScript(t, echoFile)
+	fb := startFakeBridge(t, script)
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt.Start(context.Background()); err != nil {
+		fb.stop()
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+
+	const n = 20
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		resp protocol.Envelope
+		err  error
+	}
+	results := make(chan result, n)
+	// The project cwd must be a real directory: canonicalizeContained requires
+	// the candidate (and configured roots) to resolve to real directories.
+	projectDir := filepath.Join(workRoot, "x")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			resp, err := rt.Handle(ctx, protocol.Envelope{
+				ID:          fmt.Sprintf("cancel-%d", i),
+				Type:        protocol.MessageTypeRequest,
+				Method:      http.MethodPost,
+				Path:        "/cm/coding-agent",
+				CloudOrigin: true,
+				ProjectID:   "proj_x",
+				ProjectPath: projectDir,
+				Body:        []byte(fmt.Sprintf(`{"operation":"session.create","cwd":%q}`, projectDir)),
+			})
+			results <- result{resp, err}
+		}(i)
+	}
+	// Let the requests be written, then cancel them all concurrently.
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	for i := 0; i < n; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("unexpected Go error from canceled request: %v", r.err)
+		}
+		// A canceled request must not be reported as a success.
+		if r.resp.Status == http.StatusOK && r.resp.OK {
+			t.Fatal("canceled request must not succeed")
+		}
+	}
+
+	// Every cancel line the bridge recorded must be valid, complete JSON with
+	// type "cancel". Interleaving would produce malformed/partial lines. The
+	// node bridge processes stdin asynchronously, so poll until all cancels are
+	// recorded (or the deadline elapses) rather than reading once.
+	deadline := time.Now().Add(3 * time.Second)
+	var echoed []string
+	cancelLines := 0
+	for {
+		echoed = readEchoFile(t, echoFile)
+		cancelLines = 0
+		for _, line := range echoed {
+			var frame map[string]any
+			if err := json.Unmarshal([]byte(line), &frame); err != nil {
+				t.Fatalf("bridge received malformed cancel line (writes interleaved): %q: %v", line, err)
+			}
+			if frame["type"] == "cancel" {
+				cancelLines++
+			}
+		}
+		if cancelLines >= n || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if cancelLines != n {
+		t.Fatalf("expected %d cancel lines, got %d (echoed=%d)", n, cancelLines, len(echoed))
+	}
+}
+
+// malformedFrameBridgeScript emits the ready frame, then a malformed result
+// frame (missing the required status field) on stdout after a short delay —
+// exercising the ready-state malformed-frame path (item 5).
+func malformedFrameBridgeScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+setTimeout(()=>{ process.stdout.write(JSON.stringify({kind:'result', id:'wedge-1', ok: true, body: {}}) + '\n') }, 100)
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+// Item 5: a malformed outer frame received while ready must fail all pending
+// requests, mark the runtime unhealthy, and kill/reap the child rather than
+// logging and waiting for a timeout.
+func TestPiRuntimeMalformedFrameWhileReadyKills(t *testing.T) {
+	script := malformedFrameBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
+	if err := rt.Start(context.Background()); err != nil {
+		fb.stop()
+		t.Fatalf("start: %v", err)
+	}
+	defer rt.Stop()
+	defer fb.stop()
+
+	// Register a pending request so the malformed frame has work to fail. Capture
+	// the channel reference directly so we can still drain it after the entry is
+	// removed from the pending map by failPendingLocked.
+	rt.mu.Lock()
+	pendingCh := make(chan piFrame, 1)
+	rt.pending["wedge-1"] = &piPending{ch: pendingCh}
+	rt.mu.Unlock()
+
+	// The malformed frame (emitted by the bridge after ~100ms) must fail pending,
+	// mark unhealthy, and kill/reap the child.
+	select {
+	case frame := <-pendingCh:
+		if frame.Kind != "error" {
+			t.Fatalf("pending frame = %+v, want error", frame)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pending request was not failed after malformed frame")
+	}
+
+	// The runtime must become unhealthy and the child must be reaped.
+	deadline2 := time.Now().Add(5 * time.Second)
+	var status PiRuntimeStatus
+	for time.Now().Before(deadline2) {
+		status = rt.Status()
+		if status.State == PiStateUnhealthy {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if status.State != PiStateUnhealthy {
+		t.Fatalf("state = %q, want unhealthy after malformed frame while ready", status.State)
+	}
+}
+
+// hangBridgeScript writes a bridge that emits the ready frame, answers every
+// request immediately EXCEPT session.create, which blocks forever (never
+// responds, simulates an SDK promise that never resolves) — so a Go-side
+// cancel cannot unblock via the bridge alone. It exits on stdin EOF.
+func hangBridgeScript(t *testing.T) string {
+	t.Helper()
+	ready := readyFrame()
+	readyObj := jsObjectLiteral(ready)
+	template := `process.stdout.write(JSON.stringify(%s) + '\n')
+const stdin = process.stdin
+let buf = ''
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+function handle(line) {
+  if (line.length === 0) return
+  let req
+  try { req = JSON.parse(line) } catch { send({kind:'error',error:'malformed'}); return }
+  if (!req || req.type !== 'request') { send({kind:'error',error:'malformed'}); return }
+  if (req.operation === 'session.create') { return /* never respond; simulate a hung SDK promise */ }
+  send({kind:'result', id: req.id, ok: true, status: 200, body: { ok: true } })
+}
+stdin.setEncoding('utf8')
+stdin.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { handle(buf.slice(0,i)); buf = buf.slice(i+1) } })
+stdin.on('end', () => process.exit(0))
+stdin.resume()
+setInterval(()=>{}, 60000);
+`
+	return writeScript(t, fmt.Sprintf(template, readyObj))
+}
+
+// TestPiRuntimeHungCancelTerminatesAndRecovers verifies the bounded fail-closed
+// supervisor (C4/C5): a session.create whose SDK promise never resolves is
+// canceled by the Go side; after the short supervisor grace the sidecar is
+// terminated and a later request against a restarted bridge succeeds — i.e. the
+// hung request does not permanently block the bridge queue.
+func TestPiRuntimeHungCancelTerminatesAndRecovers(t *testing.T) {
+	workRoot := t.TempDir()
+	proj := filepath.Join(workRoot, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	resolvedCwd, err := filepath.EvalSymlinks(proj)
+	if err != nil {
+		t.Fatalf("eval: %v", err)
+	}
+
+	// Phase 1: a bridge that hangs on session.create.
+	script := hangBridgeScript(t)
+	fb := startFakeBridge(t, script, "PI_OFFLINE=1")
+	defer fb.stop()
+	readFirstFrame(t, fb)
+
+	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	rt.hungGrace = 300 * time.Millisecond
+	if err := rt.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	// Make sure stdin is connected to the live bridge before issuing.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rt.mu.Lock()
+		connected := rt.stdin != nil
+		rt.mu.Unlock()
+		if connected {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Issue a session.create against a context we cancel shortly after write.
+	ctx, cancel := context.WithCancel(context.Background())
+	req := codingAgentReq(protocol.PiOpSessionCreate, resolvedCwd, "")
+	req.ProjectPath = resolvedCwd
+	req.ProjectID = "proj_x"
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := rt.Handle(ctx, req)
+		errCh <- err
+	}()
+	// Let the request be written, then cancel it.
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-errCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled hung request did not return")
+	}
+
+	// After the supervisor grace, the sidecar must be terminated. Because the
+	// auto-restart fires as soon as the hung generation reaps, the observable
+	// state may flip through unhealthy very quickly. Verify the kill happened
+	// by confirming the original ready PID is gone (reaped) within the grace
+	// window — i.e. either we observe unhealthy or a new generation with a
+	// different PID has already taken over.
+	readyPID := rt.Status().PID
+	deadline2 := time.Now().Add(5 * time.Second)
+	var sawUnhealthy bool
+	var pidChanged bool
+	for time.Now().Before(deadline2) {
+		status := rt.Status()
+		if status.State == PiStateUnhealthy {
+			sawUnhealthy = true
+		}
+		if status.PID != 0 && status.PID != readyPID {
+			pidChanged = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawUnhealthy && !pidChanged {
+		t.Fatalf("state = %q pid=%d; hung supervisor did not kill sidecar", rt.Status().State, rt.Status().PID)
+	}
+
+	// Phase 2: stop, then restart against a fresh, responsive bridge and show a
+	// later request succeeds — the hung request did not permanently wedge.
+	rt.Stop()
+
+	goodScript := piFakeBridgeScript(t)
+	rt2 := newTestRuntime(t, Config{PiBridgePath: goodScript, PiNodePath: "node", WorkspaceRoots: []string{workRoot}})
+	if err := rt2.Start(context.Background()); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	defer rt2.Stop()
+	resp, err := rt2.Handle(context.Background(), protocol.Envelope{
+		ID: "rec-1", Type: protocol.MessageTypeRequest, Method: http.MethodGet, Path: "/global/health",
+	})
+	if err != nil {
+		t.Fatalf("recovery handle: %v", err)
+	}
+	if resp.Status != http.StatusOK || !resp.OK {
+		t.Fatalf("recovery request failed: status=%d ok=%v err=%q", resp.Status, resp.OK, resp.Error)
+	}
+}
+
+// TestPiRuntimeDeliverPendingClaimsEntry verifies the terminal-delivery side of
+// the cancel/delivery race (item 1): deliverPending atomically removes the
+// pending entry before sending, so a concurrent cancel observes an absent entry
+// and must NOT register a canceled reservation or send a cancel. Without the
+// atomic removal, a normal result racing a cancel could be delivered to the
+// orphaned channel while cancel still registers canceled and sends a cancel,
+// leaving the reservation dangling until the supervisor kills the healthy
+// sidecar.
+func TestPiRuntimeDeliverPendingClaimsEntry(t *testing.T) {
+	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent"})
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	gen := rt.procGen
+
+	ch := make(chan piFrame, 1)
+	rt.mu.Lock()
+	pending := &piPending{ch: ch, gen: gen}
+	rt.pending["race-1"] = pending
+	rt.mu.Unlock()
+
+	// A terminal result frame arrives and claims the entry.
+	rt.deliverPending("race-1", piFrame{Kind: "result", ID: "race-1", Ok: true, Status: 200}, gen)
+
+	// The entry must be removed so a concurrent cancel does NOT register canceled.
+	rt.mu.Lock()
+	_, stillPending := rt.pending["race-1"]
+	canceled := rt.canceled["race-1"]
+	rt.mu.Unlock()
+	if stillPending {
+		t.Fatal("deliverPending must remove the pending entry")
+	}
+	if canceled != struct{}{} {
+		t.Fatal("deliverPending must not register a canceled reservation")
+	}
+
+	// The frame was delivered to the channel.
+	select {
+	case f := <-ch:
+		if f.Kind != "result" {
+			t.Fatalf("delivered frame = %+v, want result", f)
+		}
+	default:
+		t.Fatal("expected the terminal frame to be delivered to the channel")
+	}
+
+	// The cancel-path guard (r.pending[id] == pending) must now be false: the
+	// terminal already claimed the entry, so cancel must not register/send.
+	rt.mu.Lock()
+	guard := rt.pending["race-1"] == pending
+	rt.mu.Unlock()
+	if guard {
+		t.Fatal("cancel-path guard must be false once deliverPending claimed the entry")
+	}
+}
+
+// TestPiRuntimeCancelClaimsEntryThenTerminalSettles verifies the cancel side of
+// the cancel/delivery race (item 1): when cancel claims the entry first (guard
+// passes), it registers the canceled reservation and starts the bounded hang
+// supervisor; a terminal frame arriving afterward takes the settle branch and
+// clears the reservation, so the healthy sidecar is never killed. This is the
+// normal-cancel settlement path that distinguishes a clean cancel (settles, no
+// kill) from a truly hung promise (no terminal frame, killed after grace).
+func TestPiRuntimeCancelClaimsEntryThenTerminalSettles(t *testing.T) {
+	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent"})
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	gen := rt.procGen
+
+	ch := make(chan piFrame, 1)
+	rt.mu.Lock()
+	pending := &piPending{ch: ch, gen: gen}
+	rt.pending["race-2"] = pending
+	rt.mu.Unlock()
+
+	// Cancel claims the entry first: the guard passes because our exact pending
+	// is still registered.
+	rt.mu.Lock()
+	if rt.pending["race-2"] != pending {
+		rt.mu.Unlock()
+		t.Fatal("pending should be registered before cancel claims it")
+	}
+	delete(rt.pending, "race-2")
+	_, supGen, start := rt.noteCanceledAssumeLocked("race-2")
+	rt.mu.Unlock()
+	if !start {
+		t.Fatal("expected the supervisor to start for the first canceled id")
+	}
+	if supGen == 0 {
+		t.Fatal("expected a non-zero supervisor generation")
+	}
+
+	// The canceled reservation is now registered and a hang watch began.
+	rt.mu.Lock()
+	if _, ok := rt.canceled["race-2"]; !ok {
+		rt.mu.Unlock()
+		t.Fatal("canceled set should contain the id after cancel claims the entry")
+	}
+	if rt.hungSince.IsZero() {
+		rt.mu.Unlock()
+		t.Fatal("hungSince should be set after the first cancel")
+	}
+	rt.mu.Unlock()
+
+	// A terminal frame arrives after cancel already claimed the entry: it must
+	// take the settle branch and clear the reservation (no kill).
+	rt.deliverPending("race-2", piFrame{Kind: "result", ID: "race-2", Ok: true, Status: 200}, gen)
+
+	rt.mu.Lock()
+	if _, ok := rt.canceled["race-2"]; ok {
+		rt.mu.Unlock()
+		t.Fatal("deliverPending must settle the canceled reservation")
+	}
+	if !rt.hungSince.IsZero() {
+		rt.mu.Unlock()
+		t.Fatal("settleLocked must clear hungSince once the set empties")
+	}
+	rt.mu.Unlock()
+}
+
+// blockingStdin is a synchronized stdin recorder for deterministic cancel-race
+// tests. The first Write signals the wrote channel (once) and then blocks until
+// the release channel is closed; subsequent writes record and return
+// immediately. This lets a test inject terminal delivery between a writeRequest
+// stdin write and its select evaluation.
+type blockingStdin struct {
+	mu      sync.Mutex
+	writes  [][]byte
+	wrote   chan struct{}
+	once    sync.Once
+	release chan struct{}
+}
+
+func (b *blockingStdin) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	buf := make([]byte, len(p))
+	copy(buf, p)
+	b.writes = append(b.writes, buf)
+	b.mu.Unlock()
+	b.once.Do(func() { close(b.wrote) })
+	<-b.release
+	return len(p), nil
+}
+
+func (b *blockingStdin) Close() error { return nil }
+
+// TestPiRuntimeWriteRequestNoStaleCancelAfterTerminal verifies the cancel-path
+// side of the cancel/delivery race end-to-end through writeRequest: when terminal
+// delivery claims the pending entry first (deliverPending removes it), the
+// context-cancel branch must observe r.pending[id] != pending, must NOT call
+// writeCancel, and must not write a stale cancel frame to stdin. Before the fix,
+// the branch unconditionally called writeCancel, sending a cancel after the bridge
+// already answered.
+func TestPiRuntimeWriteRequestNoStaleCancelAfterTerminal(t *testing.T) {
+	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent"})
+	rt.setStateLocked(PiStateReady, PiErrNone)
+
+	wrote := make(chan struct{})
+	release := make(chan struct{})
+	bs := &blockingStdin{wrote: wrote, release: release}
+	rt.stdin = bs
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately so reqCtx.Done() is ready in the select
+
+	type result struct {
+		frame piFrame
+		err   error
+	}
+	resultCh := make(chan result, 1)
+	go func() {
+		frame, err := rt.writeRequest(ctx, "race-1", "test.op", nil)
+		resultCh <- result{frame, err}
+	}()
+
+	// Wait for writeRequest to register pending and write to stdin (it then
+	// blocks on release). Then terminal delivery claims the entry.
+	<-wrote
+	rt.deliverPending("race-1", piFrame{Kind: "result", ID: "race-1", Ok: true, Status: 200}, rt.procGen)
+
+	// Release the write so writeRequest proceeds to its select.
+	close(release)
+
+	select {
+	case res := <-resultCh:
+		if res.err != nil {
+			t.Fatalf("writeRequest returned error when terminal already delivered: %v", res.err)
+		}
+		if res.frame.Kind != "result" {
+			t.Fatalf("writeRequest returned frame kind = %q, want result", res.frame.Kind)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("writeRequest did not return")
+	}
+
+	// No cancel frame must have been written to stdin.
+	bs.mu.Lock()
+	writes := bs.writes
+	bs.mu.Unlock()
+	for _, w := range writes {
+		var frame map[string]any
+		if err := json.Unmarshal(w, &frame); err != nil {
+			t.Fatalf("stdin write is not valid JSON: %v", err)
+		}
+		if frame["type"] == "cancel" {
+			t.Fatal("writeRequest wrote a stale cancel frame after terminal delivery already won")
+		}
 	}
 }

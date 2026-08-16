@@ -1,0 +1,458 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+const (
+	PiOpProjectList   = "project.list"
+	PiOpSessionList   = "session.list"
+	PiOpSessionCreate = "session.create"
+	PiOpSessionGet    = "session.get"
+	PiOpSessionClose  = "session.close"
+)
+
+const (
+	PiOpDiagnosticsCapabilities = "diagnostics.capabilities"
+	PiOpDiagnosticsHealth       = "diagnostics.health"
+)
+
+const PiSessionIDPrefix = "pis_"
+
+const MaxPiTitleBytes = 256
+
+const MaxPiNativeIDBytes = 256
+
+const MaxPiMessageCount = 1 << 30
+
+// isDriveLetter reports whether b is an ASCII letter usable as a Windows drive
+// letter. Kept to ASCII (not Unicode) to match Windows drive-letter rules and
+// keep the wire validator host-OS-independent.
+func isDriveLetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+// isCleanWirePath reports whether path is an absolute, clean path expressed in
+// the canonical Agent->Cloud wire syntax, independent of the host OS path
+// rules. It accepts POSIX absolute paths ("/work"), Windows drive paths
+// ("C:\work" or "C:/work"), and UNC paths ("\\server\share\dir" or
+// "//server/share/dir"). It rejects relative paths, dot/dot-dot segments,
+// empty segments (consecutive separators), and trailing separators. UNC paths
+// must name both a server and a share ("//server" alone is rejected).
+//
+// This is a wire-format validator only: it must not use filepath.IsAbs /
+// filepath.Clean because those follow host semantics (on Linux, "C:\work" is
+// relative). The Agent's real filesystem scope checks stay native and fail
+// closed; this lets a Linux Cloud/protocol layer accept Windows paths emitted
+// by a Windows Agent.
+func isCleanWirePath(path string) bool {
+	if path == "" {
+		return false
+	}
+	// Classify the root and strip it, leaving the tail to segment-check.
+	tail := path
+	unc := false
+	switch {
+	case len(path) >= 2 && path[0] == '/' && path[1] == '/':
+		// UNC with forward slashes: //server/share/...
+		unc = true
+		tail = path[2:]
+	case len(path) >= 2 && path[0] == '\\' && path[1] == '\\':
+		// UNC with backslashes: \\server\share\...
+		unc = true
+		tail = path[2:]
+	case len(path) >= 1 && path[0] == '/':
+		// POSIX absolute: /work/...
+		tail = path[1:]
+	case len(path) >= 3 && isDriveLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'):
+		// Windows drive: C:\work or C:/work
+		tail = path[3:]
+	default:
+		return false
+	}
+	// A bare root ("/", "C:\", "\\server\share") has no usable path segments.
+	if tail == "" {
+		return false
+	}
+	// Split the tail on either separator and validate each segment.
+	segs := 0
+	start := 0
+	for i := 0; i <= len(tail); i++ {
+		if i == len(tail) || tail[i] == '/' || tail[i] == '\\' {
+			seg := tail[start:i]
+			if seg == "" || seg == "." || seg == ".." {
+				return false
+			}
+			segs++
+			start = i + 1
+		}
+	}
+	// A UNC path must name both a server and a share.
+	if unc && segs < 2 {
+		return false
+	}
+	return true
+}
+
+// IsNativeFilesystemRoot reports whether an absolute, cleaned host path is a
+// bare native filesystem root that must never be allowed as a configured
+// workspace scope: the POSIX root ("/"), a Windows drive root ("C:\" or
+// "C:/"), or a UNC share root ("\\server\share" or "//server/share"). It is
+// host-appropriate: native drive/UNC roots only arise on Windows, while the
+// POSIX root is universal. A path with any segment beyond the root is not a
+// root. The input is expected to be the cleaned absolute path; UNC detection
+// normalizes backslashes to forward slashes so it works regardless of which
+// separator the host prefers.
+// IsNativeFilesystemRoot reports whether an absolute, cleaned host path is a
+// bare native filesystem root that must never be allowed as a configured
+// workspace scope: the POSIX root ("/"), a Windows drive root ("C:\" or
+// "C:/"), or a UNC share root ("\\server\share" or "//server/share"). It is
+// host-appropriate: native drive/UNC roots only arise on Windows, while the
+// POSIX root is universal. A path with any segment beyond the root is not a
+// root. The input is expected to be the cleaned absolute path; UNC detection
+// normalizes backslashes to forward slashes so it works regardless of which
+// separator the host prefers.
+func IsNativeFilesystemRoot(p string) bool {
+	if p == "" {
+		return false
+	}
+	if p == "/" {
+		return true
+	}
+	// Windows drive root: "C:\" , "C:/" , or "C:".
+	if len(p) >= 2 && isDriveLetter(p[0]) && p[1] == ':' {
+		rest := p[2:]
+		if rest == "" || rest == "\\" || rest == "/" {
+			return true
+		}
+		return false
+	}
+	// UNC share root: normalize to forward slashes, then reject "//server" and
+	// "//server/share" (with optional trailing separator) but allow deeper
+	// paths like "//server/share/dir".
+	norm := strings.ReplaceAll(p, "\\", "/")
+	if strings.HasPrefix(norm, "//") {
+		tail := strings.TrimPrefix(norm, "/")
+		// Collapse any remaining leading slashes so we segment on exactly "//".
+		tail = strings.TrimLeft(tail, "/")
+		tail = strings.TrimRight(tail, "/")
+		segs := strings.Split(tail, "/")
+		if len(segs) <= 2 && len(segs) >= 1 && segs[0] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+type PiProjectListResults struct {
+	Projects []PiProject `json:"projects"`
+}
+
+type PiSessionListResults struct {
+	Sessions []PiSession `json:"sessions"`
+}
+
+type PiSessionResult struct {
+	Session PiSession `json:"session"`
+}
+
+type PiSessionCloseResult struct {
+	Ok        bool   `json:"ok"`
+	SessionID string `json:"sessionId"`
+}
+
+type PiProject struct {
+	Cwd string `json:"cwd"`
+}
+
+type PiSession struct {
+	NativeID     string `json:"nativeId"`
+	Cwd          string `json:"cwd"`
+	Title        string `json:"title"`
+	MessageCount int    `json:"messageCount"`
+	CreatedAt    string `json:"createdAt"`
+	ModifiedAt   string `json:"modifiedAt"`
+	Persisted    bool   `json:"persisted"`
+	Active       bool   `json:"active"`
+}
+
+type PiAgentCommand struct {
+	Operation string `json:"operation"`
+	Cwd       string `json:"cwd"`
+	Title     string `json:"title"`
+	NativeID  string `json:"nativeId"`
+}
+
+func (c PiAgentCommand) Validate() error {
+	switch c.Operation {
+	case PiOpProjectList:
+		if c.Cwd != "" || c.Title != "" || c.NativeID != "" {
+			return fmt.Errorf("project.list takes no params")
+		}
+	case PiOpSessionList:
+		if c.Cwd == "" {
+			return fmt.Errorf("cwd required")
+		}
+		if c.NativeID != "" {
+			return fmt.Errorf("nativeId not allowed")
+		}
+		if c.Title != "" {
+			return fmt.Errorf("title not allowed")
+		}
+	case PiOpSessionCreate:
+		if c.Cwd == "" {
+			return fmt.Errorf("cwd required")
+		}
+		if c.NativeID != "" {
+			return fmt.Errorf("nativeId not allowed")
+		}
+		if len(c.Title) > MaxPiTitleBytes {
+			return fmt.Errorf("title too long")
+		}
+		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
+			return fmt.Errorf("title contains invalid characters")
+		}
+	case PiOpSessionGet, PiOpSessionClose:
+		if c.Cwd == "" || c.NativeID == "" {
+			return fmt.Errorf("cwd and nativeId required")
+		}
+		if len(c.NativeID) > MaxPiNativeIDBytes {
+			return fmt.Errorf("nativeId too long")
+		}
+		if strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("nativeId contains invalid characters")
+		}
+		if c.Title != "" {
+			return fmt.Errorf("title not allowed")
+		}
+	default:
+		return fmt.Errorf("unsupported operation: %s", c.Operation)
+	}
+	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
+		return fmt.Errorf("cwd must be absolute and clean")
+	}
+	return nil
+}
+
+func (p PiProject) Validate() error {
+	if !isCleanWirePath(p.Cwd) {
+		return fmt.Errorf("cwd must be absolute and clean")
+	}
+	return nil
+}
+
+func (s PiSession) Validate() error {
+	if s.NativeID == "" {
+		return fmt.Errorf("nativeId required")
+	}
+	if len(s.NativeID) > MaxPiNativeIDBytes {
+		return fmt.Errorf("nativeId too long")
+	}
+	if strings.ContainsAny(s.NativeID, "\x00\n\r\t /\\") {
+		return fmt.Errorf("nativeId contains invalid characters")
+	}
+	if !isCleanWirePath(s.Cwd) {
+		return fmt.Errorf("cwd must be absolute and clean")
+	}
+	if strings.ContainsAny(s.Title, "\x00\n\r\t") {
+		return fmt.Errorf("title contains invalid characters")
+	}
+	if len(s.Title) > MaxPiTitleBytes {
+		return fmt.Errorf("title too long")
+	}
+	if s.MessageCount < 0 || s.MessageCount > MaxPiMessageCount {
+		return fmt.Errorf("messageCount out of range")
+	}
+	if s.CreatedAt == "" {
+		return fmt.Errorf("createdAt required")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, s.CreatedAt); err != nil {
+		return fmt.Errorf("createdAt invalid: %w", err)
+	}
+	if s.ModifiedAt == "" {
+		return fmt.Errorf("modifiedAt required")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, s.ModifiedAt); err != nil {
+		return fmt.Errorf("modifiedAt invalid: %w", err)
+	}
+	created, _ := time.Parse(time.RFC3339Nano, s.CreatedAt)
+	modified, _ := time.Parse(time.RFC3339Nano, s.ModifiedAt)
+	if modified.Before(created) {
+		return fmt.Errorf("modifiedAt before createdAt")
+	}
+	return nil
+}
+
+// UnmarshalJSON decodes a PiSession with strict scalar presence so that a
+// sidecar result missing or nulling nativeId/cwd/title/messageCount/
+// createdAt/modifiedAt/persisted/active is rejected rather than silently
+// decoded to zero values. Required fields are read through pointers to detect
+// absence/null. Unknown fields are rejected (DisallowUnknownFields) so
+// case-variant aliases like "NativeId" fail. Duplicate keys are rejected, and a
+// true EOF is required after the single object so callers on both Agent and
+// Cloud benefit from one centralized rule.
+// piSessionRaw is the strict intermediate decode shape for PiSession. Every
+// field is a pointer so absence/null is detectable; DisallowUnknownFields
+// rejects case-variant aliases (e.g. "NativeId").
+type piSessionRaw struct {
+	NativeID     *string `json:"nativeId"`
+	Cwd          *string `json:"cwd"`
+	Title        *string `json:"title"`
+	MessageCount *int    `json:"messageCount"`
+	CreatedAt    *string `json:"createdAt"`
+	ModifiedAt   *string `json:"modifiedAt"`
+	Persisted    *bool   `json:"persisted"`
+	Active       *bool   `json:"active"`
+}
+
+func (s *PiSession) UnmarshalJSON(data []byte) error {
+	// Exact-case, duplicate-safe key enforcement: encoding/json matches field
+	// names case-insensitively, so "NativeId" would otherwise silently bind to
+	// nativeId. We scan the top-level object's keys ourselves, require each to
+	// be exactly one of the known fields, and reject both duplicates and
+	// case-variant aliases up front.
+	if err := checkExactSessionKeys(data); err != nil {
+		return err
+	}
+	var raw piSessionRaw
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != nil {
+		if errors.Is(err, io.EOF) {
+			return s.assignFromRaw(&raw)
+		}
+		return err
+	}
+	return fmt.Errorf("trailing data after PiSession value")
+}
+
+// piSessionFieldNames is the exact set of JSON object keys a PiSession may
+// carry. Case matters: a case-variant like "NativeId" is not in this set.
+var piSessionFieldNames = map[string]bool{
+	"nativeId":     true,
+	"cwd":          true,
+	"title":        true,
+	"messageCount": true,
+	"createdAt":    true,
+	"modifiedAt":   true,
+	"persisted":    true,
+	"active":       true,
+}
+
+// checkExactSessionKeys scans the top-level JSON object of data and requires
+// every key to be an exact, non-duplicated member of piSessionFieldNames.
+// Nested/scalar values are skipped. Malformed input is reported as clean so the
+// real decoder surfaces the underlying error.
+func checkExactSessionKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return nil
+		}
+		if !piSessionFieldNames[key] {
+			return fmt.Errorf("PiSession unexpected or case-variant key %q", key)
+		}
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("PiSession duplicate key %q", key)
+		}
+		seen[key] = struct{}{}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *PiSession) assignFromRaw(raw *piSessionRaw) error {
+	if raw.NativeID == nil || raw.Cwd == nil || raw.Title == nil ||
+		raw.MessageCount == nil || raw.CreatedAt == nil || raw.ModifiedAt == nil ||
+		raw.Persisted == nil || raw.Active == nil {
+		return fmt.Errorf("PiSession missing or null required field")
+	}
+	s.NativeID = *raw.NativeID
+	s.Cwd = *raw.Cwd
+	s.Title = *raw.Title
+	s.MessageCount = *raw.MessageCount
+	s.CreatedAt = *raw.CreatedAt
+	s.ModifiedAt = *raw.ModifiedAt
+	s.Persisted = *raw.Persisted
+	s.Active = *raw.Active
+	return s.Validate()
+}
+
+// hasDuplicateJSONKeys reports whether any object within body contains a
+// repeated key. Malformed input is reported as clean (the strict decode
+// surfaces the real error). Mirrors the framing-layer check in the Agent.
+func hasDuplicateJSONKeys(body []byte) bool {
+	return hasDuplicateJSONKeysDec(json.NewDecoder(bytes.NewReader(body)))
+}
+
+func hasDuplicateJSONKeysDec(dec *json.Decoder) bool {
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	switch tv := tok.(type) {
+	case json.Delim:
+		if tv == '{' {
+			return hasDuplicateObjectKeys(dec)
+		}
+		if tv == '[' {
+			for dec.More() {
+				if hasDuplicateJSONKeysDec(dec) {
+					return true
+				}
+			}
+			_, _ = dec.Token()
+		}
+	}
+	return false
+}
+
+func hasDuplicateObjectKeys(dec *json.Decoder) bool {
+	seen := make(map[string]struct{})
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return false
+		}
+		if _, dup := seen[key]; dup {
+			return true
+		}
+		seen[key] = struct{}{}
+		if hasDuplicateJSONKeysDec(dec) {
+			return true
+		}
+	}
+	_, _ = dec.Token()
+	return false
+}

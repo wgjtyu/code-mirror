@@ -124,6 +124,13 @@ type Server struct {
 	pushDispatcher         *pushDispatcher
 	deviceLifecycleMu      sync.Mutex
 	deviceLocks            *deviceLockRegistry
+	// userOpLocks serializes per-user coding-agent operations with admin user
+	// disable. A coding-agent operation acquires its user's lock before the
+	// per-device lock (lock order: user -> device -> deviceLifecycleMu), and
+	// admin disable acquires the target user's lock before mutating, so a
+	// disable waits for an already-authorized operation to finish and later
+	// operations fail. The lock is released before any network write.
+	userOpLocks *deviceLockRegistry
 	// deliveryLocks provides per-subscription synchronization for outbox
 	// delivery. A delivery claims its subscription for the whole send, and
 	// session/user invalidation and endpoint reassociation take the same
@@ -189,6 +196,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		pushDB:                db,
 		promptWatchStore:      newPromptWatchStore(db),
 		deviceLocks:           newDeviceLockRegistry(),
+		userOpLocks:           newDeviceLockRegistry(),
 		mux:                   http.NewServeMux(),
 		deliveryLocks:         newPushDeliveryRegistry(),
 		startupErr:            startupErr,
@@ -286,6 +294,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/devices/{id}/credentials/rotate", s.requireAuth(s.handleRotateDeviceCredentials))
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.requireAuth(s.handleDeleteDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
+	s.mux.HandleFunc("POST /api/devices/{id}/coding-agent", s.requireAuth(s.handleDeviceCodingAgent))
 	s.mux.HandleFunc("POST /api/devices/{id}/attachments", s.requireAuth(s.handleDeviceAttachments))
 	s.mux.HandleFunc("GET /api/devices/{id}/attachments/preview", s.requireAuth(s.handleDeviceAttachmentPreview))
 	s.mux.HandleFunc("GET /api/devices/{id}/attachments/download", s.requireAuth(s.handleDeviceAttachmentDownload))
@@ -682,6 +691,22 @@ func bestResourceRole(current string, next string) string {
 	return current
 }
 
+// isPiBackendProject reports whether the project belongs to a device whose
+// backend kind is Pi. Such projects are persisted in opencode_projects by the
+// Pi coding-agent path but must not surface through generic OpenCode project
+// routes, because those routes would forward them to OpenCode.
+func (s *Server) isPiBackendProject(project projectResource) bool {
+	return project.DeviceID != "" && s.devices.backendKind(project.DeviceID) == protocol.BackendKindPi
+}
+
+// isPiSessionID reports whether the ID carries the reserved Pi canonical
+// session prefix. Pi session IDs occupy a separate namespace from OpenCode
+// session IDs ("ses_"), and any ID with this prefix must resolve to a Pi
+// session exclusively — never to an opencode_sessions row.
+func isPiSessionID(id string) bool {
+	return strings.HasPrefix(id, protocol.PiSessionIDPrefix)
+}
+
 func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.currentUser(r)
 	if !ok {
@@ -695,6 +720,11 @@ func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Reque
 	}
 	visible := make([]projectResource, 0, len(projects))
 	for _, project := range projects {
+		// Pi projects are owned by the dedicated Pi project API; keep them out
+		// of the generic OpenCode list so they are not forwarded to OpenCode.
+		if s.isPiBackendProject(project) {
+			continue
+		}
 		project.AccessRole = s.projectAccessRole(user, project)
 		if project.AccessRole != "" {
 			visible = append(visible, project)
@@ -712,6 +742,11 @@ func (s *Server) handleResolveProject(w http.ResponseWriter, r *http.Request) {
 	projectID := r.PathValue("id")
 	project, err := s.resources.projectByID(projectID)
 	if err != nil {
+		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
+		return
+	}
+	// A Pi project must not be resolvable through the generic OpenCode route.
+	if s.isPiBackendProject(project) {
 		writeError(w, http.StatusNotFound, "project_not_found", "project not found")
 		return
 	}
@@ -851,8 +886,19 @@ func (s *Server) canManageResource(user User, resourceType string, resourceID st
 		return err == nil && (user.Role == "admin" || project.OwnerUserID == user.ID)
 	}
 	if resourceType == resourceTypeSession {
+		// A reserved Pi canonical ID must authorize against the Pi session
+		// exclusively, never against an opencode_sessions row that happens to
+		// collide (req #1).
+		if isPiSessionID(resourceID) {
+			piSession, err := s.piSessionByID(resourceID)
+			return err == nil && (user.Role == "admin" || piSession.OwnerUserID == user.ID)
+		}
 		session, err := s.resources.sessionByID(resourceID)
-		return err == nil && (user.Role == "admin" || session.OwnerUserID == user.ID)
+		if err == nil {
+			return user.Role == "admin" || session.OwnerUserID == user.ID
+		}
+		piSession, err := s.piSessionByID(resourceID)
+		return err == nil && (user.Role == "admin" || piSession.OwnerUserID == user.ID)
 	}
 	return false
 }
@@ -888,7 +934,7 @@ func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
 		return
 	}
-	sessions, err := s.resources.listOwnedSharedSessions(user.ID)
+	sessions, err := s.resources.listOwnedSharedSessionsAll(user.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
 		return
@@ -919,9 +965,11 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "share_self", "cannot share a resource with yourself")
 		return
 	}
-	s.deviceLifecycleMu.Lock()
+	unlock := s.lockShareMutation(func() (string, bool) {
+		return s.grantDeviceID(ResourceGrant{ResourceType: request.ResourceType, ResourceID: request.ResourceID}), true
+	})
 	if !s.canManageResource(user, request.ResourceType, request.ResourceID) {
-		s.deviceLifecycleMu.Unlock()
+		unlock()
 		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
 		return
 	}
@@ -930,7 +978,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	if err == nil && grant.ResourceType == resourceTypeDevice {
 		leases = s.directLeases.removeUserDevice(grant.UserID, grant.ResourceID)
 	}
-	s.deviceLifecycleMu.Unlock()
+	unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "share_create_failed", err.Error())
 		return
@@ -946,20 +994,33 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	s.deviceLifecycleMu.Lock()
+	// Resolve the device from the grant, then re-fetch under the locks so a
+	// concurrent mutation can't change the grant between resolution and use.
 	grant, err := s.resources.getGrant(r.PathValue("id"))
 	if err != nil {
-		s.deviceLifecycleMu.Unlock()
+		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
+		return
+	}
+	unlock := s.lockShareMutation(func() (string, bool) {
+		current, err := s.resources.getGrant(r.PathValue("id"))
+		if err != nil {
+			return "", false
+		}
+		return s.grantDeviceID(current), true
+	})
+	grant, err = s.resources.getGrant(r.PathValue("id"))
+	if err != nil {
+		unlock()
 		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
 		return
 	}
 	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
-		s.deviceLifecycleMu.Unlock()
+		unlock()
 		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
 		return
 	}
 	if _, err := s.resources.deleteGrant(grant.ID); err != nil {
-		s.deviceLifecycleMu.Unlock()
+		unlock()
 		writeError(w, http.StatusBadRequest, "share_delete_failed", err.Error())
 		return
 	}
@@ -967,7 +1028,7 @@ func (s *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) {
 	if grant.ResourceType == resourceTypeDevice {
 		leases = s.directLeases.removeUserDevice(grant.UserID, grant.ResourceID)
 	}
-	s.deviceLifecycleMu.Unlock()
+	unlock()
 	s.closeActiveDirectLeases(leases)
 	s.notifyGrantChanged(grant, "delete")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -979,24 +1040,36 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	s.deviceLifecycleMu.Lock()
-	grant, err := s.resources.getGrant(r.PathValue("id"))
-	if err != nil {
-		s.deviceLifecycleMu.Unlock()
-		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
-		return
-	}
-	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
-		s.deviceLifecycleMu.Unlock()
-		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
-		return
-	}
 	var request struct {
 		Role string `json:"role"`
 	}
 	if err := readJSON(r, &request); err != nil {
-		s.deviceLifecycleMu.Unlock()
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid share update request")
+		return
+	}
+	// Resolve the device from the grant, then re-fetch under the locks so a
+	// concurrent mutation can't change the grant between resolution and use.
+	grant, err := s.resources.getGrant(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
+		return
+	}
+	unlock := s.lockShareMutation(func() (string, bool) {
+		current, err := s.resources.getGrant(r.PathValue("id"))
+		if err != nil {
+			return "", false
+		}
+		return s.grantDeviceID(current), true
+	})
+	grant, err = s.resources.getGrant(r.PathValue("id"))
+	if err != nil {
+		unlock()
+		writeError(w, http.StatusNotFound, "share_not_found", "share not found")
+		return
+	}
+	if !s.canManageResource(user, grant.ResourceType, grant.ResourceID) {
+		unlock()
+		writeError(w, http.StatusForbidden, "share_forbidden", "resource owner access required")
 		return
 	}
 	updated, err := s.resources.updateGrantRole(grant.ID, request.Role)
@@ -1004,7 +1077,7 @@ func (s *Server) handleUpdateShare(w http.ResponseWriter, r *http.Request) {
 	if err == nil && updated.ResourceType == resourceTypeDevice {
 		leases = s.directLeases.removeUserDevice(updated.UserID, updated.ResourceID)
 	}
-	s.deviceLifecycleMu.Unlock()
+	unlock()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "share_update_failed", err.Error())
 		return
@@ -1042,12 +1115,52 @@ func (s *Server) grantDeviceID(grant ResourceGrant) string {
 			return project.DeviceID
 		}
 	case resourceTypeSession:
+		// A reserved Pi canonical ID must resolve to a Pi session
+		// exclusively. Tying the lookup to opencode_sessions first would let a
+		// stale or malicious opencode row with a colliding id steer share
+		// mutation locking to the wrong device (req #1).
+		if isPiSessionID(grant.ResourceID) {
+			if piSession, err := s.piSessionByID(grant.ResourceID); err == nil {
+				return piSession.DeviceID
+			}
+			return ""
+		}
 		session, err := s.resources.sessionByID(grant.ResourceID)
 		if err == nil {
 			return session.DeviceID
 		}
+		piSession, err := s.piSessionByID(grant.ResourceID)
+		if err == nil {
+			return piSession.DeviceID
+		}
 	}
 	return ""
+}
+
+// lockShareMutation acquires the per-device lock for the device affected by a
+// share mutation and then deviceLifecycleMu, returning a release function that
+// unlocks both in reverse order. Lock ordering (per-device before lifecycle)
+// matches the coding-agent path so grant create/update/delete serialize with
+// in-flight coding-agent operations on the same device instead of racing them
+// and revoking authorization after session.get/session.close has already
+// affected the sidecar. resolveDevice maps the mutation's resource to its
+// device; if it cannot be resolved (resource no longer exists), only the
+// lifecycle lock is taken. The returned release function is safe to call in all
+// paths and must be invoked before any network write.
+func (s *Server) lockShareMutation(resolveDevice func() (string, bool)) func() {
+	deviceID, ok := resolveDevice()
+	if ok && deviceID != "" {
+		unlockDevice := s.deviceLocks.lock(deviceID)
+		s.deviceLifecycleMu.Lock()
+		return func() {
+			s.deviceLifecycleMu.Unlock()
+			unlockDevice()
+		}
+	}
+	s.deviceLifecycleMu.Lock()
+	return func() {
+		s.deviceLifecycleMu.Unlock()
+	}
 }
 
 func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) {
@@ -1079,7 +1192,21 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid user request")
 		return
 	}
+	// Acquire the target user's operation lock before mutation so any
+	// concurrent admin update of that user serializes. auth.updateUser reads
+	// and writes the role column even for profile-only updates (req.Role nil),
+	// so without this lock a profile-only PATCH racing a demotion could read
+	// the old role and restore it after the demotion commits. Lock order
+	// matches the coding-agent path: user -> device -> lifecycle. A user lock
+	// acquisition failure fails closed rather than mutating unlocked. Lock is
+	// released before any network write.
+	unlockOp, err := s.userOpLocks.lockContext(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock user operations")
+		return
+	}
 	user, err := s.auth.updateUser(r.PathValue("id"), request)
+	unlockOp()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_update_failed", err.Error())
 		return
@@ -1094,13 +1221,25 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "invalid_json", "invalid password request")
 		return
 	}
+	// Acquire the target user's operation lock before the subscription locks so a
+	// concurrent coding-agent operation of that user serializes with the reset
+	// (lock order: userOp -> subscriptions, matching update/disable). A user
+	// lock acquisition failure fails closed rather than mutating unlocked. Both
+	// locks are released before any network write / direct lease close.
+	unlockOp, err := s.userOpLocks.lockContext(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock user operations")
+		return
+	}
 	unlock, err := s.lockUserSubscriptions(r.PathValue("id"))
 	if err != nil {
+		unlockOp()
 		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock push subscriptions")
 		return
 	}
 	err = s.auth.resetUserPassword(r.PathValue("id"), request.Password)
 	unlock()
+	unlockOp()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "password_reset_failed", err.Error())
 		return
@@ -1110,13 +1249,25 @@ func (s *Server) handleAdminResetUserPassword(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) {
+	// Acquire the target user's operation lock before mutation so a disable
+	// waits for any in-flight coding-agent operation of that user to finish
+	// (lock order matches the coding-agent path: user -> device -> lifecycle).
+	// A user lock acquisition failure fails closed rather than disabling
+	// unlocked.
+	unlockOp, err := s.userOpLocks.lockContext(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock user operations")
+		return
+	}
 	unlock, err := s.lockUserSubscriptions(r.PathValue("id"))
 	if err != nil {
+		unlockOp()
 		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock push subscriptions")
 		return
 	}
 	user, err := s.auth.setUserDisabled(r.PathValue("id"), true)
 	unlock()
+	unlockOp()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_disable_failed", err.Error())
 		return
@@ -1126,7 +1277,16 @@ func (s *Server) handleAdminDisableUser(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminEnableUser(w http.ResponseWriter, r *http.Request) {
+	// Acquire the target user's operation lock before mutation so an enable
+	// waits for any in-flight coding-agent operation of that user (lock order
+	// matches disable). Lock is released before the network write.
+	unlockOp, err := s.userOpLocks.lockContext(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "push_state_unavailable", "could not lock user operations")
+		return
+	}
 	user, err := s.auth.setUserDisabled(r.PathValue("id"), false)
+	unlockOp()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "user_enable_failed", err.Error())
 		return

@@ -1,19 +1,62 @@
 import { createInterface } from 'node:readline'
 import { stdin, stdout, stderr } from 'node:process'
+import { realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v1'
+const sepAlt = sep === '/' ? '\\' : '/'
+
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v2'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
-export const MAX_LINE_BYTES = 1 << 20
+// MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
+// scanner budget (protocol.MaxSessionCatalogBodyBytes plus bounded frame
+// overhead) so the two stay aligned; it is deliberately below the general
+// response body limit.
+export const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
+// MAX_RESULT_LINE_BYTES bounds a serialized result line written to stdout. A
+// result frame exceeding this is replaced with a small correlated error frame
+// rather than emitting a line the reader's scanner would reject.
+export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
 
 export interface SidecarCapabilities {
   health: boolean
   chat: boolean
   events: boolean
   direct: boolean
+  modelInvocation: boolean
+  projects: boolean
+  sessionCatalog: boolean
+  sessionCreate: boolean
+  sessionClose: boolean
+  multiProject: boolean
   sdkPackage: string
   sdkVersion: string
   protocolVersion: string
+}
+
+export type SidecarOperation =
+  | 'project.list'
+  | 'session.list'
+  | 'session.create'
+  | 'session.get'
+  | 'session.close'
+  | 'diagnostics.capabilities'
+  | 'diagnostics.health'
+
+export interface PiProjectResult {
+  cwd: string
+}
+
+export interface PiSessionResult {
+  nativeId: string
+  cwd: string
+  title: string
+  messageCount: number
+  createdAt: string
+  modifiedAt: string
+  persisted: boolean
+  active: boolean
 }
 
 export type Frame =
@@ -22,15 +65,532 @@ export type Frame =
   | { kind: 'event'; event: string; body?: unknown }
   | { kind: 'error'; id?: string; error: string }
 
-export class PiBridge {
-  private readonly caps: SidecarCapabilities
+interface AgentSessionRuntimeLike {
+  session: { id?: string; abort(): Promise<void> }
+  dispose(): Promise<void>
+}
 
-  constructor(sdkVersion: string, sdkPackage: string) {
+interface ActiveEntry {
+  runtime: AgentSessionRuntimeLike
+  nativeId: string
+  cwd: string
+  projectId: string
+  title: string
+  createdAt: string
+  modifiedAt: string
+  messageCount: number
+  persisted: boolean
+}
+
+export function activeKey(cwd: string, nativeId: string): string {
+	return cwd + '\x00' + nativeId
+}
+
+interface SessionManagerInstance {
+  list(cwd: string): Promise<SessionInfo[]>
+  getSessionId(): string
+  getCwd(): string
+}
+
+interface SessionManagerStatic {
+  create(cwd: string): SessionManagerInstance
+  open(path: string, sessionDir?: string, cwdOverride?: string): SessionManagerInstance
+  list(cwd: string): Promise<SessionInfo[]>
+  listAll(onProgress?: (loaded: number, total: number) => void): Promise<SessionInfo[]>
+}
+
+interface CreateAgentSessionServicesOptions {
+  cwd: string
+  agentDir?: string
+  modelRuntime?: unknown
+  modelRuntimeSignal?: unknown
+  resourceLoaderOptions?: Record<string, unknown>
+}
+
+interface SdkModule {
+  VERSION: string
+  SessionManager: SessionManagerStatic
+  ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }
+  getAgentDir(): string
+  createAgentSessionServices(options: CreateAgentSessionServicesOptions): Promise<unknown>
+  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; noTools: 'all' }): Promise<{ session: { abort(): Promise<void> }; dispose?: () => Promise<void> }>
+  createAgentSessionRuntime(createRuntime: (options: { cwd: string; agentDir: string; sessionManager: unknown }) => Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }>, options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<unknown>
+}
+
+interface SessionInfo {
+  path: string
+  id: string
+  cwd: string
+  name?: string
+  created: Date
+  modified: Date
+  messageCount: number
+  firstMessage: string
+  allMessagesText: string
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function safeTitle(cwd: string): string {
+  const base = cwd.split('/').filter(Boolean).pop() || 'project'
+  return base.replace(/[^a-zA-Z0-9_.-]/g, '_')
+}
+
+export class SidecarSessionCatalog {
+  private readonly active = new Map<string, ActiveEntry>()
+  private readonly closing = new Map<string, Promise<void>>()
+  private sessionManager: SessionManagerStatic | null = null
+  private runtimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
+
+  setSessionManager(manager: SessionManagerStatic): void {
+    this.sessionManager = manager
+  }
+
+  setRuntimeFactory(factory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>): void {
+    this.runtimeFactory = factory
+ }
+
+  // listProjects returns the canonical configured roots UNION the cwd of any
+  // persisted session whose cwd is a real directory contained under a configured
+  // root. Node realpath + path.relative is used so configured-root symlinks and
+  // persisted-session cwd are compared in canonical form; cwd outside any root
+  // is never exposed.
+  async listProjects(roots: string[]): Promise<PiProjectResult[]> {
+    const resolvedRoots = (roots || [])
+      .map((root) => this.realpathOrNull(root.replace(/\/+$/, '')))
+      .filter((r): r is string => r !== null)
+    const seen = new Set<string>(resolvedRoots)
+    const results: PiProjectResult[] = resolvedRoots.map((cwd) => ({ cwd }))
+    if (this.sessionManager) {
+      const infos = await this.sessionManager.listAll()
+      for (const info of infos) {
+        const cwd = info.cwd || ''
+        if (!cwd) continue
+        const resolved = this.realpathOrNull(cwd)
+        if (!resolved) continue
+        if (!this.underAnyRoot(resolved, resolvedRoots)) continue
+        if (seen.has(resolved)) continue
+        seen.add(resolved)
+        results.push({ cwd: resolved })
+      }
+    }
+    return results
+  }
+
+  // underAnyRoot reports whether candidate (canonical) is equal to or nested
+  // under one of the canonical roots. path.relative + path.isAbsolute give
+  // separator-safe containment without manual ".." prefix checks.
+  private underAnyRoot(candidate: string, canonicalRoots: string[]): boolean {
+    for (const root of canonicalRoots) {
+      const rel = relative(root, candidate)
+      if (rel === '') return true
+      if (isAbsolute(rel)) continue
+      if (rel === '..' || rel.startsWith('..' + sep) || rel.startsWith('..' + sepAlt)) continue
+      return true
+    }
+    return false
+  }
+
+  // realpathOrNull returns the canonical path for p, or null if it does not exist
+  // or is not a real directory.
+  private realpathOrNull(p: string): string | null {
+    if (!p) return null
+    let resolved: string
+    try {
+      resolved = realpathSync(p)
+    } catch {
+      return null
+    }
+    try {
+      if (!statSync(resolved).isDirectory()) return null
+    } catch {
+      return null
+    }
+    return resolved
+  }
+
+  // assertCwdStable re-resolves cwd NOW and asserts it still equals the pinned
+  // canonical target captured at the start of the operation (item 10). A symlink
+  // retargeted between the Agent's containment check and our SDK call would
+  // otherwise let a path escape the configured root. The early-return bypass
+  // (pinnedCanonical === cwd -> no-op) is removed: when the pin resolved to a
+  // canonical-string directory (realpath succeeded and returned cwd itself), an
+  // attacker may have replaced that directory with an out-of-root symlink in the
+  // meantime, and realpath(cwd) now resolves to the symlink target so the
+  // mismatch is caught. When the pin did NOT resolve (path did not exist at pin
+  // time, pinned fell back to the raw cwd), we record that and only enforce the
+  // check once the path does resolve: if it later resolves to something other
+  // than the pinned raw cwd, the directory was created/retargeted and must be
+  // rejected. Because the SDK accepts path strings (not dir FDs), a residual
+  // TOCTOU window remains between this check and the SDK call; this narrows it
+  // to a single realpathSync->use step.
+  private assertCwdStable(cwd: string, pinnedCanonical: string, pinResolved: boolean): void {
+    const now = this.realpathOrNull(cwd)
+    if (pinResolved) {
+      // Pin resolved to a canonical target: any change (including replacement by
+      // an out-of-root symlink) is a mismatch.
+      if (now !== pinnedCanonical) {
+        throw new Error(`cwd stability check failed: ${cwd} now resolves to ${now ?? 'null'}, expected ${pinnedCanonical}`)
+      }
+      return
+    }
+    // Pin did not resolve (path absent at pin time). Only flag a change if the
+    // path NOW resolves to something other than the raw pinned cwd — i.e. it was
+    // created or replaced since the pin. Still-absent is stable.
+    if (now !== null && now !== pinnedCanonical) {
+      throw new Error(`cwd stability check failed: ${cwd} now resolves to ${now}, expected ${pinnedCanonical}`)
+    }
+  }
+
+  // listSessions merges persisted and active sessions for the target cwd.
+  // When a tuple (cwd+nativeId) is both persisted and active, the active entry
+  // wins so the same session is never returned twice. Persisted discovery uses
+  // listAll filtered by canonical realpath (item 5): the SDK may store records
+  // under a lexical symlink cwd that resolves to the same canonical target we
+  // were given, so a literal list(cwd) would miss them. We never expose the
+  // lexical path — returned cwds use the canonical target or the SDK-recorded
+  // cwd when it resolves equivalently.
+  async listSessions(cwd?: string): Promise<PiSessionResult[]> {
+    const byKey = new Map<string, PiSessionResult>()
+    if (cwd && this.sessionManager) {
+      const targetCanonical = this.realpathOrNull(cwd)
+      const infos = await this.sessionManager.listAll()
+      for (const info of infos) {
+        const nativeId = info.id
+        const infoCwd: string = info.cwd || cwd
+        // Include the record if its cwd matches lexically, or if neither side
+        // resolves but they are equal, or — the symlink case — if both resolve to
+        // the same canonical directory.
+        const infoCanonical = this.realpathOrNull(infoCwd)
+        const matches = infoCwd === cwd
+          || (targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical)
+          || (targetCanonical === null && infoCanonical === null && infoCwd === cwd)
+        if (!matches) continue
+        // Expose the canonical target cwd (not the lexical alias) so the Agent
+        // sees a path that still round-trips through its containment check.
+        const cwdOut = targetCanonical ?? infoCwd
+        byKey.set(activeKey(cwdOut, nativeId), this.toPersistedSummary({ ...info, cwd: cwdOut }))
+      }
+    }
+    for (const [key, entry] of this.active) {
+      if (cwd && entry.cwd !== cwd) continue
+      byKey.set(key, {
+        nativeId: entry.nativeId,
+        cwd: entry.cwd,
+        title: entry.title,
+        messageCount: entry.messageCount,
+        createdAt: entry.createdAt,
+        modifiedAt: entry.modifiedAt,
+        persisted: entry.persisted,
+        active: true,
+      })
+    }
+    return [...byKey.values()]
+  }
+
+  activeEntry(cwd: string, sessionId: string): ActiveEntry | undefined {
+    return this.active.get(activeKey(cwd, sessionId))
+  }
+
+  async createSession(params: { cwd: string; projectId?: string; title?: string; signal?: AbortSignal }): Promise<PiSessionResult> {
+    if (!this.runtimeFactory || !this.sessionManager) {
+      throw new Error('runtime factory not configured')
+    }
+    const cwd = params.cwd
+    // Pin the canonical target now and revalidate immediately before each SDK
+    // call so a retargeted symlink cannot escape the configured root (item 10).
+    const pinnedRaw = this.realpathOrNull(cwd)
+    const pinned = pinnedRaw ?? cwd
+    const pinResolved = pinnedRaw !== null
+    if (params.signal?.aborted) {
+      throw new Error('session create canceled')
+    }
+    this.assertCwdStable(cwd, pinned, pinResolved)
+    const manager = this.sessionManager.create(cwd)
+    const nativeId = manager.getSessionId()
+    const key = activeKey(cwd, nativeId)
+    const existing = this.active.get(key)
+    if (existing) {
+      return {
+        nativeId: existing.nativeId,
+        cwd: existing.cwd,
+        title: existing.title,
+        messageCount: 0,
+        createdAt: existing.createdAt,
+        modifiedAt: existing.createdAt,
+        persisted: false,
+        active: true,
+      }
+    }
+    const runtime = await this.runtimeFactory(manager, cwd)
+    // If canceled after the runtime was constructed, abort + dispose it and
+    // never insert it into the active map (C7). If disposal fails, retain the
+    // runtime in the closing map so disposeAll/retry can still target it
+    // instead of dropping an untracked runtime (item 6).
+    if (params.signal?.aborted) {
+      try {
+        await this.disposeRuntime(runtime)
+      } catch (err) {
+        this.retainForCleanup(nativeId, cwd, runtime)
+        throw err instanceof Error ? err : new Error('session create canceled')
+      }
+      throw new Error('session create canceled')
+    }
+    const entry: ActiveEntry = {
+      runtime,
+      nativeId,
+      cwd,
+      projectId: params.projectId || '',
+      title: params.title || safeTitle(cwd),
+      createdAt: nowIso(),
+      modifiedAt: nowIso(),
+      messageCount: 0,
+      persisted: false,
+    }
+    this.active.set(key, entry)
+    return {
+      nativeId: entry.nativeId,
+      cwd: entry.cwd,
+      title: entry.title,
+      messageCount: 0,
+      createdAt: entry.createdAt,
+      modifiedAt: entry.createdAt,
+      persisted: false,
+      active: true,
+    }
+  }
+
+  // getSession resolves an active entry, or for a persisted session opens it via
+  // the SDK path, builds a runtime, stores it active, and returns
+  // persisted:true active:true (D9). Canceled after runtime construction aborts
+  // + disposes the runtime and never inserts it (C7).
+  async getSession(params: { sessionId: string; cwd?: string; signal?: AbortSignal }): Promise<PiSessionResult> {
+    if (!params.cwd) {
+      throw new Error('cwd is required')
+    }
+    const entry = this.activeEntry(params.cwd, params.sessionId)
+    if (entry) {
+      return {
+        nativeId: entry.nativeId,
+        cwd: entry.cwd,
+        title: entry.title,
+        messageCount: entry.messageCount,
+        createdAt: entry.createdAt,
+        modifiedAt: entry.modifiedAt,
+        persisted: entry.persisted,
+        active: true,
+      }
+    }
+    if (!this.runtimeFactory || !this.sessionManager) {
+      throw new Error('SessionManager unavailable')
+    }
+    const pinnedRaw = this.realpathOrNull(params.cwd)
+    const pinned = pinnedRaw ?? params.cwd
+    const pinResolved = pinnedRaw !== null
+    if (params.signal?.aborted) {
+      throw new Error('session get canceled')
+    }
+    this.assertCwdStable(params.cwd, pinned, pinResolved)
+    // Use listAll filtered by canonical realpath so a session recorded under a
+    // lexical symlink cwd is still found by its canonical target (item 5).
+    const targetCanonical = this.realpathOrNull(params.cwd)
+    const allInfos = await this.sessionManager.listAll()
+    const match = allInfos.find((info) => {
+      if (info.id !== params.sessionId) return false
+      const infoCwd: string = info.cwd || params.cwd || ''
+      if (infoCwd === params.cwd) return true
+      const infoCanonical = this.realpathOrNull(infoCwd)
+      return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
+    })
+    if (!match) {
+      throw new Error('session not found')
+    }
+    // Open only via the SDK-returned path (D9).
+    this.assertCwdStable(params.cwd, pinned, pinResolved)
+    const manager = this.sessionManager.open(match.path, undefined, params.cwd)
+    const runtime = await this.runtimeFactory(manager, params.cwd)
+    if (params.signal?.aborted) {
+      try {
+        await this.disposeRuntime(runtime)
+      } catch (err) {
+        this.retainForCleanup(match.id, params.cwd, runtime)
+        throw err instanceof Error ? err : new Error('session get canceled')
+      }
+      throw new Error('session get canceled')
+    }
+    const nativeId = match.id
+    const stored: ActiveEntry = {
+      runtime,
+      nativeId,
+      cwd: params.cwd,
+      projectId: '',
+      title: match.name || safeTitle(params.cwd),
+      createdAt: match.created.toISOString(),
+      modifiedAt: match.modified.toISOString(),
+      messageCount: match.messageCount,
+      persisted: true,
+    }
+    this.active.set(activeKey(params.cwd, nativeId), stored)
+    return {
+      nativeId,
+      cwd: params.cwd,
+      title: stored.title,
+      messageCount: match.messageCount,
+      createdAt: match.created.toISOString(),
+      modifiedAt: match.modified.toISOString(),
+      persisted: true,
+      active: true,
+    }
+  }
+
+  private async disposeRuntime(runtime: AgentSessionRuntimeLike): Promise<void> {
+    try {
+      await runtime.session.abort()
+    } catch {
+      // ignore
+    }
+    try {
+      await runtime.dispose()
+    } catch {
+      // ignore
+    }
+  }
+
+  // closeSession targets a single (cwd, nativeId) tuple and disposes the
+  // runtime exactly once even under concurrent duplicate closes. Disposal
+  // failure is never silently dropped: the entry is removed from the active map
+  // only after abort AND dispose both succeed, so tracking is retained for retry
+  // and the failure propagates to the caller. The entry is registered in the
+  // closing map before the first await so disposeAll never double-disposes it.
+  async closeSession(params: { sessionId: string; cwd?: string }): Promise<{ ok: true; sessionId: string }> {
+    if (!params.cwd) {
+      throw new Error('cwd is required')
+    }
+    const key = activeKey(params.cwd, params.sessionId)
+    const active = this.active.get(key)
+    if (!active) {
+      const pending = this.closing.get(key)
+      if (pending) {
+        await pending
+      }
+      return { ok: true, sessionId: params.sessionId }
+    }
+    const existing = this.closing.get(key)
+    if (existing) {
+      await existing
+      return { ok: true, sessionId: params.sessionId }
+    }
+    const entry = active
+    // Move out of active immediately so disposeAll never double-disposes this
+    // entry (it now lives in the closing map). On failure we move it back into
+    // active so tracking is retained for retry; only on success is it dropped.
+    this.active.delete(key)
+    const closing = this.disposeEntry(entry)
+      .catch((err) => { this.active.set(key, entry); throw err })
+      .finally(() => { this.closing.delete(key) })
+    this.closing.set(key, closing)
+    await closing
+    return { ok: true, sessionId: params.sessionId }
+  }
+
+  // disposeEntry attempts abort then dispose and propagates a combined error if
+  // either fails. It never swallows failures so callers can retain tracking and
+  // retry.
+  private async disposeEntry(entry: ActiveEntry): Promise<void> {
+    let abortErr: unknown
+    try {
+      await entry.runtime.session.abort()
+    } catch (err) {
+      abortErr = err
+    }
+    let disposeErr: unknown
+    try {
+      await entry.runtime.dispose()
+    } catch (err) {
+      disposeErr = err
+    }
+    if (abortErr !== undefined || disposeErr !== undefined) {
+      const parts: string[] = []
+      if (abortErr !== undefined) { parts.push(`abort failed: ${abortErr instanceof Error ? abortErr.message : String(abortErr)}`) }
+      if (disposeErr !== undefined) { parts.push(`dispose failed: ${disposeErr instanceof Error ? disposeErr.message : String(disposeErr)}`) }
+      throw new Error(`session cleanup failed: ${parts.join('; ')}`)
+    }
+  }
+
+  // retainForCleanup registers a runtime that must still be disposed (e.g. a
+  // cancel-after-construction whose disposal failed) into the closing map so
+  // disposeAll can target it for cleanup/retry instead of dropping an untracked
+  // runtime (item 6). The entry is never inserted into the active map.
+  private retainForCleanup(nativeId: string, cwd: string, runtime: AgentSessionRuntimeLike): void {
+    const key = activeKey(cwd, nativeId)
+    if (this.closing.has(key)) return
+    const entry: ActiveEntry = {
+      runtime,
+      nativeId,
+      cwd,
+      projectId: '',
+      title: '',
+      createdAt: nowIso(),
+      modifiedAt: nowIso(),
+      messageCount: 0,
+      persisted: false,
+    }
+    this.closing.set(key, this.disposeEntry(entry).finally(() => { this.closing.delete(key) }))
+  }
+
+  // disposeAll attempts every entry without short-circuiting, so no failure is
+  // silently lost. It never double-disposes an entry that closeSession is already
+  // tearing down: such entries live in the closing map (not active), so disposeAll
+  // joins their in-flight promises instead of disposing again. If any cleanup
+  // fails it throws an aggregate describing all rejected entries.
+  async disposeAll(): Promise<void> {
+    const entries = [...this.active.entries()]
+    this.active.clear()
+    const closing = [...this.closing.values()]
+    const results = await Promise.allSettled([
+      ...entries.map(([, entry]) => this.disposeEntry(entry)),
+      ...closing,
+    ])
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    if (rejected.length > 0) {
+      const msgs = rejected.map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)))
+      throw new Error(`disposeAll: ${rejected.length} cleanup(s) failed: ${msgs.join('; ')}`)
+    }
+  }
+
+  private toPersistedSummary(info: SessionInfo): PiSessionResult {
+    return {
+      nativeId: info.id,
+      cwd: info.cwd || '',
+      title: info.name || '',
+      messageCount: info.messageCount,
+      createdAt: info.created.toISOString(),
+      modifiedAt: info.modified.toISOString(),
+      persisted: true,
+      active: false,
+    }
+  }
+}
+
+class PiBridge {
+  private readonly caps: SidecarCapabilities
+  private readonly catalog: SidecarSessionCatalog
+
+  constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog) {
+    this.catalog = catalog
     this.caps = {
       health: true,
       chat: false,
       events: false,
       direct: false,
+      modelInvocation: false,
+      projects: true,
+      sessionCatalog: true,
+      sessionCreate: true,
+      sessionClose: true,
+      multiProject: true,
       sdkPackage,
       sdkVersion,
       protocolVersion: SIDE_PROTOCOL_VERSION,
@@ -41,14 +601,72 @@ export class PiBridge {
     return this.caps
   }
 
-  handle(method: string, path: string): { status: number; body: unknown; ok: boolean } {
-    if (method === 'GET' && path === '/cm/backend-capabilities') {
-      return { status: 200, ok: true, body: this.caps }
+  async handle(operation: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; body: unknown; ok: boolean }> {
+    try {
+      switch (operation) {
+        case 'project.list': {
+          const roots = this.extractRoots(params)
+          const projects = await this.catalog.listProjects(roots)
+          return { status: 200, ok: true, body: { projects } }
+        }
+        case 'session.list': {
+          const cwd = typeof params.cwd === 'string' ? params.cwd : undefined
+          const sessions = await this.catalog.listSessions(cwd)
+          return { status: 200, ok: true, body: { sessions } }
+        }
+        case 'session.create': {
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!cwd) {
+            return { status: 400, ok: false, body: { error: 'cwd is required' } }
+          }
+          const projectId = typeof params.projectId === 'string' ? params.projectId : ''
+          const title = typeof params.title === 'string' ? params.title : ''
+          const summary = await this.catalog.createSession({ cwd, projectId, title, signal })
+          return { status: 200, ok: true, body: { session: summary } }
+        }
+        case 'session.get': {
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          if (!sessionId) {
+            return { status: 400, ok: false, body: { error: 'sessionId is required' } }
+          }
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!cwd) {
+            return { status: 400, ok: false, body: { error: 'cwd is required' } }
+          }
+          const summary = await this.catalog.getSession({ sessionId, cwd, signal })
+          return { status: 200, ok: true, body: { session: summary } }
+        }
+        case 'session.close': {
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          if (!sessionId) {
+            return { status: 400, ok: false, body: { error: 'sessionId is required' } }
+          }
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!cwd) {
+            return { status: 400, ok: false, body: { error: 'cwd is required' } }
+          }
+          const result = await this.catalog.closeSession({ sessionId, cwd })
+          return { status: 200, ok: true, body: result }
+        }
+        case 'diagnostics.capabilities':
+          return { status: 200, ok: true, body: this.caps }
+        case 'diagnostics.health':
+          return { status: 200, ok: true, body: { status: 'ok', sdkVersion: this.caps.sdkVersion, protocolVersion: this.caps.protocolVersion } }
+        default:
+          return { status: 501, ok: false, body: { error: 'unsupported operation', operation } }
+      }
+    } catch (err) {
+      return { status: 500, ok: false, body: { error: (err as Error).message } }
     }
-    if (method === 'GET' && path === '/global/health') {
-      return { status: 200, ok: true, body: { status: 'ok', sdkVersion: this.caps.sdkVersion, protocolVersion: this.caps.protocolVersion } }
+  }
+
+  private extractRoots(params: Record<string, unknown>): string[] {
+    if (!Array.isArray(params.roots)) return []
+    const roots: string[] = []
+    for (const r of params.roots) {
+      if (typeof r === 'string' && r.length > 0) roots.push(r)
     }
-    return { status: 501, ok: false, body: { error: 'unsupported request', path } }
+    return roots
   }
 }
 
@@ -57,14 +675,15 @@ function fatal(message: string): never {
   process.exit(1)
 }
 
-async function verifySdk(): Promise<{ version: string; pkg: string }> {
+async function verifySdk(): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
   let mod: unknown
   try {
     mod = await import(EXPECTED_SDK_PACKAGE)
   } catch (err) {
     fatal(`failed to import SDK: ${(err as Error).message}`)
   }
-  const required = ['createAgentSession', 'createAgentSessionRuntime', 'ModelRuntime', 'SessionManager']
+  const sdk = mod as SdkModule
+  const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'ModelRuntime', 'SessionManager', 'getAgentDir']
   for (const name of required) {
     const value = (mod as Record<string, unknown>)[name]
     if (typeof value !== 'function') {
@@ -79,53 +698,244 @@ async function verifySdk(): Promise<{ version: string; pkg: string }> {
   if (version !== EXPECTED_SDK_VERSION) {
     fatal(`SDK version mismatch: expected ${EXPECTED_SDK_VERSION}, got ${version}`)
   }
-  return { version, pkg: EXPECTED_SDK_PACKAGE }
+  const SessionManager = sdk.SessionManager
+  // buildCredentialStore returns a minimal in-memory CredentialStore that never
+  // reads auth.json and never executes command-backed API keys. Catalog-only
+  // operations must not touch real credentials or model configuration even when
+  // PI_OFFLINE is unset; supplying this empty store (plus refreshOnCreate:false)
+  // keeps ModelRuntime construction hermetic. See item 1.
+  const buildCredentialStore = (): {
+    read(providerId: string): Promise<undefined>
+    list(): Promise<readonly []>
+    modify(providerId: string, fn: (current: undefined) => Promise<undefined>): Promise<undefined>
+    delete(providerId: string): Promise<void>
+  } => ({
+    async read() { return undefined },
+    async list() { return [] },
+    async modify(_providerId, fn) { return fn(undefined) },
+    async delete() {},
+  })
+
+  // sharedModelRuntime is constructed once with an empty credential store and no
+  // initial catalog/availability refresh, then reused for every session. Because
+  // it never opens auth.json, command-backed keys cannot be executed by
+  // catalog-only request paths.
+  const sharedModelRuntime = await (sdk.ModelRuntime as {
+    create(opts?: Record<string, unknown>): Promise<unknown>
+  }).create({
+    credentials: buildCredentialStore(),
+    refreshOnCreate: false,
+    allowModelNetwork: false,
+    // Hermeticity (item 7): suppress ambient provider auth/model discovery. An
+    // empty credential store plus modelsPath:null ensures ModelRuntime.create
+    // never reads auth.json/models.json and never executes command-backed API
+    // keys, even when PI_CODING_AGENT_DIR or provider env vars are set.
+    modelsPath: null,
+  })
+
+  const createRuntimeFactory = async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
+    const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
+      const services = await sdk.createAgentSessionServices({
+        cwd: options.cwd,
+        agentDir: options.agentDir,
+        modelRuntime: sharedModelRuntime,
+        resourceLoaderOptions: {
+          noExtensions: true,
+          noSkills: true,
+          noPromptTemplates: true,
+          noThemes: true,
+          noContextFiles: true,
+        },
+      })
+      const created = await sdk.createAgentSessionFromServices({
+        services,
+        sessionManager: options.sessionManager,
+        noTools: 'all',
+      })
+      return { ...(created as object), services, diagnostics: (services as { diagnostics: unknown }).diagnostics } as { session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }
+    }
+    const runtime = await sdk.createAgentSessionRuntime(factory, { cwd, agentDir: sdk.getAgentDir(), sessionManager: manager as unknown }) as { session: { id?: string; abort(): Promise<void> }; dispose: () => Promise<void> }
+    return {
+      session: {
+        id: runtime.session.id,
+        // Do NOT swallow abort errors: closeSession relies on the rejection to
+        // retain the entry for retry (item 6). Propagate so callers can track.
+        abort: async () => { await runtime.session.abort() },
+      },
+      // Do NOT swallow dispose errors: closeSession relies on the rejection to
+      // retain the entry for retry (item 6). Propagate so callers can track.
+      dispose: async () => { await runtime.dispose() },
+    }
+  }
+  return { version, pkg: EXPECTED_SDK_PACKAGE, SessionManager, createRuntimeFactory }
 }
 
 function writeFrame(frame: Frame): void {
   stdout.write(JSON.stringify(frame) + '\n')
 }
 
-function parseLine(line: string, bridge: PiBridge): void {
-  let req: unknown
-  try {
-    req = JSON.parse(line)
-  } catch {
-    writeFrame({ kind: 'error', id: undefined, error: 'malformed request' })
+// writeResultFrame writes a result frame, bounding the serialized line. If the
+// result body is too large to emit safely, it emits a small correlated error
+// frame instead (E10).
+function writeResultFrame(id: string, ok: boolean, status: number, body: unknown): void {
+  const frame: Frame = { kind: 'result', id, ok, status, body }
+  if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > MAX_RESULT_LINE_BYTES) {
+    writeFrame({ kind: 'error', id, error: 'result too large' })
     return
   }
-  if (typeof req !== 'object' || req === null) {
-    writeFrame({ kind: 'error', error: 'malformed request' })
-    return
-  }
-  const record = req as Record<string, unknown>
-  if (record.type !== 'request' || typeof record.id !== 'string') {
-    writeFrame({ kind: 'error', id: record.id as string | undefined, error: 'malformed request' })
-    return
-  }
-  if (typeof record.method !== 'string' || typeof record.path !== 'string') {
-    writeFrame({ kind: 'error', id: record.id as string, error: 'malformed request' })
-    return
-  }
-  const { status, body, ok } = bridge.handle(record.method as string, record.path as string)
-  writeFrame({ kind: 'result', id: record.id as string, ok, status, body })
+  writeFrame(frame)
 }
 
+interface RequestFrame {
+  type: 'request'
+  id: string
+  operation?: string
+  params?: Record<string, unknown>
+}
+
+interface CancelFrame {
+  type: 'cancel'
+  id: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  return value as Record<string, unknown>
+}
+
+function isRequestFrame(value: unknown): value is RequestFrame {
+  const record = asRecord(value)
+  if (!record) return false
+  return record.type === 'request' && typeof record.id === 'string'
+}
+
+function isCancelFrame(value: unknown): value is CancelFrame {
+  const record = asRecord(value)
+  if (!record) return false
+  return record.type === 'cancel' && typeof record.id === 'string'
+}
+
+// MAX_PENDING_REQUESTS bounds the number of concurrently registered request
+// controllers. A slow or unresponsive sidecar (or a client that fires many
+// requests without reading responses) cannot make the bridge accumulate
+// unbounded in-flight state: once the limit is reached, new requests are
+// rejected with a correlated 503-ish error frame instead of being queued. This
+// bounds the per-request AbortController/map-entry memory. The serialized
+// promise chain (one catalog mutation at a time) and listAll()'s full directory
+// scan remain residual local-memory risks that are bounded elsewhere (request
+// body limits, MAX_LINE_BYTES) but not eliminated.
+const MAX_PENDING_REQUESTS = 64
+
+// readLines reads stdio v2 frames. Requests are dispatched through a serialized
+// promise chain (one at a time) so catalog mutations are not concurrent; each
+// request carries its own AbortController registered by id. Cancel frames abort
+// the matching controller immediately, without waiting for the queue. The
+// returned promise resolves only after the queue drains, so callers awaiting it
+// (before EOF disposeAll) see all in-flight work settle.
 async function readLines(bridge: PiBridge): Promise<void> {
   const rl = createInterface({ input: stdin, terminal: false, crlfDelay: Infinity })
+  const controllers = new Map<string, AbortController>()
+  let queue: Promise<void> = Promise.resolve()
+  const running = new AbortController()
+  const pending = { count: 0 }
   for await (const line of rl) {
+    if (running.signal.aborted) break
     if (line.length === 0) continue
     if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
       writeFrame({ kind: 'error', error: 'line too long' })
       continue
     }
-    parseLine(line, bridge)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      writeFrame({ kind: 'error', id: undefined, error: 'malformed request' })
+      continue
+    }
+    if (isCancelFrame(parsed)) {
+      // Abort the controller for this id immediately so the queued handler (or
+      // an in-flight bridge.handle) short-circuits on signal.aborted. Keep the
+      // controller registered and the count reserved until the queued/running
+      // operation actually settles, so the id cannot be reused and the count
+      // stays accurate. The terminal frame emitted on settlement (below) clears
+      // the reservation exactly once.
+      const ctl = controllers.get(parsed.id)
+      if (ctl) {
+        ctl.abort()
+      }
+      continue
+    }
+    if (!isRequestFrame(parsed)) {
+      const id = asRecord(parsed)?.id as string | undefined
+      writeFrame({ kind: 'error', id, error: 'malformed request' })
+      continue
+    }
+    if (typeof parsed.operation !== 'string' || parsed.operation === '') {
+      writeFrame({ kind: 'error', id: parsed.id, error: 'malformed request' })
+      continue
+    }
+    if (controllers.has(parsed.id)) {
+      // A request with this id is already in flight; reject the duplicate so a
+      // stale controller is never silently overwritten.
+      writeFrame({ kind: 'error', id: parsed.id, error: 'duplicate request id' })
+      continue
+    }
+    if (pending.count >= MAX_PENDING_REQUESTS) {
+      // Bounded queue: refuse rather than accumulate unbounded in-flight state.
+      writeFrame({ kind: 'error', id: parsed.id, error: 'too many pending requests' })
+      continue
+    }
+    const controller = new AbortController()
+    controllers.set(parsed.id, controller)
+    pending.count++
+    const id = parsed.id
+    const op = parsed.operation
+    const params = (parsed.params ?? {}) as Record<string, unknown>
+    queue = queue.then(async () => {
+      try {
+        // Keep the controller registered until past the abort check so a cancel
+        // arriving while a request is in flight can still find and abort it.
+        if (controller.signal.aborted) {
+          // Canceled before dispatch: emit one correlated terminal canceled
+          // frame (status 499 / code "canceled") instead of returning
+          // silently, so the reader's cancel bookkeeping can settle.
+          writeFrame({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+          return
+        }
+        const { status, body, ok } = await bridge.handle(op, params, controller.signal)
+        if (controller.signal.aborted) {
+          // Canceled during/after handling: the operation was aborted; emit one
+          // correlated terminal canceled frame so the reader can settle.
+          writeFrame({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+          return
+        }
+        writeResultFrame(id, ok, status, body)
+      } finally {
+        // Release the reservation exactly once, and only if this exact
+        // controller still owns the id (a newer duplicate must not be
+        // released). This is the single decrement point, so pending.count
+        // stays accurate across normal, canceled, and duplicate-rejected paths.
+        if (controllers.get(id) === controller) {
+          controllers.delete(id)
+          pending.count = Math.max(0, pending.count - 1)
+        }
+      }
+    })
   }
+  running.abort()
+  controllers.forEach((ctl) => ctl.abort())
+  controllers.clear()
+  // Await the serialized queue so in-flight request handling settles before the
+  // caller disposes the catalog on EOF.
+  await queue
 }
 
 async function main(): Promise<void> {
-  const { version, pkg } = await verifySdk()
-  const bridge = new PiBridge(version, pkg)
+  const { version, pkg, SessionManager, createRuntimeFactory } = await verifySdk()
+  const catalog = new SidecarSessionCatalog()
+  catalog.setSessionManager(SessionManager)
+  catalog.setRuntimeFactory(createRuntimeFactory)
+  const bridge = new PiBridge(version, pkg, catalog)
 
   writeFrame({
     kind: 'ready',
@@ -135,10 +945,22 @@ async function main(): Promise<void> {
     protocolVersion: SIDE_PROTOCOL_VERSION,
   })
 
-  await readLines(bridge)
+  try {
+    await readLines(bridge)
+  } finally {
+    await catalog.disposeAll()
+  }
 }
 
-main().catch((err) => {
-  stderr.write(`sidecar error: ${(err as Error).message}\n`)
-  process.exit(1)
-})
+// Use pathToFileURL(resolve(process.argv[1])).href so paths containing spaces or
+// '#' compare correctly against import.meta.url (E13).
+const argv1 = process.argv[1]
+if (argv1) {
+  const entryHref = pathToFileURL(resolve(argv1)).href
+  if (entryHref === import.meta.url) {
+    main().catch((err) => {
+      stderr.write(`sidecar error: ${(err as Error).message}\n`)
+      process.exit(1)
+    })
+  }
+}

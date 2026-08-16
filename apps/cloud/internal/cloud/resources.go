@@ -10,8 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+
+	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 const (
@@ -321,7 +325,12 @@ UNION ALL
 SELECT s.device_id, g.role
 FROM resource_grants g
 JOIN opencode_sessions s ON s.id = g.resource_id
-WHERE g.resource_type = ? AND g.user_id = ?`, resourceTypeProject, userID, resourceTypeSession, userID)
+WHERE g.resource_type = ? AND g.user_id = ?
+UNION ALL
+SELECT ps.device_id, g.role
+FROM resource_grants g
+JOIN pi_sessions ps ON ps.id = g.resource_id
+WHERE g.resource_type = ? AND g.user_id = ?`, resourceTypeProject, userID, resourceTypeSession, userID, resourceTypeSession, userID)
 	if err != nil {
 		return roles
 	}
@@ -343,7 +352,12 @@ func (s *resourceStore) sessionGrantRoleForProject(projectID string, userID stri
 SELECT g.role
 FROM resource_grants g
 JOIN opencode_sessions s ON s.id = g.resource_id
-WHERE g.resource_type = ? AND g.user_id = ? AND s.project_id = ?`, resourceTypeSession, userID, projectID)
+WHERE g.resource_type = ? AND g.user_id = ? AND s.project_id = ?
+UNION ALL
+SELECT g.role
+FROM resource_grants g
+JOIN pi_sessions ps ON ps.id = g.resource_id
+WHERE g.resource_type = ? AND g.user_id = ? AND ps.project_id = ?`, resourceTypeSession, userID, projectID, resourceTypeSession, userID, projectID)
 	if err != nil {
 		return ""
 	}
@@ -359,6 +373,33 @@ WHERE g.resource_type = ? AND g.user_id = ? AND s.project_id = ?`, resourceTypeS
 		return resourceRoleViewer
 	}
 	return ""
+}
+
+// piSessionGrantsForProject returns the set of canonical pi_session IDs the user
+// holds a direct session grant on within the given project. Used to filter a
+// session.list response down to exactly the sessions a session-grant-only caller
+// may see.
+func (s *resourceStore) piSessionGrantsForProject(userID string, projectID string) map[string]bool {
+	grants := map[string]bool{}
+	if s == nil || s.db == nil || userID == "" || projectID == "" {
+		return grants
+	}
+	rows, err := s.db.Query(`
+SELECT g.resource_id
+FROM resource_grants g
+JOIN pi_sessions ps ON ps.id = g.resource_id
+WHERE g.resource_type = ? AND g.user_id = ? AND ps.project_id = ?`, resourceTypeSession, userID, projectID)
+	if err != nil {
+		return grants
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			grants[id] = true
+		}
+	}
+	return grants
 }
 
 func (s *resourceStore) sessionCatalogVisibilityRevision(userID string, deviceID string, projectID string) string {
@@ -378,7 +419,12 @@ SELECT g.resource_type, g.resource_id, g.role
 FROM resource_grants g
 JOIN opencode_sessions s ON s.id = g.resource_id
 WHERE g.user_id = ? AND g.resource_type = ? AND s.project_id = ?
-ORDER BY resource_type, resource_id, role`, userID, resourceTypeDevice, deviceID, userID, resourceTypeProject, projectID, userID, resourceTypeSession, projectID)
+UNION ALL
+SELECT g.resource_type, g.resource_id, g.role
+FROM resource_grants g
+JOIN pi_sessions ps ON ps.id = g.resource_id
+WHERE g.user_id = ? AND g.resource_type = ? AND ps.project_id = ?
+ORDER BY resource_type, resource_id, role`, userID, resourceTypeDevice, deviceID, userID, resourceTypeProject, projectID, userID, resourceTypeSession, projectID, userID, resourceTypeSession, projectID)
 	if err != nil {
 		return ""
 	}
@@ -413,7 +459,10 @@ func (s *resourceStore) visibleSessionsForProject(projectID string, userID strin
 		return roles
 	}
 	projectRole := s.grantRole(resourceTypeProject, projectID, userID)
-	rows, err := s.db.Query("SELECT id FROM opencode_sessions WHERE project_id = ?", projectID)
+	rows, err := s.db.Query(`
+SELECT id FROM opencode_sessions WHERE project_id = ?
+UNION ALL
+SELECT id FROM pi_sessions WHERE project_id = ? AND active = 1`, projectID, projectID)
 	if err != nil {
 		return roles
 	}
@@ -563,6 +612,68 @@ ORDER BY s.seen_at DESC, s.title, s.id`, ownerUserID, resourceTypeSession)
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
+}
+
+// listOwnedSharedPiSessions returns Pi sessions owned by ownerUserID that carry
+// a direct session grant, mapped to the neutral sessionResource view (no
+// opencode-specific fields). Combined with listOwnedSharedSessions by
+// listOwnedSharedSessionsAll.
+func (s *resourceStore) listOwnedSharedPiSessions(ownerUserID string) ([]sessionResource, error) {
+	if s == nil || s.db == nil || ownerUserID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), '' AS opencode_project_id, ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), '' AS updated_at, 0 AS last_activity_time, ps.seen_at, NULL AS parent_id
+FROM pi_sessions ps
+WHERE ps.owner_user_id = ?
+  AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = ps.id)
+ORDER BY ps.seen_at DESC, ps.title, ps.id`, ownerUserID, resourceTypeSession)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []sessionResource
+	for rows.Next() {
+		var session sessionResource
+		var seenAtText string
+		var parentID sql.NullString
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &parentID); err != nil {
+			return nil, err
+		}
+		session.AccessRole = "owner"
+		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+		session.ParentID = nil
+		if parentID.Valid {
+			v := parentID.String
+			session.ParentID = &v
+		}
+		session.ParentState = parentState(session.ParentID)
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
+// listOwnedSharedSessionsAll combines opencode and Pi owned-shared sessions.
+func (s *resourceStore) listOwnedSharedSessionsAll(ownerUserID string) ([]sessionResource, error) {
+	sessions, err := s.listOwnedSharedSessions(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	piSessions, err := s.listOwnedSharedPiSessions(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	sessions = append(sessions, piSessions...)
+	sort.Slice(sessions, func(i, j int) bool {
+		if !sessions[i].SeenAt.Equal(sessions[j].SeenAt) {
+			return sessions[i].SeenAt.After(sessions[j].SeenAt)
+		}
+		if sessions[i].Title != sessions[j].Title {
+			return sessions[i].Title < sessions[j].Title
+		}
+		return sessions[i].ID < sessions[j].ID
+	})
+	return sessions, nil
 }
 
 func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
@@ -963,6 +1074,16 @@ func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID stri
 	rows := make([]sessionUpsertRow, 0, len(sessions))
 	for _, session := range sessions {
 		if session.ID == "" {
+			continue
+		}
+		// OpenCode session IDs live in the "ses_" namespace. A reserved Pi
+		// canonical id ("pis_") must never be persisted as an OpenCode session
+		// row, or it could collide with a Pi session in shared lookups (req #1).
+		if strings.HasPrefix(session.ID, protocol.PiSessionIDPrefix) {
+			zap.L().Warn("refusing to persist reserved Pi session id as OpenCode session",
+				zap.String("sessionID", session.ID),
+				zap.String("deviceID", deviceID),
+			)
 			continue
 		}
 		directory := cleanDirectory(session.Directory)

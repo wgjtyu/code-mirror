@@ -234,6 +234,11 @@ var (
 func (s *Server) projectSessionListRequest(user User, r *http.Request) (projectResource, string, string, int, *sessionCatalogCursor, error) {
 	project, err := s.resources.projectByID(r.PathValue("id"))
 	deviceID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
+	// A Pi project must not surface through the generic OpenCode session route;
+	// return the same non-disclosing 404 as the other generic project routes.
+	if err == nil && s.isPiBackendProject(project) {
+		return projectResource{}, "", "", 0, nil, errProjectNotFound
+	}
 	if err != nil || deviceID == "" || project.DeviceID != deviceID || s.projectAccessRole(user, project) == "" {
 		return projectResource{}, "", "", 0, nil, errProjectNotFound
 	}
