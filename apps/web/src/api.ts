@@ -791,7 +791,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 // OpenCode-only: this endpoint lists OpenCode sessions and must not be
 // overloaded with Pi catalog semantics. Pi sessions are served exclusively by
-// the typed /api/devices/{id}/coding-agent operation union (see ADR-0051).
+// the typed /api/devices/{id}/coding-agent operation union (see ADR-0052).
 export async function listResourceSessions(options: RequestSignalOptions = {}) {
   return request<{ sessions: SessionResource[] }>("/api/resources/sessions", { signal: options.signal });
 }
