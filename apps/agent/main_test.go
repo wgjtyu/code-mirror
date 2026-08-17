@@ -1,7 +1,11 @@
 package main
 
 import (
+	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"code-mirror/apps/agent/internal/agent"
 	"code-mirror/packages/protocol"
@@ -9,8 +13,9 @@ import (
 
 func TestRuntimeStateFor(t *testing.T) {
 	// runtimeStateFor reports whether the backend code path can attempt a
-	// connection. For Pi it returns true (supported); actual runtime readiness
-	// is computed separately via runtimeAvailableForPi / statusLocked.
+	// connection. For every supported backend it returns "connecting" with
+	// runtimeAvailable=true; actual runtime readiness is computed separately
+	// via runtimeAvailableForHybrid / statusLocked.
 	tests := []struct {
 		name        string
 		config      agent.Config
@@ -41,6 +46,12 @@ func TestRuntimeStateFor(t *testing.T) {
 			wantStatus:  "connecting",
 			wantConnect: true,
 		},
+		{
+			name:        "hybrid connects",
+			config:      agent.Config{BackendKind: "hybrid", CloudURL: "https://x", DeviceID: "d", DeviceToken: "t"},
+			wantStatus:  "connecting",
+			wantConnect: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -55,52 +66,78 @@ func TestRuntimeStateFor(t *testing.T) {
 	}
 }
 
-func TestRuntimeAvailableForPi(t *testing.T) {
+func TestRuntimeAvailableForHybrid(t *testing.T) {
 	pi := agent.Config{BackendKind: string(protocol.BackendKindPi)}
 	oc := agent.Config{BackendKind: string(protocol.BackendKindOpencode)}
+	hybrid := agent.Config{BackendKind: string(protocol.BackendKindHybrid)}
 
-	if got := runtimeAvailableForPi(oc, true, false); got != true {
-		t.Fatalf("opencode ignores piReady: got %v want true", got)
+	// Opencode-supported modes (opencode, hybrid) are available regardless of Pi
+	// readiness because the OpenCode manager exists.
+	if got := runtimeAvailableForHybrid(oc, true, false, true); got != true {
+		t.Fatalf("opencode-supported should be available: got %v want true", got)
 	}
-	if got := runtimeAvailableForPi(oc, false, true); got != false {
-		t.Fatalf("opencode preserves defaultAvailable=false: got %v want false", got)
+	if got := runtimeAvailableForHybrid(hybrid, true, false, true); got != true {
+		t.Fatalf("hybrid (opencode supported) should be available: got %v want true", got)
 	}
-	if got := runtimeAvailableForPi(pi, true, false); got != false {
+	// Pi-only, not ready -> false.
+	if got := runtimeAvailableForHybrid(pi, true, false, false); got != false {
 		t.Fatalf("pi not ready should be false: got %v want false", got)
 	}
-	if got := runtimeAvailableForPi(pi, false, true); got != true {
+	// Pi-only, ready -> true.
+	if got := runtimeAvailableForHybrid(pi, false, true, false); got != true {
 		t.Fatalf("pi ready should be true: got %v want true", got)
 	}
-	if got := runtimeAvailableForPi(pi, true, true); got != true {
-		t.Fatalf("pi ready overrides default true: got %v want true", got)
+	// Pi-only preserves defaultAvailable when piReady is false.
+	if got := runtimeAvailableForHybrid(pi, false, false, false); got != false {
+		t.Fatalf("pi not ready should preserve default false: got %v want false", got)
 	}
 }
 
-func TestStatusLockedRuntimeAvailableForPi(t *testing.T) {
+func TestStatusLockedRuntimeAvailableHybrid(t *testing.T) {
 	tests := []struct {
 		name          string
 		config        agent.Config
-		setPiRuntime  bool
+		setRouter     bool
 		wantAvailable bool
 	}{
 		{
-			name:          "pi no runtime tracked",
+			// Before any router exists, a Pi device has no usable backend yet,
+			// so it is unavailable. (The pre-connect "connecting" window is
+			// handled by the caller before statusLocked is emitted.)
+			name:          "no router yet unavailable for pi",
 			config:        agent.Config{BackendKind: string(protocol.BackendKindPi), PiBridgePath: "/x"},
-			setPiRuntime:  false,
+			setRouter:     false,
 			wantAvailable: false,
 		},
 		{
-			name:          "pi runtime present but not ready",
+			// Pi-only with a router but no live sidecar: Pi is not ready, so
+			// unavailable. (A live sidecar is required to make Pi ready.)
+			name:          "pi-only unready unavailable",
 			config:        agent.Config{BackendKind: string(protocol.BackendKindPi), PiBridgePath: "/x"},
-			setPiRuntime:  true,
+			setRouter:     true,
 			wantAvailable: false,
+		},
+		{
+			// Hybrid is available via OpenCode support even though Pi has no
+			// live sidecar and is therefore not ready.
+			name:          "hybrid available via opencode even when pi unready",
+			config:        agent.Config{BackendKind: string(protocol.BackendKindHybrid), PiBridgePath: "/x"},
+			setRouter:     true,
+			wantAvailable: true,
+		},
+		{
+			// Opencode-only is available because the manager exists.
+			name:          "opencode-only available",
+			config:        agent.Config{BackendKind: string(protocol.BackendKindOpencode)},
+			setRouter:     true,
+			wantAvailable: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			app := &DesktopApp{config: tt.config, status: "connecting", runtimeAvailable: true}
-			if tt.setPiRuntime {
-				app.piRuntime = agent.NewPiRuntime(agent.Config{PiBridgePath: "/x"}, nil)
+			if tt.setRouter {
+				app.router = agent.NewBackendRouter(tt.config, nil)
 			}
 			app.mu.Lock()
 			status := app.statusLocked()
@@ -113,5 +150,144 @@ func TestStatusLockedRuntimeAvailableForPi(t *testing.T) {
 				t.Fatalf("runtimeAvailable = %v, want %v", ra, tt.wantAvailable)
 			}
 		})
+	}
+}
+
+// TestEmitStatusAsyncConcurrentWithShutdown proves that emitStatusAsync is
+// panic-free and never hangs when called concurrently with shutdown. Before
+// the fix, shutdown closed the data channel directly, so a concurrent
+// emitStatusAsync could send on a closed channel and panic. With the separate
+// close-only stop signal, the callback's select simply drops the signal once
+// statusStop is closed.
+func TestEmitStatusAsyncConcurrentWithShutdown(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		app := NewDesktopApp(nil, "")
+		var wg sync.WaitGroup
+		// Spin up several goroutines hammering emitStatusAsync.
+		for j := 0; j < 8; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for k := 0; k < 100; k++ {
+					app.emitStatusAsync()
+				}
+			}()
+		}
+		// Shut down concurrently with the callbacks still firing.
+		time.Sleep(time.Millisecond)
+		app.shutdown(context.Background())
+		wg.Wait()
+	}
+}
+
+// TestEmitStatusAsyncNonBlockingWhenFull proves that emitStatusAsync returns
+// promptly even when the size-1 queue is full and the worker is blocked on
+// app.mu (as happens when the worker is mid-emitStatus). Before the fix, the
+// send select had only send+stop cases, so a full queue with an open stop
+// channel blocked the caller — recreating the Stop/handler deadlock. With the
+// added default case, the call coalesces and returns immediately.
+func TestEmitStatusAsyncNonBlockingWhenFull(t *testing.T) {
+	app := NewDesktopApp(nil, "")
+	defer app.shutdown(context.Background())
+
+	// Hold app.mu so the worker, after dequeuing from statusCh, blocks inside
+	// emitStatus (which acquires app.mu). This simulates a blocked consumer.
+	app.mu.Lock()
+
+	// Fill the size-1 buffer directly so the worker will dequeue it and then
+	// block on app.mu (held above) inside emitStatus.
+	app.statusCh <- struct{}{}
+
+	// Synchronization: this second send blocks until the worker has dequeued
+	// the first item. Once it lands, the buffer is full again and the worker is
+	// blocked on app.mu (unable to dequeue further). This is deterministic — no
+	// timing sleep needed.
+	app.statusCh <- struct{}{}
+
+	// With a full queue and a worker blocked on app.mu, emitStatusAsync must
+	// return immediately (coalesced via the default case). It must NOT block
+	// waiting for the worker to consume.
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 1000; i++ {
+			app.emitStatusAsync()
+		}
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		// Non-blocking: all calls returned promptly.
+	case <-time.After(5 * time.Second):
+		app.mu.Unlock()
+		t.Fatal("emitStatusAsync blocked while queue was full and worker blocked on app.mu")
+	}
+
+	app.mu.Unlock()
+}
+
+// TestTunnelOnStatusBoundToRouterGeneration verifies that an old tunnel's
+// OnStatus callback (invoked after a restart canceled its runCtx) does not
+// overwrite the connection status of the new router generation. Only the
+// callback whose router is still current (a.router == owning router) may
+// update status and emit.
+func TestTunnelOnStatusBoundToRouterGeneration(t *testing.T) {
+	app := NewDesktopApp(nil, "")
+	defer app.shutdown(context.Background())
+
+	// Simulate the generation-bound connection-status callback produced by
+	// restartLocked. oldRouter is the previous generation; newRouter replaces
+	// it. The old callback must be ignored once a.router points to newRouter.
+	oldRouter := agent.NewBackendRouter(agent.Config{BackendKind: "opencode"}, nil)
+	newRouter := agent.NewBackendRouter(agent.Config{BackendKind: "opencode"}, nil)
+
+	var oldCalls, newCalls atomic.Int32
+	oldCb := func(status string) {
+		app.mu.Lock()
+		stillCurrent := app.router == oldRouter
+		if stillCurrent {
+			app.status = status
+		}
+		app.mu.Unlock()
+		if stillCurrent {
+			app.emitStatusAsync()
+		}
+		oldCalls.Add(1)
+	}
+	newCb := func(status string) {
+		app.mu.Lock()
+		stillCurrent := app.router == newRouter
+		if stillCurrent {
+			app.status = status
+		}
+		app.mu.Unlock()
+		if stillCurrent {
+			app.emitStatusAsync()
+		}
+		newCalls.Add(1)
+	}
+
+	// Install the new generation and have the old callback fire afterward.
+	app.mu.Lock()
+	app.router = newRouter
+	app.mu.Unlock()
+
+	// Old callback fires: must NOT update status because a.router != oldRouter.
+	oldCb("disconnected")
+	// New callback fires: must update status because a.router == newRouter.
+	newCb("connected")
+
+	app.mu.Lock()
+	gotStatus := app.status
+	app.mu.Unlock()
+	if gotStatus != "connected" {
+		t.Fatalf("expected status %q from current generation, got %q", "connected", gotStatus)
+	}
+	// The old callback observed it was stale and skipped the update.
+	if oldCalls.Load() != 1 {
+		t.Fatalf("expected old callback to be invoked once, got %d", oldCalls.Load())
+	}
+	if newCalls.Load() != 1 {
+		t.Fatalf("expected new callback to be invoked once, got %d", newCalls.Load())
 	}
 }

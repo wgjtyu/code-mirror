@@ -691,12 +691,14 @@ func bestResourceRole(current string, next string) string {
 	return current
 }
 
-// isPiBackendProject reports whether the project belongs to a device whose
-// backend kind is Pi. Such projects are persisted in opencode_projects by the
-// Pi coding-agent path but must not surface through generic OpenCode project
-// routes, because those routes would forward them to OpenCode.
+// isPiBackendProject reports whether the project's own backend provenance is
+// Pi. Such projects are persisted in opencode_projects by the Pi coding-agent
+// path but must not surface through generic OpenCode project routes, because
+// those routes would forward them to OpenCode. Classification now uses the
+// project's persisted backend_kind rather than the device's, so a hybrid device
+// can host both OpenCode and Pi projects for the same directory.
 func (s *Server) isPiBackendProject(project projectResource) bool {
-	return project.DeviceID != "" && s.devices.backendKind(project.DeviceID) == protocol.BackendKindPi
+	return project.BackendKind == string(protocol.BackendKindPi)
 }
 
 // isPiSessionID reports whether the ID carries the reserved Pi canonical

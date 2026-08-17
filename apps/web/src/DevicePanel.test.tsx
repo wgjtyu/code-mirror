@@ -30,4 +30,14 @@ describe("DeviceSummary backend badge", () => {
     );
     expect(screen.getByText("OpenCode")).toBeTruthy();
   });
+
+  it("renders both OpenCode and Pi for a hybrid backend", () => {
+    render(
+      <MantineProvider>
+        <DeviceSummary device={{ ...baseDevice, backendKind: "hybrid" }} shared={false} />
+      </MantineProvider>,
+    );
+    expect(screen.getByText("OpenCode")).toBeTruthy();
+    expect(screen.getByText("Pi")).toBeTruthy();
+  });
 });

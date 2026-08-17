@@ -24,6 +24,8 @@ import {
   resolveProject,
   resolveSession,
   rotateDeviceCredentials,
+  supportsOpenCode,
+  supportsPi,
   updateSessionPreference,
   upsertPushSubscription,
   clearNotifications,
@@ -598,6 +600,22 @@ describe("device lifecycle api", () => {
     expect(body).toMatchObject({ name: "Pi box", backendKind: "pi" });
   });
 
+  it("sends hybrid backendKind on the register request", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await registerDevice("Hybrid box", "hybrid");
+
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    const body = JSON.parse(call[1].body as string);
+    expect(body).toMatchObject({ name: "Hybrid box", backendKind: "hybrid" });
+  });
+
   it("defaults backendKind to opencode when omitted", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ ok: true }), {
@@ -890,3 +908,20 @@ async function gzipJSONResponse(value: unknown) {
 }
 
 type Message = { id: string };
+
+describe("backend capability helpers", () => {
+  it("treats opencode and hybrid as supporting OpenCode, pi and undefined as not (except legacy undefined)", () => {
+    expect(supportsOpenCode("opencode")).toBe(true);
+    expect(supportsOpenCode("hybrid")).toBe(true);
+    expect(supportsOpenCode("pi")).toBe(false);
+    // Legacy/missing backendKind defaults to opencode.
+    expect(supportsOpenCode(undefined)).toBe(true);
+  });
+
+  it("treats pi and hybrid as supporting Pi, opencode and undefined as not", () => {
+    expect(supportsPi("pi")).toBe(true);
+    expect(supportsPi("hybrid")).toBe(true);
+    expect(supportsPi("opencode")).toBe(false);
+    expect(supportsPi(undefined)).toBe(false);
+  });
+});

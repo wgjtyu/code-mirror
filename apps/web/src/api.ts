@@ -1,7 +1,18 @@
 import { decodeCompressedValues } from "./compressedValue";
 import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, isEligibleDirectRead, tryDirectOpencode } from "./directTransport";
 
-export type BackendKind = "opencode" | "pi";
+export type BackendKind = "opencode" | "pi" | "hybrid";
+
+// supportsOpenCode/supportsPi mirror packages/protocol for the Web bundle,
+// which does not import the protocol package. A missing/legacy backendKind
+// defaults to opencode (ADR-0049 compatibility).
+export function supportsOpenCode(kind: BackendKind | undefined): boolean {
+  return kind === undefined || kind === "opencode" || kind === "hybrid";
+}
+
+export function supportsPi(kind: BackendKind | undefined): boolean {
+  return kind === "pi" || kind === "hybrid";
+}
 
 export type Device = {
   id: string;

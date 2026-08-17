@@ -112,6 +112,7 @@ type resourceStore struct {
 type projectResource struct {
 	ID                string     `json:"id"`
 	DeviceID          string     `json:"deviceId"`
+	BackendKind       string     `json:"backendKind"`
 	OwnerUserID       string     `json:"ownerUserId"`
 	Directory         string     `json:"directory"`
 	OpencodeProjectID string     `json:"opencodeProjectId,omitempty"`
@@ -509,10 +510,10 @@ func (s *resourceStore) listProjects() ([]projectResource, error) {
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
 FROM opencode_projects p
 LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
-GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
+GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
 ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`)
 	if err != nil {
 		return nil, err
@@ -534,12 +535,12 @@ func (s *resourceStore) listOwnedSharedProjects(ownerUserID string) ([]projectRe
 		return nil, nil
 	}
 	rows, err := s.db.Query(`
-SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
 FROM opencode_projects p
 LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
 WHERE p.owner_user_id = ?
   AND EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_type = ? AND g.resource_id = p.id)
-GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
+GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at
 ORDER BY COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), p.updated_at) DESC, p.title, p.directory`, ownerUserID, resourceTypeProject)
 	if err != nil {
 		return nil, err
@@ -682,11 +683,11 @@ func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
 	}
 	var project projectResource
 	err := scanProjectResource(s.db.QueryRow(`
-SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
 FROM opencode_projects p
 LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
 WHERE p.id = ?
-GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`, projectID), &project)
+GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`, projectID), &project)
 	return project, err
 }
 
@@ -696,7 +697,7 @@ type projectScanner interface {
 
 func scanProjectResource(scanner projectScanner, project *projectResource) error {
 	var createdAtText, updatedAtText, lastSessionAtText string
-	if err := scanner.Scan(&project.ID, &project.DeviceID, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText); err != nil {
+	if err := scanner.Scan(&project.ID, &project.DeviceID, &project.BackendKind, &project.OwnerUserID, &project.Directory, &project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText); err != nil {
 		return err
 	}
 	project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
@@ -707,11 +708,50 @@ func scanProjectResource(scanner projectScanner, project *projectResource) error
 	return nil
 }
 
-func (s *resourceStore) projectByDirectory(deviceID string, directory string) (projectResource, error) {
+// projectByDirectory looks up the persisted (device_id, backend_kind, directory)
+// row, preserving migrated IDs. The returned row is whatever the database stores.
+func (s *resourceStore) projectByDirectory(deviceID string, deviceBackendKind string, backendKind string, directory string) (projectResource, error) {
 	if s == nil || s.db == nil || deviceID == "" || directory == "" {
 		return projectResource{}, sql.ErrNoRows
 	}
-	return s.projectByID(s.projectMetadataID(deviceID, cleanDirectory(directory)))
+	if _, err := validateAtomicProjectBackend(backendKind); err != nil {
+		return projectResource{}, err
+	}
+	directory = cleanDirectory(directory)
+	var project projectResource
+	var createdAtText, updatedAtText, lastSessionAtText string
+	err := s.db.QueryRow(`
+SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+FROM opencode_projects p
+LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
+WHERE p.device_id = ? AND p.backend_kind = ? AND p.directory = ?
+GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`,
+		deviceID, backendKind, directory).Scan(
+		&project.ID, &project.DeviceID, &project.BackendKind, &project.OwnerUserID, &project.Directory,
+		&project.OpencodeProjectID, &project.Title, &project.VCS, &createdAtText, &updatedAtText, &lastSessionAtText)
+	if err != nil {
+		return projectResource{}, err
+	}
+	project.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAtText)
+	project.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAtText)
+	if lastSessionAt, err := time.Parse(time.RFC3339Nano, lastSessionAtText); err == nil {
+		project.LastSessionAt = &lastSessionAt
+	}
+	return project, nil
+}
+
+// resolveProjectID returns the persisted project id, falling back to the
+// derived id when no row exists (so session upserts proceed before the project
+// row is first persisted).
+func (s *resourceStore) resolveProjectID(deviceID string, deviceBackendKind string, backendKind string, directory string) string {
+	directory = cleanDirectory(directory)
+	if directory == "" {
+		return ""
+	}
+	if existing, err := s.projectByDirectory(deviceID, deviceBackendKind, backendKind, directory); err == nil {
+		return existing.ID
+	}
+	return s.projectMetadataID(deviceID, deviceBackendKind, backendKind, directory)
 }
 
 func (s *resourceStore) sessionByID(sessionID string) (sessionResource, error) {
@@ -832,11 +872,11 @@ func (s *resourceStore) projectsByIDs(ctx context.Context, ids []string) (map[st
 		return projects, nil
 	}
 	for _, chunk := range chunkStrings(uniqueStrings(ids), maxSQLInPlaceholders) {
-		query := `SELECT p.id, p.device_id, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
+		query := `SELECT p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, COALESCE(p.opencode_project_id, ''), COALESCE(p.title, ''), COALESCE(p.vcs, ''), p.created_at, p.updated_at, COALESCE(MAX(COALESCE(NULLIF(sess.updated_at, ''), sess.seen_at)), '')
 FROM opencode_projects p
 LEFT JOIN opencode_sessions sess ON sess.project_id = p.id
 WHERE p.id IN (` + sqlPlaceholders(len(chunk)) + `)
-GROUP BY p.id, p.device_id, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`
+GROUP BY p.id, p.device_id, p.backend_kind, p.owner_user_id, p.directory, p.opencode_project_id, p.title, p.vcs, p.created_at, p.updated_at`
 		rows, err := s.db.QueryContext(ctx, query, sqlStringArgs(chunk)...)
 		if err != nil {
 			return nil, err
@@ -942,7 +982,7 @@ func chunkStrings(values []string, size int) [][]string {
 	return chunks
 }
 
-func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body json.RawMessage) {
+func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, deviceBackendKind string, body json.RawMessage) {
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
 		return
 	}
@@ -953,7 +993,7 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 	// The catalog path is best-effort and intentionally uses a background
 	// context: cancellation of any single HTTP request must not interrupt
 	// non-essential metadata persistence for unrelated callers.
-	_ = s.upsertProjectBatch(context.Background(), ownerUserID, deviceID, projects)
+	_ = s.upsertProjectBatch(context.Background(), ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), projects)
 }
 
 // upsertCurrentProject persists the single OpenCode /project/current object as
@@ -962,7 +1002,7 @@ func (s *resourceStore) upsertProjects(ownerUserID string, deviceID string, body
 // missing canonical id/worktree, and DB failures (including ctx cancelation)
 // so the caller can surface a deterministic HTTP failure rather than returning
 // an upstream success that lacks a durable resource.
-func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID string, deviceID string, body json.RawMessage) error {
+func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, body json.RawMessage) error {
 	if s == nil || s.db == nil {
 		return errors.New("sharing requires database")
 	}
@@ -982,7 +1022,7 @@ func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID st
 	if strings.TrimSpace(project.Worktree) == "" {
 		return errors.New("current project is missing canonical worktree")
 	}
-	return s.upsertProjectBatch(ctx, ownerUserID, deviceID, []projectMetadata{project})
+	return s.upsertProjectBatch(ctx, ownerUserID, deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), []projectMetadata{project})
 }
 
 // projectMetadata is the minimal typed view of OpenCode project records used
@@ -997,10 +1037,15 @@ type projectMetadata struct {
 // upsertProjectBatch writes one or more project rows inside a single context-
 // bound transaction so the array and single-object persistence paths share
 // the canonical SQL. Callers pass the project list they have already decoded
-// and validated.
-func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID string, deviceID string, projects []projectMetadata) error {
+// and validated. backendKind is the atomic backend all these projects belong
+// to (opencode or pi); deviceBackendKind is the device's persisted backendKind.
+func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, projects []projectMetadata) error {
 	if s == nil || s.db == nil || len(projects) == 0 {
 		return nil
+	}
+	atomicBackend, err := validateAtomicProjectBackend(backendKind)
+	if err != nil {
+		return err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1013,7 +1058,7 @@ func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID stri
 		if directory == "" {
 			continue
 		}
-		if err := s.execProjectUpsert(ctx, tx, ownerUserID, deviceID, project, now); err != nil {
+		if err := s.execProjectUpsert(ctx, tx, ownerUserID, deviceID, deviceBackendKind, atomicBackend, project, now); err != nil {
 			return err
 		}
 	}
@@ -1022,32 +1067,74 @@ func (s *resourceStore) upsertProjectBatch(ctx context.Context, ownerUserID stri
 
 // execProjectUpsert writes one project row inside an existing transaction so
 // the array and single-object persistence paths share the canonical SQL.
-func (s *resourceStore) execProjectUpsert(ctx context.Context, tx *sql.Tx, ownerUserID string, deviceID string, project projectMetadata, now string) error {
+// backendKind is the atomic backend the project belongs to (opencode or pi).
+func (s *resourceStore) execProjectUpsert(ctx context.Context, tx *sql.Tx, ownerUserID string, deviceID string, deviceBackendKind string, backendKind string, project projectMetadata, now string) error {
 	directory := cleanDirectory(project.Worktree)
 	if directory == "" {
 		return errors.New("project is missing canonical worktree")
 	}
-	id := s.projectMetadataID(deviceID, directory)
+	id := s.projectMetadataID(deviceID, deviceBackendKind, backendKind, directory)
 	title := filepath.Base(directory)
 	if _, err := tx.ExecContext(ctx, `
-INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(device_id, directory) DO UPDATE SET
+INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
   owner_user_id = excluded.owner_user_id,
   opencode_project_id = excluded.opencode_project_id,
   title = excluded.title,
   vcs = excluded.vcs,
   updated_at = excluded.updated_at`,
-		id, deviceID, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
+		id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
 		return err
 	}
 	return nil
 }
 
+// upsertPiProjectBatch persists Pi projects using the caller-supplied
+// (already resolved) ids. Unlike the generic project upsert, it never
+// re-derives an id from the directory: migration 025 preserves arbitrary
+// pre-existing Pi project ids, and the Pi coding-agent path resolves the
+// actual persisted id (via projectByDirectory) before calling this. The INSERT
+// uses the resolved id and ON CONFLICT(device_id, backend_kind, directory)
+// updates only the non-key columns, so a preserved id is never replaced.
+func (s *resourceStore) upsertPiProjectBatch(ctx context.Context, ownerUserID string, deviceID string, projects []projectMetadata) error {
+	if s == nil || s.db == nil || len(projects) == 0 {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	backendKind := string(protocol.BackendKindPi)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, project := range projects {
+		id := strings.TrimSpace(project.ID)
+		directory := cleanDirectory(project.Worktree)
+		if id == "" || directory == "" {
+			continue
+		}
+		title := filepath.Base(directory)
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
+  owner_user_id = excluded.owner_user_id,
+  opencode_project_id = excluded.opencode_project_id,
+  title = excluded.title,
+  vcs = excluded.vcs,
+  updated_at = excluded.updated_at`,
+			id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // upsertSessions keeps omitted parent fields sparse unless the caller has a complete
 // session response, where omission means an explicit root. It is a thin wrapper
 // over upsertSessionBatch for callers that already hold an encoded body.
-func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fallbackDirectory string, body json.RawMessage, completeResponse ...bool) {
+func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, body json.RawMessage, completeResponse ...bool) {
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(body) == 0 {
 		return
 	}
@@ -1060,14 +1147,17 @@ func (s *resourceStore) upsertSessions(ownerUserID string, deviceID string, fall
 		sessions = []sessionMetadata{session}
 	}
 	parentKnown := len(completeResponse) > 0 && completeResponse[0]
-	_ = s.upsertSessionBatch(context.Background(), ownerUserID, deviceID, fallbackDirectory, sessions, parentKnown)
+	_ = s.upsertSessionBatch(context.Background(), ownerUserID, deviceID, deviceBackendKind, fallbackDirectory, sessions, parentKnown)
 }
 
 // upsertSessionBatch persists session metadata in a single bounded transaction
 // using multi-row upsert statements of at most sessionMetadataBatchSize rows
 // each. The whole batch is committed atomically and aborts promptly when ctx is
-// canceled, so a dropped request stops working between batches.
-func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID string, deviceID string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool) error {
+// canceled, so a dropped request stops working between batches. The project id
+// for each session is resolved against the actual persisted project row so a
+// tuple conflict never leaves a session pointing at a generated id that
+// differs from the stored one.
+func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID string, deviceID string, deviceBackendKind string, fallbackDirectory string, sessions []sessionMetadata, parentKnown bool) error {
 	if s == nil || s.db == nil || ownerUserID == "" || deviceID == "" || len(sessions) == 0 {
 		return nil
 	}
@@ -1092,7 +1182,7 @@ func (s *resourceStore) upsertSessionBatch(ctx context.Context, ownerUserID stri
 		}
 		projectID := ""
 		if directory != "" {
-			projectID = s.projectMetadataID(deviceID, directory)
+			projectID = s.resolveProjectID(deviceID, deviceBackendKind, string(protocol.BackendKindOpencode), directory)
 		}
 		parentID := session.parent()
 		if parentID == nil && parentKnown {
@@ -1215,15 +1305,38 @@ func parentState(parent *string) string {
 	return "child"
 }
 
-func (s *resourceStore) projectMetadataID(deviceID string, directory string) string {
-	return projectMetadataIDWithSecret(deviceID, directory, s.hmacSecret)
+// projectMetadataID derives a canonical project id from device, backend and
+// directory. For single-backend devices the id is derived from (deviceID,
+// directory) only, preserving legacy ids. For hybrid devices the project
+// backendKind is mixed in so the same directory yields distinct OpenCode and
+// Pi project ids. deviceBackendKind is the device's persisted backendKind;
+// backendKind is the atomic backend the project belongs to
+// (protocol.BackendKindOpencode or protocol.BackendKindPi).
+func (s *resourceStore) projectMetadataID(deviceID string, deviceBackendKind string, backendKind string, directory string) string {
+	return projectMetadataIDWithSecret(deviceID, deviceBackendKind, backendKind, directory, s.hmacSecret)
 }
 
-func projectMetadataIDWithSecret(deviceID string, directory string, secret string) string {
+func projectMetadataIDWithSecret(deviceID string, deviceBackendKind string, backendKind string, directory string, secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(deviceID + "\x00" + directory))
+	if deviceBackendKind == string(protocol.BackendKindHybrid) && (backendKind == string(protocol.BackendKindOpencode) || backendKind == string(protocol.BackendKindPi)) {
+		mac.Write([]byte("\x00" + backendKind))
+	}
 	sum := mac.Sum(nil)
 	return "projmeta_" + hex.EncodeToString(sum[:16])
+}
+
+// validateAtomicProjectBackend ensures a project's backend provenance is an
+// atomic backend (opencode or pi). hybrid is a device capability, never a
+// project provenance, so it is rejected. Returns the validated backendKind or
+// an error.
+func validateAtomicProjectBackend(backendKind string) (string, error) {
+	switch protocol.BackendKind(backendKind) {
+	case protocol.BackendKindOpencode, protocol.BackendKindPi:
+		return backendKind, nil
+	default:
+		return "", fmt.Errorf("project backend must be atomic opencode or pi, got %q", backendKind)
+	}
 }
 
 func cleanDirectory(value string) string {

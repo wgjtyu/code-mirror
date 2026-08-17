@@ -150,12 +150,12 @@ func TestSessionDeletionRecursiveChildCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectDir := "/workspace/app"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
 	// Seed a small tree: ses_root -> ses_child -> ses_grand.
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_root","directory":"/workspace/app"},{"id":"ses_child","parentID":"ses_root","directory":"/workspace/app"},{"id":"ses_grand","parentID":"ses_child","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_root","directory":"/workspace/app"},{"id":"ses_child","parentID":"ses_root","directory":"/workspace/app"},{"id":"ses_grand","parentID":"ses_child","directory":"/workspace/app"}]`), true)
 	// Add an out-of-tree session for the same device that must NOT be deleted.
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_other","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_other","directory":"/workspace/app"}]`))
 
 	if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, 'ses_root', ?, 'starred', 'now', 'now'), (?, ?, 'ses_child', ?, 'starred', 'now', 'now'), (?, ?, 'ses_other', ?, 'starred', 'now', 'now'); INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES (?, ?, ?, 1, 'now')`, owner.ID, device.ID, projectID, owner.ID, device.ID, projectID, owner.ID, device.ID, projectID, owner.ID, device.ID, projectID); err != nil {
 		t.Fatal(err)
@@ -214,7 +214,7 @@ func TestSessionDeletionAgent404IsCleanupSuccess(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_gone","title":"Gone","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_gone","title":"Gone","directory":"/workspace/app"}]`), true)
 
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_gone" {
@@ -246,7 +246,7 @@ func TestSessionDeletionBusyRetryAsConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_busy","title":"Busy","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_busy","title":"Busy","directory":"/workspace/app"}]`), true)
 
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_busy" {
@@ -279,7 +279,7 @@ func TestSessionDeletionTombstonesBlockStaleUpserts(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_resurrect","title":"Alive","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_resurrect","title":"Alive","directory":"/workspace/app"}]`), true)
 
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_resurrect" {
@@ -299,7 +299,7 @@ func TestSessionDeletionTombstonesBlockStaleUpserts(t *testing.T) {
 		t.Fatalf("expected deletion, got %d", count)
 	}
 	// A stale catalog upsert must not bring the session back.
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_resurrect","title":"Resurrected","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_resurrect","title":"Resurrected","directory":"/workspace/app"}]`), true)
 	if count := sessionRowCount(t, server.resources.db, "ses_resurrect"); count != 0 {
 		t.Fatalf("tombstoned session was resurrected by stale upsert: %d", count)
 	}
@@ -317,7 +317,7 @@ func TestSessionDeletionPublishesTargetedEventHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_ev","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_ev","directory":"/workspace/app"}]`), true)
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_ev" {
 			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true,"deletedSessionIds":["ses_ev"]}`)}
@@ -395,7 +395,7 @@ func TestSessionDeletionSSEFrameContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_sse","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_sse","directory":"/workspace/app"}]`), true)
 
 	// Wire the Agent tunnel BEFORE subscribing to the SSE stream so the SSE
 	// handler can dispatch the deletion event to the subscribed channel.
@@ -481,7 +481,7 @@ func TestSessionDeletionOpencodeWSFrameContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_ws","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_ws","directory":"/workspace/app"}]`), true)
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_ws" {
 			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true,"deletedSessionIds":["ses_ws"]}`)}
@@ -560,7 +560,7 @@ func TestSessionDeletionControlWSFrameContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_ctrl","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_ctrl","directory":"/workspace/app"}]`), true)
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_ctrl" {
 			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true,"deletedSessionIds":["ses_ctrl"]}`)}
@@ -758,7 +758,7 @@ func TestSessionDeletionDeviceHardDeleteRemovesTombstones(t *testing.T) {
 	owner := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "mac").Device
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_tomb","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_tomb","directory":"/workspace/app"}]`), true)
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_tomb" {
 			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"ok":true,"deletedSessionIds":["ses_tomb"]}`)}
@@ -801,9 +801,9 @@ func TestSessionDeletionRevisionBumps(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectDir := "/workspace/app"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_rev","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_rev","directory":"/workspace/app"}]`), true)
 	if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES ('owner', ?, 'ses_rev', ?, 'starred', 'now', 'now'); INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES ('owner', ?, ?, 5, 'now')`, device.ID, projectID, device.ID, projectID); err != nil {
 		t.Fatal(err)
 	}
@@ -845,7 +845,7 @@ func TestSessionDeletionPublishesOnlyAfterCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_pub","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_pub","directory":"/workspace/app"}]`), true)
 
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_pub" {
@@ -888,7 +888,7 @@ func TestSessionDeletion429MapsDistinctly(t *testing.T) {
 		t.Fatal(err)
 	}
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_429","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_429","directory":"/workspace/app"}]`), true)
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_429" {
 			return protocol.Envelope{OK: false, Status: http.StatusTooManyRequests, Body: []byte(`{"error":"rate limited"}`)}
@@ -916,9 +916,9 @@ func TestSessionDeletionPreferenceEventRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	projectDir := "/workspace/app"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_pref","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_pref","directory":"/workspace/app"}]`), true)
 
 	if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, 'ses_pref', ?, 'starred', 'now', 'now')`, owner.ID, device.ID, projectID); err != nil {
 		t.Fatal(err)
@@ -971,7 +971,7 @@ func TestSessionDeletionNotificationOnlyOutboxCleanup(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_notif","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_notif","directory":"/workspace/app"}]`), true)
 
 	// Create a web push subscription so the outbox has a subscription_id.
 	if _, err := server.resources.db.Exec(`INSERT INTO web_push_subscriptions (id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, created_at, updated_at) VALUES ('sub_test', ?, 'sess_token', 'https://example.com/push/1', 'https://example.com/push/', 'p256', 'auth', 'now', 'now')`, owner.ID); err != nil {
@@ -1038,7 +1038,7 @@ func TestSessionDeletionDeliveryLockOrdering(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_lock","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_lock","directory":"/workspace/app"}]`), true)
 
 	// Seed a web push subscription.
 	if _, err := server.resources.db.Exec(`INSERT INTO web_push_subscriptions (id, user_id, auth_session_token, endpoint, endpoint_prefix, p256dh_key, auth_key, created_at, updated_at) VALUES ('sub_lock', ?, 'sess_lock', 'https://example.com/push/lock', 'https://example.com/push/', 'p256', 'auth', 'now', 'now')`, owner.ID); err != nil {
@@ -1243,7 +1243,7 @@ func TestSessionDeletionPreludedDeviceLockBlocksAgent(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_prelock","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_prelock","directory":"/workspace/app"}]`), true)
 
 	var agentCalled atomic.Bool
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
@@ -1283,7 +1283,7 @@ func TestSessionDeletionContextCancellationDuringDeviceLockWait(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_ctxcancel","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_ctxcancel","directory":"/workspace/app"}]`), true)
 
 	release, err := server.deviceLocks.lockContext(context.Background(), device.ID)
 	if err != nil {
@@ -1320,7 +1320,7 @@ func TestSessionDeletionAccessRevocationDuringAgentRPC(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_revoke","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_revoke","directory":"/workspace/app"}]`), true)
 	shareDeviceForTest(t, server, adminCookie, device.ID, operator.ID, resourceRoleOperator)
 
 	agentReached := make(chan struct{})
@@ -1473,7 +1473,7 @@ func TestPromptWatchCannotLandAfterSessionDeletion(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_watch_race","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_watch_race","directory":"/workspace/app"}]`), true)
 
 	runAgentStub(t, server, device.ID, func(req protocol.Envelope) protocol.Envelope {
 		if req.Method == http.MethodDelete && req.Path == "/session/ses_watch_race" {
@@ -1585,13 +1585,13 @@ func TestSessionDeletionCrossDeviceAgentIDsSurvive(t *testing.T) {
 	}
 	projectDirA := "/workspace/a"
 	projectDirB := "/workspace/b"
-	projectIDB := projectMetadataIDWithSecret(deviceB.ID, projectDirB, "code-mirror-default-resource-secret")
+	projectIDB := projectMetadataIDWithSecret(deviceB.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDirB, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(owner.ID, deviceA.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_a","worktree":"/workspace/a","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, deviceA.ID, projectDirA, []byte(`[{"id":"ses_a_root","directory":"/workspace/a"}]`), true)
+	server.resources.upsertSessions(owner.ID, deviceA.ID, string(protocol.BackendKindOpencode), projectDirA, []byte(`[{"id":"ses_a_root","directory":"/workspace/a"}]`), true)
 
 	server.cacheOpencodeMetadata(owner.ID, deviceB.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_b","worktree":"/workspace/b","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, deviceB.ID, projectDirB, []byte(`[{"id":"ses_b_victim","directory":"/workspace/b"}]`), true)
+	server.resources.upsertSessions(owner.ID, deviceB.ID, string(protocol.BackendKindOpencode), projectDirB, []byte(`[{"id":"ses_b_victim","directory":"/workspace/b"}]`), true)
 
 	if _, err := server.resources.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES (?, ?, 'ses_b_victim', ?, 'starred', 'now', 'now')`, owner.ID, deviceB.ID, projectIDB); err != nil {
 		t.Fatal(err)
@@ -1652,7 +1652,7 @@ func TestSessionDeletionUserDisabledDuringRPCYieldsNoTombstone(t *testing.T) {
 	}
 	projectDir := "/workspace/app"
 	server.cacheOpencodeMetadata(owner.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
-	server.resources.upsertSessions(owner.ID, device.ID, projectDir, []byte(`[{"id":"ses_disable_race","directory":"/workspace/app"}]`), true)
+	server.resources.upsertSessions(owner.ID, device.ID, string(protocol.BackendKindOpencode), projectDir, []byte(`[{"id":"ses_disable_race","directory":"/workspace/app"}]`), true)
 	shareDeviceForTest(t, server, adminCookie, device.ID, operator.ID, resourceRoleOperator)
 
 	agentReached := make(chan struct{})

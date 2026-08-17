@@ -823,6 +823,7 @@ export function App() {
   });
   useConsoleBootstrap({
     auth,
+    backendKind: devices.find((device) => device.id === selectedDeviceId)?.backendKind,
     refreshDevices,
     refreshMyShares,
     refreshPendingPermissions,
@@ -1368,6 +1369,7 @@ export function App() {
 
   useRealtimeEventStream({
     auth,
+    backendKind: derived.selectedDevice?.backendKind,
     selectedDeviceId,
     selectedDeviceIdRef,
     selectedSessionIdRef,

@@ -281,7 +281,7 @@ func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, 
 	}
 	ctx, cancel := context.WithTimeout(parent, opencodeLargeMessageRPCTimeout)
 	defer cancel()
-	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/cm/session-catalog", ProjectPath: project.Directory})
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/cm/session-catalog", ProjectPath: project.Directory, Target: protocol.RouteTargetOpencode})
 	if err != nil {
 		return protocol.SessionCatalog{}, "", tunnel, err
 	}
@@ -297,7 +297,8 @@ func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, 
 				return protocol.SessionCatalog{}, "", tunnel, err
 			}
 			pageResponse, err = tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: project.Directory,
-				Query: "directory=" + url.QueryEscape(project.Directory) + "&roots=true&limit=100&offset=" + strconv.Itoa(offset)})
+				Query:  "directory=" + url.QueryEscape(project.Directory) + "&roots=true&limit=100&offset=" + strconv.Itoa(offset),
+				Target: protocol.RouteTargetOpencode})
 			if err != nil {
 				return protocol.SessionCatalog{}, "", tunnel, err
 			}
@@ -383,7 +384,7 @@ func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, 
 	if !s.devices.active(deviceID) || s.tunnels.get(deviceID) != tunnel {
 		return protocol.SessionCatalog{}, "", tunnel, errSessionCatalogStale
 	}
-	if err := s.resources.upsertSessionBatch(parent, project.OwnerUserID, deviceID, project.Directory, metadata, true); err != nil {
+	if err := s.resources.upsertSessionBatch(parent, project.OwnerUserID, deviceID, string(s.devices.backendKind(deviceID)), project.Directory, metadata, true); err != nil {
 		// A failed metadata persist must surface as a retryable error so the
 		// client never marks Web discovery complete when the safe partial
 		// catalog was not persisted. Cancellation is propagated too: a dropped

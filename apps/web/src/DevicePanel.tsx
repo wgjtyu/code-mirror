@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Badge, Box, Button, Card, Group, Popover, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { supportsOpenCode, supportsPi } from "./api";
 import type { Device } from "./api";
 
 export function DevicePanel({
@@ -100,7 +101,8 @@ export function DeviceSummary({ device, shared, showAccessRole = false }: { devi
         <Text fw={800} className="device-summary-name">{device.name}</Text>
       </Group>
       <Group gap={6} justify="flex-end" className="device-summary-badges">
-        <Badge color={device.backendKind === "pi" ? "violet" : "teal"} variant="light" size="xs">{device.backendKind === "pi" ? "Pi" : "OpenCode"}</Badge>
+        {supportsOpenCode(device.backendKind) && <Badge color="teal" variant="light" size="xs">OpenCode</Badge>}
+        {supportsPi(device.backendKind) && <Badge color="violet" variant="light" size="xs">Pi</Badge>}
         {shared && <Badge color="blue" variant="light" size="xs">shared with me</Badge>}
         {showAccessRole && device.accessRole && <Badge color={device.accessRole === "owner" ? "green" : device.accessRole === "operator" ? "blue" : "gray"} variant="light" size="xs">{device.accessRole}</Badge>}
       </Group>

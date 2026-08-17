@@ -2280,3 +2280,71 @@ func TestPiRuntimeWriteRequestNoStaleCancelAfterTerminal(t *testing.T) {
 		}
 	}
 }
+
+// TestPiRuntimeSignalDoneGenConcurrentClose exercises the exact race that
+// signalDoneGen guards against: two concurrent terminal paths for the SAME
+// current generation must result in exactly one close of doneCh (no panic). It
+// also verifies that a stale generation's signalDoneGen cannot close a
+// replacement generation's doneCh.
+func TestPiRuntimeSignalDoneGenConcurrentClose(t *testing.T) {
+	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent"})
+
+	// Install generation 1 with a known doneCh directly, mirroring the state a
+	// launch would produce, so we can call signalDoneGen deterministically.
+	rt.mu.Lock()
+	rt.procGen = 1
+	doneCh1 := make(chan struct{})
+	rt.doneCh = doneCh1
+	rt.mu.Unlock()
+
+	// Fire many goroutines all calling signalDoneGen for the current generation
+	// 1 concurrently. Before the fix this panicked with "close of closed channel"
+	// because the generation check and the close were not atomic.
+	const conc = 200
+	var wg sync.WaitGroup
+	wg.Add(conc)
+	for i := 0; i < conc; i++ {
+		go func() {
+			defer wg.Done()
+			rt.signalDoneGen(1, doneCh1)
+		}()
+	}
+	wg.Wait()
+
+	// Exactly one closure: doneCh1 must now be closed.
+	select {
+	case <-doneCh1:
+	default:
+		t.Fatal("signalDoneGen did not close the current generation's doneCh")
+	}
+
+	// Now simulate a restart: generation 2 installs a fresh doneCh. A stale
+	// signalDoneGen for generation 1 must not close generation 2's doneCh.
+	rt.mu.Lock()
+	rt.procGen = 2
+	doneCh2 := make(chan struct{})
+	rt.doneCh = doneCh2
+	rt.mu.Unlock()
+
+	// Concurrent stale (gen 1) and current (gen 2) calls. Only gen 2 may close.
+	wg.Add(conc)
+	for i := 0; i < conc; i++ {
+		go func() {
+			defer wg.Done()
+			rt.signalDoneGen(1, doneCh1)
+		}()
+	}
+	closed := make(chan struct{})
+	go func() {
+		rt.signalDoneGen(2, doneCh2)
+		close(closed)
+	}()
+	wg.Wait()
+	<-closed
+
+	select {
+	case <-doneCh2:
+	default:
+		t.Fatal("signalDoneGen did not close the replacement generation's doneCh")
+	}
+}

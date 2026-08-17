@@ -23,8 +23,8 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 24 {
-		t.Fatalf("expected 24 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 25 {
+		t.Fatalf("expected 25 applied migrations, got %d", count)
 	}
 	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created", "idx_pi_sessions_device_id", "idx_pi_sessions_project_id", "idx_pi_sessions_native_id"} {
 		if !testIndexExists(t, db, index) {
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 24 {
-		t.Fatalf("expected 24 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 25 {
+		t.Fatalf("expected 25 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 24 {
-		t.Fatalf("expected 24 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 25 {
+		t.Fatalf("expected 25 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -261,8 +261,8 @@ func TestDeviceBackendKindMigrationDefaultsLegacyRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 24 {
-		t.Fatalf("expected 24 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 25 {
+		t.Fatalf("expected 25 embedded migrations, got %d", len(migrations))
 	}
 
 	if err := runCloudMigrationList(context.Background(), db, migrations[:22]); err != nil {
@@ -378,5 +378,241 @@ func TestPiSessionMigrationConstraints(t *testing.T) {
 	}
 	if _, err := db.Exec(`INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES ('pis_valid2', 'dev_1', 'proj_1', 'usr_1', 'native_1', '/workspace/app', 0, 0, 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`); err == nil {
 		t.Fatal("duplicate (device_id, cwd, native_id) should fail")
+	}
+}
+
+// TestHybridBackendMigrationPreservesSeededData constructs and applies
+// migrations through 024, seeds opencode and pi devices, projects with
+// non-derived IDs, opencode sessions, pi_sessions and resource grants, then
+// applies 025 and verifies every row/ID/grant/session is preserved, project
+// backend is backfilled correctly, indexes/constraints are restored, same-cwd
+// hybrid backend rows are possible afterward, and invalid backend/provenance is
+// rejected (req #5).
+func TestHybridBackendMigrationPreservesSeededData(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(migrations) != 25 {
+		t.Fatalf("expected 25 embedded migrations, got %d", len(migrations))
+	}
+
+	// Apply migrations through 024 (index 23, 0-based).
+	if err := runCloudMigrationList(context.Background(), db, migrations[:24]); err != nil {
+		t.Fatalf("run pre-025 migrations: %v", err)
+	}
+
+	// Seed opencode and pi devices (pre-025 devices table has no backend_kind
+	// column yet; migration 023 added it as DEFAULT 'opencode').
+	seedDevices := `
+INSERT INTO users (id, username, password_hash, role, email, disabled, created_at, updated_at) VALUES
+  ('usr_owner', 'owner', 'hash', 'admin', 'owner@example.com', 0, '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('usr_viewer', 'viewer', 'hash', 'member', 'viewer@example.com', 0, '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');
+INSERT INTO devices (id, name, token, owner_user_id, backend_kind, revoked, created_at) VALUES
+  ('dev_oc', 'OC Box', 'tok_oc', 'usr_owner', 'opencode', 0, '2026-06-14T00:00:00Z'),
+  ('dev_pi', 'Pi Box', 'tok_pi', 'usr_owner', 'pi', 0, '2026-06-14T00:00:00Z');
+INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at) VALUES
+  ('projmeta_oc_manual', 'dev_oc', 'usr_owner', '/workspace/oc-app', 'raw_oc', 'oc-app', 'git', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z'),
+  ('projmeta_pi_manual', 'dev_pi', 'usr_owner', '/workspace/pi-app', 'raw_pi', 'pi-app', 'git', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');
+INSERT INTO opencode_sessions (id, device_id, project_id, owner_user_id, directory, title, updated_at, seen_at) VALUES
+  ('ses_oc_1', 'dev_oc', 'projmeta_oc_manual', 'usr_owner', '/workspace/oc-app', 'OC Session', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');
+INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, message_count, persisted, active, created_at, modified_at, seen_at) VALUES
+  ('pis_pi_1', 'dev_pi', 'projmeta_pi_manual', 'usr_owner', 'native_pi_1', '/workspace/pi-app', 3, 1, 1, '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z');
+INSERT INTO resource_grants (id, resource_type, resource_id, user_id, role, created_by, created_at) VALUES
+  ('grant_oc_proj', 'project', 'projmeta_oc_manual', 'usr_viewer', 'viewer', 'usr_owner', '2026-06-14T00:00:00Z'),
+  ('grant_pi_sess', 'session', 'pis_pi_1', 'usr_viewer', 'operator', 'usr_owner', '2026-06-14T00:00:00Z');`
+	if _, err := db.Exec(seedDevices); err != nil {
+		t.Fatalf("seed pre-025 data: %v", err)
+	}
+
+	// Capture pre-025 row counts/IDs to verify preservation.
+	type before struct {
+		devices    map[string]string // id -> backendKind
+		projects   map[string]string // id -> directory
+		ocSessions map[string]string // id -> projectID
+		piSessions map[string]string // id -> projectID
+		grants     map[string]string // id -> resourceID
+	}
+	readBefore := func() before {
+		b := before{
+			devices:    map[string]string{},
+			projects:   map[string]string{},
+			ocSessions: map[string]string{},
+			piSessions: map[string]string{},
+			grants:     map[string]string{},
+		}
+		rows, err := db.Query("SELECT id, backend_kind FROM devices")
+		if err != nil {
+			t.Fatalf("read devices: %v", err)
+		}
+		for rows.Next() {
+			var id, bk string
+			if err := rows.Scan(&id, &bk); err != nil {
+				rows.Close()
+				t.Fatalf("scan device: %v", err)
+			}
+			b.devices[id] = bk
+		}
+		rows.Close()
+		rows, err = db.Query("SELECT id, directory FROM opencode_projects")
+		if err != nil {
+			t.Fatalf("read projects: %v", err)
+		}
+		for rows.Next() {
+			var id, dir string
+			if err := rows.Scan(&id, &dir); err != nil {
+				rows.Close()
+				t.Fatalf("scan project: %v", err)
+			}
+			b.projects[id] = dir
+		}
+		rows.Close()
+		rows, err = db.Query("SELECT id, project_id FROM opencode_sessions")
+		if err != nil {
+			t.Fatalf("read oc sessions: %v", err)
+		}
+		for rows.Next() {
+			var id, pid string
+			if err := rows.Scan(&id, &pid); err != nil {
+				rows.Close()
+				t.Fatalf("scan oc session: %v", err)
+			}
+			b.ocSessions[id] = pid
+		}
+		rows.Close()
+		rows, err = db.Query("SELECT id, project_id FROM pi_sessions")
+		if err != nil {
+			t.Fatalf("read pi sessions: %v", err)
+		}
+		for rows.Next() {
+			var id, pid string
+			if err := rows.Scan(&id, &pid); err != nil {
+				rows.Close()
+				t.Fatalf("scan pi session: %v", err)
+			}
+			b.piSessions[id] = pid
+		}
+		rows.Close()
+		rows, err = db.Query("SELECT id, resource_id FROM resource_grants")
+		if err != nil {
+			t.Fatalf("read grants: %v", err)
+		}
+		for rows.Next() {
+			var id, rid string
+			if err := rows.Scan(&id, &rid); err != nil {
+				rows.Close()
+				t.Fatalf("scan grant: %v", err)
+			}
+			b.grants[id] = rid
+		}
+		rows.Close()
+		return b
+	}
+	b := readBefore()
+
+	// Apply migration 025.
+	if err := runCloudMigrationList(context.Background(), db, migrations[24:]); err != nil {
+		t.Fatalf("run migration 025: %v", err)
+	}
+
+	// Verify migration count.
+	if count := testMigrationCount(t, db); count != 25 {
+		t.Fatalf("expected 25 applied migrations after 025, got %d", count)
+	}
+
+	// Every device preserved with correct backend_kind.
+	for id, wantBK := range b.devices {
+		var got string
+		if err := db.QueryRow("SELECT backend_kind FROM devices WHERE id = ?", id).Scan(&got); err != nil {
+			t.Fatalf("device %s missing after 025: %v", id, err)
+		}
+		if got != wantBK {
+			t.Fatalf("device %s backend_kind = %q, want %q", id, got, wantBK)
+		}
+	}
+
+	// Devices table now admits hybrid.
+	if _, err := db.Exec(`INSERT INTO devices (id, name, token, owner_user_id, backend_kind, revoked, created_at) VALUES ('dev_hyb', 'Hyb Box', 'tok_hyb', 'usr_owner', 'hybrid', 0, '2026-06-14T00:00:00Z')`); err != nil {
+		t.Fatalf("insert hybrid device after 025: %v", err)
+	}
+	// Invalid backend_kind rejected.
+	if _, err := db.Exec(`INSERT INTO devices (id, name, token, owner_user_id, backend_kind, revoked, created_at) VALUES ('dev_bad', 'Bad Box', 'tok_bad', 'usr_owner', 'bogus', 0, '2026-06-14T00:00:00Z')`); err == nil {
+		t.Fatal("invalid backend_kind should be rejected after 025")
+	}
+
+	// Every project preserved with correct (non-derived) ID and directory.
+	for id, wantDir := range b.projects {
+		var gotDir, gotBK string
+		if err := db.QueryRow("SELECT directory, backend_kind FROM opencode_projects WHERE id = ?", id).Scan(&gotDir, &gotBK); err != nil {
+			t.Fatalf("project %s missing after 025: %v", id, err)
+		}
+		if gotDir != wantDir {
+			t.Fatalf("project %s directory = %q, want %q", id, gotDir, wantDir)
+		}
+		// Backfill: opencode device -> opencode, pi device -> pi.
+		if id == "projmeta_oc_manual" && gotBK != "opencode" {
+			t.Fatalf("project %s backend_kind = %q, want opencode (backfill)", id, gotBK)
+		}
+		if id == "projmeta_pi_manual" && gotBK != "pi" {
+			t.Fatalf("project %s backend_kind = %q, want pi (backfill)", id, gotBK)
+		}
+	}
+
+	// Same-cwd hybrid backend rows possible afterward: same directory, two rows.
+	if _, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES ('projmeta_hyb_oc', 'dev_hyb', 'opencode', 'usr_owner', '/workspace/hyb-app', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z')`); err != nil {
+		t.Fatalf("insert hybrid oc project: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES ('projmeta_hyb_pi', 'dev_hyb', 'pi', 'usr_owner', '/workspace/hyb-app', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z')`); err != nil {
+		t.Fatalf("insert hybrid pi project (same cwd): %v", err)
+	}
+	// Duplicate (device_id, backend_kind, directory) rejected.
+	if _, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES ('projmeta_hyb_dup', 'dev_hyb', 'opencode', 'usr_owner', '/workspace/hyb-app', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z')`); err == nil {
+		t.Fatal("duplicate (device_id, backend_kind, directory) should be rejected after 025")
+	}
+	// Invalid project backend_kind (hybrid is a device capability, not project provenance).
+	if _, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES ('projmeta_hyb_bad', 'dev_hyb', 'hybrid', 'usr_owner', '/workspace/other', '2026-06-14T00:00:00Z', '2026-06-14T00:00:00Z')`); err == nil {
+		t.Fatal("project backend_kind=hybrid should be rejected after 025")
+	}
+
+	// OpenCode sessions preserved.
+	for id, wantPID := range b.ocSessions {
+		var gotPID string
+		if err := db.QueryRow("SELECT project_id FROM opencode_sessions WHERE id = ?", id).Scan(&gotPID); err != nil {
+			t.Fatalf("oc session %s missing after 025: %v", id, err)
+		}
+		if gotPID != wantPID {
+			t.Fatalf("oc session %s project_id = %q, want %q", id, gotPID, wantPID)
+		}
+	}
+
+	// Pi sessions preserved.
+	for id, wantPID := range b.piSessions {
+		var gotPID string
+		if err := db.QueryRow("SELECT project_id FROM pi_sessions WHERE id = ?", id).Scan(&gotPID); err != nil {
+			t.Fatalf("pi session %s missing after 025: %v", id, err)
+		}
+		if gotPID != wantPID {
+			t.Fatalf("pi session %s project_id = %q, want %q", id, gotPID, wantPID)
+		}
+	}
+
+	// Resource grants preserved.
+	for id, wantRID := range b.grants {
+		var gotRID string
+		if err := db.QueryRow("SELECT resource_id FROM resource_grants WHERE id = ?", id).Scan(&gotRID); err != nil {
+			t.Fatalf("grant %s missing after 025: %v", id, err)
+		}
+		if gotRID != wantRID {
+			t.Fatalf("grant %s resource_id = %q, want %q", id, gotRID, wantRID)
+		}
+	}
+
+	// Indexes/constraints restored.
+	for _, index := range []string{"idx_opencode_projects_owner_user_id", "idx_opencode_projects_device_id", "idx_devices_owner_user_id"} {
+		if !testIndexExists(t, db, index) {
+			t.Fatalf("expected index %s to exist after 025", index)
+		}
 	}
 }

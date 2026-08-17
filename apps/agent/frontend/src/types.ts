@@ -1,17 +1,17 @@
 export type AgentConfig = {
-  cloudUrl: string;
-  deviceId: string;
-  deviceToken: string;
-  backendKind: "opencode" | "pi";
-  opencodePath: string;
-  opencodeHost: string;
-  piNodePath: string;
-  piBridgePath: string;
-  portBase: number;
-  workspaceRoots: string[];
-  updateUrl: string;
-  autoUpdate: boolean;
-};
+   cloudUrl: string;
+   deviceId: string;
+   deviceToken: string;
+   backendKind: "opencode" | "pi" | "hybrid";
+   opencodePath: string;
+   opencodeHost: string;
+   piNodePath: string;
+   piBridgePath: string;
+   portBase: number;
+   workspaceRoots: string[];
+   updateUrl: string;
+   autoUpdate: boolean;
+ };
 
 export type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting" | "invalid_config";
 
@@ -51,16 +51,17 @@ export type PiRuntimeStatus = {
 };
 
 export type AgentStatus = {
-  cloudUrl?: string;
-  deviceId?: string;
-  hasDeviceToken?: boolean;
-  workspaceRoots?: string[];
-  configured?: boolean;
-  connectionStatus?: ConnectionStatus;
-  runtimeAvailable?: boolean;
-  opencodeServes?: OpencodeServe[];
-  piRuntime?: PiRuntimeStatus;
-};
+   cloudUrl?: string;
+   deviceId?: string;
+   hasDeviceToken?: boolean;
+   workspaceRoots?: string[];
+   backendKind?: string;
+   configured?: boolean;
+   connectionStatus?: ConnectionStatus;
+   runtimeAvailable?: boolean;
+   opencodeServes?: OpencodeServe[];
+   piRuntime?: PiRuntimeStatus;
+ };
 
 export type MessageState = {
   tone: "success" | "error";

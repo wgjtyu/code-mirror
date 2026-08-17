@@ -106,6 +106,10 @@ type tunnelResult struct {
 var (
 	ErrTunnelSaturated = errors.New("tunnel pending request limit reached")
 	ErrTunnelClosed    = errors.New("tunnel closed")
+	// errInvalidRouteTarget is returned when a production request is about to be
+	// sent without a valid stamped Target. Cloud must never rely on Agent path
+	// fallback; an empty/invalid target fails closed.
+	errInvalidRouteTarget = errors.New("internal route target missing or invalid")
 )
 
 func tunnelHTTPError(err error) (int, string) {
@@ -186,6 +190,14 @@ func (r *tunnelRegistry) get(deviceID string) *agentTunnel {
 }
 
 func (t *agentTunnel) request(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+	// Fail closed on missing/invalid Target: this function always initiates a
+	// request (it overwrites Type to MessageTypeRequest below), so the check
+	// must be unconditional. Guarding on request.Type == MessageTypeRequest
+	// would let callers bypass the invariant by omitting Type, since the
+	// assignment happens after this check.
+	if !protocol.IsValidRouteTarget(request.Target) {
+		return protocol.Envelope{}, errInvalidRouteTarget
+	}
 	callerID := request.ID
 	id, err := randomToken()
 	if err != nil {
@@ -329,8 +341,21 @@ func (s *Server) handleDeviceRPC(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "rpc_unsupported", "generic rpc is restricted to diagnostics; use /coding-agent for lifecycle")
 		return
 	}
-	// Client/operator RPC payloads are never trusted to claim Cloud provenance.
+	// Client/operator RPC payloads are never trusted to claim Cloud provenance
+	// or to set the internal route target. Cloud stamps the route target based
+	// on the device backend: hybrid devices dispatch through the top-level
+	// agent (RouteTargetAgent); atomic OpenCode devices target the OpenCode
+	// runtime directly (RouteTargetOpencode); atomic Pi devices target the Pi
+	// sidecar (RouteTargetPi). This preserves each native response contract.
 	request.CloudOrigin = false
+	switch s.devices.backendKind(deviceID) {
+	case protocol.BackendKindOpencode:
+		request.Target = protocol.RouteTargetOpencode
+	case protocol.BackendKindPi:
+		request.Target = protocol.RouteTargetPi
+	default:
+		request.Target = protocol.RouteTargetAgent
+	}
 
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {

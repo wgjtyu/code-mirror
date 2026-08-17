@@ -213,7 +213,7 @@ func TestLargeSessionCatalogUsesBoundedBatchedWrites(t *testing.T) {
 	stats := &countingStats{}
 	db := openCountingDB(t, stats)
 	store := newResourceStore(db, "test")
-	if _, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES ('project', 'device', 'user', '/app', 'App', 'now', 'now')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, title, created_at, updated_at) VALUES ('project', 'device', 'opencode', 'user', '/app', 'App', 'now', 'now')`); err != nil {
 		t.Fatal(err)
 	}
 	const rows = 1200
@@ -222,7 +222,7 @@ func TestLargeSessionCatalogUsesBoundedBatchedWrites(t *testing.T) {
 		sessions[i] = sessionMetadata{ID: "ses_batch_" + strconv.Itoa(i), Title: "Session", Directory: "/app", LastActivityTime: int64(i)}
 	}
 	stats.reset()
-	if err := store.upsertSessionBatch(context.Background(), "user", "device", "/app", sessions, true); err != nil {
+	if err := store.upsertSessionBatch(context.Background(), "user", "device", string(protocol.BackendKindOpencode), "/app", sessions, true); err != nil {
 		t.Fatal(err)
 	}
 	begins, execs, _ := stats.snapshot()
@@ -246,7 +246,7 @@ func TestVisibleSessionCatalogAuthorizationIsBounded(t *testing.T) {
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "catalog-device")
 	server.cacheOpencodeMetadata(user.ID, created.Device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_catalog","worktree":"/workspace/catalog"}]`)})
-	project, err := server.resources.projectByDirectory(created.Device.ID, "/workspace/catalog")
+	project, err := server.resources.projectByDirectory(created.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/workspace/catalog")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestVisibleSessionCatalogAuthorizationIsBounded(t *testing.T) {
 		sessions[i] = sessionMetadata{ID: id, Title: "Session", Directory: project.Directory, LastActivityTime: int64(i)}
 		cardList[i] = protocol.SessionCatalogCard{ID: id, LastActivityTime: int64(i)}
 	}
-	server.resources.upsertSessionBatch(context.Background(), user.ID, created.Device.ID, project.Directory, sessions, true)
+	server.resources.upsertSessionBatch(context.Background(), user.ID, created.Device.ID, string(protocol.BackendKindOpencode), project.Directory, sessions, true)
 	viewer := User{ID: "viewer", Role: "member"}
 	stats := &countingStats{}
 	drv := &countingDriver{base: &moderncsqlite.Driver{}, stats: stats}
@@ -290,7 +290,7 @@ func TestSessionCatalogPersistStopsOnCanceledContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := store.upsertSessionBatch(ctx, "user", "device", "/app", sessions, true)
+	err := store.upsertSessionBatch(ctx, "user", "device", string(protocol.BackendKindOpencode), "/app", sessions, true)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled batch error = %v, want context.Canceled", err)
 	}
@@ -561,7 +561,7 @@ func setupCatalogPersistFailureServer(t *testing.T, writeErr error) (*Server, st
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "catalog-device")
 	server.cacheOpencodeMetadata(user.ID, created.Device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_catalog","worktree":"/workspace/catalog"}]`)})
-	project, err := server.resources.projectByDirectory(created.Device.ID, "/workspace/catalog")
+	project, err := server.resources.projectByDirectory(created.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/workspace/catalog")
 	if err != nil {
 		t.Fatal(err)
 	}

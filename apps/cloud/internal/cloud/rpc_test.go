@@ -76,7 +76,9 @@ func TestPendingRequestCap(t *testing.T) {
 		tunnel.pending[string(rune(i))] = make(chan tunnelResult, 1)
 	}
 	tunnel.mu.Unlock()
-	if _, err := tunnel.request(context.Background(), protocol.Envelope{}); err != ErrTunnelSaturated {
+	// Provide a valid Target so the request passes the route-target check
+	// and reaches the pending-cap check.
+	if _, err := tunnel.request(context.Background(), protocol.Envelope{Target: protocol.RouteTargetAgent}); err != ErrTunnelSaturated {
 		t.Fatalf("request error = %v, want %v", err, ErrTunnelSaturated)
 	}
 }

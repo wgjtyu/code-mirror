@@ -230,7 +230,7 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 			subscribers:    map[string]deviceEventSubscriber{},
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID})
+		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID, Target: protocol.RouteTargetOpencode})
 		cancel()
 		if err != nil {
 			events.unsubscribe(subscriptionID)
@@ -338,7 +338,7 @@ func (b *deviceEventBridges) closeBridge(bridge *deviceEventBridge) {
 	bridge.hub.unsubscribe(bridge.subscriptionID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, _ = bridge.tunnel.request(ctx, protocol.Envelope{Method: http.MethodDelete, Path: "/event", SubscriptionID: bridge.subscriptionID})
+	_, _ = bridge.tunnel.request(ctx, protocol.Envelope{Method: http.MethodDelete, Path: "/event", SubscriptionID: bridge.subscriptionID, Target: protocol.RouteTargetOpencode})
 }
 
 func (h *eventHub) run() {
@@ -690,10 +690,17 @@ func (s *Server) handleDeviceOpencodeEvents(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	// Device-visibility/scope authorization is checked before the backend
+	// capability gate so an unauthorized/invisible caller never learns whether
+	// the device supports OpenCode (non-disclosing 401/404/403 first).
 	scope := s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 	if !scope.Allowed() {
 		zap.L().Warn("opencode events device access denied", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
+		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
 		return
 	}
 	flusher, ok := w.(http.Flusher)
@@ -861,10 +868,17 @@ func (s *Server) handleDeviceOpencodeEventsWS(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	// Device-visibility/scope authorization is checked before the backend
+	// capability gate so an unauthorized/invisible caller never learns whether
+	// the device supports OpenCode (non-disclosing 401/404/403 first).
 	scope := s.opencodeEventScope(user, deviceID, resourceRoleViewer)
 	if !scope.Allowed() {
 		zap.L().Warn("opencode events websocket device access denied", append(requestLogFields(r), zap.String("deviceID", deviceID), zap.String("userID", user.ID), zap.String("username", user.Username))...)
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
+		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
 		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -1145,12 +1159,18 @@ func (s *Server) opencodeEventScope(user User, deviceID string, minRole string) 
 		if project.DeviceID != deviceID {
 			continue
 		}
+		// Pi backend projects are owned by the dedicated Pi project API; never
+		// authorize or reveal OpenCode events via a same-cwd Pi project grant.
+		// Only OpenCode-backed projects contribute to OpenCode event scope.
+		if project.BackendKind != string(protocol.BackendKindOpencode) {
+			continue
+		}
 		if project.OpencodeProjectID != "" {
 			totalOpencodeIDs[project.OpencodeProjectID]++
 		}
 	}
 	for _, project := range projects {
-		if project.DeviceID != deviceID || !s.canAccessProject(user, project.ID, minRole) {
+		if project.DeviceID != deviceID || project.BackendKind != string(protocol.BackendKindOpencode) || !s.canAccessProject(user, project.ID, minRole) {
 			continue
 		}
 		scope.ProjectIDs[project.ID] = true

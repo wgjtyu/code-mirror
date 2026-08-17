@@ -96,7 +96,7 @@ func TestCurrentProjectPersistenceCreatesDurableResource(t *testing.T) {
 		t.Fatalf("persistence returned error: %v", err)
 	}
 
-	project, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree)
+	project, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree)
 	if err != nil {
 		t.Fatalf("durable project was not created: %v", err)
 	}
@@ -123,10 +123,10 @@ func TestCurrentProjectResourceIDDerivesFromCanonicalWorktree(t *testing.T) {
 		t.Fatalf("persistence returned error: %v", err)
 	}
 
-	wantCanonicalID := projectMetadataIDWithSecret(env.Device.ID, canonical, "code-mirror-default-resource-secret")
-	wantInputID := projectMetadataIDWithSecret(env.Device.ID, inputPath, "code-mirror-default-resource-secret")
+	wantCanonicalID := projectMetadataIDWithSecret(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), canonical, "code-mirror-default-resource-secret")
+	wantInputID := projectMetadataIDWithSecret(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), inputPath, "code-mirror-default-resource-secret")
 
-	persisted, err := env.Server.resources.projectByDirectory(env.Device.ID, canonical)
+	persisted, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), canonical)
 	if err != nil {
 		t.Fatalf("canonical project not durable: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestCurrentProjectResourceIDDerivesFromCanonicalWorktree(t *testing.T) {
 	if persisted.ID == wantInputID {
 		t.Fatalf("resource id derived from input directory %q instead of canonical worktree", inputPath)
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, inputPath); err == nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), inputPath); err == nil {
 		t.Fatalf("row created for input directory %q; only canonical %q should be durable", inputPath, canonical)
 	}
 }
@@ -153,7 +153,7 @@ func TestCurrentProjectNonGitSemanticsDoNotRequireVCS(t *testing.T) {
 		if err := env.persistCurrent(worktree, body); err != nil {
 			t.Fatalf("body %s: persistence returned error: %v", body, err)
 		}
-		project, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree)
+		project, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree)
 		if err != nil {
 			t.Fatalf("body %s: project missing: %v", body, err)
 		}
@@ -208,7 +208,7 @@ func TestCurrentProjectPersistenceFailureIsExplicit(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected explicit persistence failure error")
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree); err == nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree); err == nil {
 		t.Fatal("failed persist created a row")
 	}
 }
@@ -223,7 +223,7 @@ func TestCurrentProjectCancellationAbortsPersistence(t *testing.T) {
 
 	cancelCtx, cancelFn := context.WithCancel(context.Background())
 	cancelFn()
-	err := env.Server.resources.upsertCurrentProject(cancelCtx, env.OwnerID, env.Device.ID,
+	err := env.Server.resources.upsertCurrentProject(cancelCtx, env.OwnerID, env.Device.ID, string(protocol.BackendKindOpencode),
 		[]byte(`{"id":"proj_remote_2","worktree":"`+worktree+`/second"}`))
 	if err == nil {
 		t.Fatal("expected canceled ctx to abort persistence")
@@ -231,7 +231,7 @@ func TestCurrentProjectCancellationAbortsPersistence(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled persistence error = %v, want context.Canceled", err)
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree+"/second"); err == nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree+"/second"); err == nil {
 		t.Fatal("canceled persist created a row")
 	}
 }
@@ -250,7 +250,7 @@ func TestCurrentProjectReplacedTunnelReturnsExplicitError(t *testing.T) {
 	if err := env.Server.cacheOpencodeMetadataForTunnel(context.Background(), env.OwnerID, env.Device.ID, first, currentProjectRequest(worktree), protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`{"id":"proj_remote","worktree":"` + worktree + `"}`)}); err != nil {
 		t.Fatalf("first tunnel persistence returned error: %v", err)
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree); err != nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree); err != nil {
 		t.Fatalf("first tunnel did not persist: %v", err)
 	}
 
@@ -286,7 +286,7 @@ func TestCurrentProjectLifecycleLostReturnsExplicitError(t *testing.T) {
 	if !errors.Is(err, errCurrentProjectLifecycleLost) {
 		t.Fatalf("inactive device error = %v, want errCurrentProjectLifecycleLost", err)
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, "/Users/ztyu/workspace/wfNest"); err == nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/Users/ztyu/workspace/wfNest"); err == nil {
 		t.Fatal("lifecycle-lost call created a row")
 	}
 }
@@ -301,7 +301,7 @@ func TestCurrentProjectPreservesOwnerAcrossRestrictedUsers(t *testing.T) {
 		t.Fatalf("restricted user persistence returned error: %v", err)
 	}
 
-	project, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree)
+	project, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree)
 	if err != nil {
 		t.Fatalf("restricted user persistence failed to create project: %v", err)
 	}
@@ -425,15 +425,15 @@ func TestCurrentProjectHandlerSucceedsEndToEnd(t *testing.T) {
 		t.Fatalf("response body = %s, want canonical worktree", envelope.Body)
 	}
 
-	project, err := env.Server.resources.projectByDirectory(env.Device.ID, canonical)
+	project, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), canonical)
 	if err != nil {
 		t.Fatalf("canonical project not persisted: %v", err)
 	}
-	wantID := projectMetadataIDWithSecret(env.Device.ID, canonical, "code-mirror-default-resource-secret")
+	wantID := projectMetadataIDWithSecret(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), canonical, "code-mirror-default-resource-secret")
 	if project.ID != wantID {
 		t.Fatalf("persisted id = %q, want canonical %q", project.ID, wantID)
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, "/Users/ztyu/workspace/wfNest"); err == nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/Users/ztyu/workspace/wfNest"); err == nil {
 		t.Fatalf("input directory %q persisted, only canonical %q should be durable", "/Users/ztyu/workspace/wfNest", canonical)
 	}
 }
@@ -455,11 +455,11 @@ func TestCurrentProjectDistinctEffectiveIDsCreateDistinctResources(t *testing.T)
 		t.Fatalf("second current project persistence returned error: %v", err)
 	}
 
-	projectA, err := env.Server.resources.projectByDirectory(env.Device.ID, dirA)
+	projectA, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirA)
 	if err != nil {
 		t.Fatalf("project A not durable: %v", err)
 	}
-	projectB, err := env.Server.resources.projectByDirectory(env.Device.ID, dirB)
+	projectB, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirB)
 	if err != nil {
 		t.Fatalf("project B not durable: %v", err)
 	}
@@ -570,7 +570,7 @@ func TestProjectPersistenceDBConnectionSentinel(t *testing.T) {
 	if err := env.persistCurrent(worktree, `{"id":"proj","worktree":"`+worktree+`"}`); err != nil {
 		t.Fatalf("post-recovery persistence returned error: %v", err)
 	}
-	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, worktree); err != nil {
+	if _, err := env.Server.resources.projectByDirectory(env.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), worktree); err != nil {
 		t.Fatalf("post-recovery project not persisted: %v", err)
 	}
 }

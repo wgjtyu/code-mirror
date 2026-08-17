@@ -202,7 +202,7 @@ func TestDeleteDevicePublishesGrantSnapshotsAndPreventsOrphans(t *testing.T) {
 			targetProject = project.ID
 		}
 	}
-	server.resources.upsertSessions(target.OwnerUserID, target.ID, "/workspace/app", []byte(`[{"id":"ses_target","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(target.OwnerUserID, target.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_target","directory":"/workspace/app"}]`))
 	if _, err := server.devices.db.Exec(`INSERT INTO session_preferences (user_id, device_id, session_id, project_id, state, state_changed_at, updated_at) VALUES ('owner', ?, 'ses_target', ?, 'starred', 'now', 'now'); INSERT INTO session_preference_revisions (user_id, device_id, project_id, revision, updated_at) VALUES ('owner', ?, ?, 1, 'now')`, target.ID, targetProject, target.ID, targetProject); err != nil {
 		t.Fatal(err)
 	}

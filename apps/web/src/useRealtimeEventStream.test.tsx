@@ -34,7 +34,7 @@ function connectRelay(source: EventTarget) {
   source.dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({ event: "connected", body: { deviceId: "device-old" } }) }));
 }
 
-function setupHook(options: { webSocket?: boolean; snapshot?: ReturnType<typeof deferred<typeof snapshotBoundary>> } = {}) {
+function setupHook(options: { backendKind?: "opencode" | "pi" | "hybrid"; webSocket?: boolean; snapshot?: ReturnType<typeof deferred<typeof snapshotBoundary>> } = {}) {
   const eventSources: CapturingEventSource[] = [];
   class CapturingEventSource extends EventTarget {
     onopen: ((event: Event) => void) | null = null;
@@ -86,6 +86,7 @@ function setupHook(options: { webSocket?: boolean; snapshot?: ReturnType<typeof 
   const setEventState = vi.fn();
   const result = renderHook(() => useRealtimeEventStream({
     auth: "authenticated",
+    backendKind: options.backendKind,
     selectedDeviceId: "device-old",
     selectedDeviceIdRef,
     selectedSessionIdRef: { current: "" },
@@ -864,6 +865,26 @@ describe("useRealtimeEventStream frame queue", () => {
 
     await act(async () => first.resolve({ type: "frame-1", sessionID: "session-1" }));
     expect(applyOpencodeEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe("useRealtimeEventStream backend gating", () => {
+  it("does not bootstrap OpenCode events for a pi-only device", () => {
+    const { eventSources, webSockets } = setupHook({ backendKind: "pi" });
+    expect(eventSources).toHaveLength(0);
+    expect(webSockets).toHaveLength(0);
+  });
+
+  it("bootstraps OpenCode events for a hybrid device", async () => {
+    const { eventSources } = setupHook({ backendKind: "hybrid" });
+    await act(async () => {});
+    expect(eventSources).not.toHaveLength(0);
+  });
+
+  it("bootstraps OpenCode events for an opencode device", async () => {
+    const { eventSources } = setupHook({ backendKind: "opencode" });
+    await act(async () => {});
+    expect(eventSources).not.toHaveLength(0);
   });
 });
 

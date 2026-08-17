@@ -35,8 +35,7 @@ type DesktopApp struct {
 	mu               sync.Mutex
 	config           agent.Config
 	cancel           context.CancelFunc
-	manager          *agent.OpencodeManager
-	piRuntime        *agent.PiRuntime
+	router           *agent.BackendRouter
 	store            *agent.OpencodeServeStore
 	status           string
 	runtimeAvailable bool
@@ -44,13 +43,56 @@ type DesktopApp struct {
 	logPath          string
 	focused          bool
 	pending          bool
+	statusCh         chan struct{}
+	statusStop       chan struct{}
+	statusDone       chan struct{}
+	statusOnce       sync.Once
 }
 
 func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if logger == nil {
 		logger = zap.L()
 	}
-	return &DesktopApp{config: agent.LoadConfig(), status: "not_configured", runtimeAvailable: true, logger: logger, logPath: logPath, focused: true}
+	app := &DesktopApp{config: agent.LoadConfig(), status: "not_configured", runtimeAvailable: true, logger: logger, logPath: logPath, focused: true, statusCh: make(chan struct{}, 1), statusStop: make(chan struct{}), statusDone: make(chan struct{})}
+	go app.statusWorker()
+	return app
+}
+
+// statusWorker emits coalesced status events on a dedicated goroutine so the
+// OpenCode status callback never blocks an in-flight handler on DesktopApp.mu
+// (which would deadlock BackendRouter.Stop). The size-1 channel coalesces
+// bursts; statusStop is close-only so emitStatusAsync never panics sending on
+// a closed channel.
+func (a *DesktopApp) statusWorker() {
+	defer close(a.statusDone)
+	for {
+		select {
+		case <-a.statusStop:
+			return
+		case _, ok := <-a.statusCh:
+			if !ok {
+				return
+			}
+			a.emitStatus()
+		}
+	}
+}
+
+// emitStatusAsync schedules a coalesced status emission without blocking.
+// Installed as the OpencodeManager callback so an in-flight handler never
+// blocks on DesktopApp.mu (which would deadlock Stop). Safe to call before,
+// during, and after shutdown.
+func (a *DesktopApp) emitStatusAsync() {
+	select {
+	case <-a.statusStop:
+		return
+	default:
+	}
+	select {
+	case a.statusCh <- struct{}{}:
+	case <-a.statusStop:
+	default:
+	}
 }
 
 func (a *DesktopApp) Version() map[string]string {
@@ -69,32 +111,37 @@ func (a *DesktopApp) Status() map[string]any {
 
 func (a *DesktopApp) statusLocked() map[string]any {
 	opencodeServes := []agent.OpencodeServeStatus{}
-	if a.manager != nil {
-		opencodeServes = a.manager.Status()
+	piStatus := agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: a.config.PiBridgePath != ""}
+	piReady := false
+	if a.router != nil {
+		if mgr := a.router.OpencodeManager(); mgr != nil {
+			opencodeServes = mgr.Status()
+		}
+		// Use the snapshot API instead of the raw pointer getter so we never
+		// expose the runtime and never touch it after Stop has detached it.
+		piStatus = a.router.PiStatus()
+		piReady = piStatus.State == agent.PiStateReady
 	}
+
 	connectionStatus := a.status
 	if a.config.CloudURL == "" || a.config.DeviceID == "" || a.config.DeviceToken == "" {
 		connectionStatus = "not_configured"
 	}
 
-	runtimeAvailable := runtimeAvailableForPi(a.config, a.runtimeAvailable, a.piRuntime != nil && a.piRuntime.IsReady())
+	runtimeAvailable := runtimeAvailableForHybrid(a.config, a.runtimeAvailable, piReady, a.router != nil && a.router.OpencodeManager() != nil)
 
-	status := map[string]any{
+	return map[string]any{
 		"cloudUrl":         a.config.CloudURL,
 		"deviceId":         a.config.DeviceID,
 		"hasDeviceToken":   a.config.DeviceToken != "",
 		"workspaceRoots":   a.config.WorkspaceRoots,
+		"backendKind":      a.config.BackendKind,
 		"configured":       a.config.CloudURL != "" && a.config.DeviceID != "" && a.config.DeviceToken != "",
 		"connectionStatus": connectionStatus,
 		"runtimeAvailable": runtimeAvailable,
 		"opencodeServes":   opencodeServes,
+		"piRuntime":        piStatus,
 	}
-	if a.piRuntime != nil {
-		status["piRuntime"] = a.piRuntime.Status()
-	} else {
-		status["piRuntime"] = agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: a.config.PiBridgePath != ""}
-	}
-	return status
 }
 
 func (a *DesktopApp) emitStatus() {
@@ -182,17 +229,14 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 		a.cancel()
 		a.cancel = nil
 	}
-	if a.manager != nil {
-		// Disable the status callback before stopping so StopAll's change
-		// notification cannot re-enter emitStatus while a.mu is held.
-		a.manager.OnStatusChange = nil
-		a.manager.StopAll()
-		a.manager = nil
+	var detached *agent.PiRuntime
+	if a.router != nil {
+		if mgr := a.router.OpencodeManager(); mgr != nil {
+			mgr.SetStatusChange(nil)
+		}
+		detached = a.router.Stop()
+		a.router = nil
 	}
-	// Detach the Pi runtime under lock; caller must stop it OUTSIDE the lock
-	// to avoid blocking reap under mutex.
-	detached := a.piRuntime
-	a.piRuntime = nil
 	if a.store != nil {
 		_ = a.store.Close()
 		a.store = nil
@@ -224,55 +268,106 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
-	if config.BackendKind == string(protocol.BackendKindPi) {
-		a.startPiBackend(runCtx, config)
-		return detached
+	router := agent.NewBackendRouter(config, a.logger)
+
+	// Desktop-specific: attach the opencode serve store for restore across
+	// restarts. The store is a desktop-only concern (the CLI does not persist).
+	if mgr := router.OpencodeManager(); mgr != nil {
+		if protocol.SupportsOpencode(protocol.BackendKind(config.BackendKind)) {
+			agent.EnsureMCPRegistered()
+		}
+		store, err := agent.OpenOpencodeServeStore()
+		if err != nil {
+			a.logger.Warn("agent opencode serve store unavailable", zap.Error(err))
+		} else {
+			a.store = store
+			if err := mgr.AttachStore(store); err != nil {
+				a.logger.Warn("restore opencode serves failed", zap.Error(err))
+			}
+		}
+		// Install the non-blocking callback so an in-flight backend handler
+		// never blocks on DesktopApp.mu (which would deadlock Stop).
+		mgr.SetStatusChange(a.emitStatusAsync)
 	}
 
-	if config.BackendKind != string(protocol.BackendKindOpencode) {
-		a.startUnsupportedBackendTunnel(runCtx, config)
-		return detached
-	}
+	a.router = router
 
-	agent.EnsureMCPRegistered()
-
-	manager := agent.NewOpencodeManager(config, a.logger)
-	store, err := agent.OpenOpencodeServeStore()
-	if err != nil {
-		a.logger.Warn("agent opencode serve store unavailable", zap.Error(err))
-	} else {
-		a.store = store
-		if err := manager.AttachStore(store); err != nil {
-			a.logger.Warn("restore opencode serves failed", zap.Error(err))
+	// Launch the Pi sidecar concurrently when supported; launch failure
+	// degrades only Pi while the OpenCode tunnel remains usable. We use
+	// router identity (a.router == router) rather than a raw PiRuntime
+	// pointer to detect whether this generation is still current.
+	if router.SupportsPi() {
+		doneCh, err := router.StartPi(runCtx)
+		if err != nil {
+			a.logger.Warn("agent pi runtime failed to launch", zap.Error(err))
+		}
+		if doneCh != nil {
+			go func() {
+				<-doneCh
+				a.mu.Lock()
+				stillCurrent := a.router == router
+				a.mu.Unlock()
+				if stillCurrent {
+					a.emitStatusAsync()
+				}
+			}()
 		}
 	}
-	manager.OnStatusChange = a.emitStatus
-	a.manager = manager
-	proxy := &agent.OpencodeProxy{Manager: manager}
-	direct := agent.NewDirectManager(config.DeviceID, proxy)
+
+	// Bind OnStatus to this router generation: a stale tunnel (whose runCtx
+	// was canceled by a later restart) must not overwrite the connection
+	// status of the current router. The callback updates state only while
+	// a.router still points to the router that owns this tunnel.
+	connStatus := func(status string) {
+		a.mu.Lock()
+		stillCurrent := a.router == router
+		if stillCurrent {
+			a.status = status
+		}
+		a.mu.Unlock()
+		if stillCurrent {
+			a.emitStatusAsync()
+		}
+	}
 	tunnel := agent.TunnelClient{
 		CloudURL:     config.CloudURL,
 		DeviceID:     config.DeviceID,
 		DeviceToken:  config.DeviceToken,
 		BackendKind:  config.BackendKind,
-		Handler:      direct.Handle,
-		EventHandler: proxy.SubscribeEvents,
-		OnDisconnect: direct.CloseAll,
-		OnStatus:     a.setConnectionStatus,
+		Handler:      router.Handle,
+		EventHandler: router.EventHandler(),
+		OnDisconnect: router.OnDisconnect,
+		OnStatus:     connStatus,
 		Logger:       a.logger,
 	}
 	go func() {
 		if err := tunnel.Run(runCtx); err != nil {
 			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
 		}
+		// Stop opencode + detach Pi under lock; stop the blocking Pi reap
+		// outside the lock to avoid deadlock.
+		a.mu.Lock()
+		stillCurrent := a.router == router
+		var piToStop *agent.PiRuntime
+		if stillCurrent {
+			if mgr := a.router.OpencodeManager(); mgr != nil {
+				mgr.SetStatusChange(nil)
+			}
+			piToStop = a.router.Stop()
+			a.router = nil
+		}
+		a.mu.Unlock()
+		if piToStop != nil {
+			piToStop.Stop()
+		}
+		a.emitStatusAsync()
 	}()
 	return detached
 }
 
 // runtimeStateFor reports the connection status and whether the backend is
-// supported by this build. For Pi, runtimeAvailable here means "the backend
-// code path exists"; the frontend field is later overridden with actual
-// readiness from PiRuntime state.
+// supported by this build. runtimeAvailable here defaults to true; the
+// frontend field is later refined with actual Pi readiness.
 func runtimeStateFor(config agent.Config) (status string, runtimeAvailable bool) {
 	if err := agent.ValidateConfig(config); err != nil {
 		return "invalid_config", true
@@ -283,109 +378,42 @@ func runtimeStateFor(config agent.Config) (status string, runtimeAvailable bool)
 	return "connecting", true
 }
 
-// runtimeAvailableForPi computes the frontend runtimeAvailable flag. For non-Pi
-// backends it returns defaultAvailable unchanged. For Pi it reports the actual
-// child readiness (piReady), falling back to defaultAvailable when no runtime is
-// yet tracked. Pure: no locks, no I/O.
-func runtimeAvailableForPi(config agent.Config, defaultAvailable bool, piReady bool) bool {
-	if config.BackendKind != string(protocol.BackendKindPi) {
-		return defaultAvailable
+// runtimeAvailableForHybrid computes the frontend runtimeAvailable flag. It is
+// true when OpenCode is supported/usable, or when Pi is ready. This keeps
+// single-backend behavior compatible (opencode -> true, pi -> piReady) while
+// hybrid reports true if either backend is usable.
+func runtimeAvailableForHybrid(config agent.Config, defaultAvailable bool, piReady bool, opencodeSupported bool) bool {
+	if opencodeSupported {
+		return true
 	}
-	return piReady
-}
-
-func (a *DesktopApp) startPiBackend(runCtx context.Context, config agent.Config) {
-	a.logger.Info("agent pi backend starting", zap.String("piBridgePath", config.PiBridgePath), zap.String("piNodePath", config.PiNodePath))
-	piRuntime := agent.NewPiRuntime(config, a.logger)
-	doneCh, err := piRuntime.StartAsync(runCtx)
-	if err != nil {
-		a.logger.Warn("agent pi runtime failed to launch", zap.Error(err))
+	if protocol.SupportsPi(protocol.BackendKind(config.BackendKind)) {
+		return piReady
 	}
-	a.piRuntime = piRuntime
-
-	// Capture identity so the goroutine never touches a replaced runtime.
-	rt := piRuntime
-
-	// Reflect readiness asynchronously, only if this runtime is still current.
-	go func() {
-		if doneCh != nil {
-			<-doneCh
-		}
-		a.mu.Lock()
-		stillCurrent := a.piRuntime == rt
-		a.mu.Unlock()
-		if stillCurrent {
-			a.emitStatus()
-		}
-	}()
-
-	tunnel := agent.TunnelClient{
-		CloudURL:    config.CloudURL,
-		DeviceID:    config.DeviceID,
-		DeviceToken: config.DeviceToken,
-		BackendKind: config.BackendKind,
-		Handler:     piRuntime.Handle,
-		OnStatus:    a.setConnectionStatus,
-		Logger:      a.logger,
-	}
-	go func() {
-		if err := tunnel.Run(runCtx); err != nil {
-			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
-		}
-		// Stop the runtime only if it is still the current one. Do the blocking
-		// Stop outside the app lock to avoid deadlock.
-		a.mu.Lock()
-		stillCurrent := a.piRuntime == rt
-		if stillCurrent {
-			a.piRuntime = nil
-		}
-		a.mu.Unlock()
-		if stillCurrent {
-			rt.Stop()
-		}
-		a.emitStatus()
-	}()
-}
-
-func (a *DesktopApp) startUnsupportedBackendTunnel(runCtx context.Context, config agent.Config) {
-	a.logger.Warn("agent backend runtime not yet available; tunnel connects without local runtime", zap.String("backendKind", config.BackendKind))
-	tunnel := agent.TunnelClient{
-		CloudURL:    config.CloudURL,
-		DeviceID:    config.DeviceID,
-		DeviceToken: config.DeviceToken,
-		BackendKind: config.BackendKind,
-		Handler:     agent.UnsupportedBackendHandler,
-		OnStatus:    a.setConnectionStatus,
-		Logger:      a.logger,
-	}
-	go func() {
-		if err := tunnel.Run(runCtx); err != nil {
-			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
-		}
-	}()
-}
-
-func (a *DesktopApp) setConnectionStatus(status string) {
-	a.mu.Lock()
-	a.status = status
-	a.mu.Unlock()
-	a.emitStatus()
+	return defaultAvailable
 }
 
 func (a *DesktopApp) shutdown(ctx context.Context) {
 	a.logger.Info("agent desktop shutting down")
+	// Signal the status worker to stop, then wait for it to drain outside the
+	// lock. Using a separate close-only stop signal (not close(statusCh))
+	// keeps emitStatusAsync panic-free: after statusStop closes, concurrent
+	// callbacks hit the default branch and drop instead of panicking. Waiting
+	// on statusDone without holding mu avoids blocking any in-flight handler
+	// that might be invoking the callback concurrently.
+	a.statusOnce.Do(func() { close(a.statusStop) })
+	<-a.statusDone
 	a.mu.Lock()
 	if a.cancel != nil {
 		a.cancel()
 	}
-	if a.manager != nil {
-		// Disable the status callback before stopping so StopAll's change
-		// notification cannot re-enter emitStatus while a.mu is held.
-		a.manager.OnStatusChange = nil
-		a.manager.StopAll()
+	var detached *agent.PiRuntime
+	if a.router != nil {
+		if mgr := a.router.OpencodeManager(); mgr != nil {
+			mgr.SetStatusChange(nil)
+		}
+		detached = a.router.Stop()
+		a.router = nil
 	}
-	detached := a.piRuntime
-	a.piRuntime = nil
 	if a.store != nil {
 		_ = a.store.Close()
 		a.store = nil
@@ -458,7 +486,7 @@ func (a *DesktopApp) checkUpdate(ctx context.Context, updateURL string) {
 		runtime.EventsEmit(ctx, "update-progress", progress)
 	})
 	if err != nil {
-		a.logger.Error("agent update download failed", zap.Error(err))
+		a.logger.Error("agent update downloaded failed", zap.Error(err))
 		runtime.EventsEmit(ctx, "update-progress", update.Progress{Stage: "error", Error: err.Error()})
 		return
 	}

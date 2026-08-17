@@ -396,7 +396,7 @@ func TestSharedProjectAndSessionAccess(t *testing.T) {
 	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 	sessionID := "ses_project_1"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
@@ -555,7 +555,7 @@ func TestLimitedOpencodeResponsesAreFilteredToSharedResources(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	sharedDir := "/workspace/app"
 	privateDir := "/workspace/private"
-	sharedProjectID := projectMetadataIDWithSecret(device.ID, sharedDir, "code-mirror-default-resource-secret")
+	sharedProjectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), sharedDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"},{"id":"proj_private","worktree":"/workspace/private","vcs":"git"}]`)})
@@ -588,7 +588,7 @@ func TestLimitedOpencodeMetadataCacheDoesNotChangeOwner(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	sharedDir := "/workspace/app"
 	privateDir := "/workspace/private"
-	sharedProjectID := projectMetadataIDWithSecret(device.ID, sharedDir, "code-mirror-default-resource-secret")
+	sharedProjectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), sharedDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_shared","worktree":"/workspace/app","vcs":"git"}]`)})
@@ -602,7 +602,7 @@ func TestLimitedOpencodeMetadataCacheDoesNotChangeOwner(t *testing.T) {
 	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", sharedProjectID).Scan(&sharedOwner); err != nil {
 		t.Fatalf("query shared project owner: %v", err)
 	}
-	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", projectMetadataIDWithSecret(device.ID, privateDir, "code-mirror-default-resource-secret")).Scan(&privateOwner); err != nil {
+	if err := server.devices.db.QueryRow("SELECT owner_user_id FROM opencode_projects WHERE id = ?", projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), privateDir, "code-mirror-default-resource-secret")).Scan(&privateOwner); err != nil {
 		t.Fatalf("query private project owner: %v", err)
 	}
 	if sharedOwner != admin.ID || privateOwner != admin.ID {
@@ -629,7 +629,7 @@ func TestResourceProjectAndSessionListingShowsAccessRoles(t *testing.T) {
 	sessionCookie := loginWithCredentials(t, server, "sessionuser", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 	sessionID := "ses_resource_1"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
@@ -697,7 +697,7 @@ func TestListMySharesOnlyReturnsResourcesWithGrants(t *testing.T) {
 	member := createUser(t, server, adminCookie, `{"username":"member","password":"password123","role":"member"}`)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	sharedProjectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	sharedProjectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 	sharedSessionID := "ses_shared_1"
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
@@ -726,9 +726,9 @@ func TestPiProjectHiddenFromGenericOpenCodeRoutes(t *testing.T) {
 
 	// Persist a Pi project directly into opencode_projects, as the
 	// coding-agent project.list path does.
-	projectID := server.resources.projectMetadataID(dev.ID, "/work/pi-proj")
-	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		projectID, dev.ID, admin.ID, "/work/pi-proj", "Pi Project", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+	projectID := server.resources.projectMetadataID(dev.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/work/pi-proj")
+	if _, err := server.resources.db.Exec(`INSERT OR IGNORE INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		projectID, dev.ID, string(protocol.BackendKindPi), admin.ID, "/work/pi-proj", "Pi Project", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
 		t.Fatalf("insert pi project: %v", err)
 	}
 
@@ -1530,12 +1530,12 @@ func TestResolveProjectReturnsProjectForAuthorizedUser(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "test-device")
 
-	projectID := projectMetadataIDWithSecret(device.Device.ID, "/home/user/project", "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/home/user/project", "code-mirror-default-resource-secret")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := server.resources.db.Exec(`
-INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
-VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
-		projectID, device.Device.ID, admin.ID, now, now)
+INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
+		projectID, device.Device.ID, "opencode", admin.ID, now, now)
 	if err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
@@ -1588,12 +1588,12 @@ func TestResolveSessionReturnsSessionForAuthorizedUser(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "test-device")
 
-	projectID := projectMetadataIDWithSecret(device.Device.ID, "/home/user/project", "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/home/user/project", "code-mirror-default-resource-secret")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := server.resources.db.Exec(`
-INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
-VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
-		projectID, device.Device.ID, admin.ID, now, now)
+INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
+		projectID, device.Device.ID, "opencode", admin.ID, now, now)
 	if err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
@@ -1641,12 +1641,12 @@ func TestResolveSessionReturns404ForUnauthorizedUser(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "test-device")
 
-	projectID := projectMetadataIDWithSecret(device.Device.ID, "/home/user/project", "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/home/user/project", "code-mirror-default-resource-secret")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := server.resources.db.Exec(`
-INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, vcs, created_at, updated_at)
-VALUES (?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
-		projectID, device.Device.ID, admin.ID, now, now)
+INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, title, vcs, created_at, updated_at)
+VALUES (?, ?, ?, ?, '/home/user/project', 'test-project', 'git', ?, ?)`,
+		projectID, device.Device.ID, "opencode", admin.ID, now, now)
 	if err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
@@ -1677,8 +1677,8 @@ func TestProjectMetadataIDIsStableAndOpaque(t *testing.T) {
 	deviceID := "dev_abc123"
 	directory := "/home/user/my-project"
 
-	id1 := projectMetadataIDWithSecret(deviceID, directory, "code-mirror-default-resource-secret")
-	id2 := projectMetadataIDWithSecret(deviceID, directory, "code-mirror-default-resource-secret")
+	id1 := projectMetadataIDWithSecret(deviceID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), directory, "code-mirror-default-resource-secret")
+	id2 := projectMetadataIDWithSecret(deviceID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), directory, "code-mirror-default-resource-secret")
 
 	if id1 != id2 {
 		t.Fatalf("expected same ID for same device+directory, got %s and %s", id1, id2)
@@ -1692,12 +1692,12 @@ func TestProjectMetadataIDIsStableAndOpaque(t *testing.T) {
 		t.Fatalf("ID should not contain raw directory path: %s", id1)
 	}
 
-	id3 := projectMetadataIDWithSecret(deviceID, "/home/user/other-project", "code-mirror-default-resource-secret")
+	id3 := projectMetadataIDWithSecret(deviceID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/home/user/other-project", "code-mirror-default-resource-secret")
 	if id1 == id3 {
 		t.Fatalf("expected different IDs for different directories")
 	}
 
-	idWithDifferentSecret := projectMetadataIDWithSecret(deviceID, directory, "different-secret-key")
+	idWithDifferentSecret := projectMetadataIDWithSecret(deviceID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), directory, "different-secret-key")
 	if id1 == idWithDifferentSecret {
 		t.Fatalf("expected different IDs for different HMAC secrets")
 	}

@@ -93,7 +93,7 @@ func TestDeviceOpencodeRestartRequiresDeviceOperator(t *testing.T) {
 	// device-scoped restart route; the device is not even visible to them.
 	projectOperator := createUser(t, server, adminCookie, `{"username":"bob","password":"password123","role":"member"}`)
 	projectOperatorCookie := loginWithCredentials(t, server, "bob", "password123", http.StatusOK)
-	projectID := projectMetadataIDWithSecret(device.ID, "/workspace/app", "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/workspace/app", "code-mirror-default-resource-secret")
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, projectOperator.ID, resourceRoleOperator)
 	recorder = httptest.NewRecorder()

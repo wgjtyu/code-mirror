@@ -45,6 +45,7 @@ export function DeviceRegisterModal({
               onChange={(value) => onBackendKindChange(value as BackendKind)}
               data={[
                 { value: "opencode", label: "OpenCode" },
+                { value: "hybrid", label: "OpenCode + Pi" },
                 { value: "pi", label: "Pi" },
               ]}
               fullWidth

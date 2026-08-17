@@ -3,6 +3,8 @@ package cloud
 import (
 	"database/sql"
 	"testing"
+
+	"code-mirror/packages/protocol"
 )
 
 func TestSessionResourceParentStates(t *testing.T) {
@@ -12,13 +14,13 @@ func TestSessionResourceParentStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := newResourceStore(db, "test")
-	_, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, owner_user_id, directory, title, created_at, updated_at) VALUES ('project', 'device', 'user', '/app', 'App', 'now', 'now')`)
+	_, err := db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, title, created_at, updated_at) VALUES ('project', 'device', 'opencode', 'user', '/app', 'App', 'now', 'now')`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.upsertSessions("user", "device", "/app", []byte(`[{"id":"child","parentId":"root"},{"id":"child2","parent_id":"root"},{"id":"child3","parentID":"root"}]`))
-	store.upsertSessions("user", "device", "/app", []byte(`[{"id":"root"}]`), true)
-	store.upsertSessions("user", "device", "/app", []byte(`[{"id":"child","title":"sparse"}]`))
+	store.upsertSessions("user", "device", string(protocol.BackendKindOpencode), "/app", []byte(`[{"id":"child","parentId":"root"},{"id":"child2","parent_id":"root"},{"id":"child3","parentID":"root"}]`))
+	store.upsertSessions("user", "device", string(protocol.BackendKindOpencode), "/app", []byte(`[{"id":"root"}]`), true)
+	store.upsertSessions("user", "device", string(protocol.BackendKindOpencode), "/app", []byte(`[{"id":"child","title":"sparse"}]`))
 	rows, err := store.listSessions()
 	if err != nil {
 		t.Fatal(err)

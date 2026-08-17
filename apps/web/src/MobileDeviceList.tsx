@@ -7,7 +7,7 @@ import {
   IconRefresh,
   IconTrash,
 } from "@tabler/icons-react";
-import { Device, Session } from "./api";
+import { Device, Session, supportsOpenCode, supportsPi } from "./api";
 
 export type MobilePane = "devices" | "projects" | "sessions" | "messages";
 
@@ -84,12 +84,20 @@ export function MobileDeviceList({
                     </span>
                     <Box className="mobile-device-copy">
                       <Text fw={850} className="mobile-device-name">
-                        {device.name}
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        {status}
-                      </Text>
-                    </Box>
+                         {device.name}
+                       </Text>
+                       <Group gap={4} align="center" wrap="wrap">
+                         <Text size="xs" c="dimmed">
+                           {status}
+                         </Text>
+                         {supportsOpenCode(device.backendKind) && (
+                           <Badge color="teal" variant="light" size="xs">OpenCode</Badge>
+                         )}
+                         {supportsPi(device.backendKind) && (
+                           <Badge color="violet" variant="light" size="xs">Pi</Badge>
+                         )}
+                       </Group>
+                     </Box>
                   </Group>
                   <Group gap="xs" wrap="nowrap">
                     {sharedDeviceIds.has(device.id) && (

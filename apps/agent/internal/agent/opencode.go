@@ -28,7 +28,8 @@ type OpencodeManager struct {
 	logger           *zap.Logger
 	healthy          func(context.Context, string) (bool, error)
 	store            *OpencodeServeStore
-	OnStatusChange   func()
+	onStatusChange   func()
+	statusMu         sync.Mutex
 	lifecycleMu      sync.Mutex
 	mu               sync.Mutex
 	serves           map[string]*ServeInstance
@@ -1129,10 +1130,30 @@ func (m *OpencodeManager) RememberProjects(body json.RawMessage) {
 	}
 }
 
-func (m *OpencodeManager) notifyStatusChange() {
-	if m.OnStatusChange != nil {
-		m.OnStatusChange()
+// SetStatusChange sets the status-change callback under a dedicated mutex so
+// concurrent invocation cannot race with assignment. The callback is invoked
+// outside the lock (see InvokeStatusChange) so a slow or reentrant callback
+// cannot deadlock the manager.
+func (m *OpencodeManager) SetStatusChange(fn func()) {
+	m.statusMu.Lock()
+	m.onStatusChange = fn
+	m.statusMu.Unlock()
+}
+
+// InvokeStatusChange copies the current callback under the status mutex and
+// invokes it outside the lock. This decouples the callback's execution from
+// the manager's internal locking and makes concurrent Set/Invoke safe.
+func (m *OpencodeManager) InvokeStatusChange() {
+	m.statusMu.Lock()
+	fn := m.onStatusChange
+	m.statusMu.Unlock()
+	if fn != nil {
+		fn()
 	}
+}
+
+func (m *OpencodeManager) notifyStatusChange() {
+	m.InvokeStatusChange()
 }
 
 func (m *OpencodeManager) notifyServeChange() {

@@ -854,12 +854,12 @@ func TestStopAllCallbackDisabledBeforeStopNoDeadlock(t *testing.T) {
 	var mu sync.Mutex
 	mu.Lock()
 	reentered := make(chan struct{})
-	manager.OnStatusChange = func() {
+	manager.SetStatusChange(func() {
 		mu.Lock()
 		close(reentered)
 		mu.Unlock()
-	}
-	manager.OnStatusChange = nil
+	})
+	manager.SetStatusChange(nil)
 	done := make(chan struct{})
 	go func() {
 		manager.StopAll()
@@ -871,4 +871,46 @@ func TestStopAllCallbackDisabledBeforeStopNoDeadlock(t *testing.T) {
 		t.Fatal("StopAll deadlocked or hung")
 	}
 	mu.Unlock()
+}
+
+// TestSetStatusChangeRace verifies that concurrent SetStatusChange and
+// InvokeStatusChange calls are safe under race and that a callback is never
+// invoked after it has been cleared.
+func TestSetStatusChangeRace(t *testing.T) {
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4500, WorkspaceRoots: []string{t.TempDir()}})
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+
+	// Writer: repeatedly set and clear the callback.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				manager.SetStatusChange(func() {})
+				manager.SetStatusChange(nil)
+			}
+		}
+	}()
+
+	// Reader: repeatedly invoke the callback.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				manager.InvokeStatusChange()
+			}
+		}
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }

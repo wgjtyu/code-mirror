@@ -22,7 +22,7 @@ import (
 
 func TestComposeProjectSessionCardsOrdersStatesAndFilters(t *testing.T) {
 	server, cookie, user, device, project := seedSessionCatalogProject(t)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[
 {"id":"ses_old_star","title":"Old star","updatedAt":"2026-01-01T00:00:00Z"},
 {"id":"ses_archived","title":"Archived","updatedAt":"2026-01-01T00:00:00Z"},
 {"id":"ses_hidden","title":"Hidden","updatedAt":"2026-01-01T00:00:00Z"}
@@ -48,7 +48,7 @@ func TestComposeProjectSessionCardsOrdersStatesAndFilters(t *testing.T) {
 		{ID: "ses_tie_a", LastActivityTime: 100},
 		{ID: "ses_tie_b", LastActivityTime: 100},
 	}
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_new"},{"id":"ses_tie_a"},{"id":"ses_tie_b"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_new"},{"id":"ses_tie_a"},{"id":"ses_tie_b"}]`))
 	active, archivedCount := server.composeProjectSessionCards(user, project, cards, preferences.Preferences, "active")
 	if archivedCount != 1 || len(active) != 4 || active[0].ID != "ses_old_star" || active[1].ID != "ses_new" || active[2].ID != "ses_tie_b" || active[3].ID != "ses_tie_a" {
 		t.Fatalf("unexpected active cards %#v, archived count %d", active, archivedCount)
@@ -99,7 +99,7 @@ func TestSessionCatalogCursorIsBoundAndDetectsStaleRevision(t *testing.T) {
 
 func TestCachedSessionCatalogCardsPreserveDerivedActivity(t *testing.T) {
 	server, _, user, device, project := seedSessionCatalogProject(t)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[
 {"id":"ses_seen","seenAt":"2026-01-01T00:00:00Z","lastActivityTime":1767225600000},
 {"id":"ses_created","createdAt":"2026-02-01T00:00:00Z","lastActivityTime":1769904000000},
 {"id":"ses_time","lastActivityTime":1772323200000}
@@ -113,7 +113,7 @@ func TestCachedSessionCatalogCardsPreserveDerivedActivity(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_time"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_time"}]`))
 	if session, err := server.resources.sessionByID("ses_time"); err != nil || session.LastActivityTime != 1772323200000 {
 		t.Fatalf("ordinary metadata overwrote cached activity: %#v, %v", session, err)
 	}
@@ -129,9 +129,9 @@ func TestCachedSessionCatalogCardsPreserveDerivedActivity(t *testing.T) {
 
 func TestComposeProjectSessionCardsExcludesStaleChildAndUnknownPreferences(t *testing.T) {
 	server, cookie, user, device, project := seedSessionCatalogProject(t)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_root","title":"Root"}]`), true)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_child","title":"Child","parentId":"ses_root"}]`))
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_unknown","title":"Unknown"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_root","title":"Root"}]`), true)
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_child","title":"Child","parentId":"ses_root"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_unknown","title":"Unknown"}]`))
 	now := "2026-01-01T00:00:00Z"
 	for _, stale := range []struct{ id, state string }{
 		{id: "ses_root", state: sessionPreferenceStarred},
@@ -176,7 +176,7 @@ func TestComposeProjectSessionCardsExcludesStaleChildAndUnknownPreferences(t *te
 
 func TestSessionCatalogVisibilityRevisionInvalidatesCursorForGrantChanges(t *testing.T) {
 	server, _, user, device, project := seedSessionCatalogProject(t)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_shared"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_shared"}]`))
 	before := server.resources.sessionCatalogVisibilityRevision(user.ID, device.ID, project.ID)
 	if _, err := server.resources.createGrant(createShareRequest{ResourceType: resourceTypeSession, ResourceID: "ses_shared", UserID: user.ID, Role: resourceRoleViewer}, "usr_owner"); err != nil {
 		t.Fatal(err)
@@ -193,7 +193,7 @@ func TestSessionCatalogVisibilityRevisionInvalidatesCursorForGrantChanges(t *tes
 
 func TestSessionOnlyCatalogMetadataExcludesPrivateCards(t *testing.T) {
 	server, cookie, user, device, project := seedSessionCatalogProject(t)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[
 {"id":"ses_shared"},
 {"id":"ses_private"}
 ]`))
@@ -410,7 +410,7 @@ func TestProjectSessionsHandlerUsesPreferenceBlindCatalogRequest(t *testing.T) {
 
 func TestProjectSessionsHandlerAutoUnarchivesActiveCatalogCards(t *testing.T) {
 	server, cookie, user, device, project := seedSessionCatalogProject(t)
-	server.resources.upsertSessions(user.ID, device.ID, project.Directory, []byte(`[{"id":"ses_active"},{"id":"ses_archived"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[{"id":"ses_active"},{"id":"ses_archived"}]`))
 	session, err := server.resources.sessionByID("ses_archived")
 	if err != nil {
 		t.Fatal(err)
@@ -694,7 +694,7 @@ func seedSessionCatalogProject(t *testing.T) (*Server, *http.Cookie, User, Devic
 	user := currentUser(t, server, cookie)
 	created := createDeviceForTest(t, server, cookie, "catalog-device")
 	server.cacheOpencodeMetadata(user.ID, created.Device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_catalog","worktree":"/workspace/catalog"}]`)})
-	project, err := server.resources.projectByDirectory(created.Device.ID, "/workspace/catalog")
+	project, err := server.resources.projectByDirectory(created.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), "/workspace/catalog")
 	if err != nil {
 		t.Fatal(err)
 	}

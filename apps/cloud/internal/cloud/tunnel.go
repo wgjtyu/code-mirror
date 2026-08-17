@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"code-mirror/packages/protocol"
@@ -23,8 +24,14 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 
 	// The Agent declares its backendKind before the upgrade. A persisted
 	// opencode device tolerates a missing declaration (legacy Agents) but
-	// rejects an explicit mismatch; a pi device requires an explicit "pi".
-	if err := s.checkBackendDeclaration(deviceID, r.URL.Query().Get("backendKind")); err != nil {
+	// rejects an explicit mismatch; a pi/hybrid device requires an explicit
+	// declaration. Duplicate backendKind query params are rejected.
+	declaredKind, err := checkBackendDeclarationParams(r.URL.Query())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "backend_declaration_rejected", err.Error())
+		return
+	}
+	if err := s.checkBackendDeclaration(deviceID, declaredKind); err != nil {
 		writeError(w, http.StatusBadRequest, "backend_declaration_rejected", err.Error())
 		return
 	}
@@ -122,8 +129,10 @@ func (s *Server) checkBackendDeclaration(deviceID string, declared string) error
 		return fmt.Errorf("device %s has an invalid persisted backendKind", deviceID)
 	}
 	if declared == "" {
-		if deviceKind == protocol.BackendKindPi {
-			return errors.New("pi device requires an explicit backendKind=pi declaration")
+		// A missing declaration is accepted only for legacy opencode devices.
+		// Pi and hybrid devices must declare explicitly.
+		if deviceKind == protocol.BackendKindPi || deviceKind == protocol.BackendKindHybrid {
+			return errors.New("pi/hybrid device requires an explicit backendKind declaration")
 		}
 		return nil
 	}
@@ -135,6 +144,19 @@ func (s *Server) checkBackendDeclaration(deviceID string, declared string) error
 		return fmt.Errorf("backendKind mismatch: device is %q but declared %q", deviceKind, declared)
 	}
 	return nil
+}
+
+// checkBackendDeclarationParams validates the backendKind query parameter,
+// rejecting duplicate values.
+func checkBackendDeclarationParams(query url.Values) (string, error) {
+	values := query["backendKind"]
+	if len(values) > 1 {
+		return "", fmt.Errorf("duplicate backendKind query parameter")
+	}
+	if len(values) == 0 {
+		return "", nil
+	}
+	return values[0], nil
 }
 
 func bearerToken(header string) string {

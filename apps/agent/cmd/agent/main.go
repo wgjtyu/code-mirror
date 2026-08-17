@@ -38,7 +38,8 @@ func main() {
 		return
 	}
 
-	if config.BackendKind == string(protocol.BackendKindOpencode) {
+	// MCP registration occurs whenever OpenCode is supported (opencode or hybrid).
+	if protocol.SupportsOpencode(protocol.BackendKind(config.BackendKind)) {
 		agent.EnsureMCPRegistered()
 	}
 
@@ -53,85 +54,52 @@ func main() {
 		return
 	}
 
-	if config.BackendKind == string(protocol.BackendKindPi) {
-		runPiBackend(logger, config)
-		return
+	// Install the signal context before launching any runtime so shutdown
+	// propagates to the Pi sidecar and the tunnel alike.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	router := agent.NewBackendRouter(config, logger)
+
+	// Launch the Pi sidecar concurrently when supported; launch failure degrades
+	// only Pi while the OpenCode tunnel remains usable. We use router identity
+	// and the PiStatus snapshot API rather than the raw PiRuntime pointer.
+	if router.SupportsPi() {
+		doneCh, err := router.StartPi(ctx)
+		if err != nil {
+			logger.Warn("agent pi runtime failed to launch", zap.Error(err))
+		}
+		if doneCh != nil {
+			go func() {
+				<-doneCh
+				status := router.PiStatus()
+				if status.State == agent.PiStateReady {
+					logger.Info("pi runtime ready", zap.String("category", string(status.ErrorCategory)))
+				} else {
+					logger.Warn("pi runtime failed", zap.String("category", string(status.ErrorCategory)))
+				}
+			}()
+		}
 	}
 
-	if config.BackendKind != string(protocol.BackendKindOpencode) {
-		logger.Warn("agent backend runtime not yet available; tunnel connects without local runtime", zap.String("backendKind", config.BackendKind))
-		tunnel := agent.TunnelClient{
-			CloudURL:    config.CloudURL,
-			DeviceID:    config.DeviceID,
-			DeviceToken: config.DeviceToken,
-			BackendKind: config.BackendKind,
-			Handler:     agent.UnsupportedBackendHandler,
-			Logger:      logger,
-		}
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		defer stop()
-		if err := tunnel.Run(ctx); err != nil {
-			logger.Fatal("agent tunnel stopped with error", zap.Error(err))
-		}
-		return
-	}
-
-	manager := agent.NewOpencodeManager(config, logger)
-	proxy := &agent.OpencodeProxy{Manager: manager}
-	direct := agent.NewDirectManager(config.DeviceID, proxy)
-
-	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
+	logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
 	tunnel := agent.TunnelClient{
 		CloudURL:     config.CloudURL,
 		DeviceID:     config.DeviceID,
 		DeviceToken:  config.DeviceToken,
 		BackendKind:  config.BackendKind,
-		Handler:      direct.Handle,
-		EventHandler: proxy.SubscribeEvents,
-		OnDisconnect: direct.CloseAll,
+		Handler:      router.Handle,
+		EventHandler: router.EventHandler(),
+		OnDisconnect: router.OnDisconnect,
 		Logger:       logger,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	if err := tunnel.Run(ctx); err != nil {
-		logger.Fatal("agent tunnel stopped with error", zap.Error(err))
+		logger.Error("agent tunnel stopped with error", zap.Error(err))
 	}
-}
-
-func runPiBackend(logger *zap.Logger, config agent.Config) {
-	logger.Info("agent pi backend starting", zap.String("piBridgePath", config.PiBridgePath), zap.String("piNodePath", config.PiNodePath))
-	piRuntime := agent.NewPiRuntime(config, logger)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
-	doneCh, err := piRuntime.StartAsync(ctx)
-	if err != nil {
-		logger.Warn("agent pi runtime failed to launch", zap.Error(err))
-	}
-	defer piRuntime.Stop()
-
-	// Log readiness asynchronously; tunnel connects immediately (health 503 until ready).
-	if doneCh != nil {
-		go func() {
-			<-doneCh
-			if piRuntime.IsReady() {
-				logger.Info("pi runtime ready", zap.String("category", string(piRuntime.Status().ErrorCategory)))
-			} else {
-				logger.Warn("pi runtime failed", zap.String("category", string(piRuntime.Status().ErrorCategory)))
-			}
-		}()
-	}
-
-	tunnel := agent.TunnelClient{
-		CloudURL:    config.CloudURL,
-		DeviceID:    config.DeviceID,
-		DeviceToken: config.DeviceToken,
-		BackendKind: config.BackendKind,
-		Handler:     piRuntime.Handle,
-		Logger:      logger,
-	}
-	if err := tunnel.Run(ctx); err != nil {
-		logger.Fatal("agent tunnel stopped with error", zap.Error(err))
+	// Deterministic cleanup: stop the OpenCode manager + direct leases under
+	// the returned Pi runtime, then reap Pi exactly once outside any lock.
+	if pi := router.Stop(); pi != nil {
+		pi.Stop()
 	}
 }

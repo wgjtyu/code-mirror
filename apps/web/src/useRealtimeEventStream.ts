@@ -1,5 +1,6 @@
 import { MutableRefObject, useEffect, useRef } from "react";
-import { logFrontend, me, opencodeControlEventsWSURL, opencodeEventsURL, opencodeEventsWSURL } from "./api";
+import type { BackendKind } from "./api";
+import { logFrontend, me, opencodeControlEventsWSURL, opencodeEventsURL, opencodeEventsWSURL, supportsOpenCode } from "./api";
 import { closeDirectTransport, subscribeDirectEventStream } from "./directTransport";
 import { decodeOpencodeWSMessage, dispatchSubAgentMessageEvent, errorMessage } from "./appHelpers";
 import { opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParser";
@@ -9,6 +10,7 @@ import { useWebStore } from "./store";
 
 type UseRealtimeEventStreamOptions = {
   auth: string;
+  backendKind?: BackendKind;
   selectedDeviceId: string;
   selectedDeviceIdRef: MutableRefObject<string>;
   selectedSessionIdRef: MutableRefObject<string>;
@@ -101,6 +103,7 @@ export function createSerializedFrameQueue<T>(
 
 export function useRealtimeEventStream({
   auth,
+  backendKind,
   selectedDeviceId,
   selectedDeviceIdRef,
   selectedSessionIdRef,
@@ -159,7 +162,10 @@ export function useRealtimeEventStream({
   applyOpencodeEventRef.current = applyOpencodeEvent;
 
   useEffect(() => {
-    if (auth !== "authenticated" || !selectedDeviceId) {
+    // OpenCode realtime/events/direct are emitted and consumed only when the
+    // selected device supports OpenCode (opencode or hybrid). A Pi-only device
+    // must not bootstrap the OpenCode event stream or direct transport.
+    if (auth !== "authenticated" || !selectedDeviceId || !supportsOpenCode(backendKind)) {
       setEventState("offline");
       return;
     }
@@ -850,5 +856,5 @@ export function useRealtimeEventStream({
       retireSSE();
       transitionToNonLive("offline");
     };
-  }, [auth, selectedDeviceId]);
+  }, [auth, selectedDeviceId, backendKind]);
 }

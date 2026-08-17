@@ -264,7 +264,7 @@ func TestSessionPreferenceRequiresKnownRootSession(t *testing.T) {
 	admin := currentUser(t, server, adminCookie)
 	device := createDeviceForTest(t, server, adminCookie, "preference-root-device").Device
 	projectDirectory := "/workspace/preferences"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDirectory, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDirectory, "code-mirror-default-resource-secret")
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_root","title":"Root","directory":"/workspace/preferences"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_child","title":"Child","directory":"/workspace/preferences","parentId":"ses_root"}]`)})
@@ -334,7 +334,7 @@ func seedPreferenceSession(t *testing.T, server *Server, cookie *http.Cookie) (U
 	admin := currentUser(t, server, cookie)
 	device := createDeviceForTest(t, server, cookie, "preference-device").Device
 	projectDirectory := "/workspace/preferences"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDirectory, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDirectory, "code-mirror-default-resource-secret")
 	sessionID := "ses_preferences"
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_raw","worktree":"/workspace/preferences"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDirectory}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_preferences","title":"Preferences","directory":"/workspace/preferences"}]`)})

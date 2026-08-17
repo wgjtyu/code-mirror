@@ -198,4 +198,37 @@ describe("useAccountDeviceActions submitLogout", () => {
     expect(setSelectedDeviceId).toHaveBeenCalledWith("dev_new");
     expect(result.current.deviceBackendKind).toBe("opencode");
   });
+
+  it("submitDevice sends hybrid backendKind and resets it to opencode afterwards", async () => {
+    const registerDeviceMock = vi.mocked(registerDevice);
+    registerDeviceMock.mockResolvedValue({
+      device: {
+        id: "dev_new",
+        name: "Hybrid box",
+        backendKind: "hybrid",
+        revoked: false,
+        online: false,
+        createdAt: "",
+      },
+      token: "tok_new",
+    });
+    const setSelectedDeviceId = vi.fn();
+    const refreshDevices = vi.fn(async () => {});
+    const { result } = renderHook(() =>
+      useAccountDeviceActions(makeOptions({ setSelectedDeviceId, refreshDevices })),
+    );
+
+    await act(async () => {
+      result.current.setDeviceName("Hybrid box");
+      result.current.setDeviceBackendKind("hybrid");
+    });
+
+    await act(async () => {
+      await result.current.submitDevice(new Event("submit") as unknown as FormEvent);
+    });
+
+    expect(registerDeviceMock).toHaveBeenCalledWith("Hybrid box", "hybrid");
+    expect(setSelectedDeviceId).toHaveBeenCalledWith("dev_new");
+    expect(result.current.deviceBackendKind).toBe("opencode");
+  });
 });

@@ -442,6 +442,7 @@ func (s *Server) upstreamDeleteSession(ctx context.Context, session sessionResou
 		Path:        "/session/" + session.ID,
 		ProjectPath: session.Directory,
 		CloudOrigin: true,
+		Target:      protocol.RouteTargetOpencode,
 	})
 	if err != nil {
 		return false, nil, err

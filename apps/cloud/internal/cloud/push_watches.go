@@ -869,6 +869,7 @@ func (s *Server) sessionStatusForWatch(watch promptWatch) (string, bool) {
 		Path:        "/session/status",
 		ProjectPath: watch.ProjectID,
 		Query:       "cmSessionIds=" + watch.OpencodeSessionID,
+		Target:      protocol.RouteTargetOpencode,
 	})
 	if err != nil {
 		return "", false

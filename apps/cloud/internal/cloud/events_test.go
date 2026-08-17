@@ -88,7 +88,7 @@ func TestProjectShareCanOpenOpencodeEventsWhenAgentOffline(t *testing.T) {
 	memberCookie := loginWithCredentials(t, server, "alice", "password123", http.StatusOK)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_raw","worktree":"/workspace/app","vcs":"git"}]`)})
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, member.ID, resourceRoleViewer)
@@ -109,7 +109,7 @@ func TestOpencodeEventScopeFiltersProjectShare(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	projectDir := "/workspace/app"
 	otherDir := "/workspace/other"
-	projectID := projectMetadataIDWithSecret(device.ID, projectDir, "code-mirror-default-resource-secret")
+	projectID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), projectDir, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_app","worktree":"/workspace/app","vcs":"git"},{"id":"proj_other","worktree":"/workspace/other","vcs":"git"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: projectDir}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_app","title":"App","directory":"/workspace/app"}]`)})
@@ -172,7 +172,7 @@ func TestOpencodeEventScopeLiteralGlobalIDRequiresPathMatch(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	dirA := "/workspace/a"
 	dirB := "/workspace/b"
-	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+	projectAID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirA, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"global","worktree":"/workspace/a","vcs":"git"},{"id":"global","worktree":"/workspace/b","vcs":"git"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirA}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_a","title":"Session A","directory":"/workspace/a"}]`)})
@@ -243,7 +243,7 @@ func TestOpencodeEventScopeIDOnlyFallbackForSingleSharedProject(t *testing.T) {
 	member := createUser(t, server, adminCookie, `{"username":"alice","password":"password123","role":"member"}`)
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	dirA := "/workspace/a"
-	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+	projectAID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirA, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_a","worktree":"/workspace/a","vcs":"git"}]`)})
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
@@ -269,7 +269,7 @@ func TestOpencodeEventScopePathScopedIDsAvoidGlobalCollision(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	dirA := "/workspace/a"
 	dirB := "/workspace/b"
-	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
+	projectAID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirA, "code-mirror-default-resource-secret")
 	effectiveA := "global_hash_a"
 	effectiveB := "global_hash_b"
 
@@ -326,8 +326,8 @@ func TestOpencodeEventScopeRawGlobalNeverGainsScopeEvenWhenAllProjectsVisible(t 
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	dirA := "/workspace/a"
 	dirB := "/workspace/b"
-	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
-	projectBID := projectMetadataIDWithSecret(device.ID, dirB, "code-mirror-default-resource-secret")
+	projectAID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirA, "code-mirror-default-resource-secret")
+	projectBID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirB, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"global","worktree":"/workspace/a","vcs":"git"},{"id":"global","worktree":"/workspace/b","vcs":"git"}]`)})
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectAID, member.ID, resourceRoleViewer)
@@ -357,7 +357,7 @@ func TestOpencodeEventScopeSessionIDDoesNotOverrideConflictingProjectPath(t *tes
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	dirAllowed := "/workspace/allowed"
 	dirForbidden := "/workspace/forbidden"
-	projectAllowedID := projectMetadataIDWithSecret(device.ID, dirAllowed, "code-mirror-default-resource-secret")
+	projectAllowedID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirAllowed, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_allowed","worktree":"/workspace/allowed","vcs":"git"},{"id":"proj_forbidden","worktree":"/workspace/forbidden","vcs":"git"}]`)})
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: dirAllowed}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_allowed","title":"Allowed","directory":"/workspace/allowed"}]`)})
@@ -435,8 +435,8 @@ func TestOpencodeEventScopeStaleSessionIDsAfterReassociation(t *testing.T) {
 	device := createDeviceForTest(t, server, adminCookie, "admin-mac").Device
 	dirA := "/workspace/a"
 	dirB := "/workspace/b"
-	projectAID := projectMetadataIDWithSecret(device.ID, dirA, "code-mirror-default-resource-secret")
-	projectBID := projectMetadataIDWithSecret(device.ID, dirB, "code-mirror-default-resource-secret")
+	projectAID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirA, "code-mirror-default-resource-secret")
+	projectBID := projectMetadataIDWithSecret(device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), dirB, "code-mirror-default-resource-secret")
 
 	server.cacheOpencodeMetadata(admin.ID, device.ID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj_a","worktree":"/workspace/a","vcs":"git"},{"id":"proj_b","worktree":"/workspace/b","vcs":"git"}]`)})
 	_, err := server.resources.db.Exec(`INSERT INTO opencode_sessions (id, device_id, project_id, directory, owner_user_id, seen_at) VALUES (?, ?, ?, ?, ?, ?)`,

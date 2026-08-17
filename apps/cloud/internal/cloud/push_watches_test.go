@@ -657,7 +657,7 @@ func TestCompletionAccessAndTitleMatrix(t *testing.T) {
 
 	// Seed a project and an authorized session resource on the watched device.
 	server.cacheOpencodeMetadata(admin.ID, deviceID, protocol.Envelope{Method: http.MethodGet, Path: "/project"}, protocol.Envelope{OK: true, Body: []byte(`[{"id":"proj","worktree":"/workspace/app"}]`)})
-	projectID := server.resources.projectMetadataID(deviceID, "/workspace/app")
+	projectID := server.resources.projectMetadataID(deviceID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/workspace/app")
 
 	owner := createUser(t, server, adminCookie, `{"username":"owner","password":"password123","role":"member"}`)
 	devViewer := createUser(t, server, adminCookie, `{"username":"devviewer","password":"password123","role":"member"}`)
@@ -668,7 +668,7 @@ func TestCompletionAccessAndTitleMatrix(t *testing.T) {
 	// The session is owned by a member (not the device owner), so every access
 	// path below must be carried by the exact resource fields or a grant. It
 	// must exist before it can be shared.
-	server.resources.upsertSessions(owner.ID, deviceID, "/workspace/app", []byte(`[{"id":"ses_auth","title":"Auth session title","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(owner.ID, deviceID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_auth","title":"Auth session title","directory":"/workspace/app"}]`))
 
 	shareDeviceForTest(t, server, adminCookie, deviceID, devViewer.ID, resourceRoleViewer)
 	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, projViewer.ID, resourceRoleViewer)
@@ -710,7 +710,7 @@ func TestCompletionAccessAndTitleMatrix(t *testing.T) {
 	// A metadata upsert replaces the title atomically with the scope: the one
 	// fetch supplies both the authorization decision and the title, so the
 	// returned title always matches the scope it was authorized against.
-	server.resources.upsertSessions(owner.ID, deviceID, "/workspace/app", []byte(`[{"id":"ses_auth","title":"Renamed title","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(owner.ID, deviceID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_auth","title":"Renamed title","directory":"/workspace/app"}]`))
 	assert("after-upsert", watch, owner, true, "Renamed title")
 	assert("denied-after-upsert", watch, denied, false, "")
 
@@ -731,7 +731,7 @@ func TestWatchScopeFailsClosedOnSessionLookupError(t *testing.T) {
 	// the durable DB so the next lookup fails with a non-ErrNoRows error. The
 	// admin would pass the device-access fallback on a healthy DB; a broken
 	// lookup must deny instead of falling back.
-	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", []byte(`[{"id":"ses_err","title":"Title","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, created.Device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_err","title":"Title","directory":"/workspace/app"}]`))
 	if err := server.pushDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestCompletionFailsClosedOnSessionLookupError(t *testing.T) {
 	// the durable DB so the next lookup fails with a non-ErrNoRows error. The
 	// admin would pass the device-access fallback on a healthy DB; a broken
 	// lookup must deny instead of falling back.
-	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", []byte(`[{"id":"ses_err","title":"Title","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, created.Device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_err","title":"Title","directory":"/workspace/app"}]`))
 	if err := server.pushDB.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +887,7 @@ func TestWatchSnapshotBoundHugeAgentTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", seededBody)
+	server.resources.upsertSessions(user.ID, created.Device.ID, string(protocol.BackendKindOpencode), "/workspace/app", seededBody)
 	seeded, err := server.resources.sessionByID("ses_huge")
 	if err != nil {
 		t.Fatalf("seeded session not readable: %v", err)
@@ -1461,7 +1461,7 @@ func TestBeginPromptAsyncWatchSnapshotsAuthorizedSessionTitle(t *testing.T) {
 	waitForTunnel(t, server, created.Device.ID)
 
 	// Seed an authorized Cloud session resource with a title on this device.
-	server.resources.upsertSessions(user.ID, created.Device.ID, "/workspace/app", []byte(`[{"id":"ses_title","title":"Build checkout flow","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, created.Device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_title","title":"Build checkout flow","directory":"/workspace/app"}]`))
 
 	watch, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, created.Device.ID, protocol.Envelope{
 		Method:      http.MethodPost,
@@ -1515,7 +1515,7 @@ func TestBeginPromptAsyncWatchEmptySnapshotForMissingOrForeignSession(t *testing
 
 	// A session resource on a different device refuses the watch entirely.
 	other := createDeviceForTest(t, server, cookie, "other")
-	server.resources.upsertSessions(user.ID, other.Device.ID, "/workspace/other", []byte(`[{"id":"ses_foreign","title":"Foreign","directory":"/workspace/other"}]`))
+	server.resources.upsertSessions(user.ID, other.Device.ID, string(protocol.BackendKindOpencode), "/workspace/other", []byte(`[{"id":"ses_foreign","title":"Foreign","directory":"/workspace/other"}]`))
 	if _, err := server.beginPromptAsyncWatch(ctx, user, cookie.Value, created.Device.ID, protocol.Envelope{
 		Method:      http.MethodPost,
 		Path:        "/session/ses_foreign/prompt_async",
@@ -1666,7 +1666,7 @@ func assertWatchNotificationClean(t *testing.T, server *Server, userID string, w
 
 func TestCompletionPrefersLatestResourceTitleOverSnapshot(t *testing.T) {
 	server, cookie, user, device := newCompletionTestServer(t)
-	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_rename","title":"Renamed while running","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_rename","title":"Renamed while running","directory":"/workspace/app"}]`))
 	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_rename", true, "Old snapshot title")
 
 	server.completeMatchingWatches(device.ID, "ses_rename", "test-rename")
@@ -1706,7 +1706,7 @@ func TestCompletionFallsBackToShortenedIDWhenUntitled(t *testing.T) {
 
 func TestIdleNotificationHistoryAndOutboxShareTitleWithEmptyBody(t *testing.T) {
 	server, cookie, user, device := newCompletionTestServer(t)
-	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_cn","title":"修复支付模块的竞态问题","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_cn","title":"修复支付模块的竞态问题","directory":"/workspace/app"}]`))
 	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_cn", true, "旧快照标题")
 
 	server.completeMatchingWatches(device.ID, "ses_cn", "test-cn")
@@ -1730,7 +1730,7 @@ func TestIdleNotificationNeverLeaksPromptOrOutputContent(t *testing.T) {
 	// Stop the coordinator so no async reconciliation races the test's own
 	// completion of the watch.
 	server.promptWatchCoordinator.stopCoordinator()
-	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_clean","title":"Clean title","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_clean","title":"Clean title","directory":"/workspace/app"}]`))
 
 	// The prompt body is never inspected for the snapshot: only the authorized
 	// session-resource title may be persisted.
@@ -1788,7 +1788,7 @@ func TestIdleNotificationNeverLeaksAgentOutputOrStatusContent(t *testing.T) {
 		}
 	})
 	waitForTunnel(t, server, device.ID)
-	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", []byte(`[{"id":"ses_clean","title":"Clean title","directory":"/workspace/app"}]`))
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", []byte(`[{"id":"ses_clean","title":"Clean title","directory":"/workspace/app"}]`))
 
 	recorder := httptest.NewRecorder()
 	requestBody := strings.NewReader(`{"method":"POST","path":"/session/ses_clean/prompt_async","projectPath":"/workspace/app","body":{"prompt":"` + promptSentinel + `","message":"` + messageSentinel + `"}}`)
@@ -1839,7 +1839,7 @@ func TestIdleWatchCompletionNeverLogsTitleOrContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server.resources.upsertSessions(user.ID, device.ID, "/workspace/app", seededBody)
+	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), "/workspace/app", seededBody)
 	watch := insertWatchWithTitleForTest(t, server, user.ID, cookie.Value, device.ID, "ses_log", true, titleSentinel)
 	server.completeMatchingWatches(device.ID, "ses_log", "test-logs")
 

@@ -1,8 +1,12 @@
 import { useEffect, useRef } from "react";
+import type { BackendKind } from "./api";
 import { errorMessage } from "./appHelpers";
+import { supportsOpenCode } from "./api";
+import { useWebStore } from "./store";
 
 type UseConsoleBootstrapOptions = {
   auth: string;
+  backendKind: BackendKind | undefined;
   refreshDevices: () => Promise<void>;
   refreshMyShares: () => Promise<void>;
   refreshPendingPermissions: () => Promise<boolean>;
@@ -18,6 +22,7 @@ type UseConsoleBootstrapOptions = {
 
 export function useConsoleBootstrap({
   auth,
+  backendKind,
   refreshDevices,
   refreshMyShares,
   refreshPendingPermissions,
@@ -45,7 +50,11 @@ export function useConsoleBootstrap({
     if (auth !== "authenticated" || !selectedDeviceId) return;
     let cancelled = false;
     void (async () => {
-      await refreshProjects(selectedDeviceId);
+      // OpenCode project bootstrap runs only when the device supports
+      // OpenCode. A Pi-only device must not call the OpenCode /project route.
+      if (supportsOpenCode(backendKind)) {
+        await refreshProjects(selectedDeviceId);
+      }
       if (cancelled) return;
       // Each fetch resets its authoritative-fetched flag and sets it only on
       // success. Skip the ready transition until both have actually returned
@@ -62,7 +71,7 @@ export function useConsoleBootstrap({
     return () => {
       cancelled = true;
     };
-  }, [auth, selectedDeviceId, setAccessResourcesReady]);
+  }, [auth, selectedDeviceId, backendKind, setAccessResourcesReady]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || sessionsLength === 0) return;
@@ -71,12 +80,14 @@ export function useConsoleBootstrap({
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
+    if (!supportsOpenCode(backendKind)) return;
     void refreshPendingPermissionsRef.current();
     void refreshPendingQuestionsRef.current("bootstrap");
-  }, [auth, selectedDeviceId]);
+  }, [auth, selectedDeviceId, backendKind]);
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId) return;
+    if (!supportsOpenCode(backendKind)) return;
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         void refreshPendingQuestionsRef.current("visibility-visible");
@@ -93,5 +104,20 @@ export function useConsoleBootstrap({
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("pageshow", handlePageShow);
     };
-  }, [auth, selectedDeviceId]);
+  }, [auth, selectedDeviceId, backendKind]);
+
+  useEffect(() => {
+    if (supportsOpenCode(backendKind)) return;
+    const state = useWebStore.getState();
+    for (const permission of state.pendingPermissions) {
+      if (permission.deviceId === selectedDeviceId) {
+        state.removePendingPermission(permission.id, permission.deviceId);
+      }
+    }
+    for (const question of state.pendingQuestions) {
+      if (question.deviceId === selectedDeviceId) {
+        state.removePendingQuestion(question.id, question.deviceId);
+      }
+    }
+  }, [backendKind, selectedDeviceId]);
 }

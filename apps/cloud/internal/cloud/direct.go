@@ -190,7 +190,7 @@ func (s *Server) handleDirectConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	if s.devices.backendKind(deviceID) == protocol.BackendKindPi {
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
 		writeJSON(w, http.StatusOK, directConfigResponse{Enabled: false, STUNURLs: nil})
 		return
 	}
@@ -209,7 +209,7 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	if s.devices.backendKind(deviceID) == protocol.BackendKindPi {
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
 		writeError(w, http.StatusNotImplemented, "direct_not_supported", "direct mode is not supported for pi devices")
 		return
 	}
@@ -256,7 +256,7 @@ func (s *Server) handleDirectOffer(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := json.Marshal(request)
 	ctx, cancel := context.WithTimeout(r.Context(), directSignalingTimeout)
-	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body, CloudOrigin: true})
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectOfferPath, Body: body, CloudOrigin: true, Target: protocol.RouteTargetOpencode})
 	cancel()
 	if err != nil {
 		s.discardDirectLease(lease)
@@ -385,7 +385,7 @@ func (s *Server) closeDirectLease(lease *directLease, request protocol.DirectClo
 	body, _ := json.Marshal(request)
 	ctx, cancel := context.WithTimeout(context.Background(), directCloseTimeout)
 	defer cancel()
-	response, err := lease.tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectClosePath, Body: body})
+	response, err := lease.tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: protocol.DirectClosePath, Body: body, Target: protocol.RouteTargetOpencode})
 	if err != nil || !response.OK || response.Status < http.StatusOK || response.Status >= http.StatusMultipleChoices {
 		lease.tunnel.forceClose()
 	}

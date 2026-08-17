@@ -71,7 +71,7 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
-	if s.devices.backendKind(deviceID) == protocol.BackendKindPi {
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
 		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
 		return
 	}
@@ -123,6 +123,9 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	if request.Path == "/cm/restart" {
 		forward.ProjectPath = ""
 	}
+	// Stamp the internal route target so the Agent dispatches to the OpenCode
+	// runtime. Public callers are never trusted to set Target; Cloud overwrites it.
+	forward.Target = protocol.RouteTargetOpencode
 
 	response, err := tunnel.request(ctx, forward)
 	if err != nil {
@@ -257,17 +260,11 @@ func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentUploadBytes)
-	if err := r.ParseMultipartForm(maxAttachmentUploadBytes); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_upload", "invalid attachment upload")
-		return
-	}
+	// Authorization and device visibility are checked before the backend
+	// capability gate so an unauthorized/invisible caller never learns whether
+	// the device supports OpenCode (non-disclosing 401/404/403 first).
 	sessionID := strings.TrimSpace(r.FormValue("sessionId"))
 	projectPath := strings.TrimSpace(r.FormValue("projectPath"))
-	if sessionID == "" {
-		writeError(w, http.StatusBadRequest, "missing_session", "sessionId is required")
-		return
-	}
 	accessRequest := protocol.Envelope{Method: http.MethodPost, Path: "/session/" + sessionID + "/prompt_async", ProjectPath: projectPath}
 	if ok, insufficient := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleOperator); !ok {
 		if insufficient {
@@ -275,6 +272,21 @@ func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
+		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentUploadBytes)
+	if err := r.ParseMultipartForm(maxAttachmentUploadBytes); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_upload", "invalid attachment upload")
+		return
+	}
+	sessionID = strings.TrimSpace(r.FormValue("sessionId"))
+	projectPath = strings.TrimSpace(r.FormValue("projectPath"))
+	if sessionID == "" {
+		writeError(w, http.StatusBadRequest, "missing_session", "sessionId is required")
 		return
 	}
 	files := r.MultipartForm.File["files"]
@@ -321,7 +333,7 @@ func (s *Server) handleDeviceAttachments(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments", ProjectPath: projectPath, Body: body})
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments", ProjectPath: projectPath, Body: body, Target: protocol.RouteTargetOpencode})
 	if err != nil {
 		status, code := tunnelHTTPError(err)
 		writeError(w, status, code, err.Error())
@@ -345,7 +357,19 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	// Authorization and device visibility are checked before the backend
+	// capability gate so an unauthorized/invisible caller never learns whether
+	// the device supports OpenCode (non-disclosing 401/404/403 first).
 	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
+	if ok, _ := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleViewer); !ok {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
+		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
+		return
+	}
 	fileURL := strings.TrimSpace(r.URL.Query().Get("url"))
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if sessionID == "" {
@@ -354,11 +378,6 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 	}
 	if fileURL == "" && token == "" {
 		writeError(w, http.StatusBadRequest, "invalid_attachment_preview", "url or token is required")
-		return
-	}
-	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
-	if ok, _ := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleViewer); !ok {
-		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	tunnel := s.tunnels.get(deviceID)
@@ -373,7 +392,7 @@ func (s *Server) handleDeviceAttachmentPreview(w http.ResponseWriter, r *http.Re
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/read", Body: body})
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/read", Body: body, Target: protocol.RouteTargetOpencode})
 	if err != nil {
 		status, code := tunnelHTTPError(err)
 		writeError(w, status, code, err.Error())
@@ -414,7 +433,19 @@ func (s *Server) handleDeviceAttachmentDownload(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
+	// Authorization and device visibility are checked before the backend
+	// capability gate so an unauthorized/invisible caller never learns whether
+	// the device supports OpenCode (non-disclosing 401/404/403 first).
 	sessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
+	if ok, _ := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleViewer); !ok {
+		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
+		return
+	}
+	if !protocol.SupportsOpencode(s.devices.backendKind(deviceID)) {
+		writeError(w, http.StatusForbidden, "opencode_not_supported", "device backend does not support opencode")
+		return
+	}
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if sessionID == "" {
 		writeError(w, http.StatusBadRequest, "invalid_attachment_download", "sessionId is required")
@@ -422,11 +453,6 @@ func (s *Server) handleDeviceAttachmentDownload(w http.ResponseWriter, r *http.R
 	}
 	if token == "" {
 		writeError(w, http.StatusBadRequest, "invalid_attachment_download", "token is required")
-		return
-	}
-	accessRequest := protocol.Envelope{Method: http.MethodGet, Path: "/session/" + sessionID}
-	if ok, _ := s.canAccessOpencodeResource(user, deviceID, accessRequest, resourceRoleViewer); !ok {
-		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	tunnel := s.tunnels.get(deviceID)
@@ -441,7 +467,7 @@ func (s *Server) handleDeviceAttachmentDownload(w http.ResponseWriter, r *http.R
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/download", Body: body})
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodPost, Path: "/cm/attachments/download", Body: body, Target: protocol.RouteTargetOpencode})
 	if err != nil {
 		status, code := tunnelHTTPError(err)
 		writeError(w, status, code, err.Error())
@@ -559,7 +585,7 @@ func (s *Server) canAccessOpencodeResource(user User, deviceID string, request p
 		if query, err := url.ParseQuery(request.Query); err == nil && query.Get("directory") != "" {
 			directory = query.Get("directory")
 		}
-		if project, err := s.resources.projectByDirectory(deviceID, directory); err == nil {
+		if project, err := s.resources.projectByDirectory(deviceID, string(s.devices.backendKind(deviceID)), string(protocol.BackendKindOpencode), directory); err == nil {
 			if s.canAccessProject(user, project.ID, requiredRole) {
 				return true, false
 			}
@@ -596,7 +622,7 @@ func (s *Server) filterOpencodeResponse(user User, deviceID string, request prot
 		if query, err := url.ParseQuery(request.Query); err == nil && query.Get("directory") != "" {
 			directory = query.Get("directory")
 		}
-		if project, err := s.resources.projectByDirectory(deviceID, directory); err == nil {
+		if project, err := s.resources.projectByDirectory(deviceID, string(s.devices.backendKind(deviceID)), string(protocol.BackendKindOpencode), directory); err == nil {
 			canAccessProject := s.canAccessProject(user, project.ID, resourceRoleViewer)
 			willFilter := !canAccessProject
 			zap.L().Info("opencode session response filter decision",
@@ -638,6 +664,12 @@ func (s *Server) filterProjectResponse(user User, deviceID string, body json.Raw
 		return body
 	}
 	for _, project := range resources {
+		// Pi backend projects are owned by the dedicated Pi project API; never
+		// authorize or reveal OpenCode project metadata via a same-cwd Pi
+		// project grant. Only OpenCode-backed projects contribute visibility.
+		if project.BackendKind != string(protocol.BackendKindOpencode) {
+			continue
+		}
 		if project.DeviceID == deviceID && s.projectAccessRole(user, project) != "" {
 			visible[project.Directory] = true
 		}
@@ -840,7 +872,7 @@ func (s *Server) cacheOpencodeMetadataForTunnel(ctx context.Context, ownerUserID
 		return nil
 	}
 	if isCurrentProjectRequest(request) {
-		if err := s.resources.upsertCurrentProject(ctx, ownerUserID, deviceID, response.Body); err != nil {
+		if err := s.resources.upsertCurrentProject(ctx, ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), response.Body); err != nil {
 			zap.L().Warn("could not persist current project metadata",
 				zap.String("deviceID", deviceID),
 				zap.Error(err),
@@ -850,22 +882,22 @@ func (s *Server) cacheOpencodeMetadataForTunnel(ctx context.Context, ownerUserID
 		return nil
 	}
 	if request.Method == http.MethodGet && request.Path == "/project" {
-		s.resources.upsertProjects(ownerUserID, deviceID, response.Body)
+		s.resources.upsertProjects(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), response.Body)
 		return nil
 	}
 	if request.Method == http.MethodPost && request.Path == "/session" {
-		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
+		s.resources.upsertSessions(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), request.ProjectPath, response.Body)
 		return nil
 	}
 	if request.Method == http.MethodPost && protocol.IsSessionTitleRegenerationPath(request.Path) {
-		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body)
+		s.resources.upsertSessions(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), request.ProjectPath, response.Body)
 		return nil
 	}
 	if request.Method != http.MethodGet {
 		return nil
 	}
 	if request.Path == "/session" || (strings.HasPrefix(request.Path, "/session/") && !strings.HasSuffix(request.Path, "/message")) {
-		s.resources.upsertSessions(ownerUserID, deviceID, request.ProjectPath, response.Body, request.Path == "/session")
+		s.resources.upsertSessions(ownerUserID, deviceID, string(s.devices.backendKind(deviceID)), request.ProjectPath, response.Body, request.Path == "/session")
 	}
 	return nil
 }

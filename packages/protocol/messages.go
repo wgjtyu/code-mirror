@@ -21,6 +21,30 @@ const (
 	MaxSessionCatalogBodyBytes = 8 << 20
 )
 
+// RouteTarget is the internal Cloud-stamped destination of an envelope within a
+// single Agent process. It is set by Cloud to route a request to the correct
+// in-Agent receiver (the agent framework itself, the OpenCode runtime, or the
+// Pi runtime). The protocol package defines the type and its valid values, but
+// the trust boundary — that only Cloud may set this field — is enforced by the
+// Cloud layer, which strips or overwrites Target on any envelope that originated
+// from a public peer. Public callers must not be trusted to set it.
+type RouteTarget string
+
+const (
+	RouteTargetAgent    RouteTarget = "agent"
+	RouteTargetOpencode RouteTarget = "opencode"
+	RouteTargetPi       RouteTarget = "pi"
+)
+
+// IsValidRouteTarget reports whether r is a valid RouteTarget constant.
+func IsValidRouteTarget(r RouteTarget) bool {
+	switch r {
+	case RouteTargetAgent, RouteTargetOpencode, RouteTargetPi:
+		return true
+	}
+	return false
+}
+
 type Envelope struct {
 	ID             string            `json:"id,omitempty"`
 	Type           MessageType       `json:"type"`
@@ -37,6 +61,12 @@ type Envelope struct {
 	OK             bool              `json:"ok,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	// TimeoutMS is a cloud-stamped relative budget. Older peers ignore it.
-	TimeoutMS   int64 `json:"timeoutMs,omitempty"`
-	CloudOrigin bool  `json:"cloudOrigin,omitempty"`
+	TimeoutMS int64 `json:"timeoutMs,omitempty"`
+	// CloudOrigin marks envelopes originated by Cloud. Public peers cannot set it.
+	CloudOrigin bool `json:"cloudOrigin,omitempty"`
+	// Target is the internal Cloud-stamped route destination within the Agent
+	// process. Valid values are RouteTargetAgent, RouteTargetOpencode,
+	// RouteTargetPi. It is omitted from JSON when empty. Only Cloud may set it;
+	// the trust boundary is enforced by Cloud, not by this package.
+	Target RouteTarget `json:"target,omitempty"`
 }

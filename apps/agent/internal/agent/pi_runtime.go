@@ -1296,9 +1296,14 @@ func (r *PiRuntime) signalDoneLocked() {
 // generation's doneCh and wakes its waiter early.
 func (r *PiRuntime) signalDoneGen(gen int64, doneCh chan struct{}) {
 	r.mu.Lock()
-	curr := r.procGen == gen
-	r.mu.Unlock()
-	if !curr {
+	defer r.mu.Unlock()
+	// Generation validation and close MUST be atomic under r.mu. The async
+	// terminal paths (readLoop EOF + waitLoop reap) can fire concurrently for
+	// the same generation; releasing the lock between the check and the close
+	// lets both observe an open doneCh and both close it, panicking with
+	// "close of closed channel". Holding r.mu for both guarantees exactly one
+	// closure. All callers release r.mu before calling, so no deadlock.
+	if r.procGen != gen {
 		return
 	}
 	select {
