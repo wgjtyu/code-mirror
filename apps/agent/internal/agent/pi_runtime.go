@@ -11,12 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"code-mirror/apps/agent/internal/pibundle"
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
@@ -59,7 +61,35 @@ const (
 	PiErrReadyInvalid  PiErrorCategory = "ready_invalid"
 	PiErrStartExpired  PiErrorCategory = "start_expired"
 	PiErrUnavailable   PiErrorCategory = "unavailable"
+	// Bundle resolution errors map 1:1 to pibundle.ErrorCategory values so the
+	// dashboard/runtime state can surface the stable, user-actionable category
+	// without leaking raw errors or paths to Cloud responses.
+	PiErrBundleMissing        PiErrorCategory = "missing_payload"
+	PiErrBundleExtractDenied  PiErrorCategory = "extract_denied"
+	PiErrBundleIntegrity      PiErrorCategory = "integrity_mismatch"
+	PiErrBundleHardening      PiErrorCategory = "hardening_rejected"
+	PiErrBundleNodeExecutable PiErrorCategory = "node_executable_denied"
 )
+
+// mapBundleError translates a pibundle error into the matching PiErrorCategory.
+// Unknown/unrelated errors fall back to PiErrStartFailed so callers still get a
+// stable category without leaking bundle internals.
+func mapBundleError(err error) PiErrorCategory {
+	switch pibundle.CategoryOf(err) {
+	case pibundle.ErrMissingPayload:
+		return PiErrBundleMissing
+	case pibundle.ErrExtractDenied:
+		return PiErrBundleExtractDenied
+	case pibundle.ErrIntegrityMismatch:
+		return PiErrBundleIntegrity
+	case pibundle.ErrHardeningRejected:
+		return PiErrBundleHardening
+	case pibundle.ErrNodeExecutableDenied:
+		return PiErrBundleNodeExecutable
+	default:
+		return PiErrStartFailed
+	}
+}
 
 type PiRuntimeState string
 
@@ -240,10 +270,12 @@ type piPending struct {
 // superseded generation can never mutate the new generation's state, deliver a
 // stale result, close the new doneCh, or kill the new process.
 type piGen struct {
-	gen      int64
-	proc     *exec.Cmd
-	doneCh   chan struct{}
-	reapedCh chan struct{}
+	gen  int64
+	proc *exec.Cmd
+	ch   *genChannels // the generation's channels + terminal result
+	// reapedCloser closes the captured generation's reaped channel exactly once.
+	// These channels belong to this generation and can always be closed safely.
+	reapedCloser func()
 }
 
 type PiRuntime struct {
@@ -259,7 +291,15 @@ type PiRuntime struct {
 	workspaceRoots []string
 	workspaceErr   error
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// launchMu is the launch barrier: it serializes the critical section in
+	// which a generation checks stopped/generation, starts the child, and either
+	// installs it under r.mu or kills + reaps it. Stop crosses this barrier
+	// (after setting stopped) before determining the owned process, so an
+	// in-flight launch can never orphan a child that Stop doesn't know about.
+	// Lock order: launchMu is always acquired before r.mu (never the reverse) to
+	// avoid deadlock.
+	launchMu   sync.Mutex
 	procGen    int64
 	state      PiRuntimeState
 	errCat     PiErrorCategory
@@ -269,10 +309,12 @@ type PiRuntime struct {
 	pending    map[string]*piPending
 	caps       *PiRuntimeCapabilities
 	sdkVersion string
-	doneCh     chan struct{}
-	reapedCh   chan struct{}
-	stopped    atomic.Bool
-	startErr   error
+	// gen holds the current generation's identity and its exactly-once-closable
+	// done/reaped channels (heap-allocated so pointers taken at launch remain
+	// stable across later generation reassignments).
+	gen      *genChannels
+	stopped  atomic.Bool
+	startErr error
 
 	// canceled holds request IDs whose context was cancelled/timed out while the
 	// bridge was still working. The bridge is expected to emit a correlated
@@ -282,6 +324,21 @@ type PiRuntime struct {
 	// hung-supervisor kill: only IDs still pending settlement at grace expiry
 	// are treated as a true hang. Guarded by mu.
 	canceled map[string]struct{}
+
+	// bundle fields resolve and launch the embedded Pi runtime when no explicit
+	// bridge override is configured. The func fields are per-instance and
+	// overridable so same-package tests can inject fakes without global
+	// mutation; production code leaves them at their NewPiRuntime defaults.
+	bundleAvailable func() bool
+	bundleResolve   func(ctx context.Context) (nodePath, bridgePath string, err error)
+	// bundleNode/bundleBridge hold the most recently resolved bundle paths and
+	// are used by launchFn when running from the bundle (empty bridge).
+	bundleNode   string
+	bundleBridge string
+	// launchFn starts the sidecar child with explicit paths. Per-instance and
+	// overridable so tests inject a controllable fake (e.g. a blocking launch)
+	// without global mutation.
+	launchFn func(nodePath, bridgePath string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error)
 
 	// piSupervisor fields implement the bounded fail-closed strategy for a hung
 	// sidecar. When a request's context is cancelled/timed out before the
@@ -319,6 +376,17 @@ func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
 		canceled:     make(map[string]struct{}),
 		hungGrace:    piHungGrace,
 	}
+	// Bundle availability/resolve hooks. Per-instance and overridable for tests.
+	rt.bundleAvailable = pibundle.Available
+	rt.bundleResolve = func(ctx context.Context) (string, string, error) {
+		node, bridge, err := pibundle.ResolveContext(ctx, runtime.GOOS+"/"+runtime.GOARCH, "")
+		if err != nil {
+			return "", "", err
+		}
+		return node, bridge, nil
+	}
+	// Launch hook. Per-instance and overridable for tests.
+	rt.launchFn = realLaunchProcessPaths
 	// Resolve configured roots once and pin the canonical targets. A resolution
 	// failure is recorded (not fatal): requests fail closed via workspaceErr.
 	rootConfig := config.WorkspaceRoots
@@ -370,8 +438,10 @@ func (r *PiRuntime) Status() PiRuntimeStatus {
 		State:           r.state,
 		SDKVersion:      r.sdkVersion,
 		ProtocolVersion: piProtocolVersion,
-		Configured:      r.config.PiBridgePath != "",
-		ErrorCategory:   r.errCat,
+		// Configured when an explicit bridge override is set OR the embedded
+		// bundle is available to resolve.
+		Configured:    r.config.PiBridgePath != "" || r.bundleAvailable(),
+		ErrorCategory: r.errCat,
 	}
 	if r.proc != nil && r.proc.Process != nil {
 		status.PID = r.proc.Process.Pid
@@ -391,103 +461,290 @@ func (r *PiRuntime) IsReady() bool {
 // Start launches the sidecar and blocks until ready, failed, or context cancel.
 // Single-use: returns an error if called after Stop.
 func (r *PiRuntime) Start(ctx context.Context) error {
-	doneCh, err := r.StartAsync(ctx)
+	doneCh, gen, ch, err := r.startAsync(ctx)
 	if err != nil {
 		return err
 	}
 	select {
 	case <-doneCh:
-		r.mu.Lock()
-		state := r.state
-		startErr := r.startErr
-		r.mu.Unlock()
-		if startErr != nil {
-			return startErr
-		}
+		// Read ONLY this generation's terminal result — never the global
+		// r.state/r.startErr, so a failed gen1 can never observe gen2's ready.
+		state, gerr := ch.result()
 		if state == PiStateNotConfigured {
 			return nil
+		}
+		if gerr != nil {
+			return gerr
 		}
 		if state != PiStateReady {
 			return fmt.Errorf("pi sidecar failed during startup: %s", state)
 		}
 		return nil
 	case <-ctx.Done():
-		r.terminateGen(r.procGen)
+		// Terminate exactly the generation we started, never a newer one.
+		r.terminateGen(gen)
 		return fmt.Errorf("pi startup canceled: %w", ctx.Err())
 	}
 }
 
+// genChannels holds the per-generation done/reaped channels and the generation's
+// terminal result. Captured channels belong to their generation and can always be
+// closed safely (they can never close a newer generation's different channels); the
+// sync.Once guarantees no double-close panic. The terminal result (state + error)
+// is set exactly once before doneCh closes, so Start can read ONLY this
+// generation's result after its doneCh closes — never the global r.state/r.startErr
+// of a replacement generation.
+type genChannels struct {
+	reapedOnce sync.Once
+	resultOnce sync.Once
+	bundle     bool // whether this generation runs from the embedded bundle
+	doneCh     chan struct{}
+	reapedCh   chan struct{}
+	mu         sync.Mutex
+	state      PiRuntimeState
+	err        error
+}
+
+func (c *genChannels) closeReaped() {
+	c.reapedOnce.Do(func() { close(c.reapedCh) })
+}
+
+// finish sets the generation's terminal result exactly once and closes doneCh.
+// The first call wins; later calls (e.g. post-ready failures) are ignored so a
+// finished Ready result is never overwritten. Closing doneCh after storing the
+// result establishes happens-before for result() readers.
+func (c *genChannels) finish(state PiRuntimeState, err error) {
+	c.resultOnce.Do(func() {
+		c.mu.Lock()
+		c.state = state
+		c.err = err
+		c.mu.Unlock()
+		close(c.doneCh)
+	})
+}
+
+// result returns the generation's terminal state and error. Safe to call after
+// doneCh closes; if finish has not yet been called, returns zero values.
+func (c *genChannels) result() (PiRuntimeState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state, c.err
+}
+
 // StartAsync launches the sidecar and returns immediately. The done channel
 // closes on ready, failure, or ready-timeout. Single-use after Stop.
+//
+// Bundle resolution (~239 MB extraction) and child exec are heavy and run in a
+// generation-scoped goroutine OUTSIDE the mutex. StartAsync itself only does
+// state/generation/channel setup under lock and returns the captured doneCh, so
+// it never blocks callers (or the DesktopApp mutex) on extraction or exec.
 func (r *PiRuntime) StartAsync(ctx context.Context) (<-chan struct{}, error) {
+	doneCh, _, _, err := r.startAsync(ctx)
+	return doneCh, err
+}
+
+// startAsync is the internal implementation that also returns the generation and
+// its genChannels, so callers (Start) can terminate exactly the generation they
+// started and read only that generation's terminal result. The captured
+// doneCh/reapedCh belong to that generation and are closed exactly once via
+// genChannels.
+func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen int64, ch *genChannels, err error) {
 	r.mu.Lock()
 	if r.stopped.Load() {
 		r.mu.Unlock()
-		return nil, errors.New("pi runtime has been stopped and cannot be restarted")
+		return nil, 0, nil, errors.New("pi runtime has been stopped and cannot be restarted")
 	}
 	if r.state == PiStateReady || r.state == PiStateStarting {
-		doneCh := r.doneCh
+		doneCh = r.gen.doneCh
 		r.mu.Unlock()
-		return doneCh, nil
+		return doneCh, r.procGen, r.gen, nil
 	}
-	if r.config.PiBridgePath == "" {
+	// Determine launch mode without resolving: resolution is heavy and runs
+	// outside the lock in the goroutine.
+	useBundle := r.config.PiBridgePath == ""
+	if useBundle && !r.bundleAvailable() {
+		// No explicit override and no embedded bundle: not configured.
 		r.setStateLocked(PiStateNotConfigured, PiErrNone)
-		r.doneCh = make(chan struct{})
-		close(r.doneCh)
-		r.reapedCh = make(chan struct{})
-		close(r.reapedCh)
-		doneCh := r.doneCh
+		ch = &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
+		r.gen = ch
+		// Set the terminal result (not configured) and close done/reaped exactly once.
+		ch.finish(PiStateNotConfigured, nil)
+		ch.closeReaped()
+		doneCh = ch.doneCh
 		r.mu.Unlock()
-		return doneCh, nil
+		return doneCh, 0, ch, nil
 	}
 	r.setStateLocked(PiStateStarting, PiErrNone)
 	r.procGen++
-	gen := r.procGen
+	gen = r.procGen
 	// A new process generation starts: reset per-generation hang/cancel
 	// bookkeeping so stale canceled IDs from a killed sidecar can't affect the
-	// new one.
+	// new one. Reset the global startErr/caps/version so a fresh generation
+	// cannot inherit a previous generation's error or ready state.
+	r.startErr = nil
+	r.caps = nil
+	r.sdkVersion = ""
 	r.canceled = make(map[string]struct{})
 	r.hungSince = time.Time{}
 	r.supervisorGen.Add(1)
-	r.doneCh = make(chan struct{})
-	r.reapedCh = make(chan struct{})
-	doneCh := r.doneCh
-	reapedCh := r.reapedCh
-	proc, stdin, stdout, stderr, err := r.launchProcess()
-	if err != nil {
-		r.startErr = err
-		r.setStateLocked(PiStateUnhealthy, PiErrStartFailed)
-		r.signalDoneLocked()
-		r.mu.Unlock()
-		return doneCh, nil
-	}
-	r.proc = proc
-	r.stdin = stdin
-	pgen := piGen{gen: gen, proc: proc, doneCh: doneCh, reapedCh: reapedCh}
+	ch = &genChannels{bundle: useBundle, doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
+	r.gen = ch
+	doneCh = ch.doneCh
 	r.mu.Unlock()
 
+	go r.startGen(ctx, gen, ch)
+	return doneCh, gen, ch, nil
+}
+
+// startGen resolves the runtime paths and launches the child OUTSIDE the mutex,
+// then installs the process under lock only if this generation is still current.
+// Bundle extraction and child exec can take longer than the ready timeout, so
+// the ready timer only starts after the process is installed (it measures the
+// child ready handshake, not extraction).
+//
+// The stopped/generation check, cmd.Start(), and the install-or-reap decision
+// happen under the launch barrier (r.launchMu) so Stop — which crosses that
+// barrier after setting stopped — can never observe a half-born child. A child
+// killed after supersession is Wait-reaped exactly once before the barrier is
+// released. Lock order: launchMu is acquired before r.mu, never the reverse, so
+// no lock is held while waiting on the barrier. procGen/state are read only
+// under r.mu (never unsynchronized) inside the barrier.
+func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
+	// Resolve paths (heavy bundle extraction) outside any lock. startGen itself
+	// runs asynchronously (spawned by startAsync), so we call the resolver
+	// synchronously here and rely on it honoring ctx for prompt cancellation —
+	// no detached resolver goroutine is left behind on cancel.
+	var nodePath, bridgePath string
+	if ch.bundle {
+		var err error
+		nodePath, bridgePath, err = r.bundleResolve(ctx)
+		// If the resolver returned because ctx was canceled (or returns a context
+		// error), always classify start_expired with the context error.
+		if ctx.Err() != nil {
+			r.abortGen(gen, ch, PiErrStartExpired, ctx.Err())
+			return
+		}
+		if err != nil {
+			cat := mapBundleError(err)
+			r.logger.Warn("pi bundle resolution failed",
+				zap.String("category", string(cat)), zap.Error(err))
+			r.abortGen(gen, ch, cat, err)
+			return
+		}
+	} else {
+		nodePath = r.config.PiNodePath
+		bridgePath = r.config.PiBridgePath
+	}
+
+	// Re-check cancel/state after the (possibly long) resolver returns: a cancel
+	// during resolution must prevent launch and settle the generation. We read
+	// procGen/state under r.mu (never unsynchronized) and, since no child has
+	// been started yet, it is safe to close both channels here.
+	if ctx.Err() != nil {
+		r.abortGen(gen, ch, PiErrStartExpired, ctx.Err())
+		return
+	}
+	r.mu.Lock()
+	if r.procGen != gen || r.stopped.Load() || r.state != PiStateStarting {
+		r.mu.Unlock()
+		r.abortGen(gen, ch, PiErrStartExpired, errors.New("superseded during resolution"))
+		return
+	}
+	r.mu.Unlock()
+
+	// Launch barrier critical section: the stopped/generation check, cmd.Start(),
+	// and the install-or-reap decision are atomic w.r.t. Stop, which crosses this
+	// barrier after setting stopped. This closes the window where a child could
+	// be started but not yet installed, which would otherwise orphan it.
+	// launchAndInstall installs stdin and bundle paths exactly once under r.mu.
+	r.launchMu.Lock()
+	proc, stdout, stderr, ok := r.launchAndInstall(gen, nodePath, bridgePath, ch)
+	r.launchMu.Unlock()
+	if !ok {
+		return // superseded or launch-failed: channels already settled
+	}
+
+	pgen := piGen{gen: gen, proc: proc, ch: ch, reapedCloser: ch.closeReaped}
 	go r.readLoop(stdout, pgen)
 	go r.discardStderr(stderr)
 	go r.waitLoop(pgen)
-	r.runStartupTimer(gen, doneCh)
-	r.runStartupCancelGuard(gen, ctx, doneCh)
-
-	return doneCh, nil
+	r.runStartupTimer(gen, ch)
+	r.runStartupCancelGuard(gen, ctx, ch)
 }
 
-// runStartupCancelGuard terminates the child if the startup context is canceled
-// before the runtime reaches a terminal state. Process lifetime is owned by
-// PiRuntime (launchProcess uses exec.Command, not exec.CommandContext), so
-// startup cancellation must be handled explicitly here. It is generation-scoped:
-// a cancel belonging to an old generation (superseded by a restart) must not
-// terminate the new child, so it verifies the generation is still current and
-// operates on the captured doneCh.
-func (r *PiRuntime) runStartupCancelGuard(gen int64, ctx context.Context, doneCh chan struct{}) {
+// launchAndInstall performs the launch-barrier critical section: it checks
+// stopped/generation/state under r.mu, starts the child OUTSIDE r.mu (never hold
+// r.mu across cmd.Start), and either installs it under r.mu or kills + reaps it.
+// The caller holds r.launchMu throughout to preserve the Stop barrier. On any
+// supersession it settles the generation's channels. Returns ok=true only when
+// the child was installed.
+func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch *genChannels) (proc *exec.Cmd, stdout io.ReadCloser, stderr io.ReadCloser, ok bool) {
+	// Prelaunch check under r.mu.
+	r.mu.Lock()
+	if r.procGen != gen || r.state != PiStateStarting || r.stopped.Load() {
+		r.mu.Unlock()
+		r.abortGen(gen, ch, PiErrStartExpired, errors.New("superseded before launch"))
+		return nil, nil, nil, false
+	}
+	r.mu.Unlock()
+
+	// Start the child OUTSIDE r.mu (cmd.Start can block on process spawn).
+	proc, stdin, stdout, stderr, err := r.launchFn(nodePath, bridgePath)
+	if err != nil {
+		r.abortGen(gen, ch, PiErrStartFailed, err)
+		return nil, nil, nil, false
+	}
+
+	// Postlaunch check + install under r.mu. Cancellation may have mutated state
+	// while launchFn was blocked; reject and reap if no longer current. stdin and
+	// bundle paths are installed exactly once here under r.mu.
+	r.mu.Lock()
+	if r.procGen != gen || r.state != PiStateStarting || r.stopped.Load() {
+		r.mu.Unlock()
+		r.killProcess(proc)
+		proc.Wait() // synchronous reap of the orphan; owned by this generation
+		r.abortGen(gen, ch, PiErrStartExpired, errors.New("superseded after launch"))
+		return nil, nil, nil, false
+	}
+	r.proc = proc
+	r.stdin = stdin
+	if ch.bundle {
+		r.bundleNode = nodePath
+		r.bundleBridge = bridgePath
+	}
+	r.mu.Unlock()
+	return proc, stdout, stderr, true
+}
+
+// abortGen records a startup failure: under a single r.mu acquisition it
+// updates the current starting generation's state (only if gen is still current
+// and starting) AND closes both captured channels exactly once. This atomicity
+// prevents retry from advancing procGen between state exposure and channel
+// closure. If the generation is already stale, its captured channels are still
+// closed (they belong to that generation) but current state is never mutated.
+func (r *PiRuntime) abortGen(gen int64, ch *genChannels, cat PiErrorCategory, err error) {
+	// Mirror to global state first (under r.mu) for the current generation so
+	// Status() reflects it; then set the generation's terminal result, which
+	// closes doneCh. Updating global state before the close establishes
+	// happens-before: any observer of the closed doneCh sees the updated state.
+	r.mu.Lock()
+	if r.procGen == gen && r.state == PiStateStarting {
+		r.startErr = err
+		r.setStateLocked(PiStateUnhealthy, cat)
+	}
+	r.mu.Unlock()
+	// Set the generation's terminal result exactly once (first winner), which
+	// closes doneCh. Post-ready failures cannot overwrite a finished Ready.
+	ch.finish(PiStateUnhealthy, err)
+	ch.closeReaped()
+}
+
+func (r *PiRuntime) runStartupCancelGuard(gen int64, ctx context.Context, ch *genChannels) {
 	go func() {
 		select {
 		case <-ctx.Done():
 			r.terminateGen(gen)
-		case <-doneCh:
+		case <-ch.doneCh:
 		}
 	}()
 }
@@ -495,20 +752,21 @@ func (r *PiRuntime) runStartupCancelGuard(gen int64, ctx context.Context, doneCh
 // runStartupTimer bounds how long startup may take before the ready frame
 // arrives. Generation-scoped: a timer belonging to a superseded generation
 // must not mark the new child unhealthy or kill it.
-func (r *PiRuntime) runStartupTimer(gen int64, doneCh chan struct{}) {
+func (r *PiRuntime) runStartupTimer(gen int64, ch *genChannels) {
 	timer := time.NewTimer(r.readyTimeout)
 	go func() {
 		select {
-		case <-doneCh:
+		case <-ch.doneCh:
 			timer.Stop()
 		case <-timer.C:
+			timeoutErr := errors.New("pi sidecar ready timeout")
 			r.mu.Lock()
 			if r.procGen == gen && r.state == PiStateStarting {
-				r.startErr = errors.New("pi sidecar ready timeout")
+				r.startErr = timeoutErr
 				r.setStateLocked(PiStateUnhealthy, PiErrReadyTimeout)
 				proc := r.proc
 				r.mu.Unlock()
-				r.signalDoneGen(gen, doneCh)
+				ch.finish(PiStateUnhealthy, timeoutErr)
 				r.killProcess(proc)
 				return
 			}
@@ -532,12 +790,17 @@ func (r *PiRuntime) terminateGen(gen int64) {
 	r.killProcess(proc)
 }
 
-func (r *PiRuntime) launchProcess() (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+// realLaunchProcessPaths starts the sidecar child with explicit paths. It is
+// the default implementation used by PiRuntime.launchFn.
+func realLaunchProcessPaths(nodePath, bridgePath string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	// Process lifetime is owned by PiRuntime, not a context. exec.Command
 	// (not exec.CommandContext) so startup cancellation is handled explicitly
 	// by runStartupCancelGuard rather than tying the long-lived child to the
 	// short-lived startup context.
-	cmd := exec.Command(r.config.PiNodePath, r.config.PiBridgePath)
+	//
+	// Paths are passed explicitly (not read from r) so this runs outside the
+	// mutex during startup.
+	cmd := exec.Command(nodePath, bridgePath)
 	cmd.Env = piChildEnv()
 	cmd.WaitDelay = piStopTimeout
 	stdout, err := cmd.StdoutPipe()
@@ -552,6 +815,7 @@ func (r *PiRuntime) launchProcess() (*exec.Cmd, io.WriteCloser, io.ReadCloser, i
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = stdout.Close()
+		_ = stdin.Close()
 		return nil, nil, nil, nil, fmt.Errorf("pi stderr pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -602,12 +866,16 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 			if r.state == PiStateReady {
 				r.setStateLocked(PiStateUnhealthy, PiErrUnavailable)
 			} else if r.state == PiStateStarting && r.startErr == nil {
-				r.startErr = errors.New("pi stdout read error during startup")
+				r.startErr = err
 				r.setStateLocked(PiStateUnhealthy, PiErrStartExpired)
 			}
 		}
 		r.mu.Unlock()
-		r.signalDoneGen(pgen.gen, pgen.doneCh)
+		// Finish the generation's terminal result (unhealthy). If the generation
+		// already finished (e.g. ready then scanner error), finish is a no-op
+		// (resultOnce). If already Ready, calling finish(Unhealthy,...) is safe
+		// because Ready already won.
+		pgen.ch.finish(PiStateUnhealthy, err)
 		// pgen.proc is the captured process for this generation; a scanner error
 		// means this generation's output stream is corrupt, so kill it
 		// unconditionally. It is never the replacement generation's process (a new
@@ -618,6 +886,7 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 		return
 	}
 	r.mu.Lock()
+	var startupErr error
 	if r.procGen == pgen.gen {
 		if r.state == PiStateReady {
 			r.setStateLocked(PiStateUnhealthy, PiErrUnavailable)
@@ -625,11 +894,16 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 			if r.startErr == nil {
 				r.startErr = errors.New("pi stdout closed during startup")
 			}
+			startupErr = r.startErr
 			r.setStateLocked(PiStateUnhealthy, PiErrStartExpired)
 		}
 	}
 	r.mu.Unlock()
-	r.signalDoneGen(pgen.gen, pgen.doneCh)
+	if startupErr != nil {
+		// Finish the generation's terminal result (unhealthy). EOF during
+		// startup: capture the exact startup error.
+		pgen.ch.finish(PiStateUnhealthy, startupErr)
+	}
 }
 
 func (r *PiRuntime) discardStderr(stderr io.ReadCloser) {
@@ -661,7 +935,7 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 			return
 		}
 		if r.state == PiStateStarting {
-			r.terminateStartupLocked(errors.New("pi malformed frame during startup"), PiErrReadyInvalid)
+			r.terminateStartupLocked(pgen.ch, errors.New("pi malformed frame during startup"), PiErrReadyInvalid)
 			r.mu.Unlock()
 			return
 		}
@@ -705,22 +979,17 @@ func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 		return
 	}
 	if !r.validateReadyLocked(frame) {
-		r.terminateStartupLocked(errors.New("pi ready frame invalid"), PiErrReadyInvalid)
+		r.terminateStartupLocked(pgen.ch, errors.New("pi ready frame invalid"), PiErrReadyInvalid)
 		return
 	}
 	r.caps = frame.Capabilities
 	r.sdkVersion = frame.SDKVersion
 	r.startErr = nil
 	r.setStateLocked(PiStateReady, PiErrNone)
-	// Close the captured doneCh directly: we already hold r.mu (the ready frame
-	// belongs to this generation, validated above), so signalDoneGen's
-	// re-check would just re-acquire the lock. Use the captured channel so a
-	// superseded generation's ready frame can never close the new doneCh.
-	select {
-	case <-pgen.doneCh:
-	default:
-		close(pgen.doneCh)
-	}
+	// Set the generation's terminal result (ready) exactly once and close doneCh.
+	// A superseded generation's ready frame is ignored above (procGen check), so
+	// it can never overwrite the new generation's result.
+	pgen.ch.finish(PiStateReady, nil)
 	r.logger.Info("pi sidecar ready", zap.String("sdkVersion", frame.SDKVersion))
 }
 
@@ -864,10 +1133,13 @@ func nodeVersionSupported(v string) bool {
 	return false
 }
 
-func (r *PiRuntime) terminateStartupLocked(err error, cat PiErrorCategory) {
+func (r *PiRuntime) terminateStartupLocked(ch *genChannels, err error, cat PiErrorCategory) {
+	// Set the generation's terminal result (unhealthy) exactly once and close
+	// doneCh. Post-ready failures cannot overwrite a finished Ready.
+	ch.finish(PiStateUnhealthy, err)
+	// Mirror to global state for the current generation so Status() reflects it.
 	r.startErr = err
 	r.setStateLocked(PiStateUnhealthy, cat)
-	r.signalDoneLocked()
 	r.killProcess(r.proc)
 }
 
@@ -1045,7 +1317,7 @@ func (r *PiRuntime) noteCanceledAssumeLocked(id string) (reapedCh chan struct{},
 		return nil, 0, false
 	}
 	r.hungSince = time.Now()
-	reapedCh = r.reapedCh
+	reapedCh = r.genReapedCh()
 	gen = r.supervisorGen.Add(1)
 	return reapedCh, gen, true
 }
@@ -1142,10 +1414,12 @@ func (r *PiRuntime) waitLoop(pgen piGen) {
 		r.proc = nil
 	}
 	wasReady := r.state == PiStateReady
+	var startupErr error
 	if curr {
 		if r.state == PiStateStarting && r.startErr == nil {
 			r.startErr = errors.New("pi exited during startup")
 			r.setStateLocked(PiStateUnhealthy, PiErrStartExpired)
+			startupErr = r.startErr
 		}
 		r.failPendingLocked("pi process exited")
 		if wasReady && r.state != PiStateStopped {
@@ -1153,7 +1427,12 @@ func (r *PiRuntime) waitLoop(pgen piGen) {
 		}
 	}
 	r.mu.Unlock()
-	r.signalDoneGen(pgen.gen, pgen.doneCh)
+	if startupErr != nil {
+		// Finish the generation's terminal result (unhealthy) with its exact
+		// startup error. If the generation already finished (e.g. ready then
+		// process exited), finish is a no-op (resultOnce).
+		pgen.ch.finish(PiStateUnhealthy, startupErr)
+	}
 	// Release the stdin handle under writeMu so clear/write/close share one
 	// discipline. Ordering here is writeMu only (r.mu already released). Only
 	// the reap belonging to the current generation releases stdin.
@@ -1191,11 +1470,7 @@ func (r *PiRuntime) markReapedGen(pgen piGen) {
 		}
 	}
 	r.mu.Unlock()
-	select {
-	case <-pgen.reapedCh:
-	default:
-		close(pgen.reapedCh)
-	}
+	pgen.reapedCloser()
 	if restart {
 		r.logger.Info("pi restarting after hung supervisor kill")
 		go r.StartAsync(context.Background())
@@ -1213,16 +1488,45 @@ func (r *PiRuntime) Stop() {
 	if r.stopped.Swap(true) {
 		return
 	}
+	// Cross the launch barrier so any in-flight launch critical section
+	// (stopped/generation check, cmd.Start, install-or-reap) completes before we
+	// determine the owned process. This guarantees that after Stop returns no
+	// in-flight startup can create a child we don't know about. We do NOT hold
+	// r.mu while acquiring launchMu (lock order: launchMu before r.mu).
+	r.launchMu.Lock()
+	r.launchMu.Unlock()
+
 	r.mu.Lock()
 	r.failPendingLocked("pi stopped")
 	r.canceled = make(map[string]struct{})
 	r.hungSince = time.Time{}
 	r.supervisorGen.Add(1)
+	// If a generation is mid-startup, capture it and record the stop error so we
+	// can finish its doneCh promptly below. Without this, a child installed but
+	// not yet Ready leaves the generation permanently pending: once state becomes
+	// Stopped, no later timeout/EOF/wait path calls genChannels.finish (they all
+	// require PiStateStarting), so Start waiters on this generation hang.
+	var startingGen *genChannels
+	var stopErr error
+	if r.state == PiStateStarting {
+		startingGen = r.gen
+		stopErr = errors.New("pi stopped during startup")
+		r.startErr = stopErr
+	}
 	r.setStateLocked(PiStateStopped, PiErrNone)
 	proc := r.proc
-	reapedCh := r.reapedCh
+	reapedCh := r.genReapedCh()
 	r.closeStdinLocked()
 	r.mu.Unlock()
+
+	// Finish a captured starting generation promptly so synchronous/asynchronous
+	// Start waiters unblock immediately, before any graceful-child wait. For an
+	// installed process, waitLoop owns reaped (do not close reapedCh here). For a
+	// resolving/no-process generation, abortGen closes reaped once the resolver
+	// observes stopped.
+	if startingGen != nil {
+		startingGen.finish(PiStateStopped, stopErr)
+	}
 
 	// No live child (e.g. not configured, or already reaped).
 	if proc == nil || proc.Process == nil {
@@ -1280,37 +1584,13 @@ func (r *PiRuntime) failPendingLocked(reason string) {
 	}
 }
 
-func (r *PiRuntime) signalDoneLocked() {
-	if r.doneCh != nil {
-		select {
-		case <-r.doneCh:
-		default:
-			close(r.doneCh)
-		}
+// genReapedCh returns the current generation's reaped channel, or nil if no
+// generation has been started (e.g. Stop before any StartAsync).
+func (r *PiRuntime) genReapedCh() chan struct{} {
+	if r.gen == nil {
+		return nil
 	}
-}
-
-// signalDoneGen closes doneCh only if gen is still the current process
-// generation. Async terminal paths (old readLoop/waitLoop/startupTimer) use
-// this so a reap or done from a superseded generation never closes the new
-// generation's doneCh and wakes its waiter early.
-func (r *PiRuntime) signalDoneGen(gen int64, doneCh chan struct{}) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	// Generation validation and close MUST be atomic under r.mu. The async
-	// terminal paths (readLoop EOF + waitLoop reap) can fire concurrently for
-	// the same generation; releasing the lock between the check and the close
-	// lets both observe an open doneCh and both close it, panicking with
-	// "close of closed channel". Holding r.mu for both guarantees exactly one
-	// closure. All callers release r.mu before calling, so no deadlock.
-	if r.procGen != gen {
-		return
-	}
-	select {
-	case <-doneCh:
-	default:
-		close(doneCh)
-	}
+	return r.gen.reapedCh
 }
 
 func (r *PiRuntime) setStateLocked(state PiRuntimeState, errCat PiErrorCategory) {

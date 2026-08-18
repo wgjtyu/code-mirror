@@ -747,6 +747,20 @@ p {
   font-size: 0.88rem;
 }
 
+.field-hint {
+  margin-top: 2px;
+  font-size: 0.76rem;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.field-hint code {
+  padding: 0 4px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  font-size: 0.74rem;
+}
+
 .field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

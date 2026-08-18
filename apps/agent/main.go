@@ -491,5 +491,14 @@ func (a *DesktopApp) checkUpdate(ctx context.Context, updateURL string) {
 		return
 	}
 	a.logger.Info("agent update downloaded", zap.String("path", newPath))
-	_ = updater.StartReplacement(newPath)
+	if err := updater.StartReplacement(newPath); err != nil {
+		a.logger.Error("agent update replacement failed", zap.Error(err))
+		runtime.EventsEmit(ctx, "update-progress", update.Progress{Stage: "error", Error: err.Error()})
+		return
+	}
+	// Trigger a graceful Wails shutdown so OnShutdown runs: it stops the router
+	// and reaps the bundled Node child before the process exits. The updater
+	// binary (a copy of us) then replaces and restarts the binary.
+	a.logger.Info("agent update: spawning updater and shutting down")
+	runtime.Quit(ctx)
 }

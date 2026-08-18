@@ -49,21 +49,23 @@
         agent_release_previous_version: "{{ agent_release_previous_version_file.content | b64decode | from_json }}"
       when: agent_release_previous_version_file.content is defined
 
-    - name: Build Agent Wails bundles
+    # For each target, prepare that target's embedded payload IMMEDIATELY before
+    # its own prod Wails build within the SAME task iteration (via the wrapper
+    # script). Never prepare both targets then reuse the last payload: each
+    # payload is content-addressed to its own target (its own asset filename),
+    # and the Wails build embeds whatever target-specific asset exists at build
+    # time.
+    - name: Prepare payload and build Agent per target
       ansible.builtin.command:
-        cmd: >-
-          wails build -nocolour -tags prod
-          {{ '-webview2=embed' if item.goos == 'windows' else '' }}
-          {{ '-nopackage' if item.goos == 'darwin' else '' }}
-          -platform={{ item.goos }}/{{ item.goarch }}
-          -o=code-mirror-agent_{{ item.goos }}_{{ item.goarch }}_{{ agent_release_version }}
-          -ldflags "-s -w -X main.BuildTime={{ agent_release_build_time }} -X main.GitTag={{ agent_release_git_tag }} -X main.Environment=production -X code-mirror/apps/agent/internal/agent.Version={{ agent_release_version }}"
-      args:
-        chdir: "{{ agent_release_source_dir }}"
+        argv:
+          - "{{ playbook_dir }}/../scripts/build-pi-release.sh"
+          - "{{ playbook_dir }}/.."
+          - "{{ item.goos }}"
+          - "{{ item.goarch }}"
       environment:
+        NODE_CACHE: "{{ playbook_dir }}/../.cache/pi-node"
+        VERSION: "{{ agent_release_version }}"
         CGO_ENABLED: "0"
-        GOOS: "{{ item.goos }}"
-        GOARCH: "{{ item.goarch }}"
       loop: "{{ agent_release_targets }}"
 
     - name: Normalize Windows executable extension
@@ -115,13 +117,20 @@
       failed_when: false
       loop: "{{ agent_release_targets }}"
 
+    # Only register an incremental artifact when bsdiff actually succeeded for
+    # that target (rc == 0) and the output file exists. Never fabricate facts
+    # after an ignored failure, which would point at a non-existent artifact.
     - name: Build incremental artifact facts
       ansible.builtin.set_fact:
-        agent_release_incremental_artifacts: "{{ agent_release_incremental_artifacts | default([]) + [{'platform': item.goos ~ '_' ~ item.goarch, 'from': agent_release_previous_version.version, 'name': 'code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental', 'path': agent_release_build_dir ~ '/code-mirror-agent_' ~ item.goos ~ '_' ~ item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental'}] }}"
+        agent_release_incremental_artifacts: "{{ agent_release_incremental_artifacts | default([]) + [{'platform': item.item.goos ~ '_' ~ item.item.goarch, 'from': agent_release_previous_version.version, 'name': 'code-mirror-agent_' ~ item.item.goos ~ '_' ~ item.item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental', 'path': agent_release_build_dir ~ '/code-mirror-agent_' ~ item.item.goos ~ '_' ~ item.item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental'}] }}"
       when:
         - agent_release_previous_version is defined
         - agent_release_bsdiff_check.rc == 0
-      loop: "{{ agent_release_targets }}"
+        - item.rc == 0
+        - (agent_release_build_dir ~ '/code-mirror-agent_' ~ item.item.goos ~ '_' ~ item.item.goarch ~ '_' ~ agent_release_previous_version.version ~ '_to_' ~ agent_release_version ~ '_incremental') is file
+      loop: "{{ agent_release_incremental_build.results }}"
+      loop_control:
+        label: "{{ item.item.goos }}_{{ item.item.goarch }}"
 
     - name: Generate SHA1 for incremental artifacts
       ansible.builtin.shell:

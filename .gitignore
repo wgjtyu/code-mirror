@@ -22,6 +22,12 @@ apps/web/dist/
 apps/web/.vite/
 apps/web/*.tsbuildinfo
 apps/agent/frontend/*.tsbuildinfo
+
+# Generated embedded Pi runtime payloads (built by release preparation).
+apps/agent/internal/pibundle/assets/pi-runtime-*.zip
+
+# Node download cache for pi runtime bundle preparation.
+.cache/
 apps/agent/logs
 
 # Environment

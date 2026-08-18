@@ -125,24 +125,25 @@ export function SettingsPage(props: SettingsPageProps) {
              </div>
            </section>
          )}
-         {(config.backendKind === "pi" || config.backendKind === "hybrid") && (
-           <section className="form-section">
-             <div className="section-copy">
-               <h3>Pi Runtime</h3>
-               <p>The Agent spawns a local Pi SDK sidecar over JSONL-over-stdio. Paths are local to this machine.</p>
-             </div>
-             <div className="field-grid">
-               <label className="field">
-                 <span>Pi Node Path</span>
-                 <input value={config.piNodePath} onChange={(event) => setConfig({ ...config, piNodePath: event.target.value })} placeholder="node" />
-               </label>
-               <label className="field wide">
-                 <span>Pi Bridge Path</span>
-                 <input value={config.piBridgePath} onChange={(event) => setConfig({ ...config, piBridgePath: event.target.value })} placeholder="/path/to/apps/pi-bridge/dist/main.js" />
-               </label>
-             </div>
-           </section>
-         )}
+          {(config.backendKind === "pi" || config.backendKind === "hybrid") && (
+            <section className="form-section">
+              <div className="section-copy">
+                <h3>Pi Runtime</h3>
+                <p>In production the Agent bundles Node + the Pi bridge and runs them automatically. The fields below are advanced development overrides.</p>
+              </div>
+              <div className="field-grid">
+                <label className="field">
+                  <span>Pi Node Path</span>
+                  <input value={config.piNodePath} onChange={(event) => setConfig({ ...config, piNodePath: event.target.value })} placeholder="node" />
+                </label>
+                <label className="field wide">
+                  <span>Pi Bridge Path</span>
+                  <input value={config.piBridgePath} onChange={(event) => setConfig({ ...config, piBridgePath: event.target.value })} placeholder="/path/to/apps/pi-bridge/dist/main.js" />
+                </label>
+              </div>
+              <p className="field-hint">Bridge must point at the Code Mirror build output <code>apps/pi-bridge/dist/main.js</code> &mdash; never the npm <code>pi</code> package, <code>pi.cmd</code>, or any CLI wrapper. Leave Bridge empty to use the bundled runtime.</p>
+            </section>
+          )}
 
         <section className="form-section compact-section">
           <div className="section-copy">

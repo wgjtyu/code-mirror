@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"syscall"
 	"time"
 )
 
@@ -50,6 +49,13 @@ func Run(oldExe string, newExe string, pid int) {
 	}
 }
 
+// spawnUpdater starts the updater binary. It is a package-level var so tests
+// can inject a fake that records the call without spawning a real process.
+var spawnUpdater = func(updaterPath, self, newPath string, pid int) error {
+	cmd := exec.Command(updaterPath, "--update", self, newPath, strconv.Itoa(pid))
+	return cmd.Start()
+}
+
 func StartReplacement(newPath string) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -65,23 +71,13 @@ func StartReplacement(newPath string) error {
 		}
 	}
 
-	cmd := exec.Command(updaterPath, "--update", self, newPath, strconv.Itoa(os.Getpid()))
-	if err := cmd.Start(); err != nil {
+	if err := spawnUpdater(updaterPath, self, newPath, os.Getpid()); err != nil {
 		return err
 	}
-	os.Exit(0)
+	// Do NOT os.Exit(0) here: the caller (DesktopApp.checkUpdate) triggers a
+	// graceful Wails shutdown so OnShutdown stops the router and reaps the
+	// bundled Node child before the process exits. See ADR-0054.
 	return nil
-}
-
-func processExists(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-	return process.Signal(syscall.Signal(0)) == nil
 }
 
 func updaterName() string {

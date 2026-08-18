@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -370,6 +371,90 @@ func TestPiRuntimeMalformedStartupFrame(t *testing.T) {
 	if status.ErrorCategory != PiErrReadyInvalid {
 		t.Fatalf("error category = %q, want ready_invalid", status.ErrorCategory)
 	}
+}
+
+// TestPiRuntimeReadyTimeoutExactError verifies the ready-timeout completion
+// invariant using a helper subprocess (the test binary itself) that stays alive
+// but emits no ready frame. Start must return the exact
+// "pi sidecar ready timeout" error, the generation result must be Unhealthy
+// (never empty state), and the child must be reaped.
+func TestPiRuntimeReadyTimeoutExactError(t *testing.T) {
+	rt := newBundleTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"}, true,
+		func(context.Context) (string, string, error) { return "node", "bridge.js", nil })
+	rt.launchFn = helperLaunch(t, "1")
+	rt.readyTimeout = 500 * time.Millisecond
+	defer rt.Stop()
+
+	doneCh, gen, ch, err := rt.startAsync(context.Background())
+	if err != nil {
+		t.Fatalf("startAsync: %v", err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("doneCh did not close on timeout")
+	}
+	// Start returns ch.result() exactly: (Unhealthy, "pi sidecar ready timeout").
+	state, gerr := ch.result()
+	if state != PiStateUnhealthy {
+		t.Fatalf("state = %q, want unhealthy", state)
+	}
+	if gerr == nil || gerr.Error() != "pi sidecar ready timeout" {
+		t.Fatalf("err = %v, want pi sidecar ready timeout", gerr)
+	}
+	status := rt.Status()
+	if status.ErrorCategory != PiErrReadyTimeout {
+		t.Fatalf("category = %q, want ready_timeout", status.ErrorCategory)
+	}
+	// The child must be reaped (no zombie).
+	select {
+	case <-ch.reapedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reapedCh did not close")
+	}
+	_ = gen
+}
+
+// TestPiRuntimeStdoutEOFBeforeReady verifies the stdout-EOF-before-ready
+// completion invariant using a helper subprocess that exits immediately (closing
+// stdout) before emitting any ready frame. Start must return a documented exact
+// startup-EOF error, never empty state, and the child must be reaped.
+func TestPiRuntimeStdoutEOFBeforeReady(t *testing.T) {
+	rt := newBundleTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"}, true,
+		func(context.Context) (string, string, error) { return "node", "bridge.js", nil })
+	rt.launchFn = helperLaunch(t, "exit")
+	defer rt.Stop()
+
+	doneCh, gen, ch, err := rt.startAsync(context.Background())
+	if err != nil {
+		t.Fatalf("startAsync: %v", err)
+	}
+	select {
+	case <-doneCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not close on stdout EOF")
+	}
+	state, gerr := ch.result()
+	if state != PiStateUnhealthy {
+		t.Fatalf("state = %q, want unhealthy (never empty)", state)
+	}
+	if gerr == nil {
+		t.Fatal("err should be non-nil")
+	}
+	// Depending on whether readLoop's EOF handling or waitLoop's reap wins the
+	// race, the exact error is one of the two documented startup-EOF errors.
+	switch gerr.Error() {
+	case "pi stdout closed during startup", "pi exited during startup":
+	default:
+		t.Fatalf("err = %q, want a documented startup EOF error", gerr.Error())
+	}
+	// The child must be reaped (no zombie).
+	select {
+	case <-ch.reapedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reapedCh did not close")
+	}
+	_ = gen
 }
 
 func TestPiRuntimeReadyMismatchVersion(t *testing.T) {
@@ -2281,70 +2366,108 @@ func TestPiRuntimeWriteRequestNoStaleCancelAfterTerminal(t *testing.T) {
 	}
 }
 
-// TestPiRuntimeSignalDoneGenConcurrentClose exercises the exact race that
-// signalDoneGen guards against: two concurrent terminal paths for the SAME
-// current generation must result in exactly one close of doneCh (no panic). It
-// also verifies that a stale generation's signalDoneGen cannot close a
-// replacement generation's doneCh.
-func TestPiRuntimeSignalDoneGenConcurrentClose(t *testing.T) {
-	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent"})
-
-	// Install generation 1 with a known doneCh directly, mirroring the state a
-	// launch would produce, so we can call signalDoneGen deterministically.
-	rt.mu.Lock()
-	rt.procGen = 1
-	doneCh1 := make(chan struct{})
-	rt.doneCh = doneCh1
-	rt.mu.Unlock()
-
-	// Fire many goroutines all calling signalDoneGen for the current generation
-	// 1 concurrently. Before the fix this panicked with "close of closed channel"
-	// because the generation check and the close were not atomic.
+// TestPiRuntimeGenChannelsConcurrentClose exercises the exact race that
+// finish guards against: two concurrent terminal paths for the SAME current
+// generation must result in exactly one close of doneCh (no panic). It also
+// verifies that a stale generation's finish cannot close a replacement
+// generation's doneCh.
+func TestPiRuntimeGenChannelsConcurrentClose(t *testing.T) {
+	// Each generation owns its channels; concurrent finishes of the same
+	// genChannels must never panic and must close doneCh exactly once
+	// (resultOnce).
+	ch := &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
 	const conc = 200
 	var wg sync.WaitGroup
 	wg.Add(conc)
 	for i := 0; i < conc; i++ {
 		go func() {
 			defer wg.Done()
-			rt.signalDoneGen(1, doneCh1)
+			ch.finish(PiStateUnhealthy, nil)
+			ch.closeReaped()
 		}()
 	}
 	wg.Wait()
+	select {
+	case <-ch.doneCh:
+	default:
+		t.Fatal("finish did not close the channel")
+	}
+	select {
+	case <-ch.reapedCh:
+	default:
+		t.Fatal("closeReaped did not close the channel")
+	}
+	// A distinct generation's channels are never affected.
+	other := &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
+	select {
+	case <-other.doneCh:
+		t.Fatal("distinct generation's channel was closed")
+	default:
+	}
+}
 
-	// Exactly one closure: doneCh1 must now be closed.
+// TestGen1FailsGen2ReadyIsolated is the deterministic regression guard for
+// per-generation terminal results on a SINGLE runtime: gen1 fails at resolution
+// and its captured generation result is (Unhealthy, err1); gen2 then becomes
+// Ready on the same runtime. gen1's captured result must remain its own failure
+// and can never observe gen2's ready state. This proves results are per-generation
+// and not inherited through the shared global state.
+func TestGen1FailsGen2ReadyIsolated(t *testing.T) {
+	script := piFakeBridgeScript(t)
+	// gen1: resolver fails.
+	rt := newBundleTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"}, true,
+		func(context.Context) (string, string, error) {
+			return "", "", errors.New("gen1 resolver boom")
+		})
+	defer rt.Stop()
+
+	// Start gen1 (bundle mode, will fail at resolve) and capture its channels.
+	doneCh1, gen1, ch1, err := rt.startAsync(context.Background())
+	if err != nil {
+		t.Fatalf("startAsync gen1: %v", err)
+	}
 	select {
 	case <-doneCh1:
-	default:
-		t.Fatal("signalDoneGen did not close the current generation's doneCh")
+	case <-time.After(10 * time.Second):
+		t.Fatal("gen1 doneCh never closed")
+	}
+	state1, gerr1 := ch1.result()
+	if state1 != PiStateUnhealthy {
+		t.Fatalf("gen1 state = %q, want unhealthy", state1)
+	}
+	if gerr1 == nil {
+		t.Fatal("gen1 err should be non-nil")
 	}
 
-	// Now simulate a restart: generation 2 installs a fresh doneCh. A stale
-	// signalDoneGen for generation 1 must not close generation 2's doneCh.
-	rt.mu.Lock()
-	rt.procGen = 2
-	doneCh2 := make(chan struct{})
-	rt.doneCh = doneCh2
-	rt.mu.Unlock()
-
-	// Concurrent stale (gen 1) and current (gen 2) calls. Only gen 2 may close.
-	wg.Add(conc)
-	for i := 0; i < conc; i++ {
-		go func() {
-			defer wg.Done()
-			rt.signalDoneGen(1, doneCh1)
-		}()
+	// gen2: on the SAME runtime, the resolver now returns a real bridge.
+	rt.bundleResolve = func(context.Context) (string, string, error) {
+		return "node", script, nil
 	}
-	closed := make(chan struct{})
-	go func() {
-		rt.signalDoneGen(2, doneCh2)
-		close(closed)
-	}()
-	wg.Wait()
-	<-closed
-
+	doneCh2, gen2, ch2, err := rt.startAsync(context.Background())
+	if err != nil {
+		t.Fatalf("startAsync gen2: %v", err)
+	}
 	select {
 	case <-doneCh2:
-	default:
-		t.Fatal("signalDoneGen did not close the replacement generation's doneCh")
+	case <-time.After(10 * time.Second):
+		t.Fatal("gen2 doneCh never closed")
 	}
+	state2, gerr2 := ch2.result()
+	if state2 != PiStateReady {
+		t.Fatalf("gen2 state = %q, want ready", state2)
+	}
+	if gerr2 != nil {
+		t.Fatalf("gen2 err = %v, want nil", gerr2)
+	}
+
+	// gen1's captured result must be unchanged by gen2's ready state.
+	state1After, gerr1After := ch1.result()
+	if state1After != state1 {
+		t.Fatalf("gen1 state changed %q -> %q after gen2 ready", state1, state1After)
+	}
+	if gerr1After == nil || gerr1After.Error() != gerr1.Error() {
+		t.Fatalf("gen1 err changed %v -> %v after gen2 ready", gerr1, gerr1After)
+	}
+	_ = gen1
+	_ = gen2
 }

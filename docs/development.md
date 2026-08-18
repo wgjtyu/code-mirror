@@ -95,6 +95,40 @@ npm install --prefix apps/web
 npm run build --prefix apps/web
 ```
 
+## Pi runtime bundle
+
+In production the Agent bundles Node + the Pi bridge and runs them automatically
+(no separate Node install). The bundle is prepared by
+`scripts/prepare-pi-runtime.sh` and embedded into the prod Agent build
+(`-tags prod`). Supported targets are `darwin/arm64` and `windows/amd64`,
+pinned to Node 22.23.1 and `@earendil-works/pi-coding-agent` 0.84.1.
+
+Prepare the bundle for the current platform and build the prod Agent CLI:
+
+```sh
+BUILD_PI_BUNDLE=1 scripts/build-agent.sh
+```
+
+Or prepare a single target's archive directly (writes the target-specific
+`apps/agent/internal/pibundle/assets/pi-runtime-<target>.zip`, e.g.
+`pi-runtime-darwin-arm64.zip`):
+
+```sh
+scripts/prepare-pi-runtime.sh . darwin arm64
+```
+
+The generated archives are git-ignored; a prod build hard-fails if preparation
+did not create the asset for the current target. The prepared payload is
+~80 MB (compressed) and contains ~19k files. Development builds
+(`BUILD_PI_BUNDLE` unset) embed no bundle and the `pi-bridge` path fields fall
+back to explicit development overrides.
+
+To clear the bridge override and use the bundled runtime, leave the Bridge Path
+empty in the Agent settings page. The Bridge field is an advanced development
+override and must point at the Code Mirror build output
+`apps/pi-bridge/dist/main.js` — never the npm `pi` package, `pi.cmd`, or a CLI
+wrapper.
+
 ## Verification
 
 Run the current checks before committing:

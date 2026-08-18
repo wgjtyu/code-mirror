@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -166,6 +167,83 @@ func TestLoadConfigIgnoresEnvironmentVariables(t *testing.T) {
 	}
 	if len(config.WorkspaceRoots) != 0 {
 		t.Fatalf("expected env workspace roots to be ignored, got %v", config.WorkspaceRoots)
+	}
+}
+
+func TestLoadConfigClearsPiWrapperBridgePath(t *testing.T) {
+	setConfigHome(t)
+	cases := []struct{ in, want string }{
+		{"pi", ""},
+		{"PI", ""},
+		{"pi.cmd", ""},
+		{"pi.CMD", ""},
+		{"pi.exe", ""},
+		{"pi.ps1", ""},
+		{"pi.bat", ""},
+		{"/usr/local/bin/pi", ""},
+		{`C:\Users\me\AppData\Roaming\npm\pi.cmd`, ""},
+		{"~/.npm-global/current/pi", ""},
+		// CLI wrapper command/launcher forms.
+		{"npx pi", ""},
+		{".bin/pi", ""},
+		{"/home/me/project/node_modules/.bin/pi", ""},
+		// Exact Pi CLI JS entry point (and scoped package path/backslashes/case).
+		{"/home/me/node_modules/pi-coding-agent/dist/cli.js", ""},
+		{`C:\Users\me\node_modules\@earendil-works\pi-coding-agent\dist\cli.js`, ""},
+		{"/npm/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js", ""},
+		// Valid bridge output is preserved (including arbitrary dist/cli.js that
+		// is NOT the Pi CLI, dist/main.js, and custom .js dev overrides).
+		{"/opt/cm/pi-bridge/dist/main.js", "/opt/cm/pi-bridge/dist/main.js"},
+		{"relative/bridge/dist/main.mjs", "relative/bridge/dist/main.mjs"},
+		{"/opt/cm/some-other/dist/cli.js", "/opt/cm/some-other/dist/cli.js"},
+		{"my-dev/bridge.js", "my-dev/bridge.js"},
+		// Empty stays empty.
+		{"", ""},
+	}
+	for _, tc := range cases {
+		path, err := ConfigPath()
+		if err != nil {
+			t.Fatalf("config path: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		cfg := Config{PiBridgePath: tc.in, BackendKind: "pi"}
+		data, _ := json.Marshal(cfg)
+		if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		loaded := LoadConfig()
+		if loaded.PiBridgePath != tc.want {
+			t.Fatalf("PiBridgePath %q: cleared to %q, want %q", tc.in, loaded.PiBridgePath, tc.want)
+		}
+		// Other fields must survive the migration.
+		if loaded.BackendKind != "pi" {
+			t.Fatalf("backendKind lost during migration: %q", loaded.BackendKind)
+		}
+	}
+}
+
+func TestSaveConfigRejectsPiWrapper(t *testing.T) {
+	setConfigHome(t)
+	for _, wrapper := range []string{
+		"pi", "pi.cmd", "pi.exe", "/some/path/pi", "npx pi", ".bin/pi",
+		"/home/me/node_modules/pi-coding-agent/dist/cli.js",
+	} {
+		cfg := Config{PiBridgePath: wrapper, BackendKind: "pi"}
+		if err := SaveConfig(cfg); err == nil {
+			t.Fatalf("SaveConfig should reject wrapper %q", wrapper)
+		}
+	}
+	// Non-JS extensions are rejected.
+	cfg := Config{PiBridgePath: "/path/to/main.ts", BackendKind: "pi"}
+	if err := SaveConfig(cfg); err == nil {
+		t.Fatal("SaveConfig should reject non-.js/.mjs bridge path")
+	}
+	// Valid bridge output is accepted.
+	cfg.PiBridgePath = "/opt/cm/pi-bridge/dist/main.js"
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig rejected valid bridge path: %v", err)
 	}
 }
 
