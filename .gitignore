@@ -1,6 +1,9 @@
 # OS
 .DS_Store
 
+# Local task worktrees.
+.worktrees/
+
 # Go
 bin/
 dist/
