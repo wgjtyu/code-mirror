@@ -24,7 +24,6 @@ localhost ansible_connection=local
 [local:vars]
 code_mirror_agent_qiniu_bucket=your-qiniu-bucket
 code_mirror_agent_base_url=https://cdn.example.com/code-mirror-agent
-code_mirror_agent_update_url=https://cdn.example.com/code-mirror-agent/agent_version
 # Optional idle Web Push (VAPID). All three values must be set together, or
 # all left unset to disable Web Push; the playbook and Cloud reject a partial
 # set. Generate a fresh pair with:

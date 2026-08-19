@@ -15,8 +15,8 @@
     agent_release_source_dir: "{{ playbook_dir }}/../apps/agent"
     agent_release_version_path: "{{ playbook_dir }}/../build/agent_version"
     agent_release_qiniu_bucket: "{{ code_mirror_agent_qiniu_bucket | default('', true) }}"
-    agent_release_base_url: "{{ code_mirror_agent_base_url | default('', true) }}"
-    agent_release_update_url: "{{ code_mirror_agent_update_url | default('', true) }}"
+    agent_release_base_url: "{{ code_mirror_agent_base_url | default('', true) | regex_replace('/+$', '') }}"
+    agent_release_update_url: "{{ agent_release_base_url }}/agent_version"
 
   tasks:
     - name: Require Agent update metadata URL
@@ -24,8 +24,7 @@
         that:
           - agent_release_qiniu_bucket | length > 0
           - agent_release_base_url is regex('^https://[^[:space:]\"\'\r\n]+$')
-          - agent_release_update_url == agent_release_base_url ~ '/agent_version'
-        fail_msg: "Set agent_release_qiniu_bucket, agent_release_base_url, and agent_release_update_url in hosts.ini"
+        fail_msg: "Set code_mirror_agent_qiniu_bucket and code_mirror_agent_base_url in hosts.ini"
 
     - name: Require qshell
       ansible.builtin.command:
