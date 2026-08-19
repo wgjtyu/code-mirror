@@ -72,14 +72,16 @@ func isPiBridgeWrapper(path string) bool {
 var Version = "dev"
 
 type Config struct {
-	CloudURL       string   `json:"cloudUrl"`
-	DeviceID       string   `json:"deviceId"`
-	DeviceToken    string   `json:"deviceToken"`
-	BackendKind    string   `json:"backendKind"`
-	OpencodePath   string   `json:"opencodePath"`
-	OpencodeHost   string   `json:"opencodeHost"`
-	PiNodePath     string   `json:"piNodePath"`
-	PiBridgePath   string   `json:"piBridgePath"`
+	CloudURL     string `json:"cloudUrl"`
+	DeviceID     string `json:"deviceId"`
+	DeviceToken  string `json:"deviceToken"`
+	BackendKind  string `json:"backendKind"`
+	OpencodePath string `json:"opencodePath"`
+	OpencodeHost string `json:"opencodeHost"`
+	// These fields are test/development-only launch overrides. They are not
+	// persisted or exposed to users; production uses automatic discovery.
+	PiNodePath     string   `json:"-"`
+	PiBridgePath   string   `json:"-"`
 	PortBase       int      `json:"portBase"`
 	WorkspaceRoots []string `json:"workspaceRoots"`
 	UpdateURL      string   `json:"updateUrl"`
@@ -102,12 +104,6 @@ func LoadConfig() Config {
 	}
 	config.applyDefaults()
 	config.normalizeWorkspaceRoots()
-	// Migrate persisted npm/CLI wrapper launchers (e.g. "pi", "pi.cmd") left over
-	// from the old Settings UI: these are not valid bridge entry points, so clear
-	// them. Paths pointing at a real dist/main.js are left untouched.
-	if isPiBridgeWrapper(config.PiBridgePath) {
-		config.PiBridgePath = ""
-	}
 	return config
 }
 
@@ -140,18 +136,6 @@ func ValidateConfig(config Config) error {
 	if !protocol.IsValidBackendKind(protocol.BackendKind(kind)) {
 		return fmt.Errorf("invalid backendKind %q", config.BackendKind)
 	}
-	// A non-empty bridge path must point at a JS module, not an npm/CLI wrapper
-	// launcher. Wrappers are rejected with a clear error so the UI cannot persist
-	// them; an empty path means that the external Pi backend is not configured.
-	if config.PiBridgePath != "" {
-		if isPiBridgeWrapper(config.PiBridgePath) {
-			return fmt.Errorf("piBridgePath %q is a CLI wrapper, not the bridge build output (use apps/pi-bridge/dist/main.js)", config.PiBridgePath)
-		}
-		lower := strings.ToLower(config.PiBridgePath)
-		if !strings.HasSuffix(lower, ".js") && !strings.HasSuffix(lower, ".mjs") {
-			return fmt.Errorf("piBridgePath %q must end in .js or .mjs", config.PiBridgePath)
-		}
-	}
 	return nil
 }
 
@@ -167,7 +151,6 @@ func DefaultConfig() Config {
 	return Config{
 		OpencodePath: "opencode",
 		OpencodeHost: "127.0.0.1",
-		PiNodePath:   "node",
 		PortBase:     4096,
 	}
 }
@@ -181,9 +164,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.OpencodeHost == "" {
 		c.OpencodeHost = "127.0.0.1"
-	}
-	if c.PiNodePath == "" {
-		c.PiNodePath = "node"
 	}
 	if c.PortBase == 0 {
 		c.PortBase = 4096

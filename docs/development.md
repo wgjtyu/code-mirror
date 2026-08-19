@@ -106,10 +106,10 @@ npm install --prefix apps/pi-bridge
 npm run build --prefix apps/pi-bridge
 ```
 
-Configure both paths in the Agent settings page:
-
-- `Pi Node Path`: the Node.js executable.
-- `Pi Bridge Path`: `apps/pi-bridge/dist/main.js`.
+The Agent automatically finds Node.js on `PATH` and in standard macOS and
+Windows installation locations, then locates the bridge beside the Agent or
+under `apps/pi-bridge/dist/main.js` during development. No Pi path settings are
+required.
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
 Code Mirror `pi-bridge.v2` JSONL protocol. Do not configure the npm `pi` CLI,

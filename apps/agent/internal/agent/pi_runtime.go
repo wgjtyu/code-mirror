@@ -389,7 +389,7 @@ func (r *PiRuntime) Status() PiRuntimeStatus {
 		State:           r.state,
 		SDKVersion:      r.sdkVersion,
 		ProtocolVersion: piProtocolVersion,
-		Configured:      r.config.PiBridgePath != "",
+		Configured:      true,
 		ErrorCategory:   r.errCat,
 	}
 	if r.proc != nil && r.proc.Process != nil {
@@ -507,17 +507,6 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 		r.mu.Unlock()
 		return doneCh, r.procGen, r.gen, nil
 	}
-	if r.config.PiBridgePath == "" {
-		r.setStateLocked(PiStateNotConfigured, PiErrNone)
-		ch = &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
-		r.gen = ch
-		// Set the terminal result (not configured) and close done/reaped exactly once.
-		ch.finish(PiStateNotConfigured, nil)
-		ch.closeReaped()
-		doneCh = ch.doneCh
-		r.mu.Unlock()
-		return doneCh, 0, ch, nil
-	}
 	r.setStateLocked(PiStateStarting, PiErrNone)
 	r.procGen++
 	gen = r.procGen
@@ -542,9 +531,9 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 
 // startGen resolves the runtime paths and launches the child OUTSIDE the mutex,
 // then installs the process under lock only if this generation is still current.
-// Bundle extraction and child exec can take longer than the ready timeout, so
-// the ready timer only starts after the process is installed (it measures the
-// child ready handshake, not extraction).
+// Discovery and child exec can take longer than the ready timeout, so the ready
+// timer only starts after the process is installed (it measures the child ready
+// handshake, not discovery).
 //
 // The stopped/generation check, cmd.Start(), and the install-or-reap decision
 // happen under the launch barrier (r.launchMu) so Stop — which crosses that
@@ -554,9 +543,17 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 // no lock is held while waiting on the barrier. procGen/state are read only
 // under r.mu (never unsynchronized) inside the barrier.
 func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
-	// Resolve the configured external paths without holding a lock.
-	nodePath := r.config.PiNodePath
-	bridgePath := r.config.PiBridgePath
+	var nodePath, bridgePath string
+	if r.config.PiNodePath != "" && r.config.PiBridgePath != "" {
+		nodePath, bridgePath = r.config.PiNodePath, r.config.PiBridgePath
+	} else {
+		paths, err := discoverPiRuntime()
+		if err != nil {
+			r.abortGen(gen, ch, PiErrNotConfigured, err)
+			return
+		}
+		nodePath, bridgePath = paths.node, paths.bridge
+	}
 
 	// Re-check cancel/state after the (possibly long) resolver returns: a cancel
 	// during resolution must prevent launch and settle the generation. We read

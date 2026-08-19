@@ -71,13 +71,7 @@
         agent_release_previous_version: "{{ agent_release_previous_version_file.content | b64decode | from_json }}"
       when: agent_release_previous_version_file.content is defined
 
-    # For each target, prepare that target's embedded payload IMMEDIATELY before
-    # its own prod Wails build within the SAME task iteration (via the wrapper
-    # script). Never prepare both targets then reuse the last payload: each
-    # payload is content-addressed to its own target (its own asset filename),
-    # and the Wails build embeds whatever target-specific asset exists at build
-    # time.
-    - name: Prepare payload and build Agent per target
+    - name: Build Agent per target
       ansible.builtin.command:
         argv:
           - "{{ playbook_dir }}/../scripts/build-pi-release.sh"
@@ -85,7 +79,6 @@
           - "{{ item.goos }}"
           - "{{ item.goarch }}"
       environment:
-        NODE_CACHE: "{{ playbook_dir }}/../.cache/pi-node"
         VERSION: "{{ agent_release_version }}"
         UPDATE_URL: "{{ agent_release_update_url }}"
         CGO_ENABLED: "0"

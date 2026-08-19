@@ -121,14 +121,11 @@ func TestLoadConfigDefaultsMissingBackendKindToOpencode(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDefaultsPiNodePath(t *testing.T) {
+func TestLoadConfigDoesNotPersistPiPaths(t *testing.T) {
 	setConfigHome(t)
 	config := LoadConfig()
-	if config.PiNodePath != "node" {
-		t.Fatalf("expected default piNodePath %q, got %q", "node", config.PiNodePath)
-	}
-	if config.PiBridgePath != "" {
-		t.Fatalf("expected empty default piBridgePath, got %q", config.PiBridgePath)
+	if config.PiNodePath != "" || config.PiBridgePath != "" {
+		t.Fatalf("expected Pi paths to remain unset, got node=%q bridge=%q", config.PiNodePath, config.PiBridgePath)
 	}
 }
 
@@ -146,11 +143,8 @@ func TestSaveConfigRoundTripsPiPaths(t *testing.T) {
 		t.Fatalf("save config: %v", err)
 	}
 	loaded := LoadConfig()
-	if loaded.PiNodePath != config.PiNodePath {
-		t.Fatalf("piNodePath round-trip failed: %q", loaded.PiNodePath)
-	}
-	if loaded.PiBridgePath != config.PiBridgePath {
-		t.Fatalf("piBridgePath round-trip failed: %q", loaded.PiBridgePath)
+	if loaded.PiNodePath != "" || loaded.PiBridgePath != "" {
+		t.Fatalf("Pi paths should not be persisted: node=%q bridge=%q", loaded.PiNodePath, loaded.PiBridgePath)
 	}
 }
 
@@ -214,8 +208,8 @@ func TestLoadConfigClearsPiWrapperBridgePath(t *testing.T) {
 			t.Fatalf("write: %v", err)
 		}
 		loaded := LoadConfig()
-		if loaded.PiBridgePath != tc.want {
-			t.Fatalf("PiBridgePath %q: cleared to %q, want %q", tc.in, loaded.PiBridgePath, tc.want)
+		if loaded.PiBridgePath != "" {
+			t.Fatalf("PiBridgePath %q should be ignored, got %q", tc.in, loaded.PiBridgePath)
 		}
 		// Other fields must survive the migration.
 		if loaded.BackendKind != "pi" {
@@ -231,19 +225,19 @@ func TestSaveConfigRejectsPiWrapper(t *testing.T) {
 		"/home/me/node_modules/pi-coding-agent/dist/cli.js",
 	} {
 		cfg := Config{PiBridgePath: wrapper, BackendKind: "pi"}
-		if err := SaveConfig(cfg); err == nil {
-			t.Fatalf("SaveConfig should reject wrapper %q", wrapper)
+		if err := SaveConfig(cfg); err != nil {
+			t.Fatalf("SaveConfig should ignore legacy wrapper %q: %v", wrapper, err)
 		}
 	}
 	// Non-JS extensions are rejected.
 	cfg := Config{PiBridgePath: "/path/to/main.ts", BackendKind: "pi"}
-	if err := SaveConfig(cfg); err == nil {
-		t.Fatal("SaveConfig should reject non-.js/.mjs bridge path")
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig should ignore legacy bridge path: %v", err)
 	}
 	// Valid bridge output is accepted.
 	cfg.PiBridgePath = "/opt/cm/pi-bridge/dist/main.js"
 	if err := SaveConfig(cfg); err != nil {
-		t.Fatalf("SaveConfig rejected valid bridge path: %v", err)
+		t.Fatalf("SaveConfig rejected config: %v", err)
 	}
 }
 

@@ -125,26 +125,6 @@ export function SettingsPage(props: SettingsPageProps) {
              </div>
            </section>
          )}
-          {(config.backendKind === "pi" || config.backendKind === "hybrid") && (
-            <section className="form-section">
-              <div className="section-copy">
-                <h3>Pi Runtime</h3>
-                <p>Pi runs through the Code Mirror bridge using your installed Node.js runtime and Pi SDK dependencies.</p>
-              </div>
-              <div className="field-grid">
-                <label className="field">
-                  <span>Pi Node Path</span>
-                  <input value={config.piNodePath} onChange={(event) => setConfig({ ...config, piNodePath: event.target.value })} placeholder="node" />
-                </label>
-                <label className="field wide">
-                  <span>Pi Bridge Path</span>
-                  <input value={config.piBridgePath} onChange={(event) => setConfig({ ...config, piBridgePath: event.target.value })} placeholder="/path/to/apps/pi-bridge/dist/main.js" />
-                </label>
-              </div>
-              <p className="field-hint">Set Node to Node.js 22.19 or newer and Bridge to <code>apps/pi-bridge/dist/main.js</code>. Do not use the npm <code>pi</code> CLI, <code>pi.cmd</code>, or another CLI wrapper.</p>
-            </section>
-          )}
-
         <section className="form-section compact-section">
           <div className="section-copy">
             <h3>Updates</h3>

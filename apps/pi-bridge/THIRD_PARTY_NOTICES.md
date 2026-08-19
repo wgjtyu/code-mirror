@@ -39,10 +39,8 @@ by npm.
 
 ## Node.js
 
-The embedded Node.js runtime is Node `22.23.1`, downloaded from the official
-Node.js distribution with a pinned SHA-256 checksum. Node.js is distributed
-under the license included at `node/LICENSE` in the runtime. Node.js also
-publishes its third-party notices at:
+Users install Node.js separately. Node.js publishes its license and
+third-party notices at:
 
 <https://github.com/nodejs/node/blob/v22.23.1/LICENSE>
 

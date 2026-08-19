@@ -7,8 +7,6 @@ export namespace agent {
 	    backendKind: string;
 	    opencodePath: string;
 	    opencodeHost: string;
-	    piNodePath: string;
-	    piBridgePath: string;
 	    portBase: number;
 	    workspaceRoots: string[];
 	    updateUrl: string;
@@ -26,8 +24,6 @@ export namespace agent {
 	        this.backendKind = source["backendKind"];
 	        this.opencodePath = source["opencodePath"];
 	        this.opencodeHost = source["opencodeHost"];
-	        this.piNodePath = source["piNodePath"];
-	        this.piBridgePath = source["piBridgePath"];
 	        this.portBase = source["portBase"];
 	        this.workspaceRoots = source["workspaceRoots"];
 	        this.updateUrl = source["updateUrl"];
@@ -36,4 +32,3 @@ export namespace agent {
 	}
 
 }
-

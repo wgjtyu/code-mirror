@@ -54,6 +54,9 @@ func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if logger == nil {
 		logger = zap.L()
 	}
+	if err := agent.CleanupLegacyPiRuntime(); err != nil {
+		logger.Warn("legacy Pi runtime cleanup failed", zap.Error(err))
+	}
 	app := &DesktopApp{config: agent.LoadConfig(), status: "not_configured", runtimeAvailable: true, logger: logger, logPath: logPath, focused: true, statusCh: make(chan struct{}, 1), statusStop: make(chan struct{}), statusDone: make(chan struct{})}
 	go app.statusWorker()
 	return app
@@ -112,7 +115,7 @@ func (a *DesktopApp) Status() map[string]any {
 
 func (a *DesktopApp) statusLocked() map[string]any {
 	opencodeServes := []agent.OpencodeServeStatus{}
-	piStatus := agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: a.config.PiBridgePath != ""}
+	piStatus := agent.PiRuntimeStatus{State: agent.PiStateStopped, Configured: true}
 	piReady := false
 	if a.router != nil {
 		if mgr := a.router.OpencodeManager(); mgr != nil {

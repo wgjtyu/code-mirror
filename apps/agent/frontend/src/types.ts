@@ -5,8 +5,6 @@ export type AgentConfig = {
    backendKind: "opencode" | "pi" | "hybrid";
    opencodePath: string;
    opencodeHost: string;
-   piNodePath: string;
-   piBridgePath: string;
    portBase: number;
    workspaceRoots: string[];
    updateUrl: string;
