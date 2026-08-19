@@ -79,7 +79,7 @@ func (s *Service) Check(ctx context.Context, updateURL string, currentVersion st
 		}
 	}
 
-	return version.Version != "" && version.Version != currentVersion && s.fullURL != "", nil
+	return version.Version != "" && version.Version > currentVersion && s.fullURL != "", nil
 }
 
 func (s *Service) Download(ctx context.Context, progress func(Progress)) (string, error) {

@@ -10,12 +10,14 @@
 #   NODE_ARCHIVE   - optional local Node archive override (still checksum-verified)
 #   NODE_CACHE     - Node download cache dir (default $REPO_ROOT/.cache/pi-node)
 #   VERSION        - release version string (ldflags)
+#   UPDATE_URL     - release metadata URL embedded in the Agent
 set -euo pipefail
 
 REPO_ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 GOOS="${2:-}"
 GOARCH="${3:-}"
 VERSION="${VERSION:-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || printf dev)}"
+UPDATE_URL="${UPDATE_URL:-}"
 
 if [ -z "$GOOS" ] || [ -z "$GOARCH" ]; then
   echo "usage: $0 <repo-root> <goos> <goarch>" >&2
@@ -41,6 +43,6 @@ wails build -nocolour -tags prod \
   "${EXTRA_FLAGS[@]}" \
   -platform="${GOOS}/${GOARCH}" \
   -o="code-mirror-agent_${GOOS}_${GOARCH}_${VERSION}" \
-  -ldflags "-s -w -X main.BuildTime=${VERSION} -X main.GitTag=${VERSION} -X main.Environment=production -X code-mirror/apps/agent/internal/agent.Version=${VERSION}"
+  -ldflags "-s -w -X main.BuildTime=${VERSION} -X main.GitTag=${VERSION} -X main.Environment=production -X main.UpdateURL=${UPDATE_URL} -X code-mirror/apps/agent/internal/agent.Version=${VERSION}"
 
 printf 'Built prod Agent for %s with embedded bundle\n' "$TARGET"

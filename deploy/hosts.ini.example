@@ -4,6 +4,7 @@ your.vps.example.com ansible_user=root
 [code_mirror:vars]
 code_mirror_domain=code-mirror.example.com
 code_mirror_public_url=https://code-mirror.example.com
+code_mirror_agent_update_url=https://code-mirror.example.com/downloads/agent_version
 code_mirror_cloud_password=replace-with-a-long-password
 code_mirror_resource_secret=replace-with-a-long-random-secret
 code_mirror_caddy_main_config_path=/etc/caddy/Caddyfile

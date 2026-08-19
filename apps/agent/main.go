@@ -25,6 +25,7 @@ var (
 	BuildTime   = "dev"
 	GitTag      = "dev"
 	Environment = "development"
+	UpdateURL   = ""
 )
 
 //go:embed all:frontend/dist
@@ -261,9 +262,9 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 	runCtx, cancel := context.WithCancel(a.ctx)
 	a.cancel = cancel
 
-	if config.AutoUpdate && config.UpdateURL != "" {
-		a.logger.Info("agent update check scheduled", zap.String("updateURL", config.UpdateURL))
-		go a.checkUpdate(runCtx, config.UpdateURL)
+	if UpdateURL != "" {
+		a.logger.Info("agent update check scheduled", zap.String("updateURL", UpdateURL))
+		go a.checkUpdate(runCtx, UpdateURL)
 	}
 
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))

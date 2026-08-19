@@ -8,6 +8,18 @@ The first production target is a single VPS running:
 - `code-mirror-cloud` as a systemd service.
 - SQLite under `/var/lib/code-mirror` for the initial single-user deployment.
 
+## Windows Agent Updates
+
+Set `code_mirror_agent_update_url` in `deploy/hosts.ini` to the public HTTPS URL of the `agent_version` metadata file. The release playbook embeds this URL into Windows Agent binaries, so users do not configure it in the Agent settings page.
+
+The same public location must serve the files referenced by `downloadUrl` and `incremental` in `agent_version`. Configure the release upload command in `deploy/group_vars/code_mirror_agent.yml`, then publish with:
+
+```sh
+ansible-playbook -i deploy/hosts.ini deploy/agent-release.yml
+```
+
+The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
+
 ## Security Boundary
 
 - Cloud accepts browser traffic over HTTPS.

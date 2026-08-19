@@ -148,21 +148,9 @@ export function SettingsPage(props: SettingsPageProps) {
         <section className="form-section compact-section">
           <div className="section-copy">
             <h3>Updates</h3>
-            <p>Optional release metadata for automatic Agent upgrades.</p>
+            <p>Agent upgrades are checked automatically when a new release is available.</p>
           </div>
-          <div className="field-grid">
-            <label className="field wide">
-              <span>Update Metadata URL</span>
-              <input value={config.updateUrl} onChange={(event) => setConfig({ ...config, updateUrl: event.target.value })} placeholder="https://.../agent_version" />
-            </label>
-            <label className="toggle-card">
-              <input type="checkbox" checked={config.autoUpdate} onChange={(event) => setConfig({ ...config, autoUpdate: event.target.checked })} />
-              <span>
-                <strong>Automatic updates</strong>
-                <small>{config.autoUpdate ? "Enabled" : "Disabled"}</small>
-              </span>
-            </label>
-          </div>
+          <p className="field-hint">Updates are managed by the deployment configuration and do not require manual setup.</p>
         </section>
 
         <div className="actions">
