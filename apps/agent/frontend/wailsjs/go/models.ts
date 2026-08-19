@@ -32,3 +32,20 @@ export namespace agent {
 	}
 
 }
+
+export namespace main {
+
+	export class UpdateCheckResult {
+		status: string;
+
+		static createFrom(source: any = {}) {
+			return new UpdateCheckResult(source);
+		}
+
+		constructor(source: any = {}) {
+			if ('string' === typeof source) source = JSON.parse(source);
+			this.status = source["status"];
+		}
+	}
+
+}

@@ -48,6 +48,12 @@ type DesktopApp struct {
 	statusStop       chan struct{}
 	statusDone       chan struct{}
 	statusOnce       sync.Once
+	updateMu         sync.Mutex
+	updateRunning    bool
+}
+
+type UpdateCheckResult struct {
+	Status string `json:"status"`
 }
 
 func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
@@ -215,6 +221,16 @@ func (a *DesktopApp) LogPath() string {
 	return a.logPath
 }
 
+func (a *DesktopApp) CheckForUpdate() (UpdateCheckResult, error) {
+	a.mu.Lock()
+	ctx := a.ctx
+	a.mu.Unlock()
+	if ctx == nil {
+		return UpdateCheckResult{}, fmt.Errorf("Agent is not ready to check for updates")
+	}
+	return a.runUpdate(ctx)
+}
+
 func (a *DesktopApp) startup(ctx context.Context) {
 	a.logger.Info("agent desktop starting", zap.String("environment", Environment), zap.String("logPath", a.logPath))
 	a.mu.Lock()
@@ -267,7 +283,15 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 
 	if UpdateURL != "" {
 		a.logger.Info("agent update check scheduled", zap.String("updateURL", UpdateURL))
-		go a.checkUpdate(runCtx, UpdateURL)
+		go func() {
+			select {
+			case <-time.After(5 * time.Second):
+				if _, err := a.runUpdate(runCtx); err != nil {
+					a.logger.Warn("agent update check failed", zap.Error(err))
+				}
+			case <-runCtx.Done():
+			}
+		}()
 	}
 
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
@@ -475,34 +499,50 @@ func main() {
 	}
 }
 
-func (a *DesktopApp) checkUpdate(ctx context.Context, updateURL string) {
-	time.Sleep(5 * time.Second)
-	service := update.NewService()
-	found, err := service.Check(ctx, updateURL, agent.Version)
-	if err != nil || !found {
-		if err != nil {
-			a.logger.Warn("agent update check failed", zap.Error(err))
-		}
-		return
+func (a *DesktopApp) runUpdate(ctx context.Context) (UpdateCheckResult, error) {
+	if UpdateURL == "" {
+		return UpdateCheckResult{}, fmt.Errorf("this Agent installation has no update endpoint")
 	}
-	a.logger.Info("agent update found", zap.String("updateURL", updateURL))
+	a.updateMu.Lock()
+	if a.updateRunning {
+		a.updateMu.Unlock()
+		return UpdateCheckResult{}, fmt.Errorf("an update check is already running")
+	}
+	a.updateRunning = true
+	a.updateMu.Unlock()
+	defer func() {
+		a.updateMu.Lock()
+		a.updateRunning = false
+		a.updateMu.Unlock()
+	}()
+
+	service := update.NewService()
+	found, err := service.Check(ctx, UpdateURL, agent.Version)
+	if err != nil {
+		return UpdateCheckResult{}, err
+	}
+	if !found {
+		return UpdateCheckResult{Status: "up_to_date"}, nil
+	}
+	a.logger.Info("agent update found", zap.String("updateURL", UpdateURL))
 	newPath, err := service.Download(ctx, func(progress update.Progress) {
 		runtime.EventsEmit(ctx, "update-progress", progress)
 	})
 	if err != nil {
 		a.logger.Error("agent update downloaded failed", zap.Error(err))
 		runtime.EventsEmit(ctx, "update-progress", update.Progress{Stage: "error", Error: err.Error()})
-		return
+		return UpdateCheckResult{}, err
 	}
 	a.logger.Info("agent update downloaded", zap.String("path", newPath))
 	if err := updater.StartReplacement(newPath); err != nil {
 		a.logger.Error("agent update replacement failed", zap.Error(err))
 		runtime.EventsEmit(ctx, "update-progress", update.Progress{Stage: "error", Error: err.Error()})
-		return
+		return UpdateCheckResult{}, err
 	}
 	// Trigger a graceful Wails shutdown so OnShutdown runs: it stops the router
-	// and reaps the bundled Node child before the process exits. The updater
+	// and reaps the Pi bridge child before the process exits. The updater
 	// binary (a copy of us) then replaces and restarts the binary.
 	a.logger.Info("agent update: spawning updater and shutting down")
 	runtime.Quit(ctx)
+	return UpdateCheckResult{Status: "restarting"}, nil
 }

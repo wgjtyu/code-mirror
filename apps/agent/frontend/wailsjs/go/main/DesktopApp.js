@@ -6,6 +6,10 @@ export function ConfigPath() {
   return window['go']['main']['DesktopApp']['ConfigPath']();
 }
 
+export function CheckForUpdate() {
+  return window['go']['main']['DesktopApp']['CheckForUpdate']();
+}
+
 export function GetConfig() {
   return window['go']['main']['DesktopApp']['GetConfig']();
 }

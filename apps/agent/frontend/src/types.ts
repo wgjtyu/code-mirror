@@ -13,6 +13,15 @@ export type AgentConfig = {
 
 export type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting" | "invalid_config";
 
+export type UpdateProgress = {
+  stage: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  speed: number;
+  error?: string;
+};
+
 export type OpencodeServe = {
   serveRoot?: string;
   projectPath: string;

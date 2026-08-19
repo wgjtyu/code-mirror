@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Navigate, Route, Routes } from "react-router";
-import { ConfigPath, GetConfig, LogPath, SaveConfig, SetWindowFocused, Status, Version } from "../wailsjs/go/main/DesktopApp";
+import { CheckForUpdate, ConfigPath, GetConfig, LogPath, SaveConfig, SetWindowFocused, Status, Version } from "../wailsjs/go/main/DesktopApp";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { emptyConfig } from "./constants";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import type { AgentConfig, AgentStatus, MessageState, PiRuntimeStatus } from "./types";
+import type { AgentConfig, AgentStatus, MessageState, PiRuntimeStatus, UpdateProgress } from "./types";
 import { safeURLHost, isClearingDeviceCredential, CLEAR_CREDENTIAL_CONFIRM_MESSAGE } from "./utils/config";
 
 export function App() {
@@ -19,6 +19,9 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [message, setMessage] = useState<MessageState | null>(null);
+
+  const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const loadedCredentials = useRef({ cloudUrl: "", deviceId: "", deviceToken: "" });
 
   useEffect(() => {
@@ -30,6 +33,11 @@ export function App() {
       setStatus(nextStatus);
     });
   }, []);
+
+  useEffect(() => EventsOn("update-progress", (progress: UpdateProgress) => {
+    setUpdateProgress(progress);
+    if (progress.stage === "error") setUpdating(false);
+  }), []);
 
   useEffect(() => {
     function handleFocus() {
@@ -114,6 +122,23 @@ export function App() {
     }
   }
 
+  async function checkForUpdate(): Promise<void> {
+    setUpdating(true);
+    setUpdateProgress({ stage: "checking", downloaded: 0, total: 0, percent: 0, speed: 0 });
+    try {
+      const result = await CheckForUpdate();
+      if (result.status === "up_to_date") {
+        setUpdateProgress({ stage: "up_to_date", downloaded: 0, total: 0, percent: 100, speed: 0 });
+        setUpdating(false);
+      } else if (result.status === "restarting") {
+        setUpdateProgress({ stage: "restarting", downloaded: 0, total: 0, percent: 100, speed: 0 });
+      }
+    } catch (error) {
+      setUpdateProgress({ stage: "error", downloaded: 0, total: 0, percent: 0, speed: 0, error: error instanceof Error ? error.message : String(error) });
+      setUpdating(false);
+    }
+  }
+
   const configured = Boolean(status.configured);
   const rootCount = workspaceRoots.split("\n").map((root) => root.trim()).filter(Boolean).length;
   const cloudHost = safeURLHost(config.cloudUrl) || "not linked";
@@ -154,6 +179,9 @@ export function App() {
     reload,
     version,
     workspaceRoots,
+    updating,
+    updateProgress,
+    checkForUpdate,
   };
 
   return (
@@ -168,6 +196,9 @@ export function App() {
             save={save}
             setConfig={setConfig}
             setWorkspaceRoots={setWorkspaceRoots}
+            updating={updating}
+            updateProgress={updateProgress}
+            checkForUpdate={checkForUpdate}
           />
         }
       />

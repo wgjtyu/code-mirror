@@ -1,7 +1,7 @@
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConnectionCard } from "../components/ConnectionCard";
-import type { AgentConfig, ConnectionStatus, MessageState } from "../types";
+import type { AgentConfig, ConnectionStatus, MessageState, UpdateProgress } from "../types";
 
 export type SettingsPageProps = {
   cloudHost: string;
@@ -19,10 +19,13 @@ export type SettingsPageProps = {
   save: (event: FormEvent) => Promise<boolean>;
   setConfig: Dispatch<SetStateAction<AgentConfig>>;
   setWorkspaceRoots: Dispatch<SetStateAction<string>>;
+  updating: boolean;
+  updateProgress: UpdateProgress | null;
+  checkForUpdate: () => Promise<void>;
 };
 
 export function SettingsPage(props: SettingsPageProps) {
-  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots } = props;
+  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate } = props;
   const navigate = useNavigate();
 
   async function cancel() {
@@ -130,7 +133,14 @@ export function SettingsPage(props: SettingsPageProps) {
             <h3>Updates</h3>
             <p>Agent upgrades are checked automatically when a new release is available.</p>
           </div>
-          <p className="field-hint">Updates are managed by the deployment configuration and do not require manual setup.</p>
+          <div className="actions">
+            <button type="button" className="secondary" onClick={() => void checkForUpdate()} disabled={updating}>
+              {updating ? updateButtonText(updateProgress) : "Check for updates"}
+            </button>
+            {updateProgress ? <p className={`message ${updateProgress.stage === "error" ? "error" : "success"}`}>
+              {updateProgress.error || updateMessage(updateProgress)}
+            </p> : null}
+          </div>
         </section>
 
         <div className="actions">
@@ -140,4 +150,16 @@ export function SettingsPage(props: SettingsPageProps) {
       </form>
     </main>
   );
+}
+
+function updateMessage(progress: UpdateProgress): string {
+  if (progress.stage === "up_to_date") return "You're up to date.";
+  if (progress.stage === "restarting") return "Restarting to install update...";
+  if (progress.stage === "completed") return "Update downloaded. Restarting...";
+  if (progress.percent > 0) return `Downloading update: ${Math.round(progress.percent)}%.`;
+  return progress.stage === "checking" ? "Checking for updates..." : "Downloading update...";
+}
+
+function updateButtonText(progress: UpdateProgress | null): string {
+  return progress?.stage === "checking" ? "Checking..." : "Updating...";
 }
