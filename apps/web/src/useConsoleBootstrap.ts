@@ -51,7 +51,8 @@ export function useConsoleBootstrap({
     let cancelled = false;
     void (async () => {
       // OpenCode project bootstrap runs only when the device supports
-      // OpenCode. A Pi-only device must not call the OpenCode /project route.
+      // OpenCode. Pi project routes load their catalog through route hydration,
+      // avoiding duplicate initial catalog requests.
       if (supportsOpenCode(backendKind)) {
         await refreshProjects(selectedDeviceId);
       }

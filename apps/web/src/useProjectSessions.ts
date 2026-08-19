@@ -9,10 +9,12 @@ import {
   SessionPreference,
   Todo,
   isAbortError,
+  listPiProjects,
   listProjectSessionCatalog,
   logFrontend,
   opencode,
   opencodeWithMeta,
+  supportsOpenCode,
   updateSessionPreference,
 } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
@@ -596,11 +598,19 @@ export function useProjectSessions({
     });
     setProjectsRefreshing(true);
     try {
-      const projects = await opencode<unknown>(
-        deviceId,
-        { method: "GET", path: "/project" },
-        { signal },
-      );
+      const backendKind = useWebStore.getState().devices.find(
+        (device) => device.id === deviceId,
+      )?.backendKind;
+      const projects = supportsOpenCode(backendKind)
+        ? await opencode<unknown>(
+            deviceId,
+            { method: "GET", path: "/project" },
+            { signal },
+          )
+        : (await listPiProjects(deviceId, { signal })).map((project) => ({
+            id: project.id,
+            worktree: project.cwd,
+          }));
       if (generation !== projectsRequestIdRef.current || !mountedRef.current)
         return;
       const nextProjects = sortProjectsByActivity(normalizeProjects(projects));

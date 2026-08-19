@@ -350,6 +350,10 @@ func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
 			rt.workspaceRoots = resolved
 		}
 	}
+	logger.Info("pi runtime configured",
+		zap.Int("workspaceRootCount", len(rt.workspaceRoots)),
+		zap.Bool("workspaceRootsValid", rt.workspaceErr == nil),
+	)
 	return rt
 }
 
@@ -1637,6 +1641,12 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if err := cmd.Validate(); err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: err.Error()}, nil
 	}
+	r.logger.Info("pi coding-agent request",
+		zap.String("operation", cmd.Operation),
+		zap.String("requestID", request.ID),
+		zap.Int("workspaceRootCount", len(r.workspaceRoots)),
+		zap.Bool("workspaceRootsValid", r.workspaceErr == nil),
+	)
 	// Authority is bound to the pinned, canonical roots resolved at construction,
 	// not lexical aliases recomputed per request. cmd.Cwd is resolved against
 	// those canonical roots so the authoritative (resolved) path is what reaches

@@ -11,6 +11,8 @@ import (
 
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestPiRuntimeRejectsNonCloudCodingAgent(t *testing.T) {
@@ -51,6 +53,34 @@ func TestPiRuntimeDecodesValidOperation(t *testing.T) {
 	}
 	if resp.Status != http.StatusServiceUnavailable {
 		t.Fatalf("valid op on stopped runtime status = %d, want 503", resp.Status)
+	}
+}
+
+func TestPiRuntimeLogsCatalogOperationAndWorkspaceRootCount(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	core, logs := observer.New(zapcore.InfoLevel)
+	rt := NewPiRuntime(Config{PiBridgePath: "/nonexistent", WorkspaceRoots: []string{work}}, zap.New(core))
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	_, _ = rt.Handle(context.Background(), protocol.Envelope{
+		ID:          "catalog-request",
+		Type:        protocol.MessageTypeRequest,
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		CloudOrigin: true,
+		Body:        json.RawMessage(`{"operation":"project.list"}`),
+	})
+
+	entries := logs.FilterMessage("pi coding-agent request").All()
+	if len(entries) != 1 {
+		t.Fatalf("catalog log entries = %d, want 1", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	if fields["operation"] != string(protocol.PiOpProjectList) || fields["requestID"] != "catalog-request" || fields["workspaceRootCount"] != int64(1) || fields["workspaceRootsValid"] != true {
+		t.Fatalf("catalog log fields = %#v", fields)
 	}
 }
 

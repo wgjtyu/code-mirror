@@ -37,6 +37,36 @@ afterEach(() => {
 });
 
 describe("useProjectSessions cache handling", () => {
+  it("loads Pi project cards from the coding-agent catalog", async () => {
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        body: {
+          projects: [
+            { id: "pi_project", deviceId: "dev_1", title: "Pi", cwd: "/workspace/pi" },
+          ],
+        },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      devices: [{ id: "dev_1", name: "Pi", backendKind: "pi", revoked: false, online: true, createdAt: "" }],
+    });
+    const { result } = renderHook(() => projectSessionsHook());
+
+    await act(async () => {
+      await result.current.refreshProjects("dev_1");
+    });
+
+    expect(result.current.recentProjects).toEqual([
+      expect.objectContaining({ id: "pi_project", worktree: "/workspace/pi" }),
+    ]);
+    expect(fetchMock.mock.calls.some(([, init]) => JSON.parse(String(init?.body || "{}")).path === "/project")).toBe(false);
+    const request = fetchMock.mock.calls.find(([input]) =>
+      new URL(String(input), window.location.origin).pathname.endsWith("/coding-agent"),
+    );
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({ operation: "project.list" });
+  });
+
   it("keeps cached projects visible while refreshing and replaces them with fresh projects", async () => {
     let resolveProjects: (() => void) | undefined;
     const fetchMock = mockFetch([
