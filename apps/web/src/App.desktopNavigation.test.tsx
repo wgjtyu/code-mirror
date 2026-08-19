@@ -294,6 +294,32 @@ describe("desktop manual project paths", () => {
     expect(JSON.parse(String(codingAgentCall?.[1]?.body))).toEqual({ operation: "project.list" });
   });
 
+  it("opens a Pi project from the catalog without requiring a generic project resource", async () => {
+    const piDevice = { ...device, backendKind: "pi" };
+    const piProjectId = "pi_project_windows";
+    const canonicalPath = "C:\\Users\\zzzhost\\Documents\\lanfeng";
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [piDevice] } },
+      { path: "/api/resources/projects", body: { projects: [] } },
+      { path: "/api/resources/sessions", body: { sessions: [] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: "/api/devices/dev_1/coding-agent", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "lanfeng", cwd: canonicalPath }] } },
+      { path: "/api/devices/dev_1/coding-agent", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "lanfeng", cwd: canonicalPath }] } },
+      { path: `/api/resources/projects/${piProjectId}/sessions`, body: { items: [], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
+    ], { matchByPath: true });
+    const { getPathname } = renderApp(projectPath);
+
+    await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1).toHaveLength(1));
+    const projectResourcesBeforeOpen = projectMetadataRequests(fetchMock).length;
+    await userEvent.type(await screen.findByLabelText("Project path"), "c:/users/zzzhost/documents/lanfeng/");
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    await waitFor(() => expect(getPathname()).toBe(`${projectPath}/${piProjectId}/sessions`));
+    expect(projectMetadataRequests(fetchMock)).toHaveLength(projectResourcesBeforeOpen);
+    expect(currentProjectRequests(fetchMock)).toHaveLength(0);
+  });
+
   it("matches the resource list by canonical returned worktree, not the entered directory", async () => {
     const enteredPath = "/Users/ztyu/workspace/wfNest";
     const canonicalWorktree = "/Users/ztyu/workspace/wfNest/nested/repo";

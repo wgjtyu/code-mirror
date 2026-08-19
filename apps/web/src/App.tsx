@@ -973,12 +973,19 @@ export function App() {
       if (!supportsOpenCode(backendKind)) {
         stage = "resolve Pi project";
         const projects = await listPiProjects(deviceId, { signal: controller.signal });
-        const project = projects.find((entry) => entry.cwd === directory);
+        const project = projects.find((entry) => piProjectPathMatches(entry.cwd, directory));
         if (!project) {
-          throw new Error(`no Pi project found for ${directory}`);
+          throw new Error(
+            projects.length === 0
+              ? "no Pi projects found; configure workspace roots on the Agent"
+              : `no Pi project found for ${directory}`,
+          );
         }
-        projectId = project.id;
-        worktree = project.cwd;
+        if (!isCurrentRequest()) return;
+        // Pi catalog IDs are durable resource IDs. The generic project-resource
+        // list deliberately omits Pi projects, so navigate with this ID directly.
+        openProjectSessions(project.id);
+        return;
       } else {
         // Resolve the requested directory against OpenCode's current project
         // endpoint, then locate the durable project resource Cloud persisted.
@@ -2082,6 +2089,16 @@ function projectResourceForDirectory(
     (project) =>
       project.deviceId === deviceId && project.directory === directory,
   );
+}
+
+function piProjectPathMatches(cwd: string, directory: string) {
+  const normalize = (value: string) => value.trim().replaceAll("\\", "/").replace(/\/+$/, "");
+  const canonical = normalize(cwd);
+  const requested = normalize(directory);
+  const isWindowsPath = /^[a-z]:\//i.test(canonical) || /^[a-z]:\//i.test(requested);
+  return isWindowsPath
+    ? canonical.toLowerCase() === requested.toLowerCase()
+    : canonical === requested;
 }
 
 export function isCurrentNotificationTarget(

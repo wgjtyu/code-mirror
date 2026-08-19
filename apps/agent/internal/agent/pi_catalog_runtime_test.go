@@ -79,7 +79,8 @@ func TestPiRuntimeLogsCatalogOperationAndWorkspaceRootCount(t *testing.T) {
 		t.Fatalf("catalog log entries = %d, want 1", len(entries))
 	}
 	fields := entries[0].ContextMap()
-	if fields["operation"] != string(protocol.PiOpProjectList) || fields["requestID"] != "catalog-request" || fields["workspaceRootCount"] != int64(1) || fields["workspaceRootsValid"] != true {
+	roots, ok := fields["workspaceRoots"].([]interface{})
+	if fields["operation"] != string(protocol.PiOpProjectList) || fields["requestID"] != "catalog-request" || fields["workspaceRootCount"] != int64(1) || fields["workspaceRootsValid"] != true || !ok || len(roots) != 1 || roots[0] != rt.workspaceRoots[0] {
 		t.Fatalf("catalog log fields = %#v", fields)
 	}
 }
