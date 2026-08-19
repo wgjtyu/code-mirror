@@ -9,6 +9,7 @@ import {
   SessionPreference,
   Todo,
   isAbortError,
+  listPiSessions,
   listPiProjects,
   listProjectSessionCatalog,
   logFrontend,
@@ -88,6 +89,7 @@ type RefreshProjectsOptions = {
 export type LoadSessionsOptions = RefreshProjectsOptions & {
   activateSession?: boolean;
   deviceId?: string;
+  piProjectId?: string;
   skipCacheRestore?: boolean;
 };
 
@@ -644,6 +646,7 @@ export function useProjectSessions({
     if (!requestDeviceId) return;
     const requestDirectory = (pathOverride ?? projectPathInput).trim();
     const requestProjectResourceId = projectResourceId;
+    const requestPiProjectId = options.piProjectId;
     if (!requestDirectory) return;
     const requestProjectIdentity = requestProjectResourceId
       ? `${requestDeviceId}:${requestProjectResourceId}`
@@ -804,8 +807,19 @@ export function useProjectSessions({
             { signal },
           )
         : undefined;
+      const piSessions = requestPiProjectId
+        ? await listPiSessions(requestDeviceId, requestPiProjectId, { signal })
+        : undefined;
       const data = catalog
         ? catalog.items
+        : piSessions
+          ? piSessions.map((session) => ({
+              ...session,
+              directory: session.cwd,
+              projectID: session.projectId,
+              updatedAt: session.modifiedAt,
+              createdAt: session.createdAt,
+            }))
         : await opencode<Session[]>(
             requestDeviceId,
             {

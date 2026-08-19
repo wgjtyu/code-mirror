@@ -266,32 +266,33 @@ describe("desktop manual project paths", () => {
   it("loads Pi projects through the coding-agent catalog without calling OpenCode", async () => {
     const piDevice = { ...device, backendKind: "pi" };
     const piProjectId = "pi_project_1";
-    const piResource = {
-      ...projectResource,
-      id: piProjectId,
-      opencodeProjectId: "",
-      title: "Pi project",
-    };
+    const piProject = { id: piProjectId, deviceId: "dev_1", title: "Pi project", cwd: "/workspace/pi" };
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [piDevice] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
-      { path: "/api/devices/dev_1/coding-agent", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "Pi project", cwd: "/workspace/pi" }] } },
-      { path: "/api/resources/projects", body: { projects: [piResource] } },
-      { path: `/api/resources/projects/${piProjectId}/sessions`, body: { items: [], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "session.list", body: { sessions: [{ id: "pi_session_1", deviceId: "dev_1", projectId: piProjectId, cwd: "/workspace/pi", title: "Pi session", messageCount: 0, persisted: true, active: false }] } },
     ], { matchByPath: true });
-    renderApp(`/devices/${device.id}/projects`);
+    const { getPathname } = renderApp(`/devices/${device.id}/projects`);
 
     await waitFor(() =>
       expect(useWebStore.getState().projectsByDeviceId.dev_1).toEqual([
         expect.objectContaining({ id: piProjectId, worktree: "/workspace/pi" }),
       ]),
     );
+    await userEvent.click(screen.getByRole("button", { name: /pi\/workspace\/pi/i }));
+
+    await waitFor(() => expect(getPathname()).toBe(`/devices/dev_1/projects/${piProjectId}/sessions`));
+    expect(await screen.findByText("Pi session")).toBeInTheDocument();
     expect(currentProjectRequests(fetchMock)).toHaveLength(0);
-    const codingAgentCall = fetchMock.mock.calls.find(([input]) => new URL(String(input), window.location.origin).pathname.endsWith("/coding-agent"));
-    expect(JSON.parse(String(codingAgentCall?.[1]?.body))).toEqual({ operation: "project.list" });
+    expect(opencodeSessionRequests(fetchMock)).toHaveLength(0);
+    expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.origin).pathname === `/api/resources/projects/${piProjectId}`)).toBe(false);
+    expect(fetchMock.mock.calls.some(([, init]) => JSON.parse(String(init?.body || "{}")).operation === "session.list")).toBe(true);
   });
 
   it("opens a Pi project from the catalog without requiring a generic project resource", async () => {

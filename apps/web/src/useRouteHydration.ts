@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
   isNotFoundOrForbiddenError,
+  listPiProjects,
   logFrontend,
   resolveProject,
   resolveSession,
+  supportsOpenCode,
   type ProjectResource,
   type SessionResource,
 } from "./api";
@@ -17,7 +19,7 @@ import {
 } from "./promptAttachmentDraftDb";
 
 type RouteHydrationOptions = {
-  devices: Array<{ id: string; name: string }>;
+  devices: Array<{ id: string; name: string; backendKind?: "opencode" | "pi" | "hybrid" }>;
   currentUserId?: string;
   devicesLoaded: boolean;
   isMobileConsole: boolean;
@@ -574,51 +576,77 @@ export function useRouteHydration({
 
         let project = projectResources.find((p) => p.id === route.projectId && p.deviceId === route.deviceId);
         if (!project) {
-          try {
-            project = await resolveProject(route.projectId, { signal });
-            if (!isCurrentHydration()) return;
-            if (project.deviceId !== route.deviceId) {
-              throw new Error("Project belongs to different device");
-            }
-            // The project is confirmed authorized even though the resource list
-            // did not name it (cold deep link): grant it a single authoritative
-            // snapshot grace cycle so the first snapshot never purges its cached
-            // sessions while the list is still propagating.
-            resolvedProjectGraceRef.current.set(
-              graceKeyFor(route.deviceId, project.id),
-              { project, baselineSeen: false },
-            );
-          } catch (err) {
-            if (isCurrentHydration()) {
-              // Explicit error classification: only a definitive
-              // not-found/forbidden resolution is treated as an authorization
-              // revocation. Transient network/agent errors are never definitive.
-              const definitive = isNotFoundOrForbiddenError(err);
-              if (
-                definitive &&
-                (!resourcesReadyRef.current || !projectsAuthoritativelyFetchedRef.current)
-              ) {
-                // Initial unauthorized deep link: either the UI-side resources
-                // ready flag is still false or the project list has not been
-                // authoritatively fetched yet, so defer the decision. A
-                // transient bootstrap miss must never purge or navigate;
-                // the deferred effect runs once both flags are true.
-                pendingDefinitiveProjectRef.current = {
-                  deviceId: route.deviceId,
-                  projectId: route.projectId,
-                };
-                return;
+          const backendKind = devices.find((device) => device.id === route.deviceId)?.backendKind;
+          if (!supportsOpenCode(backendKind)) {
+            try {
+              const piProject = (await listPiProjects(route.deviceId, { signal })).find(
+                (entry) => entry.id === route.projectId,
+              );
+              if (!isCurrentHydration()) return;
+              if (!piProject) throw new Error("Pi project not found");
+              project = {
+                id: piProject.id,
+                deviceId: piProject.deviceId,
+                ownerUserId: "",
+                directory: piProject.cwd,
+                title: piProject.title,
+                createdAt: "",
+                updatedAt: "",
+              };
+            } catch (err) {
+              if (isCurrentHydration()) {
+                setError("Pi project not found or you don't have access");
+                navigate(routeToPath(parentRoute(route)), { replace: true });
               }
-              setError("Project not found or you don't have access");
-              if (definitive) {
-                // A definitively revoked project loses every known session,
-                // not just the routed selection, so stale message/draft/todo
-                // data cannot resurface on a later route.
-                purgeProject(route.deviceId, route.projectId);
-              }
-              navigate(routeToPath(parentRoute(route)), { replace: true });
+              return;
             }
-            return;
+          } else {
+            try {
+              project = await resolveProject(route.projectId, { signal });
+              if (!isCurrentHydration()) return;
+              if (project.deviceId !== route.deviceId) {
+                throw new Error("Project belongs to different device");
+              }
+              // The project is confirmed authorized even though the resource list
+              // did not name it (cold deep link): grant it a single authoritative
+              // snapshot grace cycle so the first snapshot never purges its cached
+              // sessions while the list is still propagating.
+              resolvedProjectGraceRef.current.set(
+                graceKeyFor(route.deviceId, project.id),
+                { project, baselineSeen: false },
+              );
+            } catch (err) {
+              if (isCurrentHydration()) {
+                // Explicit error classification: only a definitive
+                // not-found/forbidden resolution is treated as an authorization
+                // revocation. Transient network/agent errors are never definitive.
+                const definitive = isNotFoundOrForbiddenError(err);
+                if (
+                  definitive &&
+                  (!resourcesReadyRef.current || !projectsAuthoritativelyFetchedRef.current)
+                ) {
+                  // Initial unauthorized deep link: either the UI-side resources
+                  // ready flag is still false or the project list has not been
+                  // authoritatively fetched yet, so defer the decision. A
+                  // transient bootstrap miss must never purge or navigate;
+                  // the deferred effect runs once both flags are true.
+                  pendingDefinitiveProjectRef.current = {
+                    deviceId: route.deviceId,
+                    projectId: route.projectId,
+                  };
+                  return;
+                }
+                setError("Project not found or you don't have access");
+                if (definitive) {
+                  // A definitively revoked project loses every known session,
+                  // not just the routed selection, so stale message/draft/todo
+                  // data cannot resurface on a later route.
+                  purgeProject(route.deviceId, route.projectId);
+                }
+                navigate(routeToPath(parentRoute(route)), { replace: true });
+              }
+              return;
+            }
           }
         }
 
@@ -629,7 +657,16 @@ export function useRouteHydration({
         }
 
         if (route.name === "sessions") {
-          await loadSessions(project.directory, { activateSession: isMobileConsole, deviceId: route.deviceId, signal });
+          await loadSessions(project.directory, {
+            activateSession: isMobileConsole,
+            deviceId: route.deviceId,
+            piProjectId: supportsOpenCode(
+              devices.find((device) => device.id === route.deviceId)?.backendKind,
+            )
+              ? undefined
+              : route.projectId,
+            signal,
+          });
           if (!isCurrentHydration()) return;
           return;
         }

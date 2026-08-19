@@ -123,6 +123,7 @@ export function mockFetch(
   responses: Array<{
     path: string;
     requestBodyPath?: string;
+    codingAgentOperation?: string;
     status?: number;
     delay?: Promise<void>;
     body: unknown;
@@ -174,8 +175,9 @@ export function mockFetch(
         : "";
        const nextIndex = queue.findIndex(
          (response) =>
-           response.path === path &&
-           (!response.requestBodyPath || response.requestBodyPath === bodyPath) &&
+            response.path === path &&
+            (!response.requestBodyPath || response.requestBodyPath === bodyPath) &&
+            (!response.codingAgentOperation || response.codingAgentOperation === codingAgentOperation(init)) &&
            (!catalogPath || !response.section || response.section === catalogSection),
        );
       const next = nextIndex >= 0 ? queue.splice(nextIndex, 1)[0] : undefined;
@@ -719,6 +721,16 @@ function requestBodyPath(init?: RequestInit) {
   try {
     const body = JSON.parse(init.body);
     return typeof body.path === "string" ? body.path : "";
+  } catch {
+    return "";
+  }
+}
+
+function codingAgentOperation(init?: RequestInit) {
+  if (!init?.body || typeof init.body !== "string") return "";
+  try {
+    const body = JSON.parse(init.body);
+    return typeof body.operation === "string" ? body.operation : "";
   } catch {
     return "";
   }

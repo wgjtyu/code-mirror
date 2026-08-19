@@ -933,6 +933,8 @@ export function App() {
     const deviceId = selectedDeviceId;
     if (!deviceId || !directory) return;
 
+    setProjectPath(directory);
+
     const generation = ++manualProjectOpenGenerationRef.current;
     manualProjectOpenRef.current?.controller.abort();
     manualProjectOpenRef.current = null;
