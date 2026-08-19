@@ -1,7 +1,7 @@
 # Third-Party Notices
 
-Code Mirror Agent distributes this bridge together with the third-party
-components listed below. This file is included in the embedded Pi runtime.
+Code Mirror distributes this bridge together with the third-party components
+listed below. Install this file alongside the bridge and its npm dependencies.
 
 ## Pi Coding Agent
 

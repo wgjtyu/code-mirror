@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# Build the Pi release payload for one target and immediately build the prod
-# Wails Agent (with -tags prod) so it embeds that exact payload. The payload is
-# prepared immediately before the Wails build for the SAME target, and never
-# shared across targets (each target has its own asset filename).
+# Build the Agent release for one target. Pi is external to the Agent release:
+# users provide Node.js, the Pi SDK dependencies, and the Code Mirror bridge.
 #
 # Usage: scripts/build-pi-release.sh <repo-root> <goos> <goarch>
 #
 # Env:
-#   NODE_ARCHIVE   - optional local Node archive override (still checksum-verified)
-#   NODE_CACHE     - Node download cache dir (default $REPO_ROOT/.cache/pi-node)
 #   VERSION        - release version string (ldflags)
 #   UPDATE_URL     - release metadata URL embedded in the Agent
 set -euo pipefail
@@ -26,11 +22,7 @@ fi
 
 TARGET="${GOOS}/${GOARCH}"
 
-# 1) Prepare the embedded runtime archive for this exact target.
-"$REPO_ROOT/scripts/prepare-pi-runtime.sh" "$REPO_ROOT" "$GOOS" "$GOARCH"
-
-# 2) Build the Wails Agent with -tags prod so it embeds the freshly-prepared
-# archive. Mirrors deploy/agent-release.yml flags/output naming.
+# Build the Wails Agent without the prod Pi bundle tag.
 cd "$REPO_ROOT/apps/agent"
 EXTRA_FLAGS=()
 if [ "$GOOS" = "windows" ]; then
@@ -39,10 +31,10 @@ fi
 if [ "$GOOS" = "darwin" ]; then
   EXTRA_FLAGS+=("-nopackage")
 fi
-wails build -nocolour -tags prod \
+wails build -nocolour \
   "${EXTRA_FLAGS[@]}" \
   -platform="${GOOS}/${GOARCH}" \
   -o="code-mirror-agent_${GOOS}_${GOARCH}_${VERSION}" \
   -ldflags "-s -w -X main.BuildTime=${VERSION} -X main.GitTag=${VERSION} -X main.Environment=production -X main.UpdateURL=${UPDATE_URL} -X code-mirror/apps/agent/internal/agent.Version=${VERSION}"
 
-printf 'Built prod Agent for %s with embedded bundle\n' "$TARGET"
+printf 'Built Agent for %s; Pi runtime is external\n' "$TARGET"

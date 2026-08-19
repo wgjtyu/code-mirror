@@ -45,5 +45,5 @@ ansible-playbook deploy/agent-release.yml
 
 See `docs/production-playbook.md` for the Ansible VPS playbook.
 
-Third-party runtime license notices are documented in
-`docs/third-party-notices.md` and shipped inside production Pi runtime bundles.
+Third-party Pi bridge license notices are documented in
+`docs/third-party-notices.md`.

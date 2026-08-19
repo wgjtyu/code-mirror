@@ -325,10 +325,8 @@ type PiRuntime struct {
 	// are treated as a true hang. Guarded by mu.
 	canceled map[string]struct{}
 
-	// bundle fields resolve and launch the embedded Pi runtime when no explicit
-	// bridge override is configured. The func fields are per-instance and
-	// overridable so same-package tests can inject fakes without global
-	// mutation; production code leaves them at their NewPiRuntime defaults.
+	// Bundle fields remain for bundle-focused tests and older development builds.
+	// Release builds never embed a bundle and launch only external paths.
 	bundleAvailable func() bool
 	bundleResolve   func(ctx context.Context) (nodePath, bridgePath string, err error)
 	// bundleNode/bundleBridge hold the most recently resolved bundle paths and
@@ -438,8 +436,7 @@ func (r *PiRuntime) Status() PiRuntimeStatus {
 		State:           r.state,
 		SDKVersion:      r.sdkVersion,
 		ProtocolVersion: piProtocolVersion,
-		// Configured when an explicit bridge override is set OR the embedded
-		// bundle is available to resolve.
+		// Release builds are configured only with an external bridge path.
 		Configured:    r.config.PiBridgePath != "" || r.bundleAvailable(),
 		ErrorCategory: r.errCat,
 	}

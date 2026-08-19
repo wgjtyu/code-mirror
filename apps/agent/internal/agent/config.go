@@ -104,8 +104,7 @@ func LoadConfig() Config {
 	config.normalizeWorkspaceRoots()
 	// Migrate persisted npm/CLI wrapper launchers (e.g. "pi", "pi.cmd") left over
 	// from the old Settings UI: these are not valid bridge entry points, so clear
-	// them and fall back to the bundled runtime. Development overrides pointing
-	// at a real dist/main.js are left untouched.
+	// them. Paths pointing at a real dist/main.js are left untouched.
 	if isPiBridgeWrapper(config.PiBridgePath) {
 		config.PiBridgePath = ""
 	}
@@ -143,10 +142,10 @@ func ValidateConfig(config Config) error {
 	}
 	// A non-empty bridge path must point at a JS module, not an npm/CLI wrapper
 	// launcher. Wrappers are rejected with a clear error so the UI cannot persist
-	// them; clearing the field selects the bundled runtime.
+	// them; an empty path means that the external Pi backend is not configured.
 	if config.PiBridgePath != "" {
 		if isPiBridgeWrapper(config.PiBridgePath) {
-			return fmt.Errorf("piBridgePath %q is a CLI wrapper, not the bridge build output (use apps/pi-bridge/dist/main.js or clear the field)", config.PiBridgePath)
+			return fmt.Errorf("piBridgePath %q is a CLI wrapper, not the bridge build output (use apps/pi-bridge/dist/main.js)", config.PiBridgePath)
 		}
 		lower := strings.ToLower(config.PiBridgePath)
 		if !strings.HasSuffix(lower, ".js") && !strings.HasSuffix(lower, ".mjs") {

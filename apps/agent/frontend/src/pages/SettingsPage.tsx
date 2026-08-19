@@ -129,7 +129,7 @@ export function SettingsPage(props: SettingsPageProps) {
             <section className="form-section">
               <div className="section-copy">
                 <h3>Pi Runtime</h3>
-                <p>In production the Agent bundles Node + the Pi bridge and runs them automatically. The fields below are advanced development overrides.</p>
+                <p>Pi runs through the Code Mirror bridge using your installed Node.js runtime and Pi SDK dependencies.</p>
               </div>
               <div className="field-grid">
                 <label className="field">
@@ -141,7 +141,7 @@ export function SettingsPage(props: SettingsPageProps) {
                   <input value={config.piBridgePath} onChange={(event) => setConfig({ ...config, piBridgePath: event.target.value })} placeholder="/path/to/apps/pi-bridge/dist/main.js" />
                 </label>
               </div>
-              <p className="field-hint">Bridge must point at the Code Mirror build output <code>apps/pi-bridge/dist/main.js</code> &mdash; never the npm <code>pi</code> package, <code>pi.cmd</code>, or any CLI wrapper. Leave Bridge empty to use the bundled runtime.</p>
+              <p className="field-hint">Set Node to Node.js 22.19 or newer and Bridge to <code>apps/pi-bridge/dist/main.js</code>. Do not use the npm <code>pi</code> CLI, <code>pi.cmd</code>, or another CLI wrapper.</p>
             </section>
           )}
 
