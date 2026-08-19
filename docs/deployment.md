@@ -12,7 +12,7 @@ The first production target is a single VPS running:
 
 Set `code_mirror_agent_qiniu_bucket` and `code_mirror_agent_base_url` in `deploy/hosts.ini`. The release playbook derives the metadata URL as `code_mirror_agent_base_url/agent_version` and embeds it into Windows Agent binaries, so users do not configure it in the Agent settings page.
 
-The same public location must serve the files referenced by `downloadUrl` and `incremental` in `agent_version`. The playbook uploads directly with `qshell`, refreshes the metadata CDN cache, and verifies the remote manifest before reporting success. Old artifacts are retained until a version-retention policy is added, protecting older installed Agents from broken fallback downloads. Publish with:
+The same public location must serve the files referenced by `downloadUrl` and `incremental` in `agent_version`. The playbook derives the Qiniu object prefix from `code_mirror_agent_base_url`, uploads every artifact below that prefix with `qshell`, refreshes the metadata CDN cache, and verifies the remote manifest before reporting success. Old artifacts are retained until a version-retention policy is added, protecting older installed Agents from broken fallback downloads. Publish with:
 
 ```sh
 ansible-playbook -i deploy/hosts.ini deploy/agent-release.yml

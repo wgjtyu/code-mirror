@@ -16,6 +16,7 @@
     agent_release_version_path: "{{ playbook_dir }}/../build/agent_version"
     agent_release_qiniu_bucket: "{{ code_mirror_agent_qiniu_bucket | default('', true) }}"
     agent_release_base_url: "{{ code_mirror_agent_base_url | default('', true) | regex_replace('/+$', '') }}"
+    agent_release_object_prefix: "{{ agent_release_base_url | urlsplit('path') | regex_replace('^/+|/+$', '') }}"
     agent_release_update_url: "{{ agent_release_base_url }}/agent_version"
 
   tasks:
@@ -29,6 +30,7 @@
       ansible.builtin.assert:
         that:
           - agent_release_base_url is regex('^https://[^ \"\'\r\n]+$')
+          - agent_release_object_prefix | length > 0
         fail_msg: "Set code_mirror_agent_base_url to an HTTPS URL in [local:vars] of hosts.ini"
 
     - name: Require qshell
@@ -191,12 +193,12 @@
 
     - name: Upload release artifacts to Qiniu
       ansible.builtin.shell:
-        cmd: "qshell rput --overwrite {{ agent_release_qiniu_bucket | quote }} {{ item.name | quote }} {{ item.path | quote }}"
+        cmd: "qshell rput --overwrite {{ agent_release_qiniu_bucket | quote }} {{ (agent_release_object_prefix ~ '/' ~ item.name) | quote }} {{ item.path | quote }}"
       loop: "{{ agent_release_artifacts + (agent_release_incremental_artifacts | default([])) }}"
 
     - name: Upload version metadata to Qiniu
       ansible.builtin.shell:
-        cmd: "qshell rput --overwrite {{ agent_release_qiniu_bucket | quote }} agent_version {{ agent_release_version_path | quote }}"
+        cmd: "qshell rput --overwrite {{ agent_release_qiniu_bucket | quote }} {{ (agent_release_object_prefix ~ '/agent_version') | quote }} {{ agent_release_version_path | quote }}"
 
     - name: Refresh CDN cache for Agent metadata
       ansible.builtin.command:
