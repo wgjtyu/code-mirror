@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, Session, logFrontend, opencode } from "./api";
+import { CreateCloudNotification, Session, cancelPiChat, isValidPiSessionId, logFrontend, opencode } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
@@ -77,12 +77,21 @@ export function useSessionCommands({
     setBusyAction("abortSession");
     setError("");
     try {
-      await opencode(selectedDeviceId, {
-        method: "POST",
-        path: `/session/${selectedSessionId}/abort`,
-        projectPath: statusRequestDirectory(),
-      });
-      await refreshSelectedSessionStatus("abort");
+      const piSession = isValidPiSessionId(selectedSessionId);
+      if (piSession) {
+        await cancelPiChat(selectedDeviceId, selectedSessionId);
+      } else {
+        await opencode(selectedDeviceId, {
+          method: "POST",
+          path: `/session/${selectedSessionId}/abort`,
+          projectPath: statusRequestDirectory(),
+        });
+      }
+      if (piSession) {
+        setSessionStatus("unknown");
+      } else {
+        await refreshSelectedSessionStatus("abort");
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {

@@ -2,10 +2,11 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionCommands } from "./useSessionCommands";
 import { useWebStore } from "./store";
-import { opencode } from "./api";
+import { cancelPiChat, opencode } from "./api";
 
-vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), opencode: vi.fn() }));
+vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), opencode: vi.fn() }));
 const mockedOpencode = vi.mocked(opencode);
+const mockedCancelPiChat = vi.mocked(cancelPiChat);
 
 const source = { id: "ses_1", title: "Old", directory: "/repo" };
 const other = { id: "ses_2", title: "Other", directory: "/repo" };
@@ -160,5 +161,20 @@ describe("useSessionCommands restartCurrentServe", () => {
     await act(async () => { await result.current.restartCurrentServe(); });
     expect(options.setError).toHaveBeenCalledWith("restart failed");
     expect(options.refreshProjectsAndResources).not.toHaveBeenCalled();
+  });
+});
+
+describe("useSessionCommands Pi chat", () => {
+  beforeEach(() => { mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); });
+
+  it("cancels Pi chat without using the OpenCode abort API", async () => {
+    mockedCancelPiChat.mockResolvedValue(undefined);
+    const options = { ...baseOptions(), selectedSessionId: "pis_1" };
+    const { result } = renderHook(() => useSessionCommands(options));
+
+    await act(async () => { await result.current.abortSelectedSession(); });
+
+    expect(mockedCancelPiChat).toHaveBeenCalledWith("dev_1", "pis_1");
+    expect(mockedOpencode).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { opencode, uploadAttachments } from "./api";
+import { opencode, promptPiChat, uploadAttachments } from "./api";
 import type { BusyAction } from "./appTypes";
 import { usePromptSubmission, type UsePromptSubmissionOptions } from "./usePromptSubmission";
 import { useWebStore } from "./store";
@@ -8,6 +8,7 @@ import { useWebStore } from "./store";
 vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api")>()),
   opencode: vi.fn(() => Promise.resolve({})),
+  promptPiChat: vi.fn(() => Promise.resolve()),
   uploadAttachments: vi.fn(() => Promise.resolve({ attachments: [] })),
   logFrontend: vi.fn(() => Promise.resolve()),
 }));
@@ -122,6 +123,19 @@ describe("usePromptSubmission readiness guard", () => {
     const hook = setup({ attachmentsReady: true });
     await act(async () => { await hook.result.current.submitPrompt(); });
     expect(vi.mocked(opencode)).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+});
+
+describe("usePromptSubmission Pi chat", () => {
+  afterEach(() => { vi.mocked(promptPiChat).mockReset(); });
+
+  it("sends Pi prompts without using the OpenCode prompt API", async () => {
+    const hook = setup({ selectedSessionId: "pis_1" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(promptPiChat).toHaveBeenCalledWith("dev-1", "pis_1", "hello");
+    expect(opencode).not.toHaveBeenCalled();
     hook.unmount();
   });
 });

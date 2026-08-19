@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
 import {
   IncompleteCatalogError,
+  isValidPiSessionId,
+  listPiChatHistory,
   MessageBundle,
   ModelLimits,
   OpencodeProject,
@@ -2120,11 +2122,13 @@ export function useProjectSessions({
       requestAnchor,
       sessionID: sessionId,
     });
-    void loadTodos(sessionId, {
-      deviceId: requestDeviceId,
-      requestDirectory,
-      signal,
-    });
+    if (!isValidPiSessionId(sessionId)) {
+      void loadTodos(sessionId, {
+        deviceId: requestDeviceId,
+        requestDirectory,
+        signal,
+      });
+    }
     const isSilent = Boolean(options.silent);
     const shouldShowMessageLoading = !isSilent && !hadCache;
     setMessagesLoading(shouldShowMessageLoading);
@@ -2134,6 +2138,24 @@ export function useProjectSessions({
       setError("");
     }
     try {
+      if (isValidPiSessionId(sessionId)) {
+        const history = await listPiChatHistory(requestDeviceId, sessionId, { signal });
+        if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
+        const nextMessages = history.map((message, index) => ({
+          info: {
+            id: `pi:${sessionId}:${index}`,
+            role: message.role,
+            time: Date.parse(message.createdAt) || undefined,
+          },
+          parts: [{ id: `pi:${sessionId}:${index}:text`, type: "text", text: message.text }],
+        }));
+        setSessionMessageCache(key, nextMessages);
+        setMessages(nextMessages);
+        setOlderMessagesAvailable(sessionId, false);
+        setSessionStatus("unknown");
+        if (options.scrollToEnd !== false) scrollMessagesToEnd();
+        return;
+      }
       const result = await opencodeWithMeta<MessageBundle[]>(
         requestDeviceId,
         {

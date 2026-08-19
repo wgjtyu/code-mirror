@@ -44,6 +44,35 @@ afterEach(() => {
 });
 
 describe("route session cache revalidation", () => {
+  it("hydrates a Pi chat route with its Pi session and chat history", async () => {
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "session.get",
+        body: { session: { id: "pis_1", deviceId: "dev_1", projectId: "proj_app", cwd: appProject.directory, messageCount: 1, persisted: true, active: false } },
+      },
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "chat.history",
+        body: { messages: [{ role: "assistant", text: "Pi reply", createdAt: "2026-01-01T00:00:00.000Z" }] },
+      },
+    ], { matchByPath: true });
+
+    renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions/pis_1",
+      [appProject],
+      [],
+      { devices: [{ ...device, backendKind: "pi" }], devicesLoaded: true },
+    );
+
+    await waitFor(() => expect(useWebStore.getState().messages).toHaveLength(1));
+    expect(useWebStore.getState().messages[0]?.parts).toEqual([
+      { id: "pi:pis_1:0:text", type: "text", text: "Pi reply" },
+    ]);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/opencode"))).toHaveLength(0);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).map((body) => body.operation)).toEqual(expect.arrayContaining(["session.get", "chat.history"]));
+  });
+
   it("keeps four cached sessions visible through hydration writes and replaces them with 11 fresh exact-directory sessions", async () => {
     let releaseSessions: (() => void) | undefined;
     const cachedSessions = makeSessions("cached", 4, appProject.directory);
@@ -2592,7 +2621,7 @@ function renderHydrationHook(
   initialRoute: string,
   initialProjectResources: LooseProjectResource[],
   initialSessionResources: LooseSessionResource[] = [],
-  initialDeviceState: { devices: Array<{ id: string; name: string }>; devicesLoaded: boolean } = {
+  initialDeviceState: { devices: Array<{ id: string; name: string; backendKind?: "opencode" | "pi" | "hybrid" }>; devicesLoaded: boolean } = {
     devices: [device],
     devicesLoaded: true,
   },

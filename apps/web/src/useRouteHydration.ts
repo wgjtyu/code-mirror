@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
   isNotFoundOrForbiddenError,
+  getPiSession,
+  isValidPiSessionId,
   listPiProjects,
   logFrontend,
   resolveProject,
@@ -674,7 +676,20 @@ export function useRouteHydration({
         let session = sessionResources.find((s) => s.id === route.sessionId && s.deviceId === route.deviceId);
         if (!session) {
           try {
-            session = await resolveSession(route.sessionId, { signal });
+            if (isValidPiSessionId(route.sessionId)) {
+              const piSession = await getPiSession(route.deviceId, route.sessionId, { signal });
+              session = {
+                id: piSession.id,
+                deviceId: piSession.deviceId,
+                projectId: piSession.projectId,
+                directory: piSession.cwd,
+                title: piSession.title,
+                ownerUserId: "",
+                seenAt: "",
+              };
+            } else {
+              session = await resolveSession(route.sessionId, { signal });
+            }
             if (!isCurrentHydration()) return;
             if (session.deviceId !== route.deviceId) {
               throw new Error("Session belongs to different device");
@@ -739,11 +754,13 @@ export function useRouteHydration({
           bindSelectedSession(route.deviceId, route.sessionId);
         }
 
-        void revalidateSessions(project.directory, {
-          deviceId: route.deviceId,
-          preserveSessionId: route.sessionId,
-          signal,
-        });
+        if (!isValidPiSessionId(route.sessionId)) {
+          void revalidateSessions(project.directory, {
+            deviceId: route.deviceId,
+            preserveSessionId: route.sessionId,
+            signal,
+          });
+        }
 
         if (route.name === "chat" || route.name === "todos" || route.name === "toolDetail" || route.name === "subAgent") {
           await loadMessages(route.sessionId, {

@@ -1418,7 +1418,7 @@ export async function closePiSession(
   );
 }
 
-export async function getPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatMessage[]> {
+export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatMessage[]> {
   const data = await piCodingAgentSend<{ messages: PiChatMessage[] }>(deviceId, { operation: 'chat.history', sessionId }, options);
   return data.messages ?? [];
 }

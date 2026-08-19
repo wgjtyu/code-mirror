@@ -1,5 +1,5 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef } from "react";
-import { FilePartInput, Session, logFrontend, opencode, uploadAttachments } from "./api";
+import { FilePartInput, Session, isValidPiSessionId, logFrontend, opencode, promptPiChat, uploadAttachments } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { isSendShortcutEvent } from "./modelUtils";
@@ -157,6 +157,19 @@ export function usePromptSubmission({
     ownedBusyActionRef.current = "sendPrompt";
     setError("");
     try {
+      if (isValidPiSessionId(requestSessionId)) {
+        if (requestFiles.length > 0) {
+          throw new Error("Pi chat does not support attachments");
+        }
+        await promptPiChat(requestDeviceId, requestSessionId, requestText);
+        if (currentUserIdRef.current !== requestUserId) return;
+        clearPromptDraft(requestSessionId);
+        if (identityIsCurrent()) {
+          scrollMessagesToEnd();
+          setSessionStatus("busy");
+        }
+        return;
+      }
       let fileParts: FilePartInput[] = [];
       if (requestFiles.length > 0) {
         const upload = await uploadAttachments(requestDeviceId, {
