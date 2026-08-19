@@ -97,7 +97,8 @@ npm run build --prefix apps/web
 
 ## Pi bridge runtime
 
-The Agent does not bundle Node.js or the Pi SDK. Install Node.js 22.19 or newer,
+Production builds use the `prod` tag for production behavior but do not bundle
+Node.js or the Pi SDK. Install Node.js 22.19 or newer,
 install the dependencies in `apps/pi-bridge`, and build the bridge:
 
 ```sh

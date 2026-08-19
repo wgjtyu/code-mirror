@@ -31,7 +31,7 @@ fi
 if [ "$GOOS" = "darwin" ]; then
   EXTRA_FLAGS+=("-nopackage")
 fi
-wails build -nocolour \
+wails build -nocolour -tags prod \
   "${EXTRA_FLAGS[@]}" \
   -platform="${GOOS}/${GOARCH}" \
   -o="code-mirror-agent_${GOOS}_${GOARCH}_${VERSION}" \

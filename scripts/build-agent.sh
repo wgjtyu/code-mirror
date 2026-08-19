@@ -14,7 +14,8 @@ if [ "${BUILD_PI_BRIDGE:-0}" = "1" ]; then
 fi
 
 go build \
-  -ldflags "-s -w -X code-mirror/apps/agent/internal/agent.Version=$VERSION" \
+	-tags prod \
+	-ldflags "-s -w -X code-mirror/apps/agent/internal/agent.Version=$VERSION" \
   -o "$OUT_DIR/code-mirror-agent" \
   "$ROOT_DIR/apps/agent/cmd/agent"
 

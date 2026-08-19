@@ -1,9 +1,9 @@
-//go:build !prod
+//go:build !embedded_pi
 
 package pibundle
 
-// embeddedPayload always reports unavailable for non-prod builds, which compile
-// without requiring the generated asset to exist.
+// embeddedPayload reports unavailable when the optional embedded Pi payload is
+// not requested, including normal production builds.
 func embeddedPayload() ([]byte, error) {
-	return nil, errCat(ErrMissingPayload, "pi runtime bundle is not available in non-prod builds", nil)
+	return nil, errCat(ErrMissingPayload, "pi runtime bundle is not embedded in this build", nil)
 }
