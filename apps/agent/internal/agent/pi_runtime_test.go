@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +26,47 @@ type fakeBridge struct {
 	stdout io.ReadCloser
 	stderr io.ReadCloser
 	cmd    *exec.Cmd
+}
+
+const piHelperProcessEnv = "CODE_MIRROR_PI_HELPER"
+
+func TestPiRuntimeHelperProcess(t *testing.T) {
+	switch os.Getenv(piHelperProcessEnv) {
+	case "1":
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	case "exit":
+		os.Exit(0)
+	}
+}
+
+func helperLaunch(t *testing.T, mode string) func(string, string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+	t.Helper()
+	return func(string, string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
+		cmd := exec.Command(os.Args[0], "-test.run=TestPiRuntimeHelperProcess")
+		cmd.Env = append(os.Environ(), piHelperProcessEnv+"="+mode)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			return nil, nil, nil, nil, err
+		}
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			return nil, nil, nil, nil, err
+		}
+		if err := cmd.Start(); err != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			return nil, nil, nil, nil, err
+		}
+		return cmd, stdin, stdout, stderr, nil
+	}
 }
 
 func startFakeBridge(t *testing.T, script string, env ...string) *fakeBridge {
@@ -379,8 +419,7 @@ func TestPiRuntimeMalformedStartupFrame(t *testing.T) {
 // "pi sidecar ready timeout" error, the generation result must be Unhealthy
 // (never empty state), and the child must be reaped.
 func TestPiRuntimeReadyTimeoutExactError(t *testing.T) {
-	rt := newBundleTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"}, true,
-		func(context.Context) (string, string, error) { return "node", "bridge.js", nil })
+	rt := NewPiRuntime(Config{PiBridgePath: "bridge.js", PiNodePath: "node"}, zap.NewNop())
 	rt.launchFn = helperLaunch(t, "1")
 	rt.readyTimeout = 500 * time.Millisecond
 	defer rt.Stop()
@@ -420,8 +459,7 @@ func TestPiRuntimeReadyTimeoutExactError(t *testing.T) {
 // stdout) before emitting any ready frame. Start must return a documented exact
 // startup-EOF error, never empty state, and the child must be reaped.
 func TestPiRuntimeStdoutEOFBeforeReady(t *testing.T) {
-	rt := newBundleTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"}, true,
-		func(context.Context) (string, string, error) { return "node", "bridge.js", nil })
+	rt := NewPiRuntime(Config{PiBridgePath: "bridge.js", PiNodePath: "node"}, zap.NewNop())
 	rt.launchFn = helperLaunch(t, "exit")
 	defer rt.Stop()
 
@@ -2404,70 +2442,4 @@ func TestPiRuntimeGenChannelsConcurrentClose(t *testing.T) {
 		t.Fatal("distinct generation's channel was closed")
 	default:
 	}
-}
-
-// TestGen1FailsGen2ReadyIsolated is the deterministic regression guard for
-// per-generation terminal results on a SINGLE runtime: gen1 fails at resolution
-// and its captured generation result is (Unhealthy, err1); gen2 then becomes
-// Ready on the same runtime. gen1's captured result must remain its own failure
-// and can never observe gen2's ready state. This proves results are per-generation
-// and not inherited through the shared global state.
-func TestGen1FailsGen2ReadyIsolated(t *testing.T) {
-	script := piFakeBridgeScript(t)
-	// gen1: resolver fails.
-	rt := newBundleTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"}, true,
-		func(context.Context) (string, string, error) {
-			return "", "", errors.New("gen1 resolver boom")
-		})
-	defer rt.Stop()
-
-	// Start gen1 (bundle mode, will fail at resolve) and capture its channels.
-	doneCh1, gen1, ch1, err := rt.startAsync(context.Background())
-	if err != nil {
-		t.Fatalf("startAsync gen1: %v", err)
-	}
-	select {
-	case <-doneCh1:
-	case <-time.After(10 * time.Second):
-		t.Fatal("gen1 doneCh never closed")
-	}
-	state1, gerr1 := ch1.result()
-	if state1 != PiStateUnhealthy {
-		t.Fatalf("gen1 state = %q, want unhealthy", state1)
-	}
-	if gerr1 == nil {
-		t.Fatal("gen1 err should be non-nil")
-	}
-
-	// gen2: on the SAME runtime, the resolver now returns a real bridge.
-	rt.bundleResolve = func(context.Context) (string, string, error) {
-		return "node", script, nil
-	}
-	doneCh2, gen2, ch2, err := rt.startAsync(context.Background())
-	if err != nil {
-		t.Fatalf("startAsync gen2: %v", err)
-	}
-	select {
-	case <-doneCh2:
-	case <-time.After(10 * time.Second):
-		t.Fatal("gen2 doneCh never closed")
-	}
-	state2, gerr2 := ch2.result()
-	if state2 != PiStateReady {
-		t.Fatalf("gen2 state = %q, want ready", state2)
-	}
-	if gerr2 != nil {
-		t.Fatalf("gen2 err = %v, want nil", gerr2)
-	}
-
-	// gen1's captured result must be unchanged by gen2's ready state.
-	state1After, gerr1After := ch1.result()
-	if state1After != state1 {
-		t.Fatalf("gen1 state changed %q -> %q after gen2 ready", state1, state1After)
-	}
-	if gerr1After == nil || gerr1After.Error() != gerr1.Error() {
-		t.Fatalf("gen1 err changed %v -> %v after gen2 ready", gerr1, gerr1After)
-	}
-	_ = gen1
-	_ = gen2
 }

@@ -11,14 +11,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"code-mirror/apps/agent/internal/pibundle"
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
@@ -61,35 +59,7 @@ const (
 	PiErrReadyInvalid  PiErrorCategory = "ready_invalid"
 	PiErrStartExpired  PiErrorCategory = "start_expired"
 	PiErrUnavailable   PiErrorCategory = "unavailable"
-	// Bundle resolution errors map 1:1 to pibundle.ErrorCategory values so the
-	// dashboard/runtime state can surface the stable, user-actionable category
-	// without leaking raw errors or paths to Cloud responses.
-	PiErrBundleMissing        PiErrorCategory = "missing_payload"
-	PiErrBundleExtractDenied  PiErrorCategory = "extract_denied"
-	PiErrBundleIntegrity      PiErrorCategory = "integrity_mismatch"
-	PiErrBundleHardening      PiErrorCategory = "hardening_rejected"
-	PiErrBundleNodeExecutable PiErrorCategory = "node_executable_denied"
 )
-
-// mapBundleError translates a pibundle error into the matching PiErrorCategory.
-// Unknown/unrelated errors fall back to PiErrStartFailed so callers still get a
-// stable category without leaking bundle internals.
-func mapBundleError(err error) PiErrorCategory {
-	switch pibundle.CategoryOf(err) {
-	case pibundle.ErrMissingPayload:
-		return PiErrBundleMissing
-	case pibundle.ErrExtractDenied:
-		return PiErrBundleExtractDenied
-	case pibundle.ErrIntegrityMismatch:
-		return PiErrBundleIntegrity
-	case pibundle.ErrHardeningRejected:
-		return PiErrBundleHardening
-	case pibundle.ErrNodeExecutableDenied:
-		return PiErrBundleNodeExecutable
-	default:
-		return PiErrStartFailed
-	}
-}
 
 type PiRuntimeState string
 
@@ -325,14 +295,6 @@ type PiRuntime struct {
 	// are treated as a true hang. Guarded by mu.
 	canceled map[string]struct{}
 
-	// Bundle fields remain for bundle-focused tests and older development builds.
-	// Release builds never embed a bundle and launch only external paths.
-	bundleAvailable func() bool
-	bundleResolve   func(ctx context.Context) (nodePath, bridgePath string, err error)
-	// bundleNode/bundleBridge hold the most recently resolved bundle paths and
-	// are used by launchFn when running from the bundle (empty bridge).
-	bundleNode   string
-	bundleBridge string
 	// launchFn starts the sidecar child with explicit paths. Per-instance and
 	// overridable so tests inject a controllable fake (e.g. a blocking launch)
 	// without global mutation.
@@ -373,15 +335,6 @@ func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
 		pending:      make(map[string]*piPending),
 		canceled:     make(map[string]struct{}),
 		hungGrace:    piHungGrace,
-	}
-	// Bundle availability/resolve hooks. Per-instance and overridable for tests.
-	rt.bundleAvailable = pibundle.Available
-	rt.bundleResolve = func(ctx context.Context) (string, string, error) {
-		node, bridge, err := pibundle.ResolveContext(ctx, runtime.GOOS+"/"+runtime.GOARCH, "")
-		if err != nil {
-			return "", "", err
-		}
-		return node, bridge, nil
 	}
 	// Launch hook. Per-instance and overridable for tests.
 	rt.launchFn = realLaunchProcessPaths
@@ -436,9 +389,8 @@ func (r *PiRuntime) Status() PiRuntimeStatus {
 		State:           r.state,
 		SDKVersion:      r.sdkVersion,
 		ProtocolVersion: piProtocolVersion,
-		// Release builds are configured only with an external bridge path.
-		Configured:    r.config.PiBridgePath != "" || r.bundleAvailable(),
-		ErrorCategory: r.errCat,
+		Configured:      r.config.PiBridgePath != "",
+		ErrorCategory:   r.errCat,
 	}
 	if r.proc != nil && r.proc.Process != nil {
 		status.PID = r.proc.Process.Pid
@@ -494,7 +446,6 @@ func (r *PiRuntime) Start(ctx context.Context) error {
 type genChannels struct {
 	reapedOnce sync.Once
 	resultOnce sync.Once
-	bundle     bool // whether this generation runs from the embedded bundle
 	doneCh     chan struct{}
 	reapedCh   chan struct{}
 	mu         sync.Mutex
@@ -556,11 +507,7 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 		r.mu.Unlock()
 		return doneCh, r.procGen, r.gen, nil
 	}
-	// Determine launch mode without resolving: resolution is heavy and runs
-	// outside the lock in the goroutine.
-	useBundle := r.config.PiBridgePath == ""
-	if useBundle && !r.bundleAvailable() {
-		// No explicit override and no embedded bundle: not configured.
+	if r.config.PiBridgePath == "" {
 		r.setStateLocked(PiStateNotConfigured, PiErrNone)
 		ch = &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
 		r.gen = ch
@@ -584,7 +531,7 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 	r.canceled = make(map[string]struct{})
 	r.hungSince = time.Time{}
 	r.supervisorGen.Add(1)
-	ch = &genChannels{bundle: useBundle, doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
+	ch = &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
 	r.gen = ch
 	doneCh = ch.doneCh
 	r.mu.Unlock()
@@ -607,31 +554,9 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 // no lock is held while waiting on the barrier. procGen/state are read only
 // under r.mu (never unsynchronized) inside the barrier.
 func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
-	// Resolve paths (heavy bundle extraction) outside any lock. startGen itself
-	// runs asynchronously (spawned by startAsync), so we call the resolver
-	// synchronously here and rely on it honoring ctx for prompt cancellation —
-	// no detached resolver goroutine is left behind on cancel.
-	var nodePath, bridgePath string
-	if ch.bundle {
-		var err error
-		nodePath, bridgePath, err = r.bundleResolve(ctx)
-		// If the resolver returned because ctx was canceled (or returns a context
-		// error), always classify start_expired with the context error.
-		if ctx.Err() != nil {
-			r.abortGen(gen, ch, PiErrStartExpired, ctx.Err())
-			return
-		}
-		if err != nil {
-			cat := mapBundleError(err)
-			r.logger.Warn("pi bundle resolution failed",
-				zap.String("category", string(cat)), zap.Error(err))
-			r.abortGen(gen, ch, cat, err)
-			return
-		}
-	} else {
-		nodePath = r.config.PiNodePath
-		bridgePath = r.config.PiBridgePath
-	}
+	// Resolve the configured external paths without holding a lock.
+	nodePath := r.config.PiNodePath
+	bridgePath := r.config.PiBridgePath
 
 	// Re-check cancel/state after the (possibly long) resolver returns: a cancel
 	// during resolution must prevent launch and settle the generation. We read
@@ -653,7 +578,7 @@ func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
 	// and the install-or-reap decision are atomic w.r.t. Stop, which crosses this
 	// barrier after setting stopped. This closes the window where a child could
 	// be started but not yet installed, which would otherwise orphan it.
-	// launchAndInstall installs stdin and bundle paths exactly once under r.mu.
+	// launchAndInstall installs stdin and process paths exactly once under r.mu.
 	r.launchMu.Lock()
 	proc, stdout, stderr, ok := r.launchAndInstall(gen, nodePath, bridgePath, ch)
 	r.launchMu.Unlock()
@@ -693,8 +618,8 @@ func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch 
 	}
 
 	// Postlaunch check + install under r.mu. Cancellation may have mutated state
-	// while launchFn was blocked; reject and reap if no longer current. stdin and
-	// bundle paths are installed exactly once here under r.mu.
+	// while launchFn was blocked; reject and reap if no longer current. stdin is
+	// installed exactly once here under r.mu.
 	r.mu.Lock()
 	if r.procGen != gen || r.state != PiStateStarting || r.stopped.Load() {
 		r.mu.Unlock()
@@ -705,10 +630,6 @@ func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch 
 	}
 	r.proc = proc
 	r.stdin = stdin
-	if ch.bundle {
-		r.bundleNode = nodePath
-		r.bundleBridge = bridgePath
-	}
 	r.mu.Unlock()
 	return proc, stdout, stderr, true
 }

@@ -12,8 +12,8 @@ import (
 
 // piBridgeWrappers are the exact basenames of npm/CLI launchers that are NOT
 // valid bridge entry points. Existing persisted configs may contain these from
-// the old Settings UI; on load they are treated as "no override" so the prod
-// bundle becomes the default. Matched case-insensitively. This covers bare
+// the old Settings UI; on load they are treated as unconfigured. Matched
+// case-insensitively. This covers bare
 // "pi", "npx pi", and ".bin/pi" launcher paths.
 var piBridgeWrappers = map[string]struct{}{
 	"pi":     {},
