@@ -17,13 +17,6 @@ code_mirror_tls_key_path=/etc/caddy/certs/code-mirror-origin.key
 code_mirror_log_backend=
 code_mirror_log_project_id=0
 code_mirror_log_key=
-
-[local]
-localhost ansible_connection=local
-
-[local:vars]
-code_mirror_agent_qiniu_bucket=your-qiniu-bucket
-code_mirror_agent_base_url=https://cdn.example.com/code-mirror-agent
 # Optional idle Web Push (VAPID). All three values must be set together, or
 # all left unset to disable Web Push; the playbook and Cloud reject a partial
 # set. Generate a fresh pair with:
@@ -33,3 +26,10 @@ code_mirror_agent_base_url=https://cdn.example.com/code-mirror-agent
 # code_mirror_vapid_public_key=replace-with-generated-vapid-public-key
 # code_mirror_vapid_private_key=replace-with-generated-vapid-private-key
 # code_mirror_vapid_subject=mailto:admin@code-mirror.example.com
+
+[local]
+localhost ansible_connection=local
+
+[local:vars]
+code_mirror_agent_qiniu_bucket=your-qiniu-bucket
+code_mirror_agent_base_url=https://cdn.example.com/code-mirror-agent
