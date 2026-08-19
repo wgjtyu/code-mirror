@@ -24,8 +24,31 @@ Production Agent packages include the Code Mirror bridge, but not Node.js or
 the Pi SDK dependencies. Users selecting the Pi backend only need Node.js 22.19
 or newer. On first use, the Agent installs the pinned Pi SDK with npm in its
 versioned cache directory. No path settings are required. The Agent uses the
-existing Code Mirror `pi-bridge.v2` protocol and does not invoke Pi's CLI or
-RPC mode.
+Code Mirror `pi-bridge.v4` protocol and does not invoke Pi's CLI or RPC mode.
+Pi chat credentials stay on the Agent device in the local Pi `auth.json`; only
+literal API keys and OAuth records are accepted. Command-backed credentials are
+rejected, and Cloud never stores chat messages or credentials.
+
+### Pi Chat Verification
+
+After deploying Cloud/Web and updating the Agent, verify one Pi-only device and,
+when available, one hybrid device:
+
+1. Open an existing Pi session and confirm its text history loads without an
+   OpenCode event connection.
+2. Send a unique text prompt and confirm the session changes from busy to idle
+   while the answer appears without reloading the page.
+3. Start a second prompt, cancel it, and confirm the session returns to idle.
+4. Reload the page and confirm the authoritative history snapshot contains the
+   same text messages without duplicates.
+5. Temporarily interrupt and restore the Agent connection. Confirm the Pi event
+   stream reconnects and repairs from history rather than replaying stale data.
+6. In browser network diagnostics, confirm the active Pi session has one
+   `/coding-agent/events?sessionId=pis_...` stream and does not expose a native
+   Pi session ID or workspace path.
+7. Review Cloud and Agent logs for subscription, reset, invalid-response, or
+   tunnel timeout errors. Logs and Cloud storage must not contain prompt text,
+   message text, credentials, native Pi session IDs, or workspace paths.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 
