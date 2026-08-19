@@ -8,9 +8,11 @@ import {
   Session,
   fetchCurrentProject,
   isAbortError,
+  listPiProjects,
   listResourceProjects,
   resolveProject,
   resolveSession,
+  supportsOpenCode,
 } from "./api";
 import { useAuth } from "./auth";
 import { ConsoleProvider } from "./ConsoleContext";
@@ -965,17 +967,29 @@ export function App() {
 
     try {
       setError("");
-      // ADR-0042: resolve the requested directory against OpenCode's current
-      // project endpoint, then locate the durable project resource Cloud
-      // persisted before reporting success. We deliberately avoid priming
-      // sessions or refreshing the global project catalog so the manual path
-      // does not inherit those side effects and can open non-Git directories.
-      const project = await fetchCurrentProject(deviceId, directory, {
-        signal: controller.signal,
-        throwOnError: true,
-      });
+      const backendKind = devices.find((device) => device.id === deviceId)?.backendKind;
+      let projectId: string | undefined;
+      let worktree: string;
+      if (!supportsOpenCode(backendKind)) {
+        stage = "resolve Pi project";
+        const projects = await listPiProjects(deviceId, { signal: controller.signal });
+        const project = projects.find((entry) => entry.cwd === directory);
+        if (!project) {
+          throw new Error(`no Pi project found for ${directory}`);
+        }
+        projectId = project.id;
+        worktree = project.cwd;
+      } else {
+        // Resolve the requested directory against OpenCode's current project
+        // endpoint, then locate the durable project resource Cloud persisted.
+        const project = await fetchCurrentProject(deviceId, directory, {
+          signal: controller.signal,
+          throwOnError: true,
+        });
+        worktree = project.worktree;
+        projectId = project.id;
+      }
       if (!isCurrentRequest()) return;
-      const worktree = project.worktree;
       stage = "load durable project resource";
       // Listing project resources directly (instead of going through the
       // generation-sensitive refreshProjectResources wrapper) keeps this
@@ -1025,7 +1039,9 @@ export function App() {
       // positive authorization.
       setProjectResources(validResources, { authoritative: true });
       const resource = validResources.find(
-        (entry) => entry.deviceId === deviceId && entry.directory === worktree,
+        (entry) =>
+          entry.deviceId === deviceId &&
+          (entry.id === projectId || entry.directory === worktree),
       );
       if (!resource) {
         setError(
