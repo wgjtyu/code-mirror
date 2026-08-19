@@ -282,8 +282,10 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 					emit := func(event protocol.Envelope) error {
 						event.Type = protocol.MessageTypeEvent
 						event.SubscriptionID = message.SubscriptionID
+						writeCtx, cancelWrite := context.WithTimeout(ctx, 10*time.Second)
+						defer cancelWrite()
 						writeMu.Lock()
-						err := writeBoundedEnvelope(ctx, conn, event)
+						err := writeBoundedEnvelope(writeCtx, conn, event)
 						writeMu.Unlock()
 						if errors.Is(err, errEnvelopeOversize) {
 							c.logger().Warn("dropping oversized tunnel event")

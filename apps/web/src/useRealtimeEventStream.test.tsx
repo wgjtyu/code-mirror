@@ -34,7 +34,7 @@ function connectRelay(source: EventTarget) {
   source.dispatchEvent(new MessageEvent("opencode", { data: JSON.stringify({ event: "connected", body: { deviceId: "device-old" } }) }));
 }
 
-function setupHook(options: { backendKind?: "opencode" | "pi" | "hybrid"; webSocket?: boolean; snapshot?: ReturnType<typeof deferred<typeof snapshotBoundary>> } = {}) {
+function setupHook(options: { backendKind?: "opencode" | "pi" | "hybrid"; selectedSessionId?: string; webSocket?: boolean; snapshot?: ReturnType<typeof deferred<typeof snapshotBoundary>> } = {}) {
   const eventSources: CapturingEventSource[] = [];
   class CapturingEventSource extends EventTarget {
     onopen: ((event: Event) => void) | null = null;
@@ -78,22 +78,26 @@ function setupHook(options: { backendKind?: "opencode" | "pi" | "hybrid"; webSoc
 
   const applyOpencodeEvent = vi.fn();
   const selectedDeviceIdRef = { current: "device-old" };
+  const selectedSessionIdRef = { current: options.selectedSessionId ?? "" };
   const activeDirectoryRef = { current: "" };
   const refreshActiveProjectSessions = vi.fn(() => Promise.resolve());
   const refreshSessionPreferences = vi.fn(() => Promise.resolve());
   const refreshSelectedSessionSnapshot = vi.fn(() => options.snapshot?.promise ?? Promise.resolve(snapshotBoundary));
   const subAgentMessageListeners = new Map<string, Set<(event: OpencodeEvent) => void>>();
   const setEventState = vi.fn();
+  const setSessionStatus = vi.fn();
   const result = renderHook(() => useRealtimeEventStream({
     auth: "authenticated",
     backendKind: options.backendKind,
     selectedDeviceId: "device-old",
+    selectedSessionId: options.selectedSessionId ?? "",
     selectedDeviceIdRef,
-    selectedSessionIdRef: { current: "" },
+    selectedSessionIdRef,
     activeDirectoryRef,
     sseAuthCheckInFlightRef: { current: false },
     subAgentMessageListenersRef: { current: subAgentMessageListeners },
     setEventState,
+    setSessionStatus,
     applyOpencodeEvent,
     scheduleIdleMessageRefresh: vi.fn(),
     scrollMessagesToEndIfNearBottom: vi.fn(),
@@ -115,7 +119,7 @@ function setupHook(options: { backendKind?: "opencode" | "pi" | "hybrid"; webSoc
     navigateHome: vi.fn(),
   }));
 
-  return { activeDirectoryRef, applyOpencodeEvent, eventSources, refreshActiveProjectSessions, refreshSelectedSessionSnapshot, refreshSessionPreferences, result, selectedDeviceIdRef, setEventState, subAgentMessageListeners, webSockets };
+  return { activeDirectoryRef, applyOpencodeEvent, eventSources, refreshActiveProjectSessions, refreshSelectedSessionSnapshot, refreshSessionPreferences, result, selectedDeviceIdRef, setEventState, setSessionStatus, subAgentMessageListeners, webSockets };
 }
 
 afterEach(() => {
@@ -505,12 +509,14 @@ describe("useRealtimeEventStream frame queue", () => {
     const renderHookFn = () => useRealtimeEventStream({
       auth: "authenticated",
       selectedDeviceId: "device-old",
+      selectedSessionId: "",
       selectedDeviceIdRef: { current: "device-old" },
       selectedSessionIdRef: { current: "" },
       activeDirectoryRef: { current: "" },
       sseAuthCheckInFlightRef: { current: false },
       subAgentMessageListenersRef: { current: new Map() },
       setEventState: vi.fn(),
+      setSessionStatus: vi.fn(),
       applyOpencodeEvent,
       scheduleIdleMessageRefresh: vi.fn(),
       scrollMessagesToEndIfNearBottom: vi.fn(),
@@ -875,6 +881,29 @@ describe("useRealtimeEventStream backend gating", () => {
     expect(webSockets).toHaveLength(0);
   });
 
+  it("subscribes to Pi events, snapshots, and applies the next replacement", async () => {
+    useWebStore.setState({ messages: [] });
+    const { eventSources, refreshSelectedSessionSnapshot, result, setSessionStatus } = setupHook({ backendKind: "pi", selectedSessionId: "pis_1" });
+    expect(eventSources).toHaveLength(1);
+    expect(String(eventSources[0].url)).toContain("/coding-agent/events?sessionId=pis_1");
+
+    eventSources[0].dispatchEvent(new MessageEvent("connected", { data: "{}" }));
+    await waitFor(() => expect(refreshSelectedSessionSnapshot).toHaveBeenCalledTimes(1));
+    eventSources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+      type: "chat.replaced",
+      sessionId: "pis_1",
+      epoch: snapshotBoundary.epoch,
+      sequence: 4,
+      status: "idle",
+      messages: [{ id: "pim_1", role: "assistant", text: "streamed", createdAt: "2026-01-01T00:00:00Z" }],
+    } }) }));
+
+    await waitFor(() => expect(useWebStore.getState().messages[0]?.parts[0]?.text).toBe("streamed"));
+    expect(useWebStore.getState().messagesBySessionKey["device-old:pis_1"]?.[0]?.parts[0]?.text).toBe("streamed");
+    expect(setSessionStatus).toHaveBeenCalledWith("idle");
+    result.unmount();
+  });
+
   it("bootstraps OpenCode events for a hybrid device", async () => {
     const { eventSources } = setupHook({ backendKind: "hybrid" });
     await act(async () => {});
@@ -937,12 +966,14 @@ describe("useRealtimeEventStream session_deleted", () => {
       useRealtimeEventStream({
         auth: "authenticated",
         selectedDeviceId: "dev_1",
+        selectedSessionId: "",
         selectedDeviceIdRef: { current: "dev_1" },
         selectedSessionIdRef: { current: "" },
         activeDirectoryRef: { current: "/repo" },
         sseAuthCheckInFlightRef: { current: false },
         subAgentMessageListenersRef: { current: new Map() },
         setEventState: vi.fn(),
+        setSessionStatus: vi.fn(),
         applyOpencodeEvent: vi.fn(() => true),
         scheduleIdleMessageRefresh: vi.fn(),
         scrollMessagesToEndIfNearBottom: vi.fn(),
@@ -1009,12 +1040,14 @@ describe("useRealtimeEventStream session_deleted", () => {
       useRealtimeEventStream({
         auth: "authenticated",
         selectedDeviceId: "dev_1",
+        selectedSessionId: "",
         selectedDeviceIdRef: { current: "dev_1" },
         selectedSessionIdRef: { current: "" },
         activeDirectoryRef: { current: "/repo" },
         sseAuthCheckInFlightRef: { current: false },
         subAgentMessageListenersRef: { current: new Map() },
         setEventState: vi.fn(),
+        setSessionStatus: vi.fn(),
         applyOpencodeEvent: vi.fn(() => true),
         scheduleIdleMessageRefresh: vi.fn(),
         scrollMessagesToEndIfNearBottom: vi.fn(),

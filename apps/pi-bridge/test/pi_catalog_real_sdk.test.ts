@@ -80,7 +80,7 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v3')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v4')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.chat, true)
@@ -256,14 +256,14 @@ test('real SDK catalog: malformed/unknown/oversized requests handled safely', as
   }
 })
 
-test('real SDK catalog: capabilities v3 reports text chat without model control', async () => {
+test('real SDK catalog: capabilities v4 reports text chat events without model control', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.capabilities.chat, true)
-    assert.equal(ready.capabilities.events, false)
+    assert.equal(ready.capabilities.events, true)
     assert.equal(ready.capabilities.direct, false)
     assert.equal(ready.capabilities.modelInvocation, false)
     assert.equal(ready.capabilities.projects, true)

@@ -1310,7 +1310,9 @@ export type PiCodingAgentOperation =
   | 'chat.prompt'
   | 'chat.cancel';
 
-export type PiChatMessage = { role: 'user' | 'assistant'; text: string; createdAt: string };
+export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text: string; createdAt: string };
+export type PiChatCursor = { epoch: string; sequence: number };
+export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle' };
 
 // Discriminated request union: each operation accepts only its legal public
 // fields. The public request never carries cwd/nativeId — those are resolved
@@ -1418,9 +1420,12 @@ export async function closePiSession(
   );
 }
 
-export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatMessage[]> {
-  const data = await piCodingAgentSend<{ messages: PiChatMessage[] }>(deviceId, { operation: 'chat.history', sessionId }, options);
-  return data.messages ?? [];
+export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatHistory> {
+  return await piCodingAgentSend<PiChatHistory>(deviceId, { operation: 'chat.history', sessionId }, options);
+}
+
+export function piEventsURL(deviceId: string, sessionId: string): string {
+  return `/api/devices/${encodeURIComponent(deviceId)}/coding-agent/events?sessionId=${encodeURIComponent(sessionId)}`;
 }
 
 export async function promptPiChat(deviceId: string, sessionId: string, prompt: string, options: RequestSignalOptions = {}): Promise<void> {

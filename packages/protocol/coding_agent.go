@@ -38,6 +38,10 @@ const MaxPiPromptBytes = 32 << 10
 
 const MaxPiHistoryMessages = 1000
 
+// MaxPiEventBytes bounds a complete replacement event. Pi events are ephemeral
+// hints; clients repair from chat.history after a gap.
+const MaxPiEventBytes = 256 << 10
+
 const MaxPiMessageCount = 1 << 30
 
 // isDriveLetter reports whether b is an ASCII letter usable as a Windows drive
@@ -177,12 +181,16 @@ type PiSessionCloseResult struct {
 }
 
 type PiChatMessage struct {
+	ID        string `json:"id"`
 	Role      string `json:"role"`
 	Text      string `json:"text"`
 	CreatedAt string `json:"createdAt"`
 }
 
 func (m PiChatMessage) Validate() error {
+	if m.ID == "" || len(m.ID) > 128 || strings.ContainsAny(m.ID, "\x00\n\r\t /\\") {
+		return fmt.Errorf("invalid chat message id")
+	}
 	if m.Role != "user" && m.Role != "assistant" {
 		return fmt.Errorf("invalid chat role")
 	}
@@ -195,8 +203,56 @@ func (m PiChatMessage) Validate() error {
 	return nil
 }
 
+// PiChatEvent is a bounded, full replacement of one session's text history.
+// Cursor identity is stable only for the lifetime of the sidecar process.
+type PiChatEvent struct {
+	Type      string          `json:"type"`
+	SessionID string          `json:"sessionId"`
+	Epoch     string          `json:"epoch"`
+	Sequence  uint64          `json:"sequence"`
+	Status    string          `json:"status"`
+	Messages  []PiChatMessage `json:"messages"`
+}
+
+func (e PiChatEvent) Validate() error {
+	if (e.Type != "chat.replaced" && e.Type != "chat.resync") || e.SessionID == "" || len(e.SessionID) > MaxPiNativeIDBytes || e.Sequence == 0 || (e.Status != "busy" && e.Status != "idle") || len(e.Messages) > MaxPiHistoryMessages {
+		return fmt.Errorf("invalid pi chat event")
+	}
+	if err := (PiChatCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
+		return err
+	}
+	if e.Type == "chat.resync" && len(e.Messages) != 0 {
+		return fmt.Errorf("invalid pi chat resync event")
+	}
+	for _, message := range e.Messages {
+		if err := message.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type PiChatCursor struct {
+	Epoch    string `json:"epoch"`
+	Sequence uint64 `json:"sequence"`
+}
+
+func (c PiChatCursor) Validate() error {
+	if len(c.Epoch) < 16 || len(c.Epoch) > 128 {
+		return fmt.Errorf("invalid pi chat cursor epoch")
+	}
+	for _, char := range c.Epoch {
+		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') && char != '_' && char != '-' {
+			return fmt.Errorf("invalid pi chat cursor epoch")
+		}
+	}
+	return nil
+}
+
 type PiChatHistoryResult struct {
 	Messages []PiChatMessage `json:"messages"`
+	Cursor   PiChatCursor    `json:"cursor"`
+	Status   string          `json:"status"`
 }
 
 type PiChatPromptResult struct {

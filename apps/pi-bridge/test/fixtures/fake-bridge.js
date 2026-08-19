@@ -1,11 +1,11 @@
 const EXPECTED_SDK_VERSION = '0.84.1'
-const PROTOCOL_VERSION = 'pi-bridge.v3'
+const PROTOCOL_VERSION = 'pi-bridge.v4'
 const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 
 const capabilities = {
   health: true,
   chat: true,
-  events: false,
+  events: true,
   direct: false,
   modelInvocation: false,
   projects: true,
@@ -53,6 +53,12 @@ function handle(operation, params) {
       return { status: 400, ok: false, body: { error: 'sessionId is required' } }
     }
     return { status: 200, ok: true, body: { ok: true, sessionId: params.sessionId } }
+  }
+  if (operation === 'chat.subscribe') {
+    return { status: 200, ok: true, body: { subscribed: true } }
+  }
+  if (operation === 'chat.unsubscribe') {
+    return { status: 200, ok: true, body: { unsubscribed: true } }
   }
   return { status: 501, ok: false, body: { error: 'unsupported operation', operation } }
 }

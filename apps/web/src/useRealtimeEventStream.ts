@@ -1,23 +1,26 @@
 import { MutableRefObject, useEffect, useRef } from "react";
 import type { BackendKind } from "./api";
-import { logFrontend, me, opencodeControlEventsWSURL, opencodeEventsURL, opencodeEventsWSURL, supportsOpenCode } from "./api";
+import { isValidPiSessionId, logFrontend, me, opencodeControlEventsWSURL, opencodeEventsURL, opencodeEventsWSURL, supportsOpenCode, supportsPi } from "./api";
 import { closeDirectTransport, subscribeDirectEventStream } from "./directTransport";
 import { decodeOpencodeWSMessage, dispatchSubAgentMessageEvent, errorMessage } from "./appHelpers";
 import { opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParser";
 import { SubAgentMessageListener } from "./messageRendering";
 import { OpencodeEvent } from "./useOpencodeEvents";
 import { useWebStore } from "./store";
+import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
 
 type UseRealtimeEventStreamOptions = {
   auth: string;
   backendKind?: BackendKind;
   selectedDeviceId: string;
+  selectedSessionId: string;
   selectedDeviceIdRef: MutableRefObject<string>;
   selectedSessionIdRef: MutableRefObject<string>;
   activeDirectoryRef: MutableRefObject<string>;
   sseAuthCheckInFlightRef: MutableRefObject<boolean>;
   subAgentMessageListenersRef: MutableRefObject<Map<string, Set<SubAgentMessageListener>>>;
   setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
+  setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
   applyOpencodeEvent: (event: OpencodeEvent) => boolean;
   scheduleIdleMessageRefresh: (event: OpencodeEvent) => void;
   scrollMessagesToEndIfNearBottom: () => void;
@@ -105,12 +108,14 @@ export function useRealtimeEventStream({
   auth,
   backendKind,
   selectedDeviceId,
+  selectedSessionId,
   selectedDeviceIdRef,
   selectedSessionIdRef,
   activeDirectoryRef,
   sseAuthCheckInFlightRef,
   subAgentMessageListenersRef,
   setEventState,
+  setSessionStatus,
   applyOpencodeEvent,
   scheduleIdleMessageRefresh,
   scrollMessagesToEndIfNearBottom,
@@ -161,10 +166,23 @@ export function useRealtimeEventStream({
   onSessionsDeletedRef.current = onSessionsDeleted;
   applyOpencodeEventRef.current = applyOpencodeEvent;
 
+  usePiRealtimeEventStream({
+    auth,
+    backendKind,
+    selectedDeviceId,
+    selectedSessionId,
+    selectedDeviceIdRef,
+    selectedSessionIdRef,
+    setEventState,
+    setSessionStatus,
+    refreshSnapshot: refreshSelectedSessionSnapshot,
+    scrollMessagesToEndIfNearBottom,
+  });
+
   useEffect(() => {
-    // OpenCode realtime/events/direct are emitted and consumed only when the
-    // selected device supports OpenCode (opencode or hybrid). A Pi-only device
-    // must not bootstrap the OpenCode event stream or direct transport.
+    // Pi sessions use their own relay even on a hybrid device. Never bootstrap
+    // OpenCode events or direct transport for a canonical Pi session ID.
+    if (isValidPiSessionId(selectedSessionId) && supportsPi(backendKind)) return;
     if (auth !== "authenticated" || !selectedDeviceId || !supportsOpenCode(backendKind)) {
       setEventState("offline");
       return;
@@ -856,5 +874,5 @@ export function useRealtimeEventStream({
       retireSSE();
       transitionToNonLive("offline");
     };
-  }, [auth, selectedDeviceId, backendKind]);
+  }, [auth, selectedDeviceId, selectedSessionId, backendKind]);
 }

@@ -20,6 +20,7 @@ import {
   supportsOpenCode,
   updateSessionPreference,
 } from "./api";
+import { piChatMessagesToBundles } from "./piEvent";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import type { RefreshPendingPermissionsOptions } from "./usePendingInteractions";
 import { useWebStore } from "./store";
@@ -2141,19 +2142,13 @@ export function useProjectSessions({
       if (isValidPiSessionId(sessionId)) {
         const history = await listPiChatHistory(requestDeviceId, sessionId, { signal });
         if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
-        const nextMessages = history.map((message, index) => ({
-          info: {
-            id: `pi:${sessionId}:${index}`,
-            role: message.role,
-            time: Date.parse(message.createdAt) || undefined,
-          },
-          parts: [{ id: `pi:${sessionId}:${index}:text`, type: "text", text: message.text }],
-        }));
+        const nextMessages = piChatMessagesToBundles(history.messages);
         setSessionMessageCache(key, nextMessages);
         setMessages(nextMessages);
         setOlderMessagesAvailable(sessionId, false);
-        setSessionStatus("unknown");
+        setSessionStatus(history.status);
         if (options.scrollToEnd !== false) scrollMessagesToEnd();
+        if (options.realtimeSnapshot) return history.cursor;
         return;
       }
       const result = await opencodeWithMeta<MessageBundle[]>(

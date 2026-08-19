@@ -840,6 +840,14 @@ func respondPiChatHistory(w http.ResponseWriter, body json.RawMessage) error {
 			return nil
 		}
 	}
+	if err := result.Cursor.Validate(); err != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat history cursor")
+		return nil
+	}
+	if result.Status != "busy" && result.Status != "idle" {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat history status")
+		return nil
+	}
 	writeJSON(w, http.StatusOK, result)
 	return nil
 }

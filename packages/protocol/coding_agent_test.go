@@ -202,7 +202,7 @@ func TestPiChatCommandsAreTextOnlyAndScoped(t *testing.T) {
 }
 
 func TestPiChatMessageValidate(t *testing.T) {
-	valid := PiChatMessage{Role: "assistant", Text: "hello", CreatedAt: testNow}
+	valid := PiChatMessage{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: testNow}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid message rejected: %v", err)
 	}
@@ -215,5 +215,35 @@ func TestPiChatMessageValidate(t *testing.T) {
 		if err := message.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)
 		}
+	}
+}
+
+func TestPiChatCursorAndEventValidate(t *testing.T) {
+	cursor := PiChatCursor{Epoch: "abcdefghijklmnop", Sequence: 0}
+	if err := cursor.Validate(); err != nil {
+		t.Fatalf("valid cursor rejected: %v", err)
+	}
+	event := PiChatEvent{
+		Type: "chat.replaced", SessionID: "native_1", Epoch: cursor.Epoch, Sequence: 1, Status: "idle",
+		Messages: []PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: testNow}},
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid event rejected: %v", err)
+	}
+	event.Status = "unknown"
+	if err := event.Validate(); err == nil {
+		t.Fatal("invalid event status accepted")
+	}
+	event.Status = "idle"
+	event.Type = "chat.resync"
+	if err := event.Validate(); err == nil {
+		t.Fatal("resync event with messages accepted")
+	}
+	event.Messages = nil
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid resync event rejected: %v", err)
+	}
+	if err := (PiChatCursor{Epoch: "bad epoch"}).Validate(); err == nil {
+		t.Fatal("invalid cursor epoch accepted")
 	}
 }

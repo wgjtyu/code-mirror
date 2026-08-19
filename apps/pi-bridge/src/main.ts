@@ -1,12 +1,13 @@
 import { createInterface } from 'node:readline'
 import { stdin, stdout, stderr } from 'node:process'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v3'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v4'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -45,6 +46,8 @@ export type SidecarOperation =
   | 'chat.history'
   | 'chat.prompt'
   | 'chat.cancel'
+  | 'chat.subscribe'
+  | 'chat.unsubscribe'
   | 'diagnostics.capabilities'
   | 'diagnostics.health'
 
@@ -596,12 +599,12 @@ export class SidecarSessionCatalog {
     }
   }
 
-  async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ messages: PiChatMessage[] }> {
+  async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ messages: PiChatMessage[]; status: 'busy' | 'idle' }> {
     const entry = await this.chatEntry(params)
-    return { messages: normalizeTextMessages(entry.runtime.session.messages || []) }
+    return { messages: normalizeTextMessages(entry.runtime.session.messages || []), status: entry.chatRun ? 'busy' : 'idle' }
   }
 
-  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal }): Promise<{ accepted: true }> {
+  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void }): Promise<{ accepted: true }> {
     const entry = await this.chatEntry(params)
     if (params.signal?.aborted) throw new Error('chat prompt canceled')
     if (Buffer.byteLength(params.prompt, 'utf8') > MAX_CHAT_TEXT_BYTES || params.prompt.includes('\x00')) throw new Error('invalid chat prompt')
@@ -616,12 +619,22 @@ export class SidecarSessionCatalog {
     const accepted = new Promise<void>((resolve, reject) => { resolveAccepted = resolve; rejectAccepted = reject })
     const run = prompt.call(entry.runtime.session, params.prompt, {
       expandPromptTemplates: false,
-      preflightResult: (ok) => ok ? resolveAccepted() : rejectAccepted(new Error('chat prompt rejected')),
+      preflightResult: (ok) => {
+        if (!ok) {
+          rejectAccepted(new Error('chat prompt rejected'))
+          return
+        }
+        params.onAccepted?.()
+        resolveAccepted()
+      },
     })
     entry.chatRun = run.then(() => {
       entry.modifiedAt = nowIso()
       entry.messageCount = entry.runtime.session.messages?.length || entry.messageCount
-    }, () => {}).finally(() => { entry.chatRun = undefined })
+    }, () => {}).finally(() => {
+      entry.chatRun = undefined
+      params.onSettled?.()
+    })
     await Promise.race([
       accepted,
       run.then(() => { throw new Error('chat prompt completed without acceptance') }),
@@ -657,6 +670,7 @@ export class SidecarSessionCatalog {
 }
 
 export interface PiChatMessage {
+  id: string
   role: 'user' | 'assistant'
   text: string
   createdAt: string
@@ -666,7 +680,7 @@ export interface PiChatMessage {
 // thinking, image, and unknown SDK message shapes never cross the sidecar wire.
 export function normalizeTextMessages(messages: unknown[]): PiChatMessage[] {
   const normalized: PiChatMessage[] = []
-  for (const message of messages) {
+  for (const [sourceIndex, message] of messages.entries()) {
     if (!message || typeof message !== 'object') continue
     const value = message as { role?: unknown; content?: unknown; timestamp?: unknown }
     if (value.role !== 'user' && value.role !== 'assistant') continue
@@ -680,7 +694,11 @@ export function normalizeTextMessages(messages: unknown[]): PiChatMessage[] {
     if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
     const time = new Date(value.timestamp)
     if (Number.isNaN(time.valueOf())) continue
-    normalized.push({ role: value.role, text, createdAt: time.toISOString() })
+    // Pi records do not expose a protocol-safe message ID. Derive one from
+    // stable transcript position and visible fields; it identifies replacements,
+    // not a persistent SDK object.
+    const id = `pim_${Buffer.from(`${sourceIndex}\x00${value.role}\x00${time.toISOString()}\x00${text}`).toString('base64url').slice(0, 96)}`
+    normalized.push({ id, role: value.role, text, createdAt: time.toISOString() })
   }
   return normalized.slice(-1000)
 }
@@ -707,13 +725,17 @@ function abortPromise(signal: AbortSignal | undefined, message: string): Promise
 export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
+  private readonly eventEpoch = randomBytes(24).toString('base64url')
+  private readonly eventSequences = new Map<string, number>()
+  private readonly eventSubscriptions = new Set<string>()
+  private eventTail = Promise.resolve()
 
   constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false) {
     this.catalog = catalog
     this.caps = {
       health: true,
       chat,
-      events: false,
+      events: true,
       direct: false,
       modelInvocation: false,
       projects: true,
@@ -783,7 +805,8 @@ export class PiBridge {
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
-          return { status: 200, ok: true, body: await this.catalog.chatHistory({ sessionId, cwd, signal }) }
+          const history = await this.catalog.chatHistory({ sessionId, cwd, signal })
+          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence: this.eventSequences.get(sessionId) || 0 } } }
         }
         case 'chat.prompt': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
@@ -791,14 +814,40 @@ export class PiBridge {
           const prompt = typeof params.prompt === 'string' ? params.prompt : ''
           if (!sessionId || !cwd || !prompt) return { status: 400, ok: false, body: { error: 'cwd, sessionId and prompt are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
-          return { status: 200, ok: true, body: await this.catalog.chatPrompt({ sessionId, cwd, prompt, signal }) }
+          const result = await this.catalog.chatPrompt({
+            sessionId,
+            cwd,
+            prompt,
+            signal,
+            onAccepted: () => this.queueChatReplacement(sessionId, cwd, 'busy'),
+            onSettled: () => this.queueChatReplacement(sessionId, cwd, 'idle'),
+          })
+          return { status: 200, ok: true, body: result }
         }
         case 'chat.cancel': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
-          return { status: 200, ok: true, body: await this.catalog.chatCancel({ sessionId, cwd, signal }) }
+          const result = await this.catalog.chatCancel({ sessionId, cwd, signal })
+          this.queueChatReplacement(sessionId, cwd, 'idle')
+          return { status: 200, ok: true, body: result }
+        }
+        case 'chat.subscribe': {
+          const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : ''
+          if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
+            return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
+          }
+          this.eventSubscriptions.add(subscriptionId)
+          return { status: 200, ok: true, body: { subscribed: true } }
+        }
+        case 'chat.unsubscribe': {
+          const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : ''
+          if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
+            return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
+          }
+          this.eventSubscriptions.delete(subscriptionId)
+          return { status: 200, ok: true, body: { unsubscribed: true } }
         }
         case 'diagnostics.capabilities':
           return { status: 200, ok: true, body: this.caps }
@@ -810,6 +859,26 @@ export class PiBridge {
     } catch (err) {
       return { status: 500, ok: false, body: { error: (err as Error).message } }
     }
+  }
+
+  private queueChatReplacement(sessionId: string, cwd: string, status: 'busy' | 'idle'): void {
+    if (this.eventSubscriptions.size === 0) return
+    this.eventTail = this.eventTail.then(async () => {
+      if (this.eventSubscriptions.size === 0) return
+      try {
+        const { messages } = await this.catalog.chatHistory({ sessionId, cwd })
+        const sequence = (this.eventSequences.get(sessionId) || 0) + 1
+        this.eventSequences.set(sessionId, sequence)
+        const body = { type: 'chat.replaced', sessionId, epoch: this.eventEpoch, sequence, status, messages }
+        let encoded = JSON.stringify({ kind: 'event', event: 'pi', body })
+        if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {
+          encoded = JSON.stringify({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, epoch: this.eventEpoch, sequence, status, messages: [] } })
+        }
+        stdout.write(encoded + '\n')
+      } catch {
+        // A later snapshot repairs any advisory event failure.
+      }
+    })
   }
 
   private extractRoots(params: Record<string, unknown>): string[] {

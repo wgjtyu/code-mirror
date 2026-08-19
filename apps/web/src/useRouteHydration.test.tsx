@@ -54,7 +54,7 @@ describe("route session cache revalidation", () => {
       {
         path: "/api/devices/dev_1/coding-agent",
         codingAgentOperation: "chat.history",
-        body: { messages: [{ role: "assistant", text: "Pi reply", createdAt: "2026-01-01T00:00:00.000Z" }] },
+        body: { messages: [{ id: "pim_1", role: "assistant", text: "Pi reply", createdAt: "2026-01-01T00:00:00.000Z" }], cursor: { epoch: "abcdefghijklmnop", sequence: 0 }, status: "idle" },
       },
     ], { matchByPath: true });
 
@@ -67,7 +67,7 @@ describe("route session cache revalidation", () => {
 
     await waitFor(() => expect(useWebStore.getState().messages).toHaveLength(1));
     expect(useWebStore.getState().messages[0]?.parts).toEqual([
-      { id: "pi:pis_1:0:text", type: "text", text: "Pi reply" },
+      { id: "pim_1:text", type: "text", text: "Pi reply" },
     ]);
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/opencode"))).toHaveLength(0);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).map((body) => body.operation)).toEqual(expect.arrayContaining(["session.get", "chat.history"]));

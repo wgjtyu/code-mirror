@@ -116,6 +116,7 @@ type Server struct {
 	preferenceEvents       *sessionPreferenceEventHub
 	sessionDeletionEvents  *sessionDeletionEventHub
 	eventBridges           *deviceEventBridges
+	piEventBridges         *deviceEventBridges
 	directLeases           *directLeaseRegistry
 	directCloseQueue       chan directCloseJob
 	pushDB                 *sql.DB
@@ -191,6 +192,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		preferenceEvents:      newSessionPreferenceEventHub(),
 		sessionDeletionEvents: newSessionDeletionEventHub(),
 		eventBridges:          newDeviceEventBridges(),
+		piEventBridges:        newPiEventBridges(),
 		directLeases:          newDirectLeaseRegistry(),
 		directCloseQueue:      make(chan directCloseJob, directGlobalLeaseCap),
 		pushDB:                db,
@@ -295,6 +297,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/devices/{id}", s.requireAuth(s.handleDeleteDevice))
 	s.mux.HandleFunc("POST /api/devices/{id}/rpc", s.requireAuth(s.handleDeviceRPC))
 	s.mux.HandleFunc("POST /api/devices/{id}/coding-agent", s.requireAuth(s.handleDeviceCodingAgent))
+	s.mux.HandleFunc("GET /api/devices/{id}/coding-agent/events", s.requireAuth(s.handleDevicePiEvents))
 	s.mux.HandleFunc("POST /api/devices/{id}/attachments", s.requireAuth(s.handleDeviceAttachments))
 	s.mux.HandleFunc("GET /api/devices/{id}/attachments/preview", s.requireAuth(s.handleDeviceAttachmentPreview))
 	s.mux.HandleFunc("GET /api/devices/{id}/attachments/download", s.requireAuth(s.handleDeviceAttachmentDownload))

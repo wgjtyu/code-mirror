@@ -151,7 +151,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v3","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":false,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v3"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v4","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v4"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -169,7 +169,7 @@ func TestFakeBridgeReadyHandshake(t *testing.T) {
 	if frame.ProtocolVersion != piProtocolVersion {
 		t.Fatalf("protocol version = %q, want %q", frame.ProtocolVersion, piProtocolVersion)
 	}
-	if frame.Capabilities == nil || !frame.Capabilities.Health || !frame.Capabilities.Chat || frame.Capabilities.Events || frame.Capabilities.Direct {
+	if frame.Capabilities == nil || !frame.Capabilities.Health || !frame.Capabilities.Chat || !frame.Capabilities.Events || frame.Capabilities.Direct {
 		t.Fatalf("unexpected capabilities: %+v", frame.Capabilities)
 	}
 }
@@ -541,12 +541,12 @@ func TestPiRuntimeReadyWrongCapabilities(t *testing.T) {
 	rt.Stop()
 }
 
-// TestPiRuntimeReadyOmittedFalseBoolFails verifies the v3 handshake requires exact
+// TestPiRuntimeReadyOmittedFalseBoolFails verifies the v4 handshake requires exact
 // presence of every capability field: a ready frame that omits a capability
 // (e.g. "chat") must be rejected rather than decoded as the zero value. The
 // full happy-path frame includes all fields.
 func TestPiRuntimeReadyOmittedFalseBoolFails(t *testing.T) {
-	explicit := `{"kind":"ready","version":"v22.0.0","protocolVersion":"pi-bridge.v3","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":false,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v3"}}`
+	explicit := `{"kind":"ready","version":"v22.0.0","protocolVersion":"pi-bridge.v4","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v4"}}`
 	for _, omit := range []string{"chat", "events", "projects", "sdkVersion", "protocolVersion"} {
 		var parsed map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(explicit), &parsed); err != nil {
@@ -566,7 +566,7 @@ func TestPiRuntimeReadyOmittedFalseBoolFails(t *testing.T) {
 	}
 }
 
-// TestPiRuntimeReadyVersionHandshake verifies the v3 handshake requires a
+// TestPiRuntimeReadyVersionHandshake verifies the v4 handshake requires a
 // supported Node version in the ready frame: missing, too-old, and malformed
 // versions are all rejected (E12/item 8).
 func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
@@ -592,7 +592,7 @@ func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
 			ProtocolVersion: piProtocolVersion,
 			SDKVersion:      piExpectedSDKVersion,
 			Capabilities: &PiRuntimeCapabilities{
-				Health: true, Chat: true, Events: false, Direct: false,
+				Health: true, Chat: true, Events: true, Direct: false,
 				ModelInvocation: false, Projects: true, SessionCatalog: true,
 				SessionCreate: true, SessionClose: true, MultiProject: true,
 				SDKPackage: piSDKPackage, SDKVersion: piExpectedSDKVersion,

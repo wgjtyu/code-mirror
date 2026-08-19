@@ -58,6 +58,7 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 			previous.conn.CloseNow()
 		}
 		s.eventBridges.removeDevice(deviceID)
+		s.piEventBridges.removeDevice(deviceID)
 		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
 	}
 	s.tunnels.install(deviceID, tunnel)
@@ -72,6 +73,7 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		if s.tunnels.removeIfCurrent(deviceID, tunnel) {
 			leases = s.directLeases.removeDevice(deviceID)
 			s.eventBridges.removeDevice(deviceID)
+			s.piEventBridges.removeDevice(deviceID)
 			s.devices.setOnline(deviceID, false)
 		}
 		unlock()
@@ -93,6 +95,7 @@ func (s *Server) disconnectDeviceLocked(deviceID string) []*directLease {
 		}
 	}
 	s.eventBridges.removeDevice(deviceID)
+	s.piEventBridges.removeDevice(deviceID)
 	s.devices.setOnline(deviceID, false)
 	return leases
 }

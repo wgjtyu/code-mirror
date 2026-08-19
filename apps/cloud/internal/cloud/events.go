@@ -128,6 +128,8 @@ type grantEventSubscriber struct {
 type deviceEventBridges struct {
 	mu      sync.Mutex
 	bridges map[string]*deviceEventBridge
+	target  protocol.RouteTarget
+	name    string
 }
 
 type deviceEventBridge struct {
@@ -135,6 +137,8 @@ type deviceEventBridge struct {
 	subscriptionID string
 	tunnel         *agentTunnel
 	hub            *eventHub
+	target         protocol.RouteTarget
+	name           string
 	events         chan protocol.Envelope
 	subscribers    map[string]deviceEventSubscriber
 }
@@ -193,7 +197,15 @@ func newSessionPreferenceEventHub() *sessionPreferenceEventHub {
 }
 
 func newDeviceEventBridges() *deviceEventBridges {
-	return &deviceEventBridges{bridges: map[string]*deviceEventBridge{}}
+	return newTargetEventBridges(protocol.RouteTargetOpencode, "opencode")
+}
+
+func newPiEventBridges() *deviceEventBridges {
+	return newTargetEventBridges(protocol.RouteTargetPi, "pi")
+}
+
+func newTargetEventBridges(target protocol.RouteTarget, name string) *deviceEventBridges {
+	return &deviceEventBridges{bridges: map[string]*deviceEventBridge{}, target: target, name: name}
 }
 
 func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
@@ -205,7 +217,7 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 		stale = bridge
 		bridge.closeSubscribersLocked()
 		bridge = nil
-		zap.L().Warn("opencode event bridge replaced stale tunnel", zap.String("deviceID", deviceID), zap.String("subscriptionID", stale.subscriptionID))
+		zap.L().Warn(b.name+" event bridge replaced stale tunnel", zap.String("deviceID", deviceID), zap.String("subscriptionID", stale.subscriptionID))
 	}
 	if stale != nil {
 		b.mu.Unlock()
@@ -226,11 +238,13 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 			subscriptionID: subscriptionID,
 			tunnel:         tunnel,
 			hub:            events,
+			target:         b.target,
+			name:           b.name,
 			events:         eventCh,
 			subscribers:    map[string]deviceEventSubscriber{},
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID, Target: protocol.RouteTargetOpencode})
+		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID, Target: b.target})
 		cancel()
 		if err != nil {
 			events.unsubscribe(subscriptionID)
@@ -243,10 +257,10 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 			return nil, nil, errors.New(response.Error)
 		}
 		b.bridges[deviceID] = bridge
-		zap.L().Info("opencode event bridge created", zap.String("deviceID", deviceID), zap.String("subscriptionID", subscriptionID))
+		zap.L().Info(b.name+" event bridge created", zap.String("deviceID", deviceID), zap.String("subscriptionID", subscriptionID))
 		go b.runBridge(deviceID, bridge)
 	} else {
-		zap.L().Info("opencode event bridge reused", zap.String("deviceID", deviceID), zap.String("subscriptionID", bridge.subscriptionID), zap.Int("subscriberCount", len(bridge.subscribers)))
+		zap.L().Info(b.name+" event bridge reused", zap.String("deviceID", deviceID), zap.String("subscriptionID", bridge.subscriptionID), zap.Int("subscriberCount", len(bridge.subscribers)))
 	}
 
 	subscriberID, err := randomToken()
@@ -334,11 +348,11 @@ func (b *deviceEventBridges) removeDevice(deviceID string) {
 }
 
 func (b *deviceEventBridges) closeBridge(bridge *deviceEventBridge) {
-	zap.L().Info("opencode event bridge closed", zap.String("deviceID", bridge.deviceID), zap.String("subscriptionID", bridge.subscriptionID))
+	zap.L().Info(bridge.name+" event bridge closed", zap.String("deviceID", bridge.deviceID), zap.String("subscriptionID", bridge.subscriptionID))
 	bridge.hub.unsubscribe(bridge.subscriptionID)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, _ = bridge.tunnel.request(ctx, protocol.Envelope{Method: http.MethodDelete, Path: "/event", SubscriptionID: bridge.subscriptionID, Target: protocol.RouteTargetOpencode})
+	_, _ = bridge.tunnel.request(ctx, protocol.Envelope{Method: http.MethodDelete, Path: "/event", SubscriptionID: bridge.subscriptionID, Target: bridge.target})
 }
 
 func (h *eventHub) run() {

@@ -13,15 +13,17 @@ function makeManager() {
 }
 
 test('chat history normalizes only timestamped user and assistant text', () => {
-  assert.deepEqual(normalizeTextMessages([
+  const messages = normalizeTextMessages([
     { role: 'user', content: 'hello', timestamp: 1 },
     { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'world' }, { type: 'toolCall', id: 'tool' }], timestamp: 2 },
     { role: 'toolResult', content: [{ type: 'text', text: 'secret tool output' }], timestamp: 3 },
     { role: 'assistant', content: [{ type: 'image' }], timestamp: 4 },
-  ]), [
+  ])
+  assert.deepEqual(messages.map(({ id: _id, ...message }) => message), [
     { role: 'user', text: 'hello', createdAt: '1970-01-01T00:00:00.001Z' },
     { role: 'assistant', text: 'world', createdAt: '1970-01-01T00:00:00.002Z' },
   ])
+  assert.ok(messages.every((message) => message.id.startsWith('pim_')))
 })
 
 test('chat credentials reject command-backed keys without executing them', async () => {
@@ -72,7 +74,9 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
   assert.equal(createdSession.ok, true)
 
   const history = await bridge.handle('chat.history', { cwd: '/work/proj', sessionId: 'pi_chat' })
-  assert.deepEqual(history.body, { messages: [{ role: 'user', text: 'earlier', createdAt: '1970-01-01T00:00:00.005Z' }] })
+  assert.deepEqual((history.body as { messages: Array<{ id: string; role: string; text: string; createdAt: string }> }).messages.map(({ id: _id, ...message }) => message), [{ role: 'user', text: 'earlier', createdAt: '1970-01-01T00:00:00.005Z' }])
+  assert.match((history.body as { cursor: { epoch: string } }).cursor.epoch, /^[A-Za-z0-9_-]{16,128}$/)
+  assert.equal((history.body as { cursor: { sequence: number } }).cursor.sequence, 0)
 
   const prompt = await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: '/literal prompt' })
   assert.deepEqual(prompt.body, { accepted: true })
@@ -82,4 +86,12 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
   const cancel = await bridge.handle('chat.cancel', { cwd: '/work/proj', sessionId: 'pi_chat' })
   assert.deepEqual(cancel.body, { canceled: true })
   assert.equal(aborted, 1)
+})
+
+test('bridge event subscriptions are explicit and idempotent', async () => {
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', new SidecarSessionCatalog(), true)
+  assert.deepEqual((await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })).body, { subscribed: true })
+  assert.deepEqual((await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })).body, { subscribed: true })
+  assert.deepEqual((await bridge.handle('chat.unsubscribe', { subscriptionId: 'sub.1' })).body, { unsubscribed: true })
+  assert.equal((await bridge.handle('chat.subscribe', { subscriptionId: '../bad' })).status, 400)
 })

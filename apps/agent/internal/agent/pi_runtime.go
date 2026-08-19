@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	piProtocolVersion    = "pi-bridge.v3"
+	piProtocolVersion    = "pi-bridge.v4"
 	piExpectedSDKVersion = "0.84.1"
 	piSDKPackage         = "@earendil-works/pi-coding-agent"
 	// piNodeVersionMajor/Minor is the minimum supported Node version for the
@@ -161,8 +161,9 @@ type piErrorFrame struct {
 }
 
 type piEventFrame struct {
-	Kind  string `json:"kind"`
-	Event string `json:"event"`
+	Kind  string          `json:"kind"`
+	Event string          `json:"event"`
+	Body  json.RawMessage `json:"body"`
 }
 
 // decodeFrameStrict decodes a frame line with strict per-kind rules (E12):
@@ -223,7 +224,10 @@ func decodeFrameStrict(data []byte) (piFrame, error) {
 		if err := decodeJSONExact(&f, data); err != nil {
 			return piFrame{}, fmt.Errorf("event frame: %w", err)
 		}
-		return piFrame{Kind: f.Kind, Event: f.Event}, nil
+		if f.Event != "pi" || len(f.Body) == 0 {
+			return piFrame{}, errors.New("invalid event frame")
+		}
+		return piFrame{Kind: f.Kind, Event: f.Event, Body: f.Body}, nil
 	default:
 		return piFrame{}, fmt.Errorf("unknown frame kind %q", kindOnly.Kind)
 	}
@@ -232,6 +236,13 @@ func decodeFrameStrict(data []byte) (piFrame, error) {
 type piPending struct {
 	ch  chan piFrame
 	gen int64
+}
+
+type piEventSubscriber struct {
+	token     uint64
+	sidecarID string
+	events    chan protocol.Envelope
+	reset     chan struct{}
 }
 
 // piGen binds a readLoop to the exact process generation it was launched for.
@@ -294,6 +305,11 @@ type PiRuntime struct {
 	// hung-supervisor kill: only IDs still pending settlement at grace expiry
 	// are treated as a true hang. Guarded by mu.
 	canceled map[string]struct{}
+	// Pi events are delivered only to explicit tunnel subscriptions.
+	eventSubscribers    map[string]piEventSubscriber
+	eventRestoring      map[string]uint64
+	nextEventSubscriber uint64
+	nextEventRequest    uint64
 
 	// launchFn starts the sidecar child with explicit paths. Per-instance and
 	// overridable so tests inject a controllable fake (e.g. a blocking launch)
@@ -328,13 +344,15 @@ func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
 		logger = zap.L()
 	}
 	rt := &PiRuntime{
-		config:       config,
-		logger:       logger,
-		readyTimeout: piReadyTimeout,
-		state:        PiStateStopped,
-		pending:      make(map[string]*piPending),
-		canceled:     make(map[string]struct{}),
-		hungGrace:    piHungGrace,
+		config:           config,
+		logger:           logger,
+		readyTimeout:     piReadyTimeout,
+		state:            PiStateStopped,
+		pending:          make(map[string]*piPending),
+		canceled:         make(map[string]struct{}),
+		eventSubscribers: make(map[string]piEventSubscriber),
+		eventRestoring:   make(map[string]uint64),
+		hungGrace:        piHungGrace,
 	}
 	// Launch hook. Per-instance and overridable for tests.
 	rt.launchFn = realLaunchProcessPaths
@@ -881,7 +899,7 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 	case "result", "error":
 		r.deliverPending(frame.ID, frame, pgen.gen)
 	case "event":
-		r.logger.Debug("pi event", zap.String("event", frame.Event))
+		r.broadcastEvent(frame, pgen.gen)
 	default:
 		r.logger.Warn("pi unknown frame kind", zap.String("kind", frame.Kind))
 	}
@@ -911,6 +929,50 @@ func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 	// it can never overwrite the new generation's result.
 	pgen.ch.finish(PiStateReady, nil)
 	r.logger.Info("pi sidecar ready", zap.String("sdkVersion", frame.SDKVersion))
+	clear(r.eventRestoring)
+	for subscriptionID, subscriber := range r.eventSubscribers {
+		r.eventRestoring[subscriptionID] = subscriber.token
+		go r.restoreSidecarEventSubscription(pgen.gen, subscriptionID, subscriber)
+	}
+}
+
+func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
+	var event protocol.PiChatEvent
+	if err := decodeJSONExact(&event, frame.Body); err != nil || event.Validate() != nil {
+		r.logger.Warn("pi event rejected", zap.Error(err))
+		return
+	}
+	if len(frame.Body) > protocol.MaxPiEventBytes {
+		r.logger.Warn("pi event rejected: too large")
+		return
+	}
+	r.mu.Lock()
+	if r.procGen != gen || r.state != PiStateReady {
+		r.mu.Unlock()
+		return
+	}
+	subscribers := make([]chan protocol.Envelope, 0, len(r.eventSubscribers))
+	for _, subscriber := range r.eventSubscribers {
+		subscribers = append(subscribers, subscriber.events)
+	}
+	r.mu.Unlock()
+	eventEnvelope := protocol.Envelope{Event: "pi", Body: frame.Body}
+	for _, events := range subscribers {
+		select {
+		case events <- eventEnvelope:
+		default:
+			// Keep the newest frame. The resulting sequence gap tells the Web
+			// client to repair from an authoritative history snapshot.
+			select {
+			case <-events:
+			default:
+			}
+			select {
+			case events <- eventEnvelope:
+			default:
+			}
+		}
+	}
 }
 
 // readyCapsToStrict converts decoded ready capabilities into the concrete
@@ -1014,7 +1076,7 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	}
 	return frame.ProtocolVersion == piProtocolVersion &&
 		frame.SDKVersion == piExpectedSDKVersion &&
-		caps.Health == true && caps.Chat == true && caps.Events == false && caps.Direct == false &&
+		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&
 		caps.ModelInvocation == false &&
 		caps.Projects == true && caps.SessionCatalog == true && caps.SessionCreate == true && caps.SessionClose == true && caps.MultiProject == true &&
 		caps.SDKPackage == piSDKPackage &&
@@ -1538,6 +1600,161 @@ func (r *PiRuntime) Handle(ctx context.Context, request protocol.Envelope) (prot
 	}
 }
 
+// SubscribeEvents installs the tunnel emitter and returns so the tunnel can
+// acknowledge the subscription. Context cancellation removes only this
+// generation, so a reused subscription ID cannot tear down its replacement.
+func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelope, emit func(protocol.Envelope) error) error {
+	if request.Method != http.MethodGet || request.Path != "/event" || request.SubscriptionID == "" || request.Target != protocol.RouteTargetPi || !r.IsReady() || !r.supportsEvents() {
+		return errors.New("invalid pi event subscription")
+	}
+	r.mu.Lock()
+	r.nextEventSubscriber++
+	token := r.nextEventSubscriber
+	sidecarSubscriptionID := fmt.Sprintf("sub.%d", token)
+	events := make(chan protocol.Envelope, 16)
+	reset := make(chan struct{}, 1)
+	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, events: events, reset: reset}
+	r.eventSubscribers[request.SubscriptionID] = subscriber
+	r.mu.Unlock()
+	if err := r.setSidecarEventSubscription(ctx, sidecarSubscriptionID, true); err != nil {
+		r.mu.Lock()
+		if subscriber := r.eventSubscribers[request.SubscriptionID]; subscriber.token == token {
+			delete(r.eventSubscribers, request.SubscriptionID)
+		}
+		if r.eventRestoring[request.SubscriptionID] == token {
+			delete(r.eventRestoring, request.SubscriptionID)
+		}
+		r.mu.Unlock()
+		return err
+	}
+	go func() {
+		resetCh := reset
+		emitEvent := func(event protocol.Envelope) {
+			if err := emit(event); err != nil {
+				r.logger.Debug("pi event subscriber emit failed", zap.Error(err))
+			}
+		}
+		for {
+			// A restoration failure must bypass a saturated event queue so Cloud
+			// closes the stale SSE bridge instead of leaving Web falsely live.
+			select {
+			case <-ctx.Done():
+				return
+			case <-resetCh:
+				emitEvent(protocol.Envelope{Event: "pi.reset"})
+				resetCh = nil
+				continue
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-resetCh:
+				emitEvent(protocol.Envelope{Event: "pi.reset"})
+				resetCh = nil
+			case event := <-events:
+				emitEvent(event)
+			}
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		r.mu.Lock()
+		if subscriber := r.eventSubscribers[request.SubscriptionID]; subscriber.token == token {
+			delete(r.eventSubscribers, request.SubscriptionID)
+		}
+		if r.eventRestoring[request.SubscriptionID] == token {
+			delete(r.eventRestoring, request.SubscriptionID)
+		}
+		r.mu.Unlock()
+		for attempt := 0; attempt < 3; attempt++ {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := r.setSidecarEventSubscription(cleanupCtx, sidecarSubscriptionID, false)
+			cancel()
+			if err == nil {
+				return
+			}
+			if attempt == 2 {
+				r.logger.Debug("pi event sidecar unsubscribe failed", zap.Error(err))
+			}
+		}
+	}()
+	return nil
+}
+
+func (r *PiRuntime) restoreSidecarEventSubscription(gen int64, subscriptionID string, subscriber piEventSubscriber) {
+	for attempt := 0; attempt < 3; attempt++ {
+		r.mu.Lock()
+		current, exists := r.eventSubscribers[subscriptionID]
+		valid := exists && current.token == subscriber.token && r.procGen == gen && r.state == PiStateReady
+		r.mu.Unlock()
+		if !valid {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := r.setSidecarEventSubscription(ctx, subscriber.sidecarID, true)
+		cancel()
+		if err == nil {
+			r.mu.Lock()
+			current, exists := r.eventSubscribers[subscriptionID]
+			stillCurrent := exists && current.token == subscriber.token && r.procGen == gen && r.state == PiStateReady
+			if stillCurrent && r.eventRestoring[subscriptionID] == subscriber.token {
+				delete(r.eventRestoring, subscriptionID)
+			}
+			r.mu.Unlock()
+			if !stillCurrent {
+				cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = r.setSidecarEventSubscription(cleanupCtx, subscriber.sidecarID, false)
+				cleanupCancel()
+			}
+			return
+		}
+	}
+	r.mu.Lock()
+	current, exists := r.eventSubscribers[subscriptionID]
+	stillCurrent := exists && current.token == subscriber.token && r.procGen == gen && r.state == PiStateReady
+	if stillCurrent {
+		delete(r.eventRestoring, subscriptionID)
+		r.setStateLocked(PiStateUnhealthy, PiErrUnavailable)
+	}
+	proc := r.proc
+	r.mu.Unlock()
+	if stillCurrent {
+		subscriber.reset <- struct{}{}
+		r.logger.Warn("pi event sidecar subscription restore failed", zap.String("subscriptionID", subscriptionID))
+		r.killProcess(proc)
+	}
+}
+
+func (r *PiRuntime) setSidecarEventSubscription(ctx context.Context, subscriptionID string, subscribe bool) error {
+	params, err := json.Marshal(map[string]string{"subscriptionId": subscriptionID})
+	if err != nil {
+		return err
+	}
+	operation := "chat.unsubscribe"
+	resultKey := "unsubscribed"
+	if subscribe {
+		operation = "chat.subscribe"
+		resultKey = "subscribed"
+	}
+	r.mu.Lock()
+	r.nextEventRequest++
+	requestSequence := r.nextEventRequest
+	r.mu.Unlock()
+	frame, err := r.writeRequest(ctx, fmt.Sprintf("event.%d", requestSequence), operation, params)
+	if err != nil {
+		return err
+	}
+	if frame.Kind != "result" || !frame.Ok || frame.Status != http.StatusOK {
+		return fmt.Errorf("pi event %s rejected", operation)
+	}
+	var body map[string]bool
+	if err := decodeJSONExact(&body, frame.Body); err != nil || len(body) != 1 || !body[resultKey] {
+		return fmt.Errorf("pi event %s response invalid", operation)
+	}
+	return nil
+}
+
 // rejectClientEnvelopeClaim rejects operator envelopes that carry client-only
 // claims. Cloud-generated requests set Type=request with Status=0/OK=false/
 // Error=""; anything else is a forged client claim. Path and Method are
@@ -1645,6 +1862,14 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if isPiChatOperation(cmd.Operation) && !r.supportsChat() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi chat is not supported by this sidecar"}, nil
 	}
+	if cmd.Operation == protocol.PiOpChatPrompt || cmd.Operation == protocol.PiOpChatCancel {
+		r.mu.Lock()
+		restoringEvents := len(r.eventRestoring) > 0
+		r.mu.Unlock()
+		if restoringEvents {
+			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "pi event subscriptions are recovering"}, nil
+		}
+	}
 	r.logger.Info("pi coding-agent request",
 		zap.String("operation", cmd.Operation),
 		zap.String("requestID", request.ID),
@@ -1688,6 +1913,12 @@ func (r *PiRuntime) supportsChat() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.caps != nil && r.caps.Chat
+}
+
+func (r *PiRuntime) supportsEvents() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caps != nil && r.caps.Events
 }
 
 // validateCodingAgentEnvelopeScope enforces operation-specific project path/ID
@@ -1879,7 +2110,7 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 		}
 		return nil
 	case protocol.PiOpChatHistory:
-		if err := expectSingleKey(raw, "messages"); err != nil {
+		if err := expectSingleKey(raw, "messages", "cursor", "status"); err != nil {
 			return err
 		}
 		var result protocol.PiChatHistoryResult
@@ -1890,6 +2121,12 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 			if err := message.Validate(); err != nil {
 				return fmt.Errorf("invalid chat message")
 			}
+		}
+		if err := result.Cursor.Validate(); err != nil {
+			return fmt.Errorf("invalid chat history cursor")
+		}
+		if result.Status != "busy" && result.Status != "idle" {
+			return fmt.Errorf("invalid chat history status")
 		}
 		return nil
 	case protocol.PiOpChatPrompt:

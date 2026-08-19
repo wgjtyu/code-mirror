@@ -367,8 +367,8 @@ func (rt *BackendRouter) piHealth() *backendHealth {
 	return h
 }
 
-// EventHandler returns a wrapped OpenCode event subscription handler, or nil
-// when OpenCode is not supported. Pi emits no tunnel events.
+// EventHandler routes event subscriptions by their stamped target. Pi and
+// OpenCode intentionally have independent streams and cursor domains.
 //
 // The returned wrapper participates in the router's active-call lifecycle: each
 // invocation checks whether the router has stopped and, if not, active-counts the
@@ -376,11 +376,10 @@ func (rt *BackendRouter) piHealth() *backendHealth {
 // before Stop but invoked after Stop returns nil without touching the backend.
 func (rt *BackendRouter) EventHandler() EventHandler {
 	rt.mu.Lock()
-	if rt.stopped || rt.opencode == nil {
+	if rt.stopped || (rt.opencode == nil && rt.pi == nil) {
 		rt.mu.Unlock()
 		return nil
 	}
-	handler := rt.opencode.proxy.SubscribeEvents
 	rt.mu.Unlock()
 
 	return func(ctx context.Context, env protocol.Envelope, emit func(protocol.Envelope) error) error {
@@ -392,7 +391,19 @@ func (rt *BackendRouter) EventHandler() EventHandler {
 		rt.active++
 		rt.mu.Unlock()
 		defer rt.decrementActive()
-		return handler(ctx, env, emit)
+		rt.mu.Lock()
+		pi, opencode := rt.pi, rt.opencode
+		rt.mu.Unlock()
+		if env.Target == protocol.RouteTargetPi {
+			if pi == nil {
+				return fmt.Errorf("pi events unavailable")
+			}
+			return pi.SubscribeEvents(ctx, env, emit)
+		}
+		if (env.Target == protocol.RouteTargetOpencode || env.Target == "") && opencode != nil {
+			return opencode.proxy.SubscribeEvents(ctx, env, emit)
+		}
+		return fmt.Errorf("unsupported event target")
 	}
 }
 
