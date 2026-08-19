@@ -19,12 +19,17 @@
     agent_release_update_url: "{{ agent_release_base_url }}/agent_version"
 
   tasks:
-    - name: Require Agent update metadata URL
+    - name: Require Agent Qiniu bucket
       ansible.builtin.assert:
         that:
           - agent_release_qiniu_bucket | length > 0
-          - agent_release_base_url is regex('^https://[^[:space:]\"\'\r\n]+$')
-        fail_msg: "Set code_mirror_agent_qiniu_bucket and code_mirror_agent_base_url in hosts.ini"
+        fail_msg: "Set code_mirror_agent_qiniu_bucket in [local:vars] of hosts.ini"
+
+    - name: Require Agent CDN base URL
+      ansible.builtin.assert:
+        that:
+          - agent_release_base_url is regex('^https://[^ \"\'\r\n]+$')
+        fail_msg: "Set code_mirror_agent_base_url to an HTTPS URL in [local:vars] of hosts.ini"
 
     - name: Require qshell
       ansible.builtin.command:
