@@ -1305,7 +1305,12 @@ export type PiCodingAgentOperation =
   | 'session.list'
   | 'session.create'
   | 'session.get'
-  | 'session.close';
+  | 'session.close'
+  | 'chat.history'
+  | 'chat.prompt'
+  | 'chat.cancel';
+
+export type PiChatMessage = { role: 'user' | 'assistant'; text: string; createdAt: string };
 
 // Discriminated request union: each operation accepts only its legal public
 // fields. The public request never carries cwd/nativeId — those are resolved
@@ -1315,7 +1320,10 @@ export type PiCodingAgentRequest =
   | { operation: 'session.list'; projectId: string }
   | { operation: 'session.create'; projectId: string; title?: string }
   | { operation: 'session.get'; sessionId: string }
-  | { operation: 'session.close'; sessionId: string };
+  | { operation: 'session.close'; sessionId: string }
+  | { operation: 'chat.history'; sessionId: string }
+  | { operation: 'chat.prompt'; sessionId: string; prompt: string }
+  | { operation: 'chat.cancel'; sessionId: string };
 
 async function piCodingAgentSend<T>(
   deviceId: string,
@@ -1410,6 +1418,19 @@ export async function closePiSession(
   );
 }
 
+export async function getPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatMessage[]> {
+  const data = await piCodingAgentSend<{ messages: PiChatMessage[] }>(deviceId, { operation: 'chat.history', sessionId }, options);
+  return data.messages ?? [];
+}
+
+export async function promptPiChat(deviceId: string, sessionId: string, prompt: string, options: RequestSignalOptions = {}): Promise<void> {
+  await piCodingAgentSend<{ accepted: true }>(deviceId, { operation: 'chat.prompt', sessionId, prompt }, options);
+}
+
+export async function cancelPiChat(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<void> {
+  await piCodingAgentSend<{ canceled: true }>(deviceId, { operation: 'chat.cancel', sessionId }, options);
+}
+
 export function isValidPiSessionId(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('pis_');
 }
@@ -1420,6 +1441,9 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'session.list' ||
     value === 'session.create' ||
     value === 'session.get' ||
-    value === 'session.close'
+    value === 'session.close' ||
+    value === 'chat.history' ||
+    value === 'chat.prompt' ||
+    value === 'chat.cancel'
   );
 }

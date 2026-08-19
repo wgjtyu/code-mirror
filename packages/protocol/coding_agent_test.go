@@ -182,3 +182,38 @@ func TestPiSessionValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestPiChatCommandsAreTextOnlyAndScoped(t *testing.T) {
+	valid := PiAgentCommand{Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "hello"}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid prompt rejected: %v", err)
+	}
+	for name, command := range map[string]PiAgentCommand{
+		"empty prompt":               {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1"},
+		"provider field unavailable": {Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "\x00"},
+		"history prompt":             {Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1", Prompt: "no"},
+		"cancel title":               {Operation: PiOpChatCancel, Cwd: "/work/project", NativeID: "native_1", Title: "no"},
+		"relative cwd":               {Operation: PiOpChatPrompt, Cwd: "project", NativeID: "native_1", Prompt: "hello"},
+	} {
+		if err := command.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
+func TestPiChatMessageValidate(t *testing.T) {
+	valid := PiChatMessage{Role: "assistant", Text: "hello", CreatedAt: testNow}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid message rejected: %v", err)
+	}
+	for name, message := range map[string]PiChatMessage{
+		"role":      {Role: "tool", Text: "hello", CreatedAt: testNow},
+		"empty":     {Role: "user", CreatedAt: testNow},
+		"nul":       {Role: "user", Text: "a\x00b", CreatedAt: testNow},
+		"timestamp": {Role: "user", Text: "hello", CreatedAt: "now"},
+	} {
+		if err := message.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}

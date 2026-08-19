@@ -1,12 +1,12 @@
 import { createInterface } from 'node:readline'
 import { stdin, stdout, stderr } from 'node:process'
-import { realpathSync, statSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v2'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v3'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -18,6 +18,7 @@ export const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 // result frame exceeding this is replaced with a small correlated error frame
 // rather than emitting a line the reader's scanner would reject.
 export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
+export const MAX_CHAT_TEXT_BYTES = 32 << 10
 
 export interface SidecarCapabilities {
   health: boolean
@@ -41,6 +42,9 @@ export type SidecarOperation =
   | 'session.create'
   | 'session.get'
   | 'session.close'
+  | 'chat.history'
+  | 'chat.prompt'
+  | 'chat.cancel'
   | 'diagnostics.capabilities'
   | 'diagnostics.health'
 
@@ -66,7 +70,12 @@ export type Frame =
   | { kind: 'error'; id?: string; error: string }
 
 interface AgentSessionRuntimeLike {
-  session: { id?: string; abort(): Promise<void> }
+  session: {
+    id?: string
+    messages?: unknown[]
+    prompt?(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (accepted: boolean) => void }): Promise<void>
+    abort(): Promise<void>
+  }
   dispose(): Promise<void>
 }
 
@@ -80,6 +89,9 @@ interface ActiveEntry {
   modifiedAt: string
   messageCount: number
   persisted: boolean
+  manager: SessionManagerInstance
+  chatReady: boolean
+  chatRun?: Promise<void>
 }
 
 export function activeKey(cwd: string, nativeId: string): string {
@@ -143,6 +155,7 @@ export class SidecarSessionCatalog {
   private readonly closing = new Map<string, Promise<void>>()
   private sessionManager: SessionManagerStatic | null = null
   private runtimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
+  private chatRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
 
   setSessionManager(manager: SessionManagerStatic): void {
     this.sessionManager = manager
@@ -177,6 +190,10 @@ export class SidecarSessionCatalog {
       }
     }
     return results
+  }
+
+  setChatRuntimeFactory(factory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>): void {
+    this.chatRuntimeFactory = factory
   }
 
   // underAnyRoot reports whether candidate (canonical) is equal to or nested
@@ -348,6 +365,8 @@ export class SidecarSessionCatalog {
       modifiedAt: nowIso(),
       messageCount: 0,
       persisted: false,
+      manager,
+      chatReady: false,
     }
     this.active.set(key, entry)
     return {
@@ -431,6 +450,8 @@ export class SidecarSessionCatalog {
       modifiedAt: match.modified.toISOString(),
       messageCount: match.messageCount,
       persisted: true,
+      manager,
+      chatReady: false,
     }
     this.active.set(activeKey(params.cwd, nativeId), stored)
     return {
@@ -536,6 +557,8 @@ export class SidecarSessionCatalog {
       modifiedAt: nowIso(),
       messageCount: 0,
       persisted: false,
+      manager: {} as SessionManagerInstance,
+      chatReady: false,
     }
     this.closing.set(key, this.disposeEntry(entry).finally(() => { this.closing.delete(key) }))
   }
@@ -572,17 +595,124 @@ export class SidecarSessionCatalog {
       active: false,
     }
   }
+
+  async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ messages: PiChatMessage[] }> {
+    const entry = await this.chatEntry(params)
+    return { messages: normalizeTextMessages(entry.runtime.session.messages || []) }
+  }
+
+  async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal }): Promise<{ accepted: true }> {
+    const entry = await this.chatEntry(params)
+    if (params.signal?.aborted) throw new Error('chat prompt canceled')
+    if (Buffer.byteLength(params.prompt, 'utf8') > MAX_CHAT_TEXT_BYTES || params.prompt.includes('\x00')) throw new Error('invalid chat prompt')
+    if (entry.chatRun) throw new Error('chat prompt already running')
+    const prompt = entry.runtime.session.prompt
+    if (!prompt) throw new Error('chat runtime does not support prompt')
+    if (entry.runtime.session.messages === undefined) throw new Error('chat runtime does not expose messages')
+    // preflightResult fires after Pi accepts the prompt but before its model run
+    // settles, keeping cancel and history responsive while the run continues.
+    let resolveAccepted!: () => void
+    let rejectAccepted!: (err: Error) => void
+    const accepted = new Promise<void>((resolve, reject) => { resolveAccepted = resolve; rejectAccepted = reject })
+    const run = prompt.call(entry.runtime.session, params.prompt, {
+      expandPromptTemplates: false,
+      preflightResult: (ok) => ok ? resolveAccepted() : rejectAccepted(new Error('chat prompt rejected')),
+    })
+    entry.chatRun = run.then(() => {
+      entry.modifiedAt = nowIso()
+      entry.messageCount = entry.runtime.session.messages?.length || entry.messageCount
+    }, () => {}).finally(() => { entry.chatRun = undefined })
+    await Promise.race([
+      accepted,
+      run.then(() => { throw new Error('chat prompt completed without acceptance') }),
+      abortPromise(params.signal, 'chat prompt canceled'),
+    ])
+    return { accepted: true }
+  }
+
+  async chatCancel(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ canceled: true }> {
+    const entry = await this.chatEntry(params)
+    if (params.signal?.aborted) throw new Error('chat cancel canceled')
+    await entry.runtime.session.abort()
+    return { canceled: true }
+  }
+
+  private async chatEntry(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ActiveEntry> {
+    await this.getSession(params)
+    const entry = this.activeEntry(params.cwd, params.sessionId)
+    if (!entry) throw new Error('session not active')
+    if (entry.chatReady) return entry
+    if (!this.chatRuntimeFactory) throw new Error('chat runtime unavailable')
+    if (params.signal?.aborted) throw new Error('chat operation canceled')
+    const runtime = await this.chatRuntimeFactory(entry.manager, entry.cwd)
+    if (params.signal?.aborted) {
+      await this.disposeRuntime(runtime)
+      throw new Error('chat operation canceled')
+    }
+    await this.disposeRuntime(entry.runtime)
+    entry.runtime = runtime
+    entry.chatReady = true
+    return entry
+  }
 }
 
-class PiBridge {
+export interface PiChatMessage {
+  role: 'user' | 'assistant'
+  text: string
+  createdAt: string
+}
+
+// normalizeTextMessages exposes only user and assistant text blocks. Tool,
+// thinking, image, and unknown SDK message shapes never cross the sidecar wire.
+export function normalizeTextMessages(messages: unknown[]): PiChatMessage[] {
+  const normalized: PiChatMessage[] = []
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue
+    const value = message as { role?: unknown; content?: unknown; timestamp?: unknown }
+    if (value.role !== 'user' && value.role !== 'assistant') continue
+    const rawText = typeof value.content === 'string'
+      ? value.content
+      : Array.isArray(value.content)
+        ? value.content.filter((part): part is { type: 'text'; text: string } => !!part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string').map((part) => part.text).join('')
+        : ''
+    const text = truncateChatText(rawText.replaceAll('\x00', ''))
+    if (!text) continue
+    if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
+    const time = new Date(value.timestamp)
+    if (Number.isNaN(time.valueOf())) continue
+    normalized.push({ role: value.role, text, createdAt: time.toISOString() })
+  }
+  return normalized.slice(-1000)
+}
+
+function truncateChatText(text: string): string {
+  if (Buffer.byteLength(text, 'utf8') <= MAX_CHAT_TEXT_BYTES) return text
+  let size = 0
+  let result = ''
+  for (const char of text) {
+    const bytes = Buffer.byteLength(char, 'utf8')
+    if (size + bytes > MAX_CHAT_TEXT_BYTES) break
+    result += char
+    size += bytes
+  }
+  return result
+}
+
+function abortPromise(signal: AbortSignal | undefined, message: string): Promise<never> {
+  if (!signal) return new Promise<never>(() => {})
+  if (signal.aborted) return Promise.reject(new Error(message))
+  return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error(message)), { once: true }))
+}
+
+export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
 
-  constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog) {
+  constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false) {
     this.catalog = catalog
     this.caps = {
       health: true,
-      chat: false,
+      chat,
       events: false,
       direct: false,
       modelInvocation: false,
@@ -648,6 +778,28 @@ class PiBridge {
           const result = await this.catalog.closeSession({ sessionId, cwd })
           return { status: 200, ok: true, body: result }
         }
+        case 'chat.history': {
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          return { status: 200, ok: true, body: await this.catalog.chatHistory({ sessionId, cwd, signal }) }
+        }
+        case 'chat.prompt': {
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          const prompt = typeof params.prompt === 'string' ? params.prompt : ''
+          if (!sessionId || !cwd || !prompt) return { status: 400, ok: false, body: { error: 'cwd, sessionId and prompt are required' } }
+          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          return { status: 200, ok: true, body: await this.catalog.chatPrompt({ sessionId, cwd, prompt, signal }) }
+        }
+        case 'chat.cancel': {
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          return { status: 200, ok: true, body: await this.catalog.chatCancel({ sessionId, cwd, signal }) }
+        }
         case 'diagnostics.capabilities':
           return { status: 200, ok: true, body: this.caps }
         case 'diagnostics.health':
@@ -675,7 +827,7 @@ function fatal(message: string): never {
   process.exit(1)
 }
 
-async function verifySdk(): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
+async function verifySdk(): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
   let mod: unknown
   try {
     mod = await import(EXPECTED_SDK_PACKAGE)
@@ -733,12 +885,12 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
     modelsPath: null,
   })
 
-  const createRuntimeFactory = async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
+  const createRuntimeFactoryFor = (modelRuntime: unknown) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
     const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
       const services = await sdk.createAgentSessionServices({
         cwd: options.cwd,
         agentDir: options.agentDir,
-        modelRuntime: sharedModelRuntime,
+        modelRuntime,
         resourceLoaderOptions: {
           noExtensions: true,
           noSkills: true,
@@ -767,7 +919,80 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
       dispose: async () => { await runtime.dispose() },
     }
   }
-  return { version, pkg: EXPECTED_SDK_PACKAGE, SessionManager, createRuntimeFactory }
+  // Chat uses only literal API keys or OAuth records from the local auth file.
+  // The SDK's normal file store resolves !command values via a shell, so it is
+  // deliberately not used here.
+  const chatModelRuntime = await (sdk.ModelRuntime as {
+    create(opts?: Record<string, unknown>): Promise<unknown>
+  }).create({
+    credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
+    refreshOnCreate: false,
+    allowModelNetwork: false,
+    modelsPath: null,
+  })
+  return {
+    version,
+    pkg: EXPECTED_SDK_PACKAGE,
+    SessionManager,
+    createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime),
+    createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime),
+  }
+}
+
+type StaticCredential =
+  | { type: 'api_key'; key?: string; env?: Record<string, string> }
+  | { type: 'oauth'; access: string; refresh: string; expires: number }
+
+// createStaticCredentialStore reads the Agent's credential file only for chat
+// and rejects command-backed values before the SDK can treat them as usable.
+export function createStaticCredentialStore(authPath: string): {
+  read(providerId: string): Promise<StaticCredential | undefined>
+  list(): Promise<readonly { providerId: string; type: StaticCredential['type'] }[]>
+  modify(providerId: string, fn: (current: undefined) => Promise<undefined>): Promise<undefined>
+  delete(providerId: string): Promise<void>
+} {
+  let credentials: Record<string, StaticCredential> | undefined
+  const load = (): Record<string, StaticCredential> => {
+    if (credentials) return credentials
+    let parsed: unknown = {}
+    try {
+      parsed = JSON.parse(readFileSync(authPath, 'utf8'))
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('failed to read local chat credentials')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid local chat credentials')
+    const result: Record<string, StaticCredential> = {}
+    for (const [providerId, raw] of Object.entries(parsed)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`invalid credential for provider ${providerId}`)
+      const credential = raw as Record<string, unknown>
+      if (credential.type === 'api_key') {
+        if (credential.key !== undefined && (typeof credential.key !== 'string' || credential.key.startsWith('!'))) {
+          throw new Error(`command-backed credentials are not supported for provider ${providerId}`)
+        }
+        if (credential.env !== undefined && (!credential.env || typeof credential.env !== 'object' || Array.isArray(credential.env) || !Object.values(credential.env).every((value) => typeof value === 'string'))) {
+          throw new Error(`invalid credential for provider ${providerId}`)
+        }
+        result[providerId] = { type: 'api_key', ...(typeof credential.key === 'string' ? { key: credential.key } : {}), ...(credential.env ? { env: credential.env as Record<string, string> } : {}) }
+      } else if (credential.type === 'oauth' && typeof credential.access === 'string' && typeof credential.refresh === 'string' && typeof credential.expires === 'number' && Number.isFinite(credential.expires)) {
+        result[providerId] = { type: 'oauth', access: credential.access, refresh: credential.refresh, expires: credential.expires }
+      } else {
+        throw new Error(`invalid credential for provider ${providerId}`)
+      }
+    }
+    credentials = result
+    return result
+  }
+  return {
+    async read(providerId) {
+      const credential = load()[providerId]
+      return credential ? structuredClone(credential) : undefined
+    },
+    async list() {
+      return Object.entries(load()).map(([providerId, credential]) => ({ providerId, type: credential.type }))
+    },
+    async modify(_providerId, fn) { return fn(undefined) },
+    async delete() {},
+  }
 }
 
 function writeFrame(frame: Frame): void {
@@ -931,11 +1156,12 @@ async function readLines(bridge: PiBridge): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const { version, pkg, SessionManager, createRuntimeFactory } = await verifySdk()
+  const { version, pkg, SessionManager, createRuntimeFactory, createChatRuntimeFactory } = await verifySdk()
   const catalog = new SidecarSessionCatalog()
   catalog.setSessionManager(SessionManager)
   catalog.setRuntimeFactory(createRuntimeFactory)
-  const bridge = new PiBridge(version, pkg, catalog)
+  catalog.setChatRuntimeFactory(createChatRuntimeFactory)
+  const bridge = new PiBridge(version, pkg, catalog, true)
 
   writeFrame({
     kind: 'ready',

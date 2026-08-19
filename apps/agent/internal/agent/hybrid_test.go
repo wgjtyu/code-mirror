@@ -549,7 +549,7 @@ const rl = r.createInterface({ input: process.stdin, terminal: false, crlfDelay:
 function writeFrame(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
-writeFrame({kind:"ready",version:process.version,sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v2",capabilities:{health:true,chat:false,events:false,direct:false,modelInvocation:false,projects:true,sessionCatalog:true,sessionCreate:true,sessionClose:true,multiProject:true,sdkPackage:"@earendil-works/pi-coding-agent",sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v2"}});
+writeFrame({kind:"ready",version:process.version,sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v3",capabilities:{health:true,chat:true,events:false,direct:false,modelInvocation:false,projects:true,sessionCatalog:true,sessionCreate:true,sessionClose:true,multiProject:true,sdkPackage:"@earendil-works/pi-coding-agent",sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v3"}});
 for await (const line of rl) {
   let p; try { p = JSON.parse(line); } catch { continue; }
   if (p && p.type === 'request') {

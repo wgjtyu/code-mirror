@@ -80,10 +80,10 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v2')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v3')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
-    assert.equal(ready.capabilities.chat, false)
+    assert.equal(ready.capabilities.chat, true)
 
     const dir1 = mkdtempSync(join(tmpdir(), 'cm-pi-test-1-'))
     const dir2 = mkdtempSync(join(tmpdir(), 'cm-pi-test-2-'))
@@ -256,13 +256,13 @@ test('real SDK catalog: malformed/unknown/oversized requests handled safely', as
   }
 })
 
-test('real SDK catalog: capabilities v2 truthfully reports no chat/model', async () => {
+test('real SDK catalog: capabilities v3 reports text chat without model control', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
-    assert.equal(ready.capabilities.chat, false)
+    assert.equal(ready.capabilities.chat, true)
     assert.equal(ready.capabilities.events, false)
     assert.equal(ready.capabilities.direct, false)
     assert.equal(ready.capabilities.modelInvocation, false)

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	piProtocolVersion    = "pi-bridge.v2"
+	piProtocolVersion    = "pi-bridge.v3"
 	piExpectedSDKVersion = "0.84.1"
 	piSDKPackage         = "@earendil-works/pi-coding-agent"
 	// piNodeVersionMajor/Minor is the minimum supported Node version for the
@@ -1014,7 +1014,7 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	}
 	return frame.ProtocolVersion == piProtocolVersion &&
 		frame.SDKVersion == piExpectedSDKVersion &&
-		caps.Health == true && caps.Chat == false && caps.Events == false && caps.Direct == false &&
+		caps.Health == true && caps.Chat == true && caps.Events == false && caps.Direct == false &&
 		caps.ModelInvocation == false &&
 		caps.Projects == true && caps.SessionCatalog == true && caps.SessionCreate == true && caps.SessionClose == true && caps.MultiProject == true &&
 		caps.SDKPackage == piSDKPackage &&
@@ -1642,6 +1642,9 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if err := cmd.Validate(); err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: err.Error()}, nil
 	}
+	if isPiChatOperation(cmd.Operation) && !r.supportsChat() {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi chat is not supported by this sidecar"}, nil
+	}
 	r.logger.Info("pi coding-agent request",
 		zap.String("operation", cmd.Operation),
 		zap.String("requestID", request.ID),
@@ -1677,6 +1680,16 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	return r.validateAndBuildEnvelope(request.ID, request.ProjectPath, request.ProjectID, cmd, frame)
 }
 
+func isPiChatOperation(operation string) bool {
+	return operation == protocol.PiOpChatHistory || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel
+}
+
+func (r *PiRuntime) supportsChat() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caps != nil && r.caps.Chat
+}
+
 // validateCodingAgentEnvelopeScope enforces operation-specific project path/ID
 // requirements BEFORE the sidecar is invoked, so a malformed scope never reaches
 // the sidecar. project.list must carry no project path/ID; all session operations
@@ -1687,7 +1700,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}
@@ -1715,8 +1728,10 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
+	case protocol.PiOpChatPrompt:
+		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "prompt": cmd.Prompt})
 	default:
 		return nil, fmt.Errorf("unknown operation")
 	}
@@ -1861,6 +1876,38 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 		}
 		if expectedNative != "" && result.SessionID != expectedNative {
 			return fmt.Errorf("close sessionId %q does not match expected %q", result.SessionID, expectedNative)
+		}
+		return nil
+	case protocol.PiOpChatHistory:
+		if err := expectSingleKey(raw, "messages"); err != nil {
+			return err
+		}
+		var result protocol.PiChatHistoryResult
+		if err := decodeJSONExact(&result, body); err != nil || len(result.Messages) > protocol.MaxPiHistoryMessages {
+			return fmt.Errorf("invalid chat history")
+		}
+		for _, message := range result.Messages {
+			if err := message.Validate(); err != nil {
+				return fmt.Errorf("invalid chat message")
+			}
+		}
+		return nil
+	case protocol.PiOpChatPrompt:
+		if err := expectSingleKey(raw, "accepted"); err != nil {
+			return err
+		}
+		var result protocol.PiChatPromptResult
+		if err := decodeJSONExact(&result, body); err != nil || !result.Accepted {
+			return fmt.Errorf("invalid chat prompt result")
+		}
+		return nil
+	case protocol.PiOpChatCancel:
+		if err := expectSingleKey(raw, "canceled"); err != nil {
+			return err
+		}
+		var result protocol.PiChatCancelResult
+		if err := decodeJSONExact(&result, body); err != nil || !result.Canceled {
+			return fmt.Errorf("invalid chat cancel result")
 		}
 		return nil
 	default:

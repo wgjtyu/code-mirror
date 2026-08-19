@@ -129,6 +129,12 @@ type piSessionActionRequest struct {
 	SessionID string `json:"sessionId"`
 }
 
+type piChatPromptRequest struct {
+	Operation string `json:"operation"`
+	SessionID string `json:"sessionId"`
+	Prompt    string `json:"prompt"`
+}
+
 type piSessionRow struct {
 	ID           string
 	DeviceID     string
@@ -388,6 +394,18 @@ var piOperationKeys = map[string]struct {
 		optional:  map[string]bool{},
 		noNull:    map[string]bool{},
 	},
+	protocol.PiOpChatHistory: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
+	protocol.PiOpChatPrompt: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true, "prompt": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
+	protocol.PiOpChatCancel: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
 }
 
 func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
@@ -427,8 +445,10 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel:
 		dst = &piSessionActionRequest{}
+	case protocol.PiOpChatPrompt:
+		dst = &piChatPromptRequest{}
 	default:
 		return "", nil, fmt.Errorf("unsupported operation: %s", operation)
 	}
@@ -675,9 +695,18 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("title too long")
 		}
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel:
 		var req piSessionActionRequest
-		if err := decodeJSONStrict(&req, body); err != nil {
+		if operation == protocol.PiOpChatPrompt {
+			var prompt piChatPromptRequest
+			if err := decodeJSONStrict(&prompt, body); err != nil {
+				return ctx, err
+			}
+			req.SessionID = prompt.SessionID
+			if len(prompt.Prompt) == 0 || len(prompt.Prompt) > protocol.MaxPiPromptBytes || strings.Contains(prompt.Prompt, "\x00") {
+				return ctx, piForbidden("invalid prompt")
+			}
+		} else if err := decodeJSONStrict(&req, body); err != nil {
 			return ctx, err
 		}
 		sessionID := strings.TrimSpace(req.SessionID)
@@ -692,7 +721,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piNotFound("session not found")
 		}
 		requiredRole := resourceRoleViewer
-		if operation == protocol.PiOpSessionClose {
+		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel {
 			requiredRole = resourceRoleOperator
 		}
 		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
@@ -744,9 +773,16 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
+		return cmd, nil
+	case protocol.PiOpChatPrompt:
+		var req piChatPromptRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return cmd, err
+		}
+		cmd.Cwd, cmd.NativeID, cmd.Prompt = authCtx.projectPath, authCtx.nativeID, req.Prompt
 		return cmd, nil
 	default:
 		return cmd, errors.New("unknown operation")
@@ -768,6 +804,12 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return s.respondSessionGet(w, deviceID, user, authCtx, response.Body)
 	case protocol.PiOpSessionClose:
 		return s.respondSessionClose(w, deviceID, user, authCtx, response.Body)
+	case protocol.PiOpChatHistory:
+		return respondPiChatHistory(w, response.Body)
+	case protocol.PiOpChatPrompt:
+		return respondPiChatPrompt(w, response.Body)
+	case protocol.PiOpChatCancel:
+		return respondPiChatCancel(w, response.Body)
 	default:
 		return piInternalServerError("unknown operation")
 	}
@@ -784,6 +826,42 @@ func decodeSidecarResponse(dst any, body json.RawMessage) error {
 		return errors.New("duplicate JSON keys")
 	}
 	return decodeJSONStrict(dst, body)
+}
+
+func respondPiChatHistory(w http.ResponseWriter, body json.RawMessage) error {
+	var result protocol.PiChatHistoryResult
+	if err := decodeSidecarResponse(&result, body); err != nil || len(result.Messages) > protocol.MaxPiHistoryMessages {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat.history response")
+		return nil
+	}
+	for _, message := range result.Messages {
+		if err := message.Validate(); err != nil {
+			writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat message")
+			return nil
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiChatPrompt(w http.ResponseWriter, body json.RawMessage) error {
+	var result protocol.PiChatPromptResult
+	if err := decodeSidecarResponse(&result, body); err != nil || !result.Accepted {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat.prompt response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiChatCancel(w http.ResponseWriter, body json.RawMessage) error {
+	var result protocol.PiChatCancelResult
+	if err := decodeSidecarResponse(&result, body); err != nil || !result.Canceled {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat.cancel response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
 }
 
 func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user User, body json.RawMessage) error {

@@ -16,6 +16,9 @@ const (
 	PiOpSessionCreate = "session.create"
 	PiOpSessionGet    = "session.get"
 	PiOpSessionClose  = "session.close"
+	PiOpChatHistory   = "chat.history"
+	PiOpChatPrompt    = "chat.prompt"
+	PiOpChatCancel    = "chat.cancel"
 )
 
 const (
@@ -28,6 +31,12 @@ const PiSessionIDPrefix = "pis_"
 const MaxPiTitleBytes = 256
 
 const MaxPiNativeIDBytes = 256
+
+// Pi chat is deliberately text-only. Provider selection, credentials, tools,
+// attachments, and arbitrary SDK options are not part of this wire contract.
+const MaxPiPromptBytes = 32 << 10
+
+const MaxPiHistoryMessages = 1000
 
 const MaxPiMessageCount = 1 << 30
 
@@ -167,6 +176,37 @@ type PiSessionCloseResult struct {
 	SessionID string `json:"sessionId"`
 }
 
+type PiChatMessage struct {
+	Role      string `json:"role"`
+	Text      string `json:"text"`
+	CreatedAt string `json:"createdAt"`
+}
+
+func (m PiChatMessage) Validate() error {
+	if m.Role != "user" && m.Role != "assistant" {
+		return fmt.Errorf("invalid chat role")
+	}
+	if m.Text == "" || len(m.Text) > MaxPiPromptBytes || strings.Contains(m.Text, "\x00") {
+		return fmt.Errorf("invalid chat text")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, m.CreatedAt); err != nil {
+		return fmt.Errorf("invalid chat timestamp: %w", err)
+	}
+	return nil
+}
+
+type PiChatHistoryResult struct {
+	Messages []PiChatMessage `json:"messages"`
+}
+
+type PiChatPromptResult struct {
+	Accepted bool `json:"accepted"`
+}
+
+type PiChatCancelResult struct {
+	Canceled bool `json:"canceled"`
+}
+
 type PiProject struct {
 	Cwd string `json:"cwd"`
 }
@@ -187,19 +227,20 @@ type PiAgentCommand struct {
 	Cwd       string `json:"cwd"`
 	Title     string `json:"title"`
 	NativeID  string `json:"nativeId"`
+	Prompt    string `json:"prompt"`
 }
 
 func (c PiAgentCommand) Validate() error {
 	switch c.Operation {
 	case PiOpProjectList:
-		if c.Cwd != "" || c.Title != "" || c.NativeID != "" {
+		if c.Cwd != "" || c.Title != "" || c.NativeID != "" || c.Prompt != "" {
 			return fmt.Errorf("project.list takes no params")
 		}
 	case PiOpSessionList:
 		if c.Cwd == "" {
 			return fmt.Errorf("cwd required")
 		}
-		if c.NativeID != "" {
+		if c.NativeID != "" || c.Prompt != "" {
 			return fmt.Errorf("nativeId not allowed")
 		}
 		if c.Title != "" {
@@ -209,7 +250,7 @@ func (c PiAgentCommand) Validate() error {
 		if c.Cwd == "" {
 			return fmt.Errorf("cwd required")
 		}
-		if c.NativeID != "" {
+		if c.NativeID != "" || c.Prompt != "" {
 			return fmt.Errorf("nativeId not allowed")
 		}
 		if len(c.Title) > MaxPiTitleBytes {
@@ -218,7 +259,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose:
+	case PiOpSessionGet, PiOpSessionClose, PiOpChatHistory, PiOpChatCancel:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}
@@ -228,8 +269,18 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
 			return fmt.Errorf("nativeId contains invalid characters")
 		}
-		if c.Title != "" {
+		if c.Title != "" || c.Prompt != "" {
 			return fmt.Errorf("title not allowed")
+		}
+	case PiOpChatPrompt:
+		if c.Cwd == "" || c.NativeID == "" || c.Prompt == "" {
+			return fmt.Errorf("cwd, nativeId and prompt required")
+		}
+		if c.Title != "" || len(c.Prompt) > MaxPiPromptBytes || strings.ContainsAny(c.Prompt, "\x00") {
+			return fmt.Errorf("invalid prompt")
+		}
+		if len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("nativeId contains invalid characters")
 		}
 	default:
 		return fmt.Errorf("unsupported operation: %s", c.Operation)

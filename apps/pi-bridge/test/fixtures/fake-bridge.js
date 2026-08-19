@@ -1,10 +1,10 @@
 const EXPECTED_SDK_VERSION = '0.84.1'
-const PROTOCOL_VERSION = 'pi-bridge.v2'
+const PROTOCOL_VERSION = 'pi-bridge.v3'
 const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 
 const capabilities = {
   health: true,
-  chat: false,
+  chat: true,
   events: false,
   direct: false,
   modelInvocation: false,
