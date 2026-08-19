@@ -224,6 +224,7 @@ export function mobileBackRoute(route: AppRoute, deviceCount?: number): AppRoute
       if (deviceCount === 1) return null;
       return { name: "devices" };
     case "sessions":
+      if (deviceCount === 1) return null;
       return { name: "projects", deviceId: route.deviceId };
     case "chat":
       return { name: "sessions", deviceId: route.deviceId, projectId: route.projectId };

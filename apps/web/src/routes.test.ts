@@ -189,7 +189,8 @@ describe("route codecs", () => {
     expect(mobileBackRoute({ name: "projects", deviceId: "dev_123" }, 1)).toBeNull();
     expect(mobileBackRoute({ name: "projects", deviceId: "dev_123" }, 2)).toEqual({ name: "devices" });
     expect(mobileBackRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" })).toEqual({ name: "projects", deviceId: "dev_123" });
-    expect(mobileBackRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, 1)).toEqual({ name: "projects", deviceId: "dev_123" });
+    expect(mobileBackRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, 1)).toBeNull();
+    expect(mobileBackRoute({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" }, 2)).toEqual({ name: "projects", deviceId: "dev_123" });
     expect(mobileBackRoute({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" });
     expect(mobileBackRoute({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" }, 1)).toEqual({ name: "sessions", deviceId: "dev_123", projectId: "proj_456" });
     expect(mobileBackRoute({ name: "todos", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" })).toEqual({ name: "chat", deviceId: "dev_123", projectId: "proj_456", sessionId: "ses_789" });

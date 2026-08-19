@@ -88,6 +88,26 @@ describe("Empty account deep-link resolution", () => {
 });
 
 describe("Desktop standalone route pages", () => {
+  it("shows a device back button from recent sessions when multiple devices exist", async () => {
+    mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/recent");
+
+    await screen.findByText("Mac");
+    expect(
+      screen.getByRole("button", { name: "Back to devices" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides the session back button when only one device exists", async () => {
+    mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+    renderApp("/devices/dev_1/projects/proj_1/sessions");
+
+    await screen.findByText("Build");
+    expect(
+      screen.queryByRole("button", { name: "Back to projects" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders the Inbox page at /inbox with standalone back button and title", async () => {
     mockFetch([...authenticatedMocks]);
     renderApp("/inbox");

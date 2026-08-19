@@ -1549,10 +1549,16 @@ export function App() {
       ? routeProjectId
       : "";
 
+  const canReturnToDevices = devices.length > 1;
   const onProjectBack =
-    currentRoute?.name === "projects" ? openDeviceList : undefined;
+    canReturnToDevices &&
+    (currentRoute?.name === "projects" ||
+      currentRoute?.name === "recentSessions")
+      ? openDeviceList
+      : undefined;
   const onSessionBack =
-    currentRoute?.name === "sessions" || currentRoute?.name === "chat"
+    canReturnToDevices &&
+    (currentRoute?.name === "sessions" || currentRoute?.name === "chat")
       ? () => openProjectList(currentRoute.deviceId)
       : undefined;
 
