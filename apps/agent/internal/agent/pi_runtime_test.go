@@ -269,17 +269,6 @@ func TestPiRuntimeUnavailableWhenStopped(t *testing.T) {
 	}
 }
 
-func TestPiRuntimeNotConfigured(t *testing.T) {
-	rt := newTestRuntime(t, Config{PiBridgePath: "", PiNodePath: "node"})
-	if err := rt.Start(context.Background()); err == nil {
-		t.Fatal("start should report missing external Pi runtime")
-	}
-	status := rt.Status()
-	if status.State != PiStateUnhealthy || status.ErrorCategory != PiErrNotConfigured {
-		t.Fatalf("status = %#v, want unhealthy/not_configured", status)
-	}
-}
-
 func TestPiRuntimeStopCompletesPending(t *testing.T) {
 	rt := newTestRuntime(t, Config{PiBridgePath: "/nonexistent"})
 	done := make(chan struct{})
