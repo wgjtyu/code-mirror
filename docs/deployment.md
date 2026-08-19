@@ -20,12 +20,12 @@ ansible-playbook -i deploy/hosts.ini deploy/agent-release.yml
 
 ## Pi Prerequisites
 
-Production Agent packages do not include Node.js, the Pi SDK, or npm
-dependencies. Users selecting the Pi backend must install Node.js 22.19 or
-newer, install `apps/pi-bridge` dependencies, and build `dist/main.js`. The
-Agent automatically discovers Node and the bridge; no path settings are
-required. The Agent uses the existing Code Mirror `pi-bridge.v2` protocol and
-does not invoke Pi's CLI or RPC mode.
+Production Agent packages include the Code Mirror bridge, but not Node.js or
+the Pi SDK dependencies. Users selecting the Pi backend only need Node.js 22.19
+or newer. On first use, the Agent installs the pinned Pi SDK with npm in its
+versioned cache directory. No path settings are required. The Agent uses the
+existing Code Mirror `pi-bridge.v2` protocol and does not invoke Pi's CLI or
+RPC mode.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 

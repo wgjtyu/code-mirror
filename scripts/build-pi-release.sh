@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the Agent release for one target. Pi is external to the Agent release:
-# users provide Node.js, the Pi SDK dependencies, and the Code Mirror bridge.
+# Build the Agent release for one target. The bridge is embedded; Node.js and
+# the Pi SDK dependencies are installed by the Agent on first Pi use.
 #
 # Usage: scripts/build-pi-release.sh <repo-root> <goos> <goarch>
 #
@@ -22,7 +22,10 @@ fi
 
 TARGET="${GOOS}/${GOARCH}"
 
-# Build the Wails Agent without the prod Pi bundle tag.
+bash "$REPO_ROOT/scripts/build-pi-bridge.sh" "$REPO_ROOT"
+bash "$REPO_ROOT/scripts/prepare-pi-bridge-assets.sh" "$REPO_ROOT"
+
+# Build the Wails Agent with the production tag; this embeds the bridge only.
 cd "$REPO_ROOT/apps/agent"
 EXTRA_FLAGS=()
 if [ "$GOOS" = "windows" ]; then
@@ -37,4 +40,4 @@ wails build -nocolour -tags prod \
   -o="code-mirror-agent_${GOOS}_${GOARCH}_${VERSION}" \
   -ldflags "-s -w -X main.BuildTime=${VERSION} -X main.GitTag=${VERSION} -X main.Environment=production -X main.UpdateURL=${UPDATE_URL} -X code-mirror/apps/agent/internal/agent.Version=${VERSION}"
 
-printf 'Built Agent for %s; Pi runtime is external\n' "$TARGET"
+printf 'Built Agent for %s; Pi bridge embedded; Node/Pi SDK external\n' "$TARGET"

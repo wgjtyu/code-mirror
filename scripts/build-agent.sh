@@ -11,6 +11,7 @@ mkdir -p "$OUT_DIR"
 # which delegates to build-pi-bridge.sh (fails clearly if prerequisites missing).
 if [ "${BUILD_PI_BRIDGE:-0}" = "1" ]; then
   bash "$ROOT_DIR/scripts/build-pi-bridge.sh" "$ROOT_DIR"
+  bash "$ROOT_DIR/scripts/prepare-pi-bridge-assets.sh" "$ROOT_DIR"
 fi
 
 go build \

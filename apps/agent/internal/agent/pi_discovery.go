@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -8,6 +9,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"code-mirror/apps/agent/internal/pibridgeembed"
 )
 
 const piMinimumNodeVersion = 22<<16 | 19<<8
@@ -17,12 +20,12 @@ type piRuntimePaths struct {
 	bridge string
 }
 
-func discoverPiRuntime() (piRuntimePaths, error) {
+func discoverPiRuntime(ctx context.Context) (piRuntimePaths, error) {
 	node, err := discoverNode()
 	if err != nil {
 		return piRuntimePaths{}, err
 	}
-	bridge, err := discoverPiBridge()
+	bridge, err := pibridgeembed.Materialize(ctx, node)
 	if err != nil {
 		return piRuntimePaths{}, err
 	}
@@ -66,27 +69,6 @@ func nodeVersion(path string) (int, bool) {
 		return 0, false
 	}
 	return major<<16 | minor<<8, true
-}
-
-func discoverPiBridge() (string, error) {
-	var candidates []string
-	if executable, err := os.Executable(); err == nil {
-		dir := filepath.Dir(executable)
-		candidates = append(candidates,
-			filepath.Join(dir, "pi-bridge", "dist", "main.js"),
-			filepath.Join(dir, "..", "Resources", "pi-bridge", "dist", "main.js"),
-			filepath.Join(dir, "..", "Resources", "pi-bridge", "main.js"),
-		)
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(cwd, "apps", "pi-bridge", "dist", "main.js"))
-	}
-	for _, candidate := range uniquePaths(candidates) {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, nil
-		}
-	}
-	return "", fmt.Errorf("Code Mirror pi-bridge was not found")
 }
 
 func uniquePaths(paths []string) []string {

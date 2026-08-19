@@ -547,7 +547,7 @@ func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
 	if r.config.PiNodePath != "" && r.config.PiBridgePath != "" {
 		nodePath, bridgePath = r.config.PiNodePath, r.config.PiBridgePath
 	} else {
-		paths, err := discoverPiRuntime()
+		paths, err := discoverPiRuntime(ctx)
 		if err != nil {
 			r.abortGen(gen, ch, PiErrNotConfigured, err)
 			return
