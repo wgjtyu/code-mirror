@@ -14,15 +14,23 @@
     agent_release_build_dir: "{{ playbook_dir }}/../build/bin"
     agent_release_source_dir: "{{ playbook_dir }}/../apps/agent"
     agent_release_version_path: "{{ playbook_dir }}/../build/agent_version"
+    agent_release_qiniu_bucket: "{{ code_mirror_agent_qiniu_bucket | default('', true) }}"
+    agent_release_base_url: "{{ code_mirror_agent_base_url | default('', true) }}"
     agent_release_update_url: "{{ code_mirror_agent_update_url | default('', true) }}"
 
   tasks:
     - name: Require Agent update metadata URL
       ansible.builtin.assert:
         that:
-          - agent_release_update_url | length > 0
-          - agent_release_update_url is regex('^https://[^[:space:]\"\'\r\n]+$')
-        fail_msg: "Set code_mirror_agent_update_url to an HTTPS agent_version URL in hosts.ini"
+          - agent_release_qiniu_bucket | length > 0
+          - agent_release_base_url is regex('^https://[^[:space:]\"\'\r\n]+$')
+          - agent_release_update_url == agent_release_base_url ~ '/agent_version'
+        fail_msg: "Set agent_release_qiniu_bucket, agent_release_base_url, and agent_release_update_url in hosts.ini"
+
+    - name: Require qshell
+      ansible.builtin.command:
+        cmd: which qshell
+      changed_when: false
 
     - name: Ensure release build directory exists
       ansible.builtin.file:
@@ -177,22 +185,46 @@
         mode: "0644"
         content: "{{ {'version': agent_release_version, 'downloadUrl': agent_release_download_urls | default({}), 'sha1': agent_release_sha1_map | default({}), 'incremental': agent_release_incremental_map | default({})} | to_nice_json }}\n"
 
-    - name: Upload release artifacts
+    - name: Upload release artifacts to Qiniu
       ansible.builtin.shell:
-        cmd: "{{ agent_release_upload_command }}"
-      environment:
-        artifact_path: "{{ item.path }}"
-        artifact_name: "{{ item.name }}"
-      when: agent_release_upload_command | length > 0
+        cmd: "qshell rput --overwrite {{ agent_release_qiniu_bucket | quote }} {{ item.name | quote }} {{ item.path | quote }}"
       loop: "{{ agent_release_artifacts + (agent_release_incremental_artifacts | default([])) }}"
 
-    - name: Upload version metadata
+    - name: Upload version metadata to Qiniu
       ansible.builtin.shell:
-        cmd: "{{ agent_release_upload_command }}"
-      environment:
-        artifact_path: "{{ agent_release_version_path }}"
-        artifact_name: agent_version
-      when: agent_release_upload_command | length > 0
+        cmd: "qshell rput --overwrite {{ agent_release_qiniu_bucket | quote }} agent_version {{ agent_release_version_path | quote }}"
+
+    - name: Refresh CDN cache for Agent metadata
+      ansible.builtin.command:
+        argv:
+          - qshell
+          - cdnrefresh
+        stdin: "{{ agent_release_update_url }}"
+      register: agent_release_cdnrefresh
+      changed_when: agent_release_cdnrefresh.rc == 0
+
+    - name: Fetch uploaded Agent metadata
+      ansible.builtin.uri:
+        url: "{{ agent_release_update_url }}?release={{ agent_release_version }}"
+        method: GET
+        headers:
+          Cache-Control: no-cache
+          Pragma: no-cache
+        return_content: true
+        force: true
+      register: agent_release_remote_version
+      retries: 12
+      delay: 5
+      until:
+        - agent_release_remote_version.status == 200
+        - agent_release_remote_version.content | length > 0
+        - (agent_release_remote_version.content | from_json).version == agent_release_version
+
+    - name: Verify uploaded Agent metadata matches local metadata
+      ansible.builtin.assert:
+        that:
+          - (agent_release_remote_version.content | from_json) == (lookup('file', agent_release_version_path) | from_json)
+        fail_msg: "Remote agent_version does not match the locally generated metadata"
 
     - name: Print release output
       ansible.builtin.debug:
