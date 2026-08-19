@@ -439,7 +439,7 @@ func buildBridge(ctx context.Context, bridgeDir, bridgeStaging string, t Target)
 		return fmt.Errorf("npm prune: %w", err)
 	}
 	// Copy the production runtime into staging: dist + package.json + node_modules.
-	for _, name := range []string{"dist", "package.json", "package-lock.json", "node_modules"} {
+	for _, name := range []string{"dist", "package.json", "package-lock.json", "node_modules", "THIRD_PARTY_NOTICES.md"} {
 		src := filepath.Join(work, name)
 		if _, err := os.Stat(src); err != nil {
 			continue
