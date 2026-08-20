@@ -8,7 +8,9 @@ import {
   Session,
   fetchCurrentProject,
   isAbortError,
-  listPiProjects,
+  isValidPiSessionId,
+  isPiProjectWorkspaceKey,
+  piProjectIdFromWorkspaceKey,
   listResourceProjects,
   resolveProject,
   resolveSession,
@@ -589,6 +591,43 @@ export function App() {
     isRoutedSessionMatch && attachmentsAuthoritativelyReady && attachmentsReady;
   const composerAttachments = isRoutedSessionMatch ? promptAttachments : [];
 
+  useEffect(() => {
+    if (
+      !isValidPiSessionId(selectedSessionId) ||
+      !composerAttachmentsReady ||
+      promptAttachments.length === 0 ||
+      !attachmentToken ||
+      !currentUser?.id
+    ) return;
+    const target = {
+      ownerUserId: currentUser.id,
+      deviceId: selectedDeviceId,
+      sessionId: selectedSessionId,
+      token: attachmentToken,
+    };
+    let canceled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clear = async (attempt: number) => {
+      const cleared = await clearAttachmentsAfterSend(target);
+      if (!cleared && !canceled && attempt < 3) {
+        retryTimer = setTimeout(() => { void clear(attempt + 1); }, 1000 * attempt);
+      }
+    };
+    void clear(1);
+    return () => {
+      canceled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+    };
+  }, [
+    attachmentToken,
+    clearAttachmentsAfterSend,
+    composerAttachmentsReady,
+    currentUser?.id,
+    promptAttachments.length,
+    selectedDeviceId,
+    selectedSessionId,
+  ]);
+
   const recentDiscoveryRef = useRef<string>("");
   const recentDiscoveryPassRef = useRef(0);
   const recentActivationRef = useRef({ identity: "", key: 0, controller: null as AbortController | null });
@@ -826,6 +865,7 @@ export function App() {
   useConsoleBootstrap({
     auth,
     backendKind: devices.find((device) => device.id === selectedDeviceId)?.backendKind,
+    backendResolved: devices.some((device) => device.id === selectedDeviceId),
     refreshDevices,
     refreshMyShares,
     refreshPendingPermissions,
@@ -973,31 +1013,16 @@ export function App() {
       let projectId: string | undefined;
       let worktree: string;
       if (!supportsOpenCode(backendKind)) {
-        stage = "resolve Pi project";
-        const projects = await listPiProjects(deviceId, { signal: controller.signal });
-        const project = projects.find((entry) => piProjectPathMatches(entry.cwd, directory));
-        if (!project) {
-          throw new Error(
-            projects.length === 0
-              ? "no Pi projects found; configure workspace roots on the Agent"
-              : `no Pi project found for ${directory}`,
-          );
-        }
-        if (!isCurrentRequest()) return;
-        // Pi catalog IDs are durable resource IDs. The generic project-resource
-        // list deliberately omits Pi projects, so navigate with this ID directly.
-        openProjectSessions(project.id);
-        return;
-      } else {
-        // Resolve the requested directory against OpenCode's current project
-        // endpoint, then locate the durable project resource Cloud persisted.
-        const project = await fetchCurrentProject(deviceId, directory, {
-          signal: controller.signal,
-          throwOnError: true,
-        });
-        worktree = project.worktree;
-        projectId = project.id;
+        throw new Error("select a Pi project from the catalog");
       }
+      // Resolve the requested directory against OpenCode's current project
+      // endpoint, then locate the durable project resource Cloud persisted.
+      const project = await fetchCurrentProject(deviceId, directory, {
+        signal: controller.signal,
+        throwOnError: true,
+      });
+      worktree = project.worktree;
+      projectId = project.id;
       if (!isCurrentRequest()) return;
       stage = "load durable project resource";
       // Listing project resources directly (instead of going through the
@@ -1229,13 +1254,19 @@ export function App() {
   const models = useModelManagement({
     activeDirectory,
     auth,
-    enabled: Boolean(derived.selectedDevice),
+    enabled:
+      Boolean(derived.selectedDevice) &&
+      supportsOpenCode(derived.selectedDevice?.backendKind) &&
+      !isPiProjectWorkspaceKey(activeDirectory) &&
+      !isValidPiSessionId(selectedSessionId),
     modelLimits,
     refreshModelLimits,
     selectedDeviceId,
     selectedSession: derived.selectedSession,
   });
-  const modelOptions = mergeModels(models, modelLimits);
+  const modelOptions = isPiProjectWorkspaceKey(activeDirectory) || isValidPiSessionId(selectedSessionId)
+    ? []
+    : mergeModels(models, modelLimits);
 
   useIdleProjectPromotion({
     enabled: currentRoute?.name === "projects",
@@ -1258,6 +1289,7 @@ export function App() {
     createNotification,
     busyAction,
     canCreateSession: derived.canCreateSession,
+    currentUserId: currentUser?.id || "",
     deviceName: derived.selectedDevice?.name || "",
     isMobileConsole: Boolean(isMobileConsole),
     loadSessions,
@@ -1287,8 +1319,9 @@ export function App() {
         (p) =>
           p.deviceId === selectedDeviceId && p.directory === session.directory,
       );
-      if (project && session.id) {
-        navigate(chatPath(selectedDeviceId, project.id, session.id));
+      const projectId = project?.id || piProjectIdFromWorkspaceKey(session.directory || "");
+      if (projectId && session.id) {
+        navigate(chatPath(selectedDeviceId, projectId, session.id));
       }
     },
   });
@@ -1597,6 +1630,11 @@ export function App() {
     devicesRefreshing,
     eventState,
     handleOpenProject: (path: string) => {
+      const piProjectId = piProjectIdFromWorkspaceKey(path);
+      if (piProjectId) {
+        openProjectSessions(piProjectId);
+        return;
+      }
       void openProjectPath(path);
     },
     onProjectBack,
@@ -2093,16 +2131,6 @@ function projectResourceForDirectory(
     (project) =>
       project.deviceId === deviceId && project.directory === directory,
   );
-}
-
-function piProjectPathMatches(cwd: string, directory: string) {
-  const normalize = (value: string) => value.trim().replaceAll("\\", "/").replace(/\/+$/, "");
-  const canonical = normalize(cwd);
-  const requested = normalize(directory);
-  const isWindowsPath = /^[a-z]:\//i.test(canonical) || /^[a-z]:\//i.test(requested);
-  return isWindowsPath
-    ? canonical.toLowerCase() === requested.toLowerCase()
-    : canonical === requested;
 }
 
 export function isCurrentNotificationTarget(

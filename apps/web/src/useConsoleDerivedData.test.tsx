@@ -87,3 +87,30 @@ describe("useConsoleDerivedData restart capability", () => {
     expect(result.current.canRestartServe).toBe(false);
   });
 });
+
+describe("useConsoleDerivedData Pi access roles", () => {
+  it("allows a Pi project operator to create sessions despite viewer device access", () => {
+    const { result } = renderHook(() => useConsoleDerivedData({
+      ...baseInputs(),
+      activeDirectory: "pi-project:pip_1",
+      devices: [device({ id: "dev_1", accessRole: "viewer", backendKind: "hybrid" })],
+      recentProjects: [{ id: "pip_1", worktree: "pi-project:pip_1", accessRole: "operator" }],
+    }));
+
+    expect(result.current.canCreateSession).toBe(true);
+  });
+
+  it("allows a Pi session operator to send despite viewer project and device access", () => {
+    const { result } = renderHook(() => useConsoleDerivedData({
+      ...baseInputs(),
+      activeDirectory: "pi-project:pip_1",
+      devices: [device({ id: "dev_1", accessRole: "viewer", backendKind: "hybrid" })],
+      recentProjects: [{ id: "pip_1", worktree: "pi-project:pip_1", accessRole: "viewer" }],
+      selectedSessionId: "pis_1",
+      sessions: [{ id: "pis_1", directory: "pi-project:pip_1", accessRole: "operator" }],
+    }));
+
+    expect(result.current.selectedSessionViewOnly).toBe(false);
+    expect(result.current.sessionAccessRoles.pis_1).toBe("operator");
+  });
+});

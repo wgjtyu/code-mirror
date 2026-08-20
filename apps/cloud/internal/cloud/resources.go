@@ -114,7 +114,7 @@ type projectResource struct {
 	DeviceID          string     `json:"deviceId"`
 	BackendKind       string     `json:"backendKind"`
 	OwnerUserID       string     `json:"ownerUserId"`
-	Directory         string     `json:"directory"`
+	Directory         string     `json:"directory,omitempty"`
 	OpencodeProjectID string     `json:"opencodeProjectId,omitempty"`
 	Title             string     `json:"title,omitempty"`
 	VCS               string     `json:"vcs,omitempty"`
@@ -1114,7 +1114,7 @@ func (s *resourceStore) upsertPiProjectBatch(ctx context.Context, ownerUserID st
 		if id == "" || directory == "" {
 			continue
 		}
-		title := filepath.Base(directory)
+		title := "Pi project"
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

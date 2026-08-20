@@ -13,9 +13,9 @@ const mockedOpencode = vi.mocked(opencode);
 function setup(pending = ["pending-a", "pending-b"], pendingSessions: Record<string, { projectPath?: string; deviceId?: string }> = {
   "pending-a": { projectPath: "/project/a" },
   "pending-b": { projectPath: "/project/b" },
-}) {
+}, selectedSessionId = "selected") {
   const selectedDeviceIdRef = { current: "device" };
-  const selectedSessionIdRef = { current: "selected" };
+  const selectedSessionIdRef = { current: selectedSessionId };
   const activeDirectoryRef = { current: "/project/a" };
   const notifyTaskCompleted = vi.fn();
   const setSessionStatusDetail = vi.fn();
@@ -70,6 +70,12 @@ describe("useSessionStatusRefresh pending semantics", () => {
     await act(async () => { await request; });
     expect(notifyTaskCompleted).not.toHaveBeenCalled();
     expect(setSessionStatusDetail).not.toHaveBeenCalled();
+  });
+
+  it("does not request OpenCode status for Pi sessions", async () => {
+    const { result } = setup([], {}, "pis_selected");
+    await act(async () => { await result.result.current.refreshSelectedSessionStatus("selected-session"); });
+    expect(mockedOpencode).not.toHaveBeenCalled();
   });
 
   it("cleans up pending sessions missing from a successful response", async () => {

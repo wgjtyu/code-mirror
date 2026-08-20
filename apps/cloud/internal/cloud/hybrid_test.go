@@ -979,10 +979,12 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	if ownerRec.Code != http.StatusOK {
 		t.Fatalf("owner project.list status = %d, want 200 (body: %s)", ownerRec.Code, ownerRec.Body.String())
 	}
+	if strings.Contains(ownerRec.Body.String(), dir) || strings.Contains(ownerRec.Body.String(), `"cwd"`) {
+		t.Fatalf("owner project.list leaked workspace path: %s", ownerRec.Body.String())
+	}
 	var ownerResp struct {
 		Projects []struct {
-			ID  string `json:"id"`
-			Cwd string `json:"cwd"`
+			ID string `json:"id"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(ownerRec.Body).Decode(&ownerResp); err != nil {
@@ -1030,11 +1032,13 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	if createRec.Code != http.StatusOK {
 		t.Fatalf("owner session.create status = %d, want 200 (body: %s)", createRec.Code, createRec.Body.String())
 	}
+	if strings.Contains(createRec.Body.String(), dir) || strings.Contains(createRec.Body.String(), `"cwd"`) {
+		t.Fatalf("owner session.create leaked workspace path: %s", createRec.Body.String())
+	}
 	var createResp struct {
 		Session struct {
 			ID        string `json:"id"`
 			ProjectID string `json:"projectId"`
-			Cwd       string `json:"cwd"`
 			Title     string `json:"title"`
 		} `json:"session"`
 	}
@@ -1046,9 +1050,6 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	}
 	if createResp.Session.ProjectID != preservedID {
 		t.Fatalf("owner session.create returned projectId = %q, want preserved %q", createResp.Session.ProjectID, preservedID)
-	}
-	if createResp.Session.Cwd != dir {
-		t.Fatalf("owner session.create returned cwd = %q, want %q", createResp.Session.Cwd, dir)
 	}
 	if createResp.Session.Title != "Preserved Pi Session" {
 		t.Fatalf("owner session.create returned title = %q, want 'Preserved Pi Session'", createResp.Session.Title)

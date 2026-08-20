@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
+import { SessionManager } from '@earendil-works/pi-coding-agent'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const distMain = join(__dirname, '..', 'dist', 'main.js')
@@ -23,9 +24,9 @@ function scrubProviderEnv() {
   return env
 }
 
-function startRealBridge() {
+function startRealBridge(envOverride: Record<string, string> = {}) {
   return spawn(process.execPath, [distMain], {
-    env: scrubProviderEnv(),
+    env: { ...scrubProviderEnv(), ...envOverride },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 }
@@ -179,6 +180,51 @@ test('real SDK catalog: session.list create get close cycle under PI_OFFLINE', a
   } finally {
     child.kill()
     await once(child, 'exit').catch(() => {})
+  }
+})
+
+test('real SDK chat history reads restored AgentSession state', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'persisted history', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'persisted reply' }],
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 6,
+    })
+    const nativeId = manager.getSessionId()
+
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)]) // ready
+    writeOp(child, 'history-1', 'chat.history', { cwd: projectDir, sessionId: nativeId })
+    const history = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+
+    assert.equal(history.ok, true, JSON.stringify(history))
+    assert.deepEqual(history.body.messages.map(({ id: _id, ...message }: { id: string; role: string; text: string; createdAt: string }) => message), [
+      { role: 'user', text: 'persisted history', createdAt: '1970-01-01T00:00:00.005Z' },
+      { role: 'assistant', text: 'persisted reply', createdAt: '1970-01-01T00:00:00.006Z' },
+    ])
+    assert.equal(history.body.status, 'idle')
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
   }
 })
 

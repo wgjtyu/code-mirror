@@ -2,11 +2,12 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionCommands } from "./useSessionCommands";
 import { useWebStore } from "./store";
-import { cancelPiChat, opencode } from "./api";
+import { cancelPiChat, createPiSession, opencode } from "./api";
 
-vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), opencode: vi.fn() }));
+vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), createPiSession: vi.fn(), opencode: vi.fn() }));
 const mockedOpencode = vi.mocked(opencode);
 const mockedCancelPiChat = vi.mocked(cancelPiChat);
+const mockedCreatePiSession = vi.mocked(createPiSession);
 
 const source = { id: "ses_1", title: "Old", directory: "/repo" };
 const other = { id: "ses_2", title: "Other", directory: "/repo" };
@@ -14,7 +15,7 @@ const other = { id: "ses_2", title: "Other", directory: "/repo" };
 function baseOptions() {
   const state = useWebStore.getState();
   return {
-    activeDirectory: "/active",
+    activeDirectory: "/active", currentUserId: "usr_1",
     addNotificationHistory: vi.fn(), busyAction: null, canCreateSession: true, isMobileConsole: false,
     createNotification: vi.fn(async () => {}), deviceName: "dev name",
     loadSessions: vi.fn(async () => {}), promptWithoutSession: "", projectPathInput: "/input",
@@ -165,7 +166,75 @@ describe("useSessionCommands restartCurrentServe", () => {
 });
 
 describe("useSessionCommands Pi chat", () => {
-  beforeEach(() => { mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); });
+  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); mockedCreatePiSession.mockReset(); });
+
+  it("creates a Pi session without using the OpenCode session API", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "pi-project:pip_project" });
+    mockedCreatePiSession.mockResolvedValue({
+      id: "pis_new",
+      deviceId: "dev_1",
+      projectId: "pip_project",
+      accessRole: "owner",
+      title: "Pi session",
+      messageCount: 0,
+      persisted: false,
+      active: true,
+    });
+    const onSessionCreated = vi.fn();
+    const options = { ...baseOptions(), activeDirectory: "pi-project:pip_project", sessions: [], onSessionCreated };
+    const { result } = renderHook(() => useSessionCommands(options));
+
+    await act(async () => { await result.current.createSession(); });
+
+    expect(mockedCreatePiSession).toHaveBeenCalledWith("dev_1", "pip_project");
+    expect(mockedOpencode).not.toHaveBeenCalled();
+    expect(useWebStore.getState().selectedSessionId).toBe("pis_new");
+    expect(onSessionCreated).toHaveBeenCalledWith(expect.objectContaining({
+      id: "pis_new",
+      directory: "pi-project:pip_project",
+    }));
+  });
+
+  it("does not apply a Pi session created after the workspace changes", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "pi-project:pip_project" });
+    let resolveCreate!: (session: Awaited<ReturnType<typeof createPiSession>>) => void;
+    mockedCreatePiSession.mockImplementation(() => new Promise((resolve) => { resolveCreate = resolve; }));
+    const onSessionCreated = vi.fn();
+    const options = { ...baseOptions(), activeDirectory: "pi-project:pip_project", sessions: [], onSessionCreated };
+    const { result } = renderHook(() => useSessionCommands(options));
+    let createRequest!: Promise<void>;
+
+    await act(async () => { createRequest = result.current.createSession(); });
+    useWebStore.setState({ selectedDeviceId: "dev_2", activeProjectPath: "pi-project:pip_other" });
+    await act(async () => {
+      resolveCreate({ id: "pis_stale", deviceId: "dev_1", projectId: "pip_project", accessRole: "owner", messageCount: 0, persisted: false, active: true });
+      await createRequest;
+    });
+
+    expect(onSessionCreated).not.toHaveBeenCalled();
+    expect(useWebStore.getState().selectedSessionId).not.toBe("pis_stale");
+  });
+
+  it("does not apply a Pi session created before an account ABA switch", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "pi-project:pip_project" });
+    let resolveCreate!: (session: Awaited<ReturnType<typeof createPiSession>>) => void;
+    mockedCreatePiSession.mockImplementation(() => new Promise((resolve) => { resolveCreate = resolve; }));
+    let options = { ...baseOptions(), activeDirectory: "pi-project:pip_project", sessions: [], currentUserId: "usr_a" };
+    const { result, rerender } = renderHook(() => useSessionCommands(options));
+    let createRequest!: Promise<void>;
+
+    await act(async () => { createRequest = result.current.createSession(); });
+    options = { ...options, currentUserId: "usr_b" };
+    rerender();
+    options = { ...options, currentUserId: "usr_a" };
+    rerender();
+    await act(async () => {
+      resolveCreate({ id: "pis_stale", deviceId: "dev_1", projectId: "pip_project", accessRole: "owner", messageCount: 0, persisted: false, active: true });
+      await createRequest;
+    });
+
+    expect(useWebStore.getState().selectedSessionId).not.toBe("pis_stale");
+  });
 
   it("cancels Pi chat without using the OpenCode abort API", async () => {
     mockedCancelPiChat.mockResolvedValue(undefined);
@@ -175,6 +244,15 @@ describe("useSessionCommands Pi chat", () => {
     await act(async () => { await result.current.abortSelectedSession(); });
 
     expect(mockedCancelPiChat).toHaveBeenCalledWith("dev_1", "pis_1");
+    expect(mockedOpencode).not.toHaveBeenCalled();
+  });
+
+  it("does not regenerate Pi session titles through OpenCode", async () => {
+    const options = baseOptions();
+    const { result } = renderHook(() => useSessionCommands(options));
+    await act(async () => {
+      await result.current.regenerateSessionTitle({ id: "pis_1", title: "Pi", directory: "pi-project:pip_project" });
+    });
     expect(mockedOpencode).not.toHaveBeenCalled();
   });
 });

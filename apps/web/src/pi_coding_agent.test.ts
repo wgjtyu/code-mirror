@@ -32,7 +32,7 @@ afterEach(() => {
 describe("piCodingAgent api", () => {
   it("posts project.list with only operation field", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ projects: [{ id: "proj_x", cwd: "/work" }] }), { status: 200 }),
+      new Response(JSON.stringify({ projects: [{ id: "proj_x", deviceId: "dev_1", title: "Pi project" }] }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
     const result = await listPiProjects("dev_1")
@@ -142,18 +142,19 @@ describe("isValidPiOperation", () => {
 })
 
 describe("PiSession type", () => {
-  it("requires projectId and has no nativeId field", () => {
+  it("requires projectId and has no nativeId or cwd field", () => {
     const s: PiSession = {
       id: "pis_x",
       deviceId: "d",
       projectId: "proj_x",
+      accessRole: "owner",
       persisted: false,
       active: true,
-      cwd: "/w",
       messageCount: 0,
     }
     expect(s.projectId).toBe("proj_x")
     expect(JSON.stringify(s)).not.toContain("nativeId")
+    expect(JSON.stringify(s)).not.toContain("cwd")
     expect(JSON.stringify(s)).not.toContain("path")
   })
 })

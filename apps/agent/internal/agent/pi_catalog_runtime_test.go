@@ -79,9 +79,11 @@ func TestPiRuntimeLogsCatalogOperationAndWorkspaceRootCount(t *testing.T) {
 		t.Fatalf("catalog log entries = %d, want 1", len(entries))
 	}
 	fields := entries[0].ContextMap()
-	roots, ok := fields["workspaceRoots"].([]interface{})
-	if fields["operation"] != string(protocol.PiOpProjectList) || fields["requestID"] != "catalog-request" || fields["workspaceRootCount"] != int64(1) || fields["workspaceRootsValid"] != true || !ok || len(roots) != 1 || roots[0] != rt.workspaceRoots[0] {
+	if fields["operation"] != string(protocol.PiOpProjectList) || fields["requestID"] != "catalog-request" || fields["workspaceRootCount"] != int64(1) || fields["workspaceRootsValid"] != true {
 		t.Fatalf("catalog log fields = %#v", fields)
+	}
+	if _, ok := fields["workspaceRoots"]; ok {
+		t.Fatalf("catalog log leaked workspace roots: %#v", fields)
 	}
 }
 

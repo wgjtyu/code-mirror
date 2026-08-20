@@ -120,8 +120,10 @@ export function usePromptSubmission({
   }
 
   async function submitPrompt() {
-    if (!attachmentsReady) return;
-    if (!selectedDeviceId || !selectedSessionId || (!prompt.trim() && promptAttachments.length === 0)) return;
+    const piSession = isValidPiSessionId(selectedSessionId);
+    if (!piSession && !attachmentsReady) return;
+    if (!selectedDeviceId || !selectedSessionId) return;
+    if (piSession ? !prompt.trim() : !prompt.trim() && promptAttachments.length === 0) return;
     if (selectedSessionViewOnly) return;
     if (busyAction === "sendPrompt") return;
     const requestGeneration = ++submissionGenerationRef.current;
@@ -132,7 +134,7 @@ export function usePromptSubmission({
     const requestRawDraft = prompt;
     const requestRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
     const requestText = prompt.trim();
-    const requestFiles = promptAttachments.slice();
+    const requestFiles = piSession ? [] : promptAttachments.slice();
     const requestAttachmentTarget: AttachmentTarget = {
       ownerUserId: requestUserId,
       deviceId: requestDeviceId,
@@ -158,9 +160,6 @@ export function usePromptSubmission({
     setError("");
     try {
       if (isValidPiSessionId(requestSessionId)) {
-        if (requestFiles.length > 0) {
-          throw new Error("Pi chat does not support attachments");
-        }
         await promptPiChat(requestDeviceId, requestSessionId, requestText);
         if (currentUserIdRef.current !== requestUserId) return;
         clearPromptDraft(requestSessionId);
@@ -280,7 +279,7 @@ export function usePromptSubmission({
     if (!isSendShortcutEvent(event, sendShortcut)) return;
     event.preventDefault();
     if (selectedSessionViewOnly) return;
-    if (!attachmentsReady) return;
+    if (!isValidPiSessionId(selectedSessionId) && !attachmentsReady) return;
     void submitPrompt();
   }
 

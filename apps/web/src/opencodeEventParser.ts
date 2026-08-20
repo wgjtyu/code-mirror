@@ -175,8 +175,12 @@ export function normalizeSession(value: Record<string, unknown>): Session {
   const parentKeys = ["parentID", "parentId", "parent_id"];
   const parentKey = parentKeys.find((key) => key in value);
   const parentID = parentKey ? stringPartValue(value[parentKey]) : undefined;
+  const accessRole: Session["accessRole"] = value.accessRole === "owner" || value.accessRole === "operator" || value.accessRole === "viewer"
+    ? value.accessRole
+    : undefined;
   const session = {
     id: stringValue(value.id, ""),
+    accessRole,
     ...(parentKey ? { parentID } : {}),
     title: typeof value.title === "string" ? value.title : undefined,
     directory: stringPartValue(value.directory),

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ActionIcon, Box, Stack, Text, Tooltip } from "@mantine/core";
 import { IconGitBranch, IconShare3 } from "@tabler/icons-react";
-import { OpencodeProject, ProjectResource } from "./api";
+import { isPiProjectWorkspaceKey, OpencodeProject, ProjectResource, ResourceAccessRole } from "./api";
 import { canShare } from "./accessRoles";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
@@ -21,7 +21,7 @@ export function RecentProjectsList({
   idleProjectPaths?: Set<string>;
   projectStatusByPath: Record<string, ProjectCardStatus>;
   onSelect: (path: string) => void;
-  onShareProject: (project: ProjectResource) => void;
+  onShareProject: (project: ShareableProject) => void;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   projectResourcesByDirectory: Record<string, ProjectResource>;
 }) {
@@ -51,8 +51,9 @@ export function RecentProjectsList({
             const status = projectStatusByPath[project.worktree];
             const recentlyIdle = Boolean(!status && idleProjectPaths?.has(project.worktree));
             const resource = projectResourcesByDirectory[project.worktree];
-            const role = resource?.accessRole;
-            const name = projectDisplayName(project.worktree);
+            const role = resource?.accessRole || project.accessRole;
+            const piProject = isPiProjectWorkspaceKey(project.worktree);
+            const name = project.title?.trim() || projectDisplayName(project.worktree);
             const className = ["recent-project", active ? "active" : "", role ? `role-${role}` : ""].filter(Boolean).join(" ");
             return (
               <div key={project.id || project.worktree} data-project-key={projectKey(project)} className={className}>
@@ -69,17 +70,22 @@ export function RecentProjectsList({
                       {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
                       {status && <ProjectStatusBadge status={status} />}
                     </span>
-                    <span className="recent-project-path-row">
-                      <Tooltip label={project.worktree} openDelay={400} withArrow>
-                        <small className="recent-project-path">{project.worktree}</small>
-                      </Tooltip>
-                    </span>
+                    {!piProject && (
+                      <span className="recent-project-path-row">
+                        <Tooltip label={project.worktree} openDelay={400} withArrow>
+                          <small className="recent-project-path">{project.worktree}</small>
+                        </Tooltip>
+                      </span>
+                    )}
                   </button>
                   <span className="recent-project-actions">
                     <small className="recent-project-date">{formatProjectTime(project)}</small>
                     {canShare(role) && (
                       <Tooltip label="Share project" openDelay={300} withArrow>
-                        <ActionIcon size="sm" variant="subtle" className="resource-share-button" aria-label={`Share project ${name}`} onClick={(event) => { event.stopPropagation(); onShareProject(resource); }}>
+                        <ActionIcon size="sm" variant="subtle" className="resource-share-button" aria-label={`Share project ${name}`} onClick={(event) => {
+                          event.stopPropagation();
+                          onShareProject(resource || { id: project.id, title: name, directory: "", accessRole: role });
+                        }}>
                           <IconShare3 size={16} stroke={2} />
                         </ActionIcon>
                       </Tooltip>
@@ -94,6 +100,13 @@ export function RecentProjectsList({
     </Box>
   );
 }
+
+export type ShareableProject = {
+  id: string;
+  title?: string;
+  directory?: string;
+  accessRole?: ResourceAccessRole;
+};
 
 export type ProjectListMetrics = {
   cardHeight: number;

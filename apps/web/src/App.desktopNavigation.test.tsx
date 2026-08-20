@@ -264,57 +264,63 @@ describe("desktop manual project paths", () => {
   });
 
   it("loads Pi projects through the coding-agent catalog without calling OpenCode", async () => {
-    const piDevice = { ...device, backendKind: "pi" };
+    const piDevice = { ...device, backendKind: "hybrid" };
     const piProjectId = "pi_project_1";
-    const piProject = { id: piProjectId, deviceId: "dev_1", title: "Pi project", cwd: "/workspace/pi" };
+    const piProject = { id: piProjectId, deviceId: "dev_1", title: "Pi project" };
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [piDevice] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+      { path: "/api/devices/dev_1/opencode", requestBodyPath: "/project", body: { ok: true, status: 200, body: [] } },
       { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
       { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
       { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [piProject] } },
-      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "session.list", body: { sessions: [{ id: "pi_session_1", deviceId: "dev_1", projectId: piProjectId, cwd: "/workspace/pi", title: "Pi session", messageCount: 0, persisted: true, active: false }] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "session.list", body: { sessions: [{ id: "pis_session_1", deviceId: "dev_1", projectId: piProjectId, title: "Pi session", messageCount: 0, persisted: true, active: false }] } },
     ], { matchByPath: true });
     const { getPathname } = renderApp(`/devices/${device.id}/projects`);
 
     await waitFor(() =>
       expect(useWebStore.getState().projectsByDeviceId.dev_1).toEqual([
-        expect.objectContaining({ id: piProjectId, worktree: "/workspace/pi" }),
+        expect.objectContaining({ id: piProjectId, worktree: `pi-project:${piProjectId}` }),
       ]),
     );
-    await userEvent.click(screen.getByRole("button", { name: /pi\/workspace\/pi/i }));
+    expect(document.body.textContent).not.toContain("/workspace/pi");
+    await userEvent.click(screen.getByRole("button", { name: "Pi project" }));
 
     await waitFor(() => expect(getPathname()).toBe(`/devices/dev_1/projects/${piProjectId}/sessions`));
     expect(await screen.findByText("Pi session")).toBeInTheDocument();
     expect(currentProjectRequests(fetchMock)).toHaveLength(0);
     expect(opencodeSessionRequests(fetchMock)).toHaveLength(0);
-    expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.origin).pathname === `/api/resources/projects/${piProjectId}`)).toBe(false);
+    const piOpencodePaths = fetchMock.mock.calls
+      .filter(([input]) => new URL(String(input), window.location.origin).pathname === "/api/devices/dev_1/opencode")
+      .map(([, init]) => JSON.parse(String(init?.body || "{}")).path);
+    expect(piOpencodePaths.filter((path) => path !== "/project")).toEqual([]);
+    expect(fetchMock.mock.calls.some(([input]) => new URL(String(input), window.location.origin).pathname === `/api/resources/projects/${piProjectId}`)).toBe(true);
     expect(fetchMock.mock.calls.some(([, init]) => JSON.parse(String(init?.body || "{}")).operation === "session.list")).toBe(true);
   });
 
-  it("opens a Pi project from the catalog without requiring a generic project resource", async () => {
+  it("opens a Pi project card without exposing a manual path input", async () => {
     const piDevice = { ...device, backendKind: "pi" };
     const piProjectId = "pi_project_windows";
-    const canonicalPath = "C:\\Users\\zzzhost\\Documents\\lanfeng";
     const fetchMock = mockFetch([
       { path: "/api/me", body: user("alice", "member") },
       { path: "/api/devices", body: { devices: [piDevice] } },
       { path: "/api/resources/projects", body: { projects: [] } },
       { path: "/api/resources/sessions", body: { sessions: [] } },
       { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
-      { path: "/api/devices/dev_1/coding-agent", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "lanfeng", cwd: canonicalPath }] } },
-      { path: "/api/devices/dev_1/coding-agent", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "lanfeng", cwd: canonicalPath }] } },
-      { path: `/api/resources/projects/${piProjectId}/sessions`, body: { items: [], archivedCount: 0, preferenceRevision: 1, catalogRevision: "rev", truncated: false } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "Pi project" }] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "Pi project" }] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "project.list", body: { projects: [{ id: piProjectId, deviceId: "dev_1", title: "Pi project" }] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "session.list", body: { sessions: [] } },
     ], { matchByPath: true });
     const { getPathname } = renderApp(projectPath);
 
     await waitFor(() => expect(useWebStore.getState().projectsByDeviceId.dev_1).toHaveLength(1));
+    expect(screen.queryByLabelText("Project path")).not.toBeInTheDocument();
     const projectResourcesBeforeOpen = projectMetadataRequests(fetchMock).length;
-    await userEvent.type(await screen.findByLabelText("Project path"), "c:/users/zzzhost/documents/lanfeng/");
-    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await userEvent.click(screen.getByRole("button", { name: "Pi project" }));
 
     await waitFor(() => expect(getPathname()).toBe(`${projectPath}/${piProjectId}/sessions`));
     expect(projectMetadataRequests(fetchMock)).toHaveLength(projectResourcesBeforeOpen);

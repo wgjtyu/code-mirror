@@ -1543,6 +1543,35 @@ describe("web store", () => {
     expect(migrated.notificationUnreadCount).toBe(0);
   });
 
+  it("clears legacy workspace paths when upgrading a Pi-capable device to version 7", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = (await migrate(
+      {
+        devices: [{ id: "dev_pi", backendKind: "hybrid" }],
+        selectedDeviceId: "dev_pi",
+        projectPath: "/private/workspace",
+        activeProjectPath: "/private/workspace",
+        projectsByDeviceId: { dev_pi: [{ id: "proj_pi", worktree: "/private/workspace" }] },
+        sessions: [{ id: "pis_old", directory: "/private/workspace" }],
+        sessionsByProjectKey: { "dev_pi:/private/workspace": [{ id: "pis_old", directory: "/private/workspace" }] },
+        sessionProjectIndex: { pis_old: { deviceId: "dev_pi", projectPath: "/private/workspace" } },
+        selectedSessionId: "pis_old",
+      },
+      6,
+    )) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated.selectedDeviceId).toBe("dev_pi");
+    expect(migrated).toMatchObject({
+      projectPath: "",
+      activeProjectPath: "",
+      projectsByDeviceId: {},
+      sessions: [],
+      sessionsByProjectKey: {},
+      sessionProjectIndex: {},
+      selectedSessionId: "",
+    });
+  });
+
   it("migrates inferable unindexed sessions and pending task metadata", async () => {
     const migrate = useWebStore.persist.getOptions().migrate!;
     const migrated = (await migrate(

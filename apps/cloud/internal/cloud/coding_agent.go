@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -155,7 +154,7 @@ type publicPiSession struct {
 	ID           string `json:"id"`
 	DeviceID     string `json:"deviceId"`
 	ProjectID    string `json:"projectId,omitempty"`
-	Cwd          string `json:"cwd"`
+	AccessRole   string `json:"accessRole"`
 	Title        string `json:"title,omitempty"`
 	MessageCount int    `json:"messageCount"`
 	CreatedAt    string `json:"createdAt,omitempty"`
@@ -660,7 +659,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 		}
 		ctx.projectID = project.ID
 		ctx.projectPath = project.Directory
-		if s.projectAccessRole(user, project) != "" {
+		if s.projectDirectAccessRole(user, project) != "" {
 			ctx.projectViewer = true
 		} else {
 			grants := s.resources.piSessionGrantsForProject(user.ID, project.ID)
@@ -893,12 +892,16 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 		return nil
 	}
 	type pub struct {
-		ID       string `json:"id"`
-		Title    string `json:"title"`
-		Cwd      string `json:"cwd"`
-		DeviceID string `json:"deviceId"`
+		ID         string `json:"id"`
+		Title      string `json:"title"`
+		DeviceID   string `json:"deviceId"`
+		AccessRole string `json:"accessRole"`
 	}
-	validated := make([]pub, 0, len(results.Projects))
+	type validatedProject struct {
+		public pub
+		cwd    string
+	}
+	validated := make([]validatedProject, 0, len(results.Projects))
 	seen := make(map[string]struct{}, len(results.Projects))
 	deviceBackend := string(s.devices.backendKind(deviceID))
 	piBackend := string(protocol.BackendKindPi)
@@ -934,11 +937,10 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 			return nil
 		}
 		seen[resolvedID] = struct{}{}
-		title := filepath.Base(cwd)
-		if title == "" || title == "/" {
-			title = "project"
-		}
-		validated = append(validated, pub{ID: resolvedID, Title: title, Cwd: cwd, DeviceID: deviceID})
+		validated = append(validated, validatedProject{
+			public: pub{ID: resolvedID, Title: "Pi project", DeviceID: deviceID},
+			cwd:    cwd,
+		})
 	}
 	owner := s.devices.ownerUserID(deviceID)
 
@@ -947,9 +949,10 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 	// the buffer is rejected without persisting anything (req #4).
 	out := make([]pub, 0, len(validated))
 	for _, p := range validated {
-		role := s.projectAccessRole(user, projectResource{ID: p.ID, DeviceID: deviceID, OwnerUserID: owner, Directory: p.Cwd})
+		role := s.piProjectCatalogAccessRole(user, projectResource{ID: p.public.ID, DeviceID: deviceID, OwnerUserID: owner, Directory: p.cwd})
 		if role != "" {
-			out = append(out, p)
+			p.public.AccessRole = role
+			out = append(out, p.public)
 		}
 	}
 	responseBody, err := json.Marshal(map[string]any{"projects": out})
@@ -967,7 +970,7 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 	// deterministic derived id (resolvedID == derived id when no row exists).
 	batch := make([]projectMetadata, 0, len(validated))
 	for _, p := range validated {
-		batch = append(batch, projectMetadata{ID: p.ID, Worktree: p.Cwd})
+		batch = append(batch, projectMetadata{ID: p.public.ID, Worktree: p.cwd})
 	}
 	if err := s.resources.upsertPiProjectBatch(context.Background(), owner, deviceID, batch); err != nil {
 		zap.L().Error("failed to upsert pi projects", zap.Error(err))
@@ -1025,7 +1028,8 @@ func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user
 	// the buffer is rejected without persisting anything (req #4).
 	publicSessions := make([]pub, 0, len(metas))
 	for _, meta := range metas {
-		if !s.canAccessPiSession(user, meta, resourceRoleViewer) {
+		role := s.piSessionAccessRole(user, meta)
+		if role == "" {
 			continue
 		}
 		if !authCtx.projectViewer {
@@ -1033,7 +1037,9 @@ func (s *Server) respondSessionList(w http.ResponseWriter, deviceID string, user
 				continue
 			}
 		}
-		publicSessions = append(publicSessions, toPublicSession(meta))
+		public := toPublicSession(meta)
+		public.AccessRole = role
+		publicSessions = append(publicSessions, public)
 	}
 	responseBody, err := json.Marshal(map[string]any{"sessions": publicSessions})
 	if err != nil {
@@ -1099,7 +1105,9 @@ func (s *Server) respondSessionCreate(w http.ResponseWriter, deviceID string, us
 			message:  "could not persist session",
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": toPublicSession(meta)})
+	public := toPublicSession(meta)
+	public.AccessRole = s.piSessionAccessRole(user, meta)
+	writeJSON(w, http.StatusOK, map[string]any{"session": public})
 	return nil
 }
 
@@ -1151,7 +1159,9 @@ func (s *Server) respondSessionGet(w http.ResponseWriter, deviceID string, user 
 		zap.L().Error("failed to upsert pi session on get", zap.Error(err))
 		return piInternalServerError("could not persist session")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": toPublicSession(meta)})
+	public := toPublicSession(meta)
+	public.AccessRole = s.piSessionAccessRole(user, meta)
+	writeJSON(w, http.StatusOK, map[string]any{"session": public})
 	return nil
 }
 
@@ -1229,7 +1239,7 @@ func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAut
 	canonicalID := PiSessionID(deviceID, cwd, nativeID, s.resources.hmacSecret)
 	title := sc.Title
 	if title == "" {
-		title = filepath.Base(cwd)
+		title = "Pi session"
 	}
 	now := time.Now().UTC()
 	createdAt, _ := time.Parse(time.RFC3339Nano, sc.CreatedAt)
@@ -1392,19 +1402,76 @@ func (s *Server) canAccessPiSession(user User, row *piSessionRow, minRole string
 	return false
 }
 
+func (s *Server) piSessionAccessRole(user User, row *piSessionRow) string {
+	if row == nil {
+		return ""
+	}
+	if user.Role == "admin" || row.OwnerUserID == user.ID {
+		return "owner"
+	}
+	if s.canAccessPiSession(user, row, resourceRoleOperator) {
+		return resourceRoleOperator
+	}
+	if s.canAccessPiSession(user, row, resourceRoleViewer) {
+		return resourceRoleViewer
+	}
+	return ""
+}
+
+func (s *Server) piProjectCatalogAccessRole(user User, project projectResource) string {
+	if role := s.projectDirectAccessRole(user, project); role != "" {
+		return role
+	}
+	if s.resources.sessionGrantRoleForProject(project.ID, user.ID) != "" {
+		return resourceRoleViewer
+	}
+	return ""
+}
+
 func toPublicSession(meta *piSessionRow) publicPiSession {
+	title := strings.TrimSpace(meta.Title)
+	normalizedCWD := strings.TrimRight(strings.ReplaceAll(strings.TrimSpace(meta.Cwd), `\`, "/"), "/")
+	cwdParts := strings.Split(normalizedCWD, "/")
+	cwdBase := cwdParts[len(cwdParts)-1]
+	flattenedCWD := flattenLegacyPiPath(meta.Cwd)
+	lowerTitle := strings.ToLower(title)
+	if title == "" ||
+		strings.ContainsAny(title, `/\`) ||
+		(normalizedCWD != "" && strings.Contains(lowerTitle, strings.ToLower(normalizedCWD))) ||
+		(cwdBase != "" && strings.EqualFold(title, cwdBase)) ||
+		(flattenedCWD != "" && collapseUnderscores(lowerTitle) == collapseUnderscores(strings.ToLower(flattenedCWD))) {
+		title = "Pi session"
+	}
 	return publicPiSession{
 		ID:           meta.ID,
 		DeviceID:     meta.DeviceID,
 		ProjectID:    meta.ProjectID,
-		Cwd:          meta.Cwd,
-		Title:        meta.Title,
+		Title:        title,
 		MessageCount: meta.MessageCount,
 		CreatedAt:    meta.CreatedAt.Format(time.RFC3339Nano),
 		ModifiedAt:   meta.ModifiedAt.Format(time.RFC3339Nano),
 		Persisted:    meta.Persisted,
 		Active:       meta.Active,
 	}
+}
+
+func flattenLegacyPiPath(value string) string {
+	var result strings.Builder
+	for _, r := range strings.TrimSpace(value) {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == '-' {
+			result.WriteRune(r)
+		} else {
+			result.WriteByte('_')
+		}
+	}
+	return result.String()
+}
+
+func collapseUnderscores(value string) string {
+	for strings.Contains(value, "__") {
+		value = strings.ReplaceAll(value, "__", "_")
+	}
+	return value
 }
 
 func PiSessionID(deviceID string, cwd string, nativeID string, hmacSecret string) string {

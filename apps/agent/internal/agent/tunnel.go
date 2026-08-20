@@ -397,7 +397,6 @@ func (c *TunnelClient) logQueueSaturation(message protocol.Envelope, queueName s
 		zap.String("method", message.Method),
 		zap.String("path", message.Path),
 		zap.String("requestID", message.ID),
-		zap.String("projectPath", message.ProjectPath),
 		zap.String("subscriptionID", subscriptionID),
 	)
 }

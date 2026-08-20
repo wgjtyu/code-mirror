@@ -152,7 +152,7 @@ func writeFrame(ws *websocket.Conn, env protocol.Envelope) error {
 func assertNoLeak(t *testing.T, body interface{ String() string }) {
 	t.Helper()
 	s := body.String()
-	for _, leak := range []string{"nativeId", "firstMessage", ".jsonl", "allMessagesText"} {
+	for _, leak := range []string{"nativeId", `"cwd"`, "/opt/cm-root", "firstMessage", ".jsonl", "allMessagesText"} {
 		if strings.Contains(s, leak) {
 			t.Fatalf("response body leaks %q: %s", leak, s)
 		}
@@ -284,17 +284,18 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("project.list status = %d, body: %s", rec1.Code, rec1.Body.String())
 	}
+	assertNoLeak(t, rec1.Body)
 	var projResp struct {
 		Projects []struct {
-			ID  string `json:"id"`
-			Cwd string `json:"cwd"`
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(rec1.Body).Decode(&projResp); err != nil || len(projResp.Projects) == 0 {
 		t.Fatalf("decode projects: %v", err)
 	}
 	projectID := projResp.Projects[0].ID
-	projectCwd := projResp.Projects[0].Cwd
+	projectCwd := "/opt/cm-root/proj1"
 
 	var projectRows int
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE id = ?", projectID).Scan(&projectRows); err != nil {
@@ -302,9 +303,6 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	}
 	if projectRows != 1 {
 		t.Fatalf("expected project row persisted after project.list, got %d", projectRows)
-	}
-	if strings.Contains(rec1.Body.String(), "nativeId") || strings.Contains(rec1.Body.String(), ".jsonl") {
-		t.Fatalf("project.list response leaks native/jsonl: %s", rec1.Body.String())
 	}
 	fakeErrors := fakeAgent.envelopeErrors
 	if len(fakeErrors) > 0 {
@@ -319,9 +317,11 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("session.create status = %d, body: %s", rec2.Code, rec2.Body.String())
 	}
+	assertNoLeak(t, rec2.Body)
 	var createResp struct {
 		Session struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
 		} `json:"session"`
 	}
 	if err := json.NewDecoder(rec2.Body).Decode(&createResp); err != nil {
@@ -331,6 +331,9 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if !strings.HasPrefix(sessionID, "pis_") {
 		t.Fatalf("session id = %q, want pis_ prefix", sessionID)
 	}
+	if createResp.Session.AccessRole != "owner" {
+		t.Fatalf("session.create accessRole = %q, want owner", createResp.Session.AccessRole)
+	}
 
 	rec3 := httptest.NewRecorder()
 	req3 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.list","projectId":"`+projectID+`"}`))
@@ -339,6 +342,7 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("session.list status = %d, body: %s", rec3.Code, rec3.Body.String())
 	}
+	assertNoLeak(t, rec3.Body)
 	var listResp struct {
 		Sessions []struct {
 			ID string `json:"id"`
@@ -350,9 +354,6 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if len(listResp.Sessions) != 1 || listResp.Sessions[0].ID != sessionID {
 		t.Fatalf("list sessions = %+v, want single session %s", listResp.Sessions, sessionID)
 	}
-	if strings.Contains(rec3.Body.String(), "nativeId") || strings.Contains(rec3.Body.String(), "firstMessage") {
-		t.Fatalf("list response leaks native/firstMessage: %s", rec3.Body.String())
-	}
 
 	rec4 := httptest.NewRecorder()
 	req4 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"`+sessionID+`"}`))
@@ -361,6 +362,7 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("session.get status = %d, body: %s", rec4.Code, rec4.Body.String())
 	}
+	assertNoLeak(t, rec4.Body)
 
 	rec5 := httptest.NewRecorder()
 	req5 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.close","sessionId":"`+sessionID+`"}`))
@@ -463,7 +465,8 @@ func TestEndToEndCreateUpsertFailureIssuesBestEffortClose(t *testing.T) {
 	}
 	var projResp struct {
 		Projects []struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(rec1.Body).Decode(&projResp); err != nil || len(projResp.Projects) == 0 {
@@ -616,7 +619,8 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	}
 	var projResp struct {
 		Projects []struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(projRec.Body).Decode(&projResp); err != nil {
@@ -626,6 +630,9 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	for _, p := range projResp.Projects {
 		if p.ID == projectID {
 			foundProject = true
+			if p.AccessRole != resourceRoleViewer {
+				t.Fatalf("project accessRole = %q, want viewer", p.AccessRole)
+			}
 		}
 	}
 	if !foundProject {
@@ -641,7 +648,8 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	}
 	var listResp struct {
 		Sessions []struct {
-			ID string `json:"id"`
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
 		} `json:"sessions"`
 	}
 	if err := json.NewDecoder(listRec.Body).Decode(&listResp); err != nil {
@@ -650,6 +658,9 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	if len(listResp.Sessions) != 1 || listResp.Sessions[0].ID != seededSessionID {
 		t.Fatalf("grantee list = %+v, want only granted session %s", listResp.Sessions, seededSessionID)
 	}
+	if listResp.Sessions[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("session.list accessRole = %q, want viewer", listResp.Sessions[0].AccessRole)
+	}
 
 	getRec := httptest.NewRecorder()
 	getReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"`+seededSessionID+`"}`))
@@ -657,6 +668,17 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	server.Handler().ServeHTTP(getRec, getReq)
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("grantee session.get status = %d, want 200", getRec.Code)
+	}
+	var getResp struct {
+		Session struct {
+			AccessRole string `json:"accessRole"`
+		} `json:"session"`
+	}
+	if err := json.NewDecoder(getRec.Body).Decode(&getResp); err != nil {
+		t.Fatalf("decode session.get: %v", err)
+	}
+	if getResp.Session.AccessRole != resourceRoleViewer {
+		t.Fatalf("session.get accessRole = %q, want viewer", getResp.Session.AccessRole)
 	}
 
 	closeRec := httptest.NewRecorder()
@@ -678,6 +700,48 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	server.Handler().ServeHTTP(updateRec, updateReq)
 	if updateRec.Code != http.StatusOK {
 		t.Fatalf("upgrade grant status = %d", updateRec.Code)
+	}
+
+	operatorProjectRec := httptest.NewRecorder()
+	operatorProjectReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))
+	operatorProjectReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(operatorProjectRec, operatorProjectReq)
+	if operatorProjectRec.Code != http.StatusOK {
+		t.Fatalf("session operator project.list status = %d, want 200", operatorProjectRec.Code)
+	}
+	var operatorProjectResp struct {
+		Projects []struct {
+			ID         string `json:"id"`
+			AccessRole string `json:"accessRole"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(operatorProjectRec.Body).Decode(&operatorProjectResp); err != nil {
+		t.Fatalf("decode session operator project.list: %v", err)
+	}
+	if len(operatorProjectResp.Projects) != 1 || operatorProjectResp.Projects[0].AccessRole != resourceRoleViewer {
+		t.Fatalf("session operator project role = %+v, want viewer catalog role", operatorProjectResp.Projects)
+	}
+
+	createRec := httptest.NewRecorder()
+	createReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.create","projectId":"`+projectID+`"}`))
+	createReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(createRec, createReq)
+	if createRec.Code != http.StatusNotFound {
+		t.Fatalf("session-only operator create status = %d, want non-disclosing 404", createRec.Code)
+	}
+
+	operatorGetRec := httptest.NewRecorder()
+	operatorGetReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"`+seededSessionID+`"}`))
+	operatorGetReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(operatorGetRec, operatorGetReq)
+	if operatorGetRec.Code != http.StatusOK {
+		t.Fatalf("operator session.get status = %d, want 200", operatorGetRec.Code)
+	}
+	if err := json.NewDecoder(operatorGetRec.Body).Decode(&getResp); err != nil {
+		t.Fatalf("decode operator session.get: %v", err)
+	}
+	if getResp.Session.AccessRole != resourceRoleOperator {
+		t.Fatalf("operator session.get accessRole = %q, want operator", getResp.Session.AccessRole)
 	}
 
 	closeRec2 := httptest.NewRecorder()

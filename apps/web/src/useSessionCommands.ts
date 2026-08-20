@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, Session, cancelPiChat, isValidPiSessionId, logFrontend, opencode } from "./api";
+import { CreateCloudNotification, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
@@ -12,6 +12,7 @@ type UseSessionCommandsOptions = {
   createNotification?: (notification: CreateCloudNotification) => Promise<void>;
   busyAction: BusyAction | null;
   canCreateSession: boolean;
+  currentUserId: string;
   deviceName?: string;
   isMobileConsole: boolean;
   loadSessions: (projectPath?: string, options?: { force?: boolean; throwOnError?: boolean }) => Promise<void>;
@@ -44,6 +45,7 @@ export function useSessionCommands({
   createNotification = async () => undefined,
   busyAction,
   canCreateSession,
+  currentUserId,
   deviceName,
   isMobileConsole,
   loadSessions,
@@ -70,6 +72,10 @@ export function useSessionCommands({
   statusRequestDirectory,
   onSessionCreated,
 }: UseSessionCommandsOptions) {
+  const identityRef = useRef({ userId: currentUserId, generation: 0 });
+  if (identityRef.current.userId !== currentUserId) {
+    identityRef.current = { userId: currentUserId, generation: identityRef.current.generation + 1 };
+  }
   const [regeneratingSessionIds, setRegeneratingSessionIds] = useState<Set<string>>(new Set());
   const regeneratingSessionIdsRef = useRef(new Set<string>());
   async function abortSelectedSession() {
@@ -129,16 +135,26 @@ export function useSessionCommands({
 
   async function createSession() {
     const requestDirectory = activeDirectory || projectPathInput.trim();
+    const requestUserId = currentUserId;
+    const requestIdentityGeneration = identityRef.current.generation;
     if (!selectedDeviceId || !requestDirectory || !canCreateSession || busyAction === "createSession") return;
     setBusyAction("createSession");
     setError("");
     try {
-      const data = await opencode<unknown>(selectedDeviceId, {
-        method: "POST",
-        path: "/session",
-        projectPath: requestDirectory,
-        body: { directory: requestDirectory },
-      });
+      const piProjectId = piProjectIdFromWorkspaceKey(requestDirectory);
+      const data = piProjectId
+        ? {
+            ...await createPiSession(selectedDeviceId, piProjectId),
+            directory: requestDirectory,
+          }
+        : await opencode<unknown>(selectedDeviceId, {
+            method: "POST",
+            path: "/session",
+            projectPath: requestDirectory,
+            body: { directory: requestDirectory },
+          });
+      const current = useWebStore.getState();
+      if (identityRef.current.userId !== requestUserId || identityRef.current.generation !== requestIdentityGeneration || current.selectedDeviceId !== selectedDeviceId || current.activeProjectPath !== requestDirectory) return;
       const nextSession = normalizeCreatedSession(data, requestDirectory);
       if (!nextSession.id) throw new Error("created session response missing id");
       // This tab created the session and is waiting for the authoritative
@@ -170,7 +186,7 @@ export function useSessionCommands({
   }
 
   async function regenerateSessionTitle(session: Session) {
-    if (!selectedDeviceId || !session.id || regeneratingSessionIdsRef.current.has(session.id)) return;
+    if (!selectedDeviceId || !session.id || isValidPiSessionId(session.id) || regeneratingSessionIdsRef.current.has(session.id)) return;
     const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
     if (!requestDirectory) return;
     const requestDeviceId = selectedDeviceId;

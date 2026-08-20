@@ -1394,9 +1394,9 @@ export const useWebStore = create<WebState>()(
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-      version: 6,
-      migrate: (persistedState, version) =>
-        migratePersistedState(persistedState, version) as WebState,
+      version: 7,
+      migrate: async (persistedState, version) =>
+        await migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
         devices: safeArray(state.devices),
         selectedDeviceId: state.selectedDeviceId,
@@ -1586,10 +1586,10 @@ function pendingKey(
   return `${kind}:${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(id || "_")}`;
 }
 
-function migratePersistedState(
+async function migratePersistedState(
   persistedState: unknown,
   version: number,
-): Partial<WebState> {
+): Promise<Partial<WebState>> {
   if (!persistedState || typeof persistedState !== "object") return {};
   const state = persistedState as Partial<WebState>;
   const clearLegacyMessageState = version < 4;
@@ -1657,13 +1657,47 @@ function migratePersistedState(
   const withDeviceAssociations =
     version < 5 ? migrateV4DeviceAssociations(migrated) : migrated;
   // Version 6 moves notification history to Cloud; discard the old local copy once.
-  return version < 6
+  const withCloudNotifications = version < 6
     ? {
         ...withDeviceAssociations,
         notificationHistory: [],
         notificationUnreadCount: 0,
       }
     : withDeviceAssociations;
+  const hasPiCapableDevice = safeArray(state.devices).some(
+    (device) => device.backendKind === "pi" || device.backendKind === "hybrid",
+  );
+  if (version >= 7 || !hasPiCapableDevice) return withCloudNotifications;
+
+  // Earlier Pi catalogs persisted raw workspace paths. Drop workspace-bound
+  // caches once so those paths cannot survive the public DTO redaction.
+  await clearAllPromptAttachmentDrafts();
+  return {
+    ...withCloudNotifications,
+    projectPath: "",
+    activeProjectPath: "",
+    sessions: [],
+    sessionsByProjectKey: {},
+    selectedSessionIdByProjectKey: {},
+    hasOlderSessionsByProjectKey: {},
+    sessionProjectIndex: {},
+    projectsByDeviceId: {},
+    selectedSessionId: "",
+    messageNextCursorBySessionKey: {},
+    todosBySessionKey: {},
+    olderMessagesAvailableBySessionId: {},
+    modelLimits: {},
+    selectedModelBySessionId: {},
+    promptDraftBySessionId: {},
+    promptAgentBySessionId: {},
+    pendingTaskSessionIds: [],
+    pendingTaskSessions: {},
+    recentIdleSessions: {},
+    pendingPermissions: [],
+    pendingQuestions: [],
+    inboxHistory: [],
+    deferredInboxKeys: [],
+  };
 }
 
 function migrateV4DeviceAssociations(

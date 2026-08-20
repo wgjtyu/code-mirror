@@ -94,6 +94,30 @@ describe("RecentProjectsList", () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it("shares a Pi catalog project without a generic project resource", async () => {
+    const onShareProject = vi.fn();
+    render(
+      <MantineProvider>
+        <RecentProjectsList
+          currentPath=""
+          onSelect={vi.fn()}
+          onShareProject={onShareProject}
+          projectStatusByPath={{}}
+          projectResourcesByDirectory={{}}
+          projects={[{ id: "pip_1", worktree: "pi-project:pip_1", title: "Pi project", accessRole: "owner" }]}
+        />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Share project Pi project" }));
+    expect(onShareProject).toHaveBeenCalledWith({
+      id: "pip_1",
+      title: "Pi project",
+      directory: "",
+      accessRole: "owner",
+    });
+  });
+
   it("triggers onSelect on Enter key press on main button", async () => {
     const onSelect = vi.fn();
     render(

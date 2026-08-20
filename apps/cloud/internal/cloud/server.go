@@ -666,12 +666,16 @@ func (s *Server) canAccessSessionResource(user User, session sessionResource, mi
 }
 
 func (s *Server) projectAccessRole(user User, project projectResource) string {
+	role := s.projectDirectAccessRole(user, project)
+	return bestResourceRole(role, s.resources.sessionGrantRoleForProject(project.ID, user.ID))
+}
+
+func (s *Server) projectDirectAccessRole(user User, project projectResource) string {
 	if user.Role == "admin" || project.OwnerUserID == user.ID || s.devices.owns(user, project.DeviceID) {
 		return "owner"
 	}
 	role := s.resources.grantRole(resourceTypeDevice, project.DeviceID, user.ID)
 	role = bestResourceRole(role, s.resources.grantRole(resourceTypeProject, project.ID, user.ID))
-	role = bestResourceRole(role, s.resources.sessionGrantRoleForProject(project.ID, user.ID))
 	return role
 }
 
@@ -943,6 +947,18 @@ func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "shares_list_failed", err.Error())
 		return
+	}
+	for i := range projects {
+		if s.isPiBackendProject(projects[i]) {
+			projects[i].Directory = ""
+			projects[i].Title = "Pi project"
+		}
+	}
+	for i := range sessions {
+		if isPiSessionID(sessions[i].ID) {
+			sessions[i].Directory = ""
+			sessions[i].Title = "Pi session"
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "sessions": sessions})
 }

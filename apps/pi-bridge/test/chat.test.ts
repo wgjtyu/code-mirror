@@ -53,13 +53,13 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
     listAll: async () => [],
   } as never)
   catalog.setRuntimeFactory(async () => ({
-    session: { abort: async () => {}, messages: [] },
+    session: { abort: async () => {}, state: { messages: [] } },
     dispose: async () => {},
   }))
   catalog.setChatRuntimeFactory(async () => ({
     session: {
       abort: async () => { aborted++ },
-      messages: [{ role: 'user', content: 'earlier', timestamp: 5 }],
+      state: { messages: [{ role: 'user', content: 'earlier', timestamp: 5 }] },
       prompt: async (text, options) => {
         created.push(text)
         promptOptions = options
@@ -86,6 +86,130 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
   const cancel = await bridge.handle('chat.cancel', { cwd: '/work/proj', sessionId: 'pi_chat' })
   assert.deepEqual(cancel.body, { canceled: true })
   assert.equal(aborted, 1)
+})
+
+test('canceling prompt acceptance aborts the running chat runtime', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let aborted = 0
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => { aborted++ },
+      state: { messages: [] },
+      prompt: async () => await new Promise<void>(() => {}),
+    },
+    dispose: async () => {},
+  }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  const controller = new AbortController()
+  const prompt = catalog.chatPrompt({ cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'hello', signal: controller.signal })
+
+  await new Promise((resolve) => setImmediate(resolve))
+  controller.abort()
+
+  await assert.rejects(prompt, /chat prompt canceled/)
+  assert.equal(aborted, 1)
+})
+
+test('failed prompt abort does not report cancellation while the run continues', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let settleRun!: () => void
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => { throw new Error('abort failed') },
+      state: { messages: [] },
+      prompt: async () => await new Promise<void>((resolve) => { settleRun = resolve }),
+    },
+    dispose: async () => {},
+  }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  const controller = new AbortController()
+  const prompt = catalog.chatPrompt({ cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'hello', signal: controller.signal })
+
+  await new Promise((resolve) => setImmediate(resolve))
+  controller.abort()
+  const stillRunning = await Promise.race([prompt.then(() => false, () => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 20))])
+  assert.equal(stillRunning, true)
+  settleRun()
+  await assert.rejects(prompt, /completed without acceptance/)
+})
+
+test('closing a running session cannot be reopened by settlement history', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let settleRun!: () => void
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => { settleRun() },
+      state: { messages: [] },
+      prompt: async (_text, options) => {
+        options?.preflightResult?.(true)
+        await new Promise<void>((resolve) => { settleRun = resolve })
+      },
+    },
+    dispose: async () => {},
+  }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  let settlementHistory: Promise<unknown> | undefined
+  await catalog.chatPrompt({
+    cwd: '/work/proj',
+    sessionId: 'pi_chat',
+    prompt: 'hello',
+    onSettled: () => { settlementHistory = catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' }) },
+  })
+
+  await catalog.closeSession({ cwd: '/work/proj', sessionId: 'pi_chat' })
+
+  assert.ok(settlementHistory)
+  await assert.rejects(settlementHistory, /session is closing/)
+  assert.equal(catalog.activeEntry('/work/proj', 'pi_chat'), undefined)
+})
+
+test('close invalidates delayed bridge settlement events', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let settleRun!: () => void
+  let releaseHistory!: () => void
+  let historyCalls = 0
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => { settleRun() },
+      state: { messages: [] },
+      prompt: async (_text, options) => {
+        options?.preflightResult?.(true)
+        await new Promise<void>((resolve) => { settleRun = resolve })
+      },
+    },
+    dispose: async () => {},
+  }))
+  const originalHistory = catalog.chatHistory.bind(catalog)
+  catalog.chatHistory = async (params) => {
+    historyCalls++
+    if (historyCalls === 1) await new Promise<void>((resolve) => { releaseHistory = resolve })
+    return originalHistory(params)
+  }
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })
+  await bridge.handle('session.create', { cwd: '/work/proj' })
+  await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'hello' })
+  await new Promise((resolve) => setImmediate(resolve))
+
+  await bridge.handle('session.close', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  releaseHistory()
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(historyCalls, 1)
+  assert.equal(catalog.activeEntry('/work/proj', 'pi_chat'), undefined)
 })
 
 test('bridge event subscriptions are explicit and idempotent', async () => {

@@ -138,6 +138,49 @@ describe("usePromptSubmission Pi chat", () => {
     expect(opencode).not.toHaveBeenCalled();
     hook.unmount();
   });
+
+  it("does not wait for attachment storage readiness", async () => {
+    const hook = setup({ attachmentsReady: false, selectedSessionId: "pis_1" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(promptPiChat).toHaveBeenCalledWith("dev-1", "pis_1", "hello");
+    hook.unmount();
+  });
+
+  it("sends with the keyboard shortcut before attachment storage is ready", async () => {
+    const hook = setup({ attachmentsReady: false, selectedSessionId: "pis_1" });
+    await act(async () => {
+      hook.result.current.handlePromptKeyDown({
+        key: "Enter",
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      } as never);
+    });
+
+    expect(promptPiChat).toHaveBeenCalledWith("dev-1", "pis_1", "hello");
+    hook.unmount();
+  });
+
+  it("ignores stale attachment drafts", async () => {
+    vi.mocked(uploadAttachments).mockClear();
+    const clearPromptAttachments = vi.fn(() => Promise.resolve(true));
+    const hook = setup({
+      attachmentsReady: false,
+      clearPromptAttachments,
+      promptAttachments: [new File(["image"], "stale.png", { type: "image/png" })],
+      selectedSessionId: "pis_1",
+    });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(promptPiChat).toHaveBeenCalledWith("dev-1", "pis_1", "hello");
+    expect(uploadAttachments).not.toHaveBeenCalled();
+    expect(clearPromptAttachments).not.toHaveBeenCalled();
+    hook.unmount();
+  });
 });
 
 describe("usePromptSubmission text logical draft", () => {

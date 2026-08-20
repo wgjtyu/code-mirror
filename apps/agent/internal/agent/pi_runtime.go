@@ -371,7 +371,6 @@ func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
 	logger.Info("pi runtime configured",
 		zap.Int("workspaceRootCount", len(rt.workspaceRoots)),
 		zap.Bool("workspaceRootsValid", rt.workspaceErr == nil),
-		zap.Strings("workspaceRoots", rt.workspaceRoots),
 	)
 	return rt
 }
@@ -1875,7 +1874,6 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 		zap.String("requestID", request.ID),
 		zap.Int("workspaceRootCount", len(r.workspaceRoots)),
 		zap.Bool("workspaceRootsValid", r.workspaceErr == nil),
-		zap.Strings("workspaceRoots", r.workspaceRoots),
 	)
 	// Authority is bound to the pinned, canonical roots resolved at construction,
 	// not lexical aliases recomputed per request. cmd.Cwd is resolved against

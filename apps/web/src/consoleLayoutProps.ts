@@ -3,12 +3,15 @@ import { ContextUsage } from "./contextUsage";
 import { BusyAction } from "./appTypes";
 import {
   Device,
+  isPiProjectWorkspaceKey,
+  isValidPiSessionId,
   MessageBundle,
   ModelInfo,
   OpencodeProject,
   ProjectResource,
   ResourceAccessRole,
   Session,
+  supportsOpenCode,
   Todo,
 } from "./api";
 import { ConsoleLayoutProps } from "./ConsoleLayout";
@@ -22,7 +25,7 @@ import {
   PromptAgent,
   SendShortcut,
 } from "./store";
-import { ProjectListMetrics } from "./ProjectList";
+import { ProjectListMetrics, ShareableProject } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { SessionStatusDetail, SessionStatusType } from "./useOpencodeEvents";
 import { sendShortcutLabel } from "./modelUtils";
@@ -93,7 +96,7 @@ type UseConsoleLayoutPropsOptions = {
   modelOptions: ModelInfo[];
   olderMessagesLoading: boolean;
   olderSessionsLoading: boolean;
-  openProjectShare: (project: ProjectResource) => void;
+  openProjectShare: (project: ShareableProject) => void;
   openDeviceShare: () => void;
   openDeviceReassociation: (device: Device) => void;
   openDeviceDeletion: (device: Device) => void;
@@ -248,6 +251,7 @@ export function buildConsoleLayoutProps({
   sessionResources,
   projectResources,
 }: UseConsoleLayoutPropsOptions): ConsoleLayoutProps {
+  const piTextOnly = isValidPiSessionId(selectedSessionId);
   const mobileDeviceListProps = {
     devices,
     refreshing: devicesRefreshing && busyAction !== "refreshDevices",
@@ -264,6 +268,7 @@ export function buildConsoleLayoutProps({
   };
   const baseProjectPanelProps = {
     busy: busyAction === "loadSessions",
+    canOpenPath: supportsOpenCode(selectedDevice?.backendKind),
     canRestartServe,
     currentPath: projectPathInput,
     onPathChange: setProjectPath,
@@ -350,16 +355,17 @@ export function buildConsoleLayoutProps({
     recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources, eventState },
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
-      attachmentsDisabled: !selectedSessionId || selectedSessionViewOnly || !attachmentsReady,
+      attachmentsDisabled: piTextOnly || !selectedSessionId || selectedSessionViewOnly || !attachmentsReady,
       contextUsage: selectedContextUsage,
       currentSessionPermissionCount: currentSessionPermissions.length,
       currentSessionQuestionCount: currentSessionQuestions.length,
       deviceId: selectedDeviceId,
       disabled:
         !selectedSessionId ||
-        (!prompt.trim() && promptAttachments.length === 0) ||
         selectedSessionViewOnly ||
-        !attachmentsReady,
+        (piTextOnly
+          ? !prompt.trim()
+          : (!prompt.trim() && promptAttachments.length === 0) || !attachmentsReady),
       eventState,
       handlePromptKeyDown,
       messageBlocks: (message: MessageBundle) =>
@@ -401,6 +407,7 @@ export function buildConsoleLayoutProps({
       promptAttachments,
       promptAgent: currentPromptAgent,
       promptInputRef,
+      piTextOnly,
       readOnlyNotice: selectedSessionViewOnly
         ? "You have view-only access to this session."
         : "",

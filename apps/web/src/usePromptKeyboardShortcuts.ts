@@ -1,5 +1,5 @@
 import { MutableRefObject, useEffect } from "react";
-import { logFrontend } from "./api";
+import { isValidPiSessionId, logFrontend } from "./api";
 import { shouldFocusPromptFromKey } from "./appHelpers";
 import { PromptAgent, useWebStore } from "./store";
 
@@ -22,6 +22,7 @@ export function usePromptKeyboardShortcuts({
 }: UsePromptKeyboardShortcutsOptions) {
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (isValidPiSessionId(selectedSessionIdRef.current)) return;
       if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key !== "j" && key !== "k") return;
@@ -32,7 +33,7 @@ export function usePromptKeyboardShortcuts({
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [changePromptAgent]);
+  }, [changePromptAgent, selectedSessionIdRef]);
 
   useEffect(() => {
     if (auth !== "authenticated") return;

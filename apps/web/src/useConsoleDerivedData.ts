@@ -64,9 +64,12 @@ export function useConsoleDerivedData({
     if (project.deviceId === selectedDeviceId) resources[project.directory] = project;
     return resources;
   }, {});
-  const selectedProjectAccessRole = (activeDirectory && projectResourcesByDirectory[activeDirectory]?.accessRole) || undefined;
-  const sessionAccessRoles = sessionResources.reduce<Record<string, ResourceAccessRole>>((roles, session) => {
-    if (session.deviceId === selectedDeviceId && session.accessRole) roles[session.id] = session.accessRole;
+  const selectedProjectAccessRole =
+    (activeDirectory && projectResourcesByDirectory[activeDirectory]?.accessRole) ||
+    recentProjects.find((project) => project.worktree === activeDirectory)?.accessRole;
+  const sessionAccessRoles = [...sessions, ...sessionResources].reduce<Record<string, ResourceAccessRole>>((roles, session) => {
+    const sessionDeviceId = "deviceId" in session ? session.deviceId : undefined;
+    if ((!sessionDeviceId || sessionDeviceId === selectedDeviceId) && session.accessRole) roles[session.id] = session.accessRole;
     return roles;
   }, {});
 
@@ -78,7 +81,7 @@ export function useConsoleDerivedData({
   const recentIdleProjectPaths = idleProjectPaths(recentIdleSessions, sessionProjectIndex, visibleSessions);
   const selectedSession = visibleSessions.find((session) => session.id === selectedSessionId);
 
-  const selectedSessionAccessRole = effectiveAccessRole(sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
+  const selectedSessionAccessRole = effectiveAccessRole(selectedSession?.accessRole || sessionAccessRoles[selectedSessionId], selectedProjectAccessRole, selectedDevice?.accessRole);
   const selectedSessionViewOnly = isViewOnly(selectedSessionAccessRole);
   const activeProjectOperateRole = effectiveAccessRole(undefined, selectedProjectAccessRole, selectedDevice?.accessRole);
   const canCreateSession = Boolean(selectedDeviceId && activeDirectory && canOperate(activeProjectOperateRole));

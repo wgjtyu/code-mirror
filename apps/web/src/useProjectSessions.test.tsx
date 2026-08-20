@@ -43,7 +43,7 @@ describe("useProjectSessions cache handling", () => {
         path: "/api/devices/dev_1/coding-agent",
         body: {
           projects: [
-            { id: "pi_project", deviceId: "dev_1", title: "Pi", cwd: "/workspace/pi" },
+            { id: "pi_project", deviceId: "dev_1", title: "Pi" },
           ],
         },
       },
@@ -58,13 +58,92 @@ describe("useProjectSessions cache handling", () => {
     });
 
     expect(result.current.recentProjects).toEqual([
-      expect.objectContaining({ id: "pi_project", worktree: "/workspace/pi" }),
+      expect.objectContaining({ id: "pi_project", worktree: "pi-project:pi_project" }),
     ]);
     expect(fetchMock.mock.calls.some(([, init]) => JSON.parse(String(init?.body || "{}")).path === "/project")).toBe(false);
     const request = fetchMock.mock.calls.find(([input]) =>
       new URL(String(input), window.location.origin).pathname.endsWith("/coding-agent"),
     );
     expect(JSON.parse(String(request?.[1]?.body))).toEqual({ operation: "project.list" });
+  });
+
+  it("keeps OpenCode projects when Pi discovery fails on a hybrid device", async () => {
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/opencode",
+        requestBodyPath: "/project",
+        body: { ok: true, status: 200, body: [{ id: "proj_open", worktree: "/workspace/open" }] },
+      },
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "project.list",
+        status: 503,
+        body: { error: { message: "Pi unavailable" } },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      devices: [{ id: "dev_1", name: "Hybrid", backendKind: "hybrid", revoked: false, online: true, createdAt: "" }],
+    });
+    const { result } = renderHook(() => projectSessionsHook());
+
+    await act(async () => {
+      await result.current.refreshProjects("dev_1");
+    });
+
+    expect(result.current.recentProjects).toEqual([
+      expect.objectContaining({ id: "proj_open", worktree: "/workspace/open" }),
+    ]);
+  });
+
+  it("does not use OpenCode project services when a hybrid device opens a Pi project", async () => {
+    const refreshPendingPermissions = vi.fn();
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        body: {
+          sessions: [
+            {
+              id: "pis_session",
+              projectId: "pip_project",
+              accessRole: "operator",
+              title: "Pi session",
+              createdAt: "2026-08-20T00:00:00Z",
+              modifiedAt: "2026-08-20T00:00:00Z",
+            },
+          ],
+        },
+      },
+    ], { matchByPath: true });
+    useWebStore.setState({
+      devices: [{ id: "dev_1", name: "Hybrid", backendKind: "hybrid", revoked: false, online: true, createdAt: "" }],
+      selectedDeviceId: "dev_1",
+    });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: "/workspace/pi",
+      projectPath: "/workspace/pi",
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions,
+      currentUserId: "user_1",
+    }));
+
+    await act(async () => {
+      await result.current.loadSessions("/workspace/pi", { piProjectId: "pip_project" });
+    });
+
+    expect(useWebStore.getState().selectedSessionId).toBe("pis_session");
+    expect(useWebStore.getState().sessions[0]?.accessRole).toBe("operator");
+    expect(refreshPendingPermissions).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([, init]) => {
+      const body = JSON.parse(String(init?.body || "{}"));
+      return typeof body.path === "string";
+    })).toBe(false);
   });
 
   it("keeps cached projects visible while refreshing and replaces them with fresh projects", async () => {
@@ -3286,6 +3365,34 @@ describe("useProjectSessions archive expansion, mutation revalidation, user guar
     await act(async () => { resolveLimits(); await refresh.catch(() => undefined); });
 
     expect(useWebStore.getState().modelLimits).toEqual({ "model_before": { context: 100 } });
+  });
+
+  it("does not let an in-flight model-limits request repopulate a Pi session", async () => {
+    let resolveLimits!: () => void;
+    const limitsPending = new Promise<void>((resolve) => { resolveLimits = resolve; });
+    const fetchMock = mockFetch([{
+      path: "/api/devices/dev_1/opencode",
+      requestBodyPath: "/cm/model-limits",
+      delay: limitsPending,
+      body: { ok: true, status: 200, body: { "open/model": { context: 1000 } } },
+    }], { matchByPath: true });
+    useWebStore.setState({
+      devices: [{ id: "dev_1", name: "Hybrid", backendKind: "hybrid", revoked: false, online: true, createdAt: "" }],
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "ses_open",
+      activeProjectPath: "/workspace/code-mirror",
+    });
+    const { result } = renderHook(() => projectSessionsHook("ses_open"));
+
+    let refresh!: Promise<void>;
+    await act(async () => { refresh = result.current.refreshModelLimits("/workspace/code-mirror"); });
+    useWebStore.setState({ selectedSessionId: "pis_selected" });
+    await act(async () => { await result.current.refreshModelLimits("/workspace/code-mirror"); });
+    expect(useWebStore.getState().modelLimits).toEqual({});
+
+    await act(async () => { resolveLimits(); await refresh; });
+    expect(useWebStore.getState().modelLimits).toEqual({});
+    expect(fetchMock.mock.calls.filter(([, init]) => String(init?.body || "").includes('"path":"/cm/model-limits"'))).toHaveLength(1);
   });
 
   it("does not mutate shared store after unmount when an older-messages load resolves", async () => {

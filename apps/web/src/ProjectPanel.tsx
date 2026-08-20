@@ -3,11 +3,12 @@ import { IconArrowLeft } from "@tabler/icons-react";
 import { OpencodeProject, ProjectResource } from "./api";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { RecentProjectsList } from "./ProjectList";
-import type { ProjectListMetrics } from "./ProjectList";
+import type { ProjectListMetrics, ShareableProject } from "./ProjectList";
 
 export function ProjectPanel({
   busy,
   canRestartServe,
+  canOpenPath = true,
   currentPath,
   onOpen,
   onBack,
@@ -28,6 +29,7 @@ export function ProjectPanel({
 }: {
   busy: boolean;
   canRestartServe: boolean;
+  canOpenPath?: boolean;
   currentPath: string;
   onOpen: () => void;
   onBack?: () => void;
@@ -35,7 +37,7 @@ export function ProjectPanel({
   onRefreshProjects: () => void;
   onRestartServe: () => void;
   onSelectProject: (path: string) => void;
-  onShareProject: (project: ProjectResource) => void;
+  onShareProject: (project: ShareableProject) => void;
   idleProjectPaths?: Set<string>;
   onProjectListMetricsChange?: (metrics: ProjectListMetrics) => void;
   projectStatusByPath: Record<string, ProjectCardStatus>;
@@ -79,10 +81,12 @@ export function ProjectPanel({
       />
       <Stack className="project-content" gap="sm">
         <RecentProjectsList projects={projects} currentPath={currentPath} idleProjectPaths={idleProjectPaths} projectStatusByPath={projectStatusByPath} onSelect={onSelectProject} onShareProject={onShareProject} onProjectListMetricsChange={onProjectListMetricsChange} projectResourcesByDirectory={projectResourcesByDirectory} />
-        <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
-          <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />
-          <Button className="project-open-button" variant="light" onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>
-        </Group>
+        {canOpenPath && (
+          <Group className="project-open-row" gap="xs" align="flex-end" wrap="nowrap">
+            <TextInput className="project-path-input" label="Project path" value={currentPath} onChange={(event) => onPathChange(event.currentTarget.value)} placeholder="/Users/you/project" />
+            <Button className="project-open-button" variant="light" onClick={onOpen} disabled={!selectedDeviceId || !currentPath.trim()} loading={busy}>Open</Button>
+          </Group>
+        )}
       </Stack>
     </Card>
   );

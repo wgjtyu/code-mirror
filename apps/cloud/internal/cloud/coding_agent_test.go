@@ -17,6 +17,35 @@ import (
 	"nhooyr.io/websocket/wsjson"
 )
 
+func TestPublicPiSessionTitleRedactsPaths(t *testing.T) {
+	tests := []struct {
+		name  string
+		title string
+		cwd   string
+		want  string
+	}{
+		{name: "explicit", title: "Release investigation", cwd: "/private/work/repo", want: "Release investigation"},
+		{name: "explicit underscore title", title: "fix_repo_tests", cwd: "/repo", want: "fix_repo_tests"},
+		{name: "absolute path", title: "/private/work/repo", cwd: "/private/work/repo", want: "Pi session"},
+		{name: "embedded path", title: "Working in /private/work/repo", cwd: "/private/work/repo", want: "Pi session"},
+		{name: "workspace basename", title: "repo", cwd: "/private/work/repo", want: "Pi session"},
+		{name: "windows path", title: `C:\Users\alice\repo`, cwd: `C:\Users\alice\repo`, want: "Pi session"},
+		{name: "windows embedded path", title: `Working in C:\Users\alice\repo`, cwd: `C:\Users\alice\repo`, want: "Pi session"},
+		{name: "unc path", title: `\\server\share\repo`, cwd: `\\server\share\repo`, want: "Pi session"},
+		{name: "legacy flattened path", title: `C__Users_alice_repo`, cwd: `C:\Users\alice\repo`, want: "Pi session"},
+		{name: "legacy flattened path with spaces", title: `C__Users_Alice_Smith_repo`, cwd: `C:\Users\Alice Smith\repo`, want: "Pi session"},
+		{name: "legacy flattened unicode path", title: `C__Users___repo`, cwd: `C:\Users\张三\repo`, want: "Pi session"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := toPublicSession(&piSessionRow{Title: tt.title, Cwd: tt.cwd}).Title
+			if got != tt.want {
+				t.Fatalf("title = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func newTestServerWithDB(t *testing.T) *Server {
 	t.Helper()
 	return NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "code-mirror.db")})
@@ -430,6 +459,7 @@ func TestPiSessionGrantAcceptance(t *testing.T) {
 	if !found {
 		t.Fatal("target should see device via pi session grant")
 	}
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, target.ID, resourceRoleViewer)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/shares/mine", nil)
@@ -438,9 +468,17 @@ func TestPiSessionGrantAcceptance(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list-my-shares status = %d", rec.Code)
 	}
+	if strings.Contains(rec.Body.String(), "/work/proj") || strings.Contains(rec.Body.String(), `"cwd"`) || strings.Contains(rec.Body.String(), `"directory"`) {
+		t.Fatalf("list-my-shares leaked Pi workspace path: %s", rec.Body.String())
+	}
 	var myShares struct {
+		Projects []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"projects"`
 		Sessions []struct {
-			ID string `json:"id"`
+			ID    string `json:"id"`
+			Title string `json:"title"`
 		} `json:"sessions"`
 	}
 	if err := json.NewDecoder(rec.Body).Decode(&myShares); err != nil {
@@ -450,10 +488,19 @@ func TestPiSessionGrantAcceptance(t *testing.T) {
 	for _, s := range myShares.Sessions {
 		if s.ID == sessionID {
 			foundShare = true
+			if s.Title != "Pi session" {
+				t.Fatalf("list-my-shares Pi session title = %q, want redacted title", s.Title)
+			}
 		}
 	}
 	if !foundShare {
 		t.Fatalf("list-my-shares should include pi session grant %s, got %+v", sessionID, myShares.Sessions)
+	}
+	if len(myShares.Projects) != 1 || myShares.Projects[0].ID != projectID {
+		t.Fatalf("list-my-shares should include redacted pi project %s, got %+v", projectID, myShares.Projects)
+	}
+	if myShares.Projects[0].Title != "Pi project" {
+		t.Fatalf("list-my-shares Pi project title = %q, want redacted title", myShares.Projects[0].Title)
 	}
 
 	rec = httptest.NewRecorder()

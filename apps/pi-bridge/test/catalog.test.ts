@@ -87,6 +87,18 @@ test('listSessions dedupes persisted and active same tuple', async () => {
   assert.equal(sessions[0].active, true)
 })
 
+test('createSession fallback title does not expose the workspace name', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const { factory } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  catalog.setSessionManager(makeSessionManager([]) as unknown as never)
+
+  const created = await catalog.createSession({ cwd: '/secret/customer-repository' })
+
+  assert.equal(created.title, 'Pi session')
+  assert.equal(created.title.includes('customer-repository'), false)
+})
+
 test('closeSession missing session is no-op', async () => {
   const catalog = new SidecarSessionCatalog()
   const { factory, calls } = makeRuntimeFactory()
@@ -378,18 +390,23 @@ test('disposeAll rejects aggregate when a dispose fails', async () => {
   const sm = makeSessionManager([])
   catalog.setSessionManager(sm as unknown as never)
   let n = 0
+  let firstDisposeAttempts = 0
   const factory = async () => {
     n++
     const myN = n
     return {
       session: { abort: async () => {} },
-      dispose: async () => { if (myN === 1) throw new Error('boom-' + myN) },
+      dispose: async () => {
+        if (myN === 1 && ++firstDisposeAttempts === 1) throw new Error('boom-' + myN)
+      },
     }
   }
   catalog.setRuntimeFactory(factory as unknown as never)
   await catalog.createSession({ cwd: '/work/a' })
   await catalog.createSession({ cwd: '/work/b' })
   await assert.rejects(() => catalog.disposeAll(), /boom-1/)
+  await catalog.disposeAll()
+  assert.equal(firstDisposeAttempts, 2)
 })
 
 // Item 10: assertCwdStable (defense-in-depth) rejects when a path's resolved

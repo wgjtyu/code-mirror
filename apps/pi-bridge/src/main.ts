@@ -75,7 +75,7 @@ export type Frame =
 interface AgentSessionRuntimeLike {
   session: {
     id?: string
-    messages?: unknown[]
+    state?: { messages?: unknown[] }
     prompt?(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (accepted: boolean) => void }): Promise<void>
     abort(): Promise<void>
   }
@@ -148,14 +148,11 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
-function safeTitle(cwd: string): string {
-  const base = cwd.split('/').filter(Boolean).pop() || 'project'
-  return base.replace(/[^a-zA-Z0-9_.-]/g, '_')
-}
-
 export class SidecarSessionCatalog {
   private readonly active = new Map<string, ActiveEntry>()
   private readonly closing = new Map<string, Promise<void>>()
+  private readonly cleanupFailures = new Map<string, ActiveEntry>()
+  private cleanupSequence = 0
   private sessionManager: SessionManagerStatic | null = null
   private runtimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
   private chatRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
@@ -363,7 +360,7 @@ export class SidecarSessionCatalog {
       nativeId,
       cwd,
       projectId: params.projectId || '',
-      title: params.title || safeTitle(cwd),
+      title: params.title || 'Pi session',
       createdAt: nowIso(),
       modifiedAt: nowIso(),
       messageCount: 0,
@@ -404,6 +401,11 @@ export class SidecarSessionCatalog {
         persisted: entry.persisted,
         active: true,
       }
+    }
+    const closing = this.closing.get(activeKey(params.cwd, params.sessionId))
+    if (closing) {
+      await closing.catch(() => undefined)
+      throw new Error('session is closing')
     }
     if (!this.runtimeFactory || !this.sessionManager) {
       throw new Error('SessionManager unavailable')
@@ -448,7 +450,7 @@ export class SidecarSessionCatalog {
       nativeId,
       cwd: params.cwd,
       projectId: '',
-      title: match.name || safeTitle(params.cwd),
+      title: match.name || 'Pi session',
       createdAt: match.created.toISOString(),
       modifiedAt: match.modified.toISOString(),
       messageCount: match.messageCount,
@@ -470,15 +472,23 @@ export class SidecarSessionCatalog {
   }
 
   private async disposeRuntime(runtime: AgentSessionRuntimeLike): Promise<void> {
+    let abortErr: unknown
     try {
       await runtime.session.abort()
-    } catch {
-      // ignore
+    } catch (err) {
+      abortErr = err
     }
+    let disposeErr: unknown
     try {
       await runtime.dispose()
-    } catch {
-      // ignore
+    } catch (err) {
+      disposeErr = err
+    }
+    if (abortErr !== undefined || disposeErr !== undefined) {
+      const parts: string[] = []
+      if (abortErr !== undefined) parts.push(`abort failed: ${abortErr instanceof Error ? abortErr.message : String(abortErr)}`)
+      if (disposeErr !== undefined) parts.push(`dispose failed: ${disposeErr instanceof Error ? disposeErr.message : String(disposeErr)}`)
+      throw new Error(`session cleanup failed: ${parts.join('; ')}`)
     }
   }
 
@@ -511,7 +521,8 @@ export class SidecarSessionCatalog {
     // entry (it now lives in the closing map). On failure we move it back into
     // active so tracking is retained for retry; only on success is it dropped.
     this.active.delete(key)
-    const closing = this.disposeEntry(entry)
+    const closing = Promise.resolve()
+      .then(() => this.disposeEntry(entry))
       .catch((err) => { this.active.set(key, entry); throw err })
       .finally(() => { this.closing.delete(key) })
     this.closing.set(key, closing)
@@ -523,33 +534,13 @@ export class SidecarSessionCatalog {
   // either fails. It never swallows failures so callers can retain tracking and
   // retry.
   private async disposeEntry(entry: ActiveEntry): Promise<void> {
-    let abortErr: unknown
-    try {
-      await entry.runtime.session.abort()
-    } catch (err) {
-      abortErr = err
-    }
-    let disposeErr: unknown
-    try {
-      await entry.runtime.dispose()
-    } catch (err) {
-      disposeErr = err
-    }
-    if (abortErr !== undefined || disposeErr !== undefined) {
-      const parts: string[] = []
-      if (abortErr !== undefined) { parts.push(`abort failed: ${abortErr instanceof Error ? abortErr.message : String(abortErr)}`) }
-      if (disposeErr !== undefined) { parts.push(`dispose failed: ${disposeErr instanceof Error ? disposeErr.message : String(disposeErr)}`) }
-      throw new Error(`session cleanup failed: ${parts.join('; ')}`)
-    }
+    await this.disposeRuntime(entry.runtime)
   }
 
-  // retainForCleanup registers a runtime that must still be disposed (e.g. a
-  // cancel-after-construction whose disposal failed) into the closing map so
-  // disposeAll can target it for cleanup/retry instead of dropping an untracked
-  // runtime (item 6). The entry is never inserted into the active map.
+  // Retain failed cleanup separately from active sessions. It must remain
+  // retryable without making a canceled or replacement runtime addressable.
   private retainForCleanup(nativeId: string, cwd: string, runtime: AgentSessionRuntimeLike): void {
-    const key = activeKey(cwd, nativeId)
-    if (this.closing.has(key)) return
+    const key = `${activeKey(cwd, nativeId)}\x00cleanup:${++this.cleanupSequence}`
     const entry: ActiveEntry = {
       runtime,
       nativeId,
@@ -563,7 +554,7 @@ export class SidecarSessionCatalog {
       manager: {} as SessionManagerInstance,
       chatReady: false,
     }
-    this.closing.set(key, this.disposeEntry(entry).finally(() => { this.closing.delete(key) }))
+    this.cleanupFailures.set(key, entry)
   }
 
   // disposeAll attempts every entry without short-circuiting, so no failure is
@@ -573,12 +564,19 @@ export class SidecarSessionCatalog {
   // fails it throws an aggregate describing all rejected entries.
   async disposeAll(): Promise<void> {
     const entries = [...this.active.entries()]
+    const cleanupEntries = [...this.cleanupFailures.entries()]
     this.active.clear()
+    this.cleanupFailures.clear()
     const closing = [...this.closing.values()]
     const results = await Promise.allSettled([
       ...entries.map(([, entry]) => this.disposeEntry(entry)),
+      ...cleanupEntries.map(([, entry]) => this.disposeEntry(entry)),
       ...closing,
     ])
+    const attempted = [...entries, ...cleanupEntries]
+    for (const [index, [key, entry]] of attempted.entries()) {
+      if (results[index]?.status === 'rejected') this.cleanupFailures.set(key, entry)
+    }
     const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
     if (rejected.length > 0) {
       const msgs = rejected.map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)))
@@ -601,7 +599,7 @@ export class SidecarSessionCatalog {
 
   async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ messages: PiChatMessage[]; status: 'busy' | 'idle' }> {
     const entry = await this.chatEntry(params)
-    return { messages: normalizeTextMessages(entry.runtime.session.messages || []), status: entry.chatRun ? 'busy' : 'idle' }
+    return { messages: normalizeTextMessages(entry.runtime.session.state?.messages || []), status: entry.chatRun ? 'busy' : 'idle' }
   }
 
   async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void }): Promise<{ accepted: true }> {
@@ -611,7 +609,7 @@ export class SidecarSessionCatalog {
     if (entry.chatRun) throw new Error('chat prompt already running')
     const prompt = entry.runtime.session.prompt
     if (!prompt) throw new Error('chat runtime does not support prompt')
-    if (entry.runtime.session.messages === undefined) throw new Error('chat runtime does not expose messages')
+    if (entry.runtime.session.state?.messages === undefined) throw new Error('chat runtime does not expose messages')
     // preflightResult fires after Pi accepts the prompt but before its model run
     // settles, keeping cancel and history responsive while the run continues.
     let resolveAccepted!: () => void
@@ -630,16 +628,32 @@ export class SidecarSessionCatalog {
     })
     entry.chatRun = run.then(() => {
       entry.modifiedAt = nowIso()
-      entry.messageCount = entry.runtime.session.messages?.length || entry.messageCount
+      entry.messageCount = entry.runtime.session.state?.messages?.length || entry.messageCount
     }, () => {}).finally(() => {
       entry.chatRun = undefined
       params.onSettled?.()
     })
-    await Promise.race([
-      accepted,
-      run.then(() => { throw new Error('chat prompt completed without acceptance') }),
-      abortPromise(params.signal, 'chat prompt canceled'),
-    ])
+    let removeAbortListener: () => void = () => undefined
+    const canceled = new Promise<void>((_, reject) => {
+      if (!params.signal) return
+      const onAbort = () => {
+        void entry.runtime.session.abort().then(
+          () => reject(new Error('chat prompt canceled')),
+          () => undefined,
+        )
+      }
+      params.signal.addEventListener('abort', onAbort, { once: true })
+      removeAbortListener = () => params.signal?.removeEventListener('abort', onAbort)
+    })
+    try {
+      await Promise.race([
+        accepted,
+        run.then(() => { throw new Error('chat prompt completed without acceptance') }),
+        canceled,
+      ])
+    } finally {
+      removeAbortListener()
+    }
     return { accepted: true }
   }
 
@@ -659,10 +673,25 @@ export class SidecarSessionCatalog {
     if (params.signal?.aborted) throw new Error('chat operation canceled')
     const runtime = await this.chatRuntimeFactory(entry.manager, entry.cwd)
     if (params.signal?.aborted) {
-      await this.disposeRuntime(runtime)
+      try {
+        await this.disposeRuntime(runtime)
+      } catch (err) {
+        this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
+        throw err
+      }
       throw new Error('chat operation canceled')
     }
-    await this.disposeRuntime(entry.runtime)
+    try {
+      await this.disposeRuntime(entry.runtime)
+    } catch (err) {
+      try {
+        await this.disposeRuntime(runtime)
+      } catch (cleanupErr) {
+        this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
+        throw new Error(`chat runtime replacement failed: ${err instanceof Error ? err.message : String(err)}; replacement cleanup failed: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`)
+      }
+      throw err
+    }
     entry.runtime = runtime
     entry.chatReady = true
     return entry
@@ -716,18 +745,14 @@ function truncateChatText(text: string): string {
   return result
 }
 
-function abortPromise(signal: AbortSignal | undefined, message: string): Promise<never> {
-  if (!signal) return new Promise<never>(() => {})
-  if (signal.aborted) return Promise.reject(new Error(message))
-  return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error(message)), { once: true }))
-}
-
 export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
   private readonly eventEpoch = randomBytes(24).toString('base64url')
   private readonly eventSequences = new Map<string, number>()
   private readonly eventSubscriptions = new Set<string>()
+  private readonly sessionEventGenerations = new Map<string, number>()
+  private readonly closedSessions = new Set<string>()
   private eventTail = Promise.resolve()
 
   constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false) {
@@ -774,6 +799,7 @@ export class PiBridge {
           const projectId = typeof params.projectId === 'string' ? params.projectId : ''
           const title = typeof params.title === 'string' ? params.title : ''
           const summary = await this.catalog.createSession({ cwd, projectId, title, signal })
+          this.closedSessions.delete(activeKey(cwd, summary.nativeId))
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.get': {
@@ -786,6 +812,7 @@ export class PiBridge {
             return { status: 400, ok: false, body: { error: 'cwd is required' } }
           }
           const summary = await this.catalog.getSession({ sessionId, cwd, signal })
+          this.closedSessions.delete(activeKey(cwd, sessionId))
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.close': {
@@ -797,7 +824,16 @@ export class PiBridge {
           if (!cwd) {
             return { status: 400, ok: false, body: { error: 'cwd is required' } }
           }
-          const result = await this.catalog.closeSession({ sessionId, cwd })
+          const key = activeKey(cwd, sessionId)
+          this.sessionEventGenerations.set(key, (this.sessionEventGenerations.get(key) || 0) + 1)
+          this.closedSessions.add(key)
+          let result: { ok: true; sessionId: string }
+          try {
+            result = await this.catalog.closeSession({ sessionId, cwd })
+          } catch (err) {
+            this.closedSessions.delete(key)
+            throw err
+          }
           return { status: 200, ok: true, body: result }
         }
         case 'chat.history': {
@@ -805,6 +841,7 @@ export class PiBridge {
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          this.closedSessions.delete(activeKey(cwd, sessionId))
           const history = await this.catalog.chatHistory({ sessionId, cwd, signal })
           return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence: this.eventSequences.get(sessionId) || 0 } } }
         }
@@ -814,6 +851,7 @@ export class PiBridge {
           const prompt = typeof params.prompt === 'string' ? params.prompt : ''
           if (!sessionId || !cwd || !prompt) return { status: 400, ok: false, body: { error: 'cwd, sessionId and prompt are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          this.closedSessions.delete(activeKey(cwd, sessionId))
           const result = await this.catalog.chatPrompt({
             sessionId,
             cwd,
@@ -829,6 +867,7 @@ export class PiBridge {
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
+          this.closedSessions.delete(activeKey(cwd, sessionId))
           const result = await this.catalog.chatCancel({ sessionId, cwd, signal })
           this.queueChatReplacement(sessionId, cwd, 'idle')
           return { status: 200, ok: true, body: result }
@@ -863,10 +902,14 @@ export class PiBridge {
 
   private queueChatReplacement(sessionId: string, cwd: string, status: 'busy' | 'idle'): void {
     if (this.eventSubscriptions.size === 0) return
+    const key = activeKey(cwd, sessionId)
+    if (this.closedSessions.has(key)) return
+    const generation = this.sessionEventGenerations.get(key) || 0
     this.eventTail = this.eventTail.then(async () => {
-      if (this.eventSubscriptions.size === 0) return
+      if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
       try {
         const { messages } = await this.catalog.chatHistory({ sessionId, cwd })
+        if (this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
         const sequence = (this.eventSequences.get(sessionId) || 0) + 1
         this.eventSequences.set(sessionId, sequence)
         const body = { type: 'chat.replaced', sessionId, epoch: this.eventEpoch, sequence, status, messages }
@@ -975,14 +1018,11 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
       })
       return { ...(created as object), services, diagnostics: (services as { diagnostics: unknown }).diagnostics } as { session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }
     }
-    const runtime = await sdk.createAgentSessionRuntime(factory, { cwd, agentDir: sdk.getAgentDir(), sessionManager: manager as unknown }) as { session: { id?: string; abort(): Promise<void> }; dispose: () => Promise<void> }
+    const runtime = await sdk.createAgentSessionRuntime(factory, { cwd, agentDir: sdk.getAgentDir(), sessionManager: manager as unknown }) as { session: AgentSessionRuntimeLike['session']; dispose: () => Promise<void> }
     return {
-      session: {
-        id: runtime.session.id,
-        // Do NOT swallow abort errors: closeSession relies on the rejection to
-        // retain the entry for retry (item 6). Propagate so callers can track.
-        abort: async () => { await runtime.session.abort() },
-      },
+      // Preserve the real AgentSession. Chat depends on its state and prompt
+      // APIs, while catalog close depends on abort errors propagating unchanged.
+      session: runtime.session,
       // Do NOT swallow dispose errors: closeSession relies on the rejection to
       // retain the entry for retry (item 6). Propagate so callers can track.
       dispose: async () => { await runtime.dispose() },

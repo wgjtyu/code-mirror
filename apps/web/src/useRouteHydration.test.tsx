@@ -48,8 +48,13 @@ describe("route session cache revalidation", () => {
     const fetchMock = mockFetch([
       {
         path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "project.list",
+        body: { projects: [{ id: "proj_app", deviceId: "dev_1", title: "Pi project" }] },
+      },
+      {
+        path: "/api/devices/dev_1/coding-agent",
         codingAgentOperation: "session.get",
-        body: { session: { id: "pis_1", deviceId: "dev_1", projectId: "proj_app", cwd: appProject.directory, messageCount: 1, persisted: true, active: false } },
+        body: { session: { id: "pis_1", deviceId: "dev_1", projectId: "proj_app", accessRole: "operator", messageCount: 1, persisted: true, active: false } },
       },
       {
         path: "/api/devices/dev_1/coding-agent",
@@ -69,8 +74,63 @@ describe("route session cache revalidation", () => {
     expect(useWebStore.getState().messages[0]?.parts).toEqual([
       { id: "pim_1:text", type: "text", text: "Pi reply" },
     ]);
+    expect(useWebStore.getState().sessions).toContainEqual(expect.objectContaining({ id: "pis_1", accessRole: "operator" }));
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/opencode"))).toHaveLength(0);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).map((body) => body.operation)).toEqual(expect.arrayContaining(["session.get", "chat.history"]));
+  });
+
+  it("does not purge or redirect a hybrid deep link when Pi discovery is temporarily unavailable", async () => {
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "project.list",
+        status: 503,
+        body: { error: { message: "Pi unavailable" } },
+      },
+      {
+        path: "/api/resources/projects/proj_app",
+        status: 404,
+        body: { error: { message: "project not found" } },
+      },
+    ], { matchByPath: true });
+
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [],
+      [],
+      { devices: [{ ...device, backendKind: "hybrid" }], devicesLoaded: true },
+    );
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(result.current.pathname).toBe("/devices/dev_1/projects/proj_app/sessions");
+    expect(result.current.purgeProjectSessions).not.toHaveBeenCalled();
+  });
+
+  it("hydrates a cold Hybrid OpenCode link without waiting for Pi discovery", async () => {
+    const never = new Promise<void>(() => {});
+    const fetchMock = mockFetch([
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "project.list",
+        delay: never,
+        body: { projects: [] },
+      },
+      {
+        path: "/api/resources/projects/proj_app",
+        body: { ...appProject, accessRole: "owner" },
+      },
+    ], { matchByPath: true });
+
+    const { result } = renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions",
+      [],
+      [],
+      { devices: [{ ...device, backendKind: "hybrid" }], devicesLoaded: true },
+    );
+
+    await waitFor(() => expect(useWebStore.getState().activeProjectPath).toBe(appProject.directory));
+    expect(result.current.pathname).toBe("/devices/dev_1/projects/proj_app/sessions");
+    expect(fetchMock.mock.calls.some(([, init]) => JSON.parse(String(init?.body || "{}")).operation === "project.list")).toBe(true);
   });
 
   it("keeps four cached sessions visible through hydration writes and replaces them with 11 fresh exact-directory sessions", async () => {

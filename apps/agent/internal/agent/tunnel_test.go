@@ -163,8 +163,8 @@ func TestTryEnqueue(t *testing.T) {
 				if fields["requestID"] != tt.message.ID {
 					t.Fatalf("requestID: got %v want %v", fields["requestID"], tt.message.ID)
 				}
-				if fields["projectPath"] != tt.message.ProjectPath {
-					t.Fatalf("projectPath: got %v want %v", fields["projectPath"], tt.message.ProjectPath)
+				if _, ok := fields["projectPath"]; ok {
+					t.Fatalf("projectPath must not be logged: %v", fields["projectPath"])
 				}
 				if fields["subscriptionID"] != tt.subscriptionID {
 					t.Fatalf("subscriptionID: got %v want %v", fields["subscriptionID"], tt.subscriptionID)

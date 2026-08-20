@@ -27,6 +27,7 @@ export type Device = {
 
 export type Session = {
   id: string;
+  accessRole?: ResourceAccessRole;
   parentID?: string;
   parentId?: string;
   parent_id?: string;
@@ -122,6 +123,8 @@ export type FilePartInput = {
 export type OpencodeProject = {
   id: string;
   worktree: string;
+  title?: string;
+  accessRole?: ResourceAccessRole;
   vcsDir?: string;
   vcs?: string;
   lastActivityAt?: string;
@@ -209,6 +212,7 @@ export type ProjectResource = {
   deviceId: string;
   ownerUserId: string;
   directory: string;
+  backendKind?: BackendKind;
   opencodeProjectId?: string;
   title?: string;
   vcs?: string;
@@ -1284,14 +1288,14 @@ export type PiProject = {
   id: string;
   deviceId: string;
   title: string;
-  cwd: string;
+  accessRole: ResourceAccessRole;
 };
 
 export type PiSession = {
   id: string;
   deviceId: string;
   projectId: string;
-  cwd: string;
+  accessRole: ResourceAccessRole;
   title?: string;
   messageCount: number;
   createdAt?: string;
@@ -1299,6 +1303,18 @@ export type PiSession = {
   persisted: boolean;
   active: boolean;
 };
+
+export function piProjectWorkspaceKey(projectId: string): string {
+  return `pi-project:${projectId}`;
+}
+
+export function isPiProjectWorkspaceKey(value: string): boolean {
+  return value.startsWith("pi-project:");
+}
+
+export function piProjectIdFromWorkspaceKey(value: string): string {
+  return isPiProjectWorkspaceKey(value) ? value.slice("pi-project:".length) : "";
+}
 
 export type PiCodingAgentOperation =
   | 'project.list'

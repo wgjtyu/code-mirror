@@ -13,12 +13,14 @@ const setVisibilityState = (state: string) => {
 
 function makeOptions(overrides: {
   backendKind?: "opencode" | "pi" | "hybrid";
+  backendResolved?: boolean;
   selectedDeviceId?: string;
   auth?: string;
 }) {
   return {
     auth: overrides.auth ?? "authenticated",
     backendKind: overrides.backendKind,
+    backendResolved: overrides.backendResolved ?? true,
     refreshDevices: vi.fn().mockResolvedValue(undefined),
     refreshMyShares: vi.fn().mockResolvedValue(undefined),
     refreshPendingPermissions: vi.fn().mockResolvedValue(false),
@@ -69,6 +71,15 @@ describe("useConsoleBootstrap pending refresh gating", () => {
       const options = makeOptions({ backendKind: "pi" });
       renderHook(() => useConsoleBootstrap(options));
       await act(async () => {});
+      expect(options.refreshPendingPermissions).not.toHaveBeenCalled();
+      expect(options.refreshPendingQuestions).not.toHaveBeenCalled();
+    });
+
+    it("waits until the selected device backend is resolved", async () => {
+      const options = makeOptions({ backendResolved: false });
+      renderHook(() => useConsoleBootstrap(options));
+      await act(async () => {});
+      expect(options.refreshProjects).not.toHaveBeenCalled();
       expect(options.refreshPendingPermissions).not.toHaveBeenCalled();
       expect(options.refreshPendingQuestions).not.toHaveBeenCalled();
     });

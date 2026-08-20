@@ -44,6 +44,20 @@ describe("Composer", () => {
     expect(screen.getByText("Build")).toBeInTheDocument();
   });
 
+  it("renders a text-only Pi composer", () => {
+    render(
+      <MantineProvider>
+        <Composer {...defaultProps} piTextOnly={true} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByPlaceholderText("Ask Pi to work in the selected project...")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Attach image")).not.toBeInTheDocument();
+    expect(screen.queryByText("Plan")).not.toBeInTheDocument();
+    expect(screen.queryByText("Build")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Send prompt")).toBeInTheDocument();
+  });
+
   it("has composer-side-controls container with plan/build and bottom row", () => {
     const { container } = render(
       <MantineProvider>

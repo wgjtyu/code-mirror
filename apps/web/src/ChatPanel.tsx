@@ -50,6 +50,7 @@ export function ChatPanel({
   promptAttachments,
   promptAgent,
   promptInputRef,
+  piTextOnly = false,
   readOnlyNotice,
   selectedSession,
   selectedModelKey,
@@ -100,6 +101,7 @@ export function ChatPanel({
   promptAttachments: File[];
   promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
+  piTextOnly?: boolean;
   readOnlyNotice: string;
   selectedSession?: Session;
   selectedModelKey: string;
@@ -236,6 +238,7 @@ export function ChatPanel({
         promptAttachments={promptAttachments}
         promptAgent={promptAgent}
         promptInputRef={promptInputRef}
+        piTextOnly={piTextOnly}
         sendShortcut={sendShortcut}
         sendShortcutLabel={sendShortcutLabel}
       />

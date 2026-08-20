@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type SetStateAction } from "react";
 import {
   IncompleteCatalogError,
+  isPiProjectWorkspaceKey,
   isValidPiSessionId,
   listPiChatHistory,
   MessageBundle,
@@ -17,7 +18,9 @@ import {
   logFrontend,
   opencode,
   opencodeWithMeta,
+  piProjectWorkspaceKey,
   supportsOpenCode,
+  supportsPi,
   updateSessionPreference,
 } from "./api";
 import { piChatMessagesToBundles } from "./piEvent";
@@ -606,16 +609,41 @@ export function useProjectSessions({
       const backendKind = useWebStore.getState().devices.find(
         (device) => device.id === deviceId,
       )?.backendKind;
-      const projects = supportsOpenCode(backendKind)
-        ? await opencode<unknown>(
-            deviceId,
-            { method: "GET", path: "/project" },
-            { signal },
-          )
-        : (await listPiProjects(deviceId, { signal })).map((project) => ({
-            id: project.id,
-            worktree: project.cwd,
-          }));
+      const openCodeEnabled = supportsOpenCode(backendKind);
+      const piEnabled = supportsPi(backendKind);
+      let openCodeFailed = false;
+      let piFailed = false;
+      const [opencodeProjects, piProjects] = await Promise.all([
+        openCodeEnabled
+          ? opencode<unknown>(deviceId, { method: "GET", path: "/project" }, { signal }).catch((err) => {
+              if (isAbortError(err) || !piEnabled) throw err;
+              openCodeFailed = true;
+              void logFrontend("warn", "OpenCode project discovery failed on hybrid device", { deviceID: deviceId, error: errorMessage(err) });
+              return [];
+            })
+          : Promise.resolve([]),
+        piEnabled
+          ? listPiProjects(deviceId, { signal }).catch((err) => {
+              if (isAbortError(err) || !openCodeEnabled) throw err;
+              piFailed = true;
+              void logFrontend("warn", "Pi project discovery failed on hybrid device", { deviceID: deviceId, error: errorMessage(err) });
+              return [];
+            })
+          : Promise.resolve([]),
+      ]);
+      const projects = [
+        ...normalizeProjects(opencodeProjects),
+        ...piProjects.map((project) => ({
+          id: project.id,
+          worktree: piProjectWorkspaceKey(project.id),
+          title: project.title,
+          accessRole: project.accessRole,
+        })),
+        ...normalizeProjects(useWebStore.getState().projectsByDeviceId[deviceId] || []).filter((project) =>
+          (openCodeFailed && !isPiProjectWorkspaceKey(project.worktree)) ||
+          (piFailed && isPiProjectWorkspaceKey(project.worktree)),
+        ),
+      ];
       if (generation !== projectsRequestIdRef.current || !mountedRef.current)
         return;
       const nextProjects = sortProjectsByActivity(normalizeProjects(projects));
@@ -699,12 +727,17 @@ export function useProjectSessions({
       bindSelectedSession(requestDeviceId, "");
       setMessages([]);
     }
-    void refreshPendingPermissions({
-      deviceId: requestDeviceId,
-      projectPath: requestDirectory,
-      reason: "project_open",
-      signal,
-    });
+    const requestBackendKind = useWebStore
+      .getState()
+      .devices.find((device) => device.id === requestDeviceId)?.backendKind;
+    if (supportsOpenCode(requestBackendKind) && !requestPiProjectId) {
+      void refreshPendingPermissions({
+        deviceId: requestDeviceId,
+        projectPath: requestDirectory,
+        reason: "project_open",
+        signal,
+      });
+    }
     if (pathOverride !== undefined) setProjectPath(requestDirectory);
     const key = projectKey(requestDeviceId, requestDirectory);
     const store = useWebStore.getState();
@@ -770,11 +803,13 @@ export function useProjectSessions({
             );
           },
         );
-        void loadTodos(cachedSessionId, {
-          deviceId: requestDeviceId,
-          requestDirectory,
-          signal,
-        });
+        if (!isValidPiSessionId(cachedSessionId)) {
+          void loadTodos(cachedSessionId, {
+            deviceId: requestDeviceId,
+            requestDirectory,
+            signal,
+          });
+        }
       }
       void logFrontend("info", "frontend project sessions cache restored", {
         count: cachedSessions.length,
@@ -818,7 +853,7 @@ export function useProjectSessions({
         : piSessions
           ? piSessions.map((session) => ({
               ...session,
-              directory: session.cwd,
+              directory: piProjectWorkspaceKey(session.projectId),
               projectID: session.projectId,
               updatedAt: session.modifiedAt,
               createdAt: session.createdAt,
@@ -1933,6 +1968,17 @@ export function useProjectSessions({
     const requestDeviceId = options.deviceId || selectedDeviceId;
     if (!requestDeviceId || !requestDirectory) return;
     const generation = ++modelLimitsRequestIdRef.current;
+    const requestBackendKind = useWebStore
+      .getState()
+      .devices.find((device) => device.id === requestDeviceId)?.backendKind;
+    if (
+      !supportsOpenCode(requestBackendKind) ||
+      isPiProjectWorkspaceKey(requestDirectory) ||
+      isValidPiSessionId(useWebStore.getState().selectedSessionId)
+    ) {
+      setModelLimits({});
+      return;
+    }
     const signal = requestSignal(options.signal);
     if (signal?.aborted) return;
     void logFrontend("info", "model limits refresh started", {
@@ -1955,6 +2001,7 @@ export function useProjectSessions({
       const currentState = useWebStore.getState();
       if (
         !identityMatches(currentState.selectedDeviceId, requestDeviceId) ||
+        isValidPiSessionId(currentState.selectedSessionId) ||
         (requestDirectory &&
           !identityMatches(currentState.activeProjectPath, requestDirectory))
       )
@@ -2818,6 +2865,13 @@ function normalizeProjects(value: unknown): OpencodeProject[] {
           project.worktree,
           stringPartValue(project.directory),
         ),
+        title: stringPartValue(project.title),
+        accessRole:
+          project.accessRole === "owner" ||
+          project.accessRole === "operator" ||
+          project.accessRole === "viewer"
+            ? project.accessRole
+            : undefined,
         vcsDir: stringPartValue(project.vcsDir),
         vcs: stringPartValue(project.vcs),
         lastActivityAt: stringPartValue(project.lastActivityAt),

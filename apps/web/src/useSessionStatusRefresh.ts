@@ -1,6 +1,6 @@
 import { MutableRefObject } from "react";
 import { errorMessage, isObject, pendingTaskDebugInfo } from "./appHelpers";
-import { logFrontend, opencode, Session } from "./api";
+import { isValidPiSessionId, logFrontend, opencode, Session } from "./api";
 import { normalizeSessionStatusDetail } from "./sessionStatus";
 import { SessionStatusDetail } from "./useOpencodeEvents";
 
@@ -54,6 +54,8 @@ export function useSessionStatusRefresh({
   }
 
   async function refreshSessionStatuses(sessionIDs: string[], reason: string, requestProjectPath = statusRequestDirectory(), shouldApply?: (sessionID: string) => boolean) {
+    sessionIDs = sessionIDs.filter((sessionID) => !isValidPiSessionId(sessionID));
+    if (sessionIDs.length === 0) return;
     const deviceID = selectedDeviceIdRef.current;
     if (!deviceID) return;
     const requestVersions = new Map(sessionIDs.map(id => [id, sessionActivityVersionRef.current.get(id) || 0]));

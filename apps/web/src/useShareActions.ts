@@ -1,6 +1,7 @@
 import { Device, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { canShare } from "./accessRoles";
 import { projectName } from "./appHelpers";
+import type { ShareableProject } from "./ProjectList";
 import { ShareTarget } from "./ResourceShareModal";
 
 type UseShareActionsOptions = {
@@ -49,13 +50,13 @@ export function useShareActions({
     });
   }
 
-  async function openProjectShare(project: ProjectResource) {
+  async function openProjectShare(project: ShareableProject) {
     if (!canShare(project.accessRole)) return;
     await openResourceShare({
       resourceType: "project",
       resourceId: project.id,
-      name: project.title || projectName(project.directory),
-      description: project.directory,
+      name: project.title || projectName(project.directory || ""),
+      description: project.directory || `Project ID: ${project.id}`,
     });
   }
 

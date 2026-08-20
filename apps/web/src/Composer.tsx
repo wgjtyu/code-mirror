@@ -23,6 +23,7 @@ export function Composer({
   promptAttachments,
   promptAgent,
   promptInputRef,
+  piTextOnly = false,
   sendShortcut,
   sendShortcutLabel,
 }: {
@@ -41,6 +42,7 @@ export function Composer({
   promptAttachments: File[];
   promptAgent: PromptAgent;
   promptInputRef: RefObject<HTMLTextAreaElement | null>;
+  piTextOnly?: boolean;
   sendShortcut: SendShortcut;
   sendShortcutLabel: (shortcut: SendShortcut) => string;
 }) {
@@ -83,10 +85,14 @@ export function Composer({
           onFocus={onPromptFocus}
           onKeyDown={onKeyDown}
           onPaste={handlePaste}
-          placeholder="Ask opencode to work in the selected project..."
+          placeholder={
+            piTextOnly
+              ? "Ask Pi to work in the selected project..."
+              : "Ask opencode to work in the selected project..."
+          }
           enterKeyHint="send"
         />
-        {promptAttachments.length > 0 && (
+        {!piTextOnly && promptAttachments.length > 0 && (
           <Group gap="xs" mt="xs">
             {promptAttachments.map((file, index) => (
               <Badge key={fileKey(file)} color="blue" variant="light" rightSection={<button className="attachment-remove" type="button" aria-label={`Remove ${file.name}`} onClick={() => removeAttachment(index)}>x</button>}>
@@ -97,24 +103,30 @@ export function Composer({
         )}
       </Box>
       <div className="composer-side-controls">
-        <Box className="composer-mode" data-mode={promptAgent}>
-          <SegmentedControl
-            size="xs"
-            value={promptAgent}
-            onChange={(value) => onAgentChange(value as PromptAgent)}
-            data={[
-              { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
-              { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
-            ]}
-          />
-        </Box>
+        {!piTextOnly && (
+          <Box className="composer-mode" data-mode={promptAgent}>
+            <SegmentedControl
+              size="xs"
+              value={promptAgent}
+              onChange={(value) => onAgentChange(value as PromptAgent)}
+              data={[
+                { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
+                { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
+              ]}
+            />
+          </Box>
+        )}
         <div className="composer-bottom-row">
-          <input ref={fileInputRef} type="file" accept={ALLOWED_ATTACHMENT_MIME_TYPES.join(",")} multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
-          <Tooltip label="Attach image" withArrow>
-            <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
-              <IconPhotoPlus className="composer-action-icon" size={20} stroke={2.2} />
-            </Button>
-          </Tooltip>
+          {!piTextOnly && (
+            <>
+              <input ref={fileInputRef} type="file" accept={ALLOWED_ATTACHMENT_MIME_TYPES.join(",")} multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
+              <Tooltip label="Attach image" withArrow>
+                <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
+                  <IconPhotoPlus className="composer-action-icon" size={20} stroke={2.2} />
+                </Button>
+              </Tooltip>
+            </>
+          )}
           <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
             <span>
               <Button className="composer-send" type="submit" disabled={disabled} loading={busy} aria-label="Send prompt">

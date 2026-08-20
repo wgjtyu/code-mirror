@@ -1,9 +1,9 @@
 import { ComponentProps, useEffect, useRef } from "react";
 import { ActionIcon, Box, Card, Group, Progress, ScrollArea, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconRefresh, IconRefreshDot, IconShare3 } from "@tabler/icons-react";
-import { OpencodeProject, ProjectResource } from "./api";
+import { isPiProjectWorkspaceKey, OpencodeProject, ProjectResource } from "./api";
 import { canShare } from "./accessRoles";
-import type { ProjectListMetrics } from "./ProjectList";
+import type { ProjectListMetrics, ShareableProject } from "./ProjectList";
 import { ProjectCardStatus } from "./projectCardStatus";
 import { ProjectStatusBadge } from "./ProjectStatusBadge";
 
@@ -15,7 +15,7 @@ type MobileProjectPanelProps = {
   onRefreshProjects: () => void;
   onRestartServe: () => void;
   onSelectProject: (path: string) => void;
-  onShareProject: (project: ProjectResource) => void;
+  onShareProject: (project: ShareableProject) => void;
   projectStatusByPath: Record<string, ProjectCardStatus>;
   projectResourcesByDirectory: Record<string, ProjectResource>;
   projects: OpencodeProject[];
@@ -113,8 +113,9 @@ export function MobileProjectPanel({
               const status = projectStatusByPath[project.worktree];
               const recentlyIdle = Boolean(!status && idleProjectPaths?.has(project.worktree));
               const resource = projectResourcesByDirectory[project.worktree];
-              const role = resource?.accessRole;
-              const name = projectDisplayName(project.worktree);
+              const role = resource?.accessRole || project.accessRole;
+              const piProject = isPiProjectWorkspaceKey(project.worktree);
+              const name = project.title?.trim() || projectDisplayName(project.worktree);
               const className = [
                 "mobile-project-card",
                 active ? "active" : "",
@@ -136,7 +137,7 @@ export function MobileProjectPanel({
                         {recentlyIdle && <span className="idle-notice-dot" aria-label="Recently idle" title="Recently idle" />}
                         {status && <ProjectStatusBadge status={status} mobile />}
                       </Group>
-                      <Text className="mobile-project-path" size="xs" c="dimmed" lineClamp={2}>{project.worktree}</Text>
+                      {!piProject && <Text className="mobile-project-path" size="xs" c="dimmed" lineClamp={2}>{project.worktree}</Text>}
                       <Text className="mobile-project-date" size="xs" c="dimmed" mt={4}>{formatProjectTime(project)}</Text>
                     </Box>
                     <Group gap={6} wrap="nowrap" className="mobile-project-side-actions">
@@ -148,7 +149,10 @@ export function MobileProjectPanel({
                             color="blue"
                             className="resource-share-button"
                             aria-label={`Share project ${name}`}
-                            onClick={(event) => { event.stopPropagation(); if (resource) onShareProject(resource); }}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onShareProject(resource || { id: project.id, title: name, directory: "", accessRole: role });
+                            }}
                           >
                             <IconShare3 size={16} stroke={2} />
                           </ActionIcon>
