@@ -49,12 +49,12 @@ describe("route session cache revalidation", () => {
       {
         path: "/api/devices/dev_1/coding-agent",
         codingAgentOperation: "project.list",
-        body: { projects: [{ id: "proj_app", deviceId: "dev_1", title: "Pi project" }] },
+        body: { projects: [{ id: "proj_app", deviceId: "dev_1", title: "Pi project", accessRole: "owner" }] },
       },
       {
         path: "/api/devices/dev_1/coding-agent",
         codingAgentOperation: "session.get",
-        body: { session: { id: "pis_1", deviceId: "dev_1", projectId: "proj_app", accessRole: "operator", messageCount: 1, persisted: true, active: false } },
+        body: { session: { id: "pis_1", deviceId: "dev_1", projectId: "proj_app", title: "Pi session", accessRole: "operator", messageCount: 1, persisted: true, active: false } },
       },
       {
         path: "/api/devices/dev_1/coding-agent",
@@ -63,9 +63,9 @@ describe("route session cache revalidation", () => {
       },
     ], { matchByPath: true });
 
-    renderHydrationHook(
+    const { result } = renderHydrationHook(
       "/devices/dev_1/projects/proj_app/sessions/pis_1",
-      [appProject],
+      [],
       [],
       { devices: [{ ...device, backendKind: "pi" }], devicesLoaded: true },
     );
@@ -74,7 +74,21 @@ describe("route session cache revalidation", () => {
     expect(useWebStore.getState().messages[0]?.parts).toEqual([
       { id: "pim_1:text", type: "text", text: "Pi reply" },
     ]);
-    expect(useWebStore.getState().sessions).toContainEqual(expect.objectContaining({ id: "pis_1", accessRole: "operator" }));
+    expect(useWebStore.getState().projectsByDeviceId.dev_1).toContainEqual({
+      id: "proj_app",
+      worktree: "pi-project:proj_app",
+      title: "Pi project",
+      accessRole: "owner",
+    });
+    expect(useWebStore.getState().sessions).toContainEqual(expect.objectContaining({ id: "pis_1", title: "Pi session", accessRole: "operator" }));
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:pi-project:proj_app"]).toContainEqual(
+      expect.objectContaining({ id: "pis_1", title: "Pi session" }),
+    );
+    expect(useWebStore.getState().sessionProjectIndex.pis_1).toEqual(
+      expect.objectContaining({ deviceId: "dev_1", projectID: "proj_app", projectPath: "pi-project:proj_app" }),
+    );
+    expect(useWebStore.getState().selectedSessionId).toBe("pis_1");
+    expect(result.current.purgeProjectSessions).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/opencode"))).toHaveLength(0);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).map((body) => body.operation)).toEqual(expect.arrayContaining(["session.get", "chat.history"]));
   });

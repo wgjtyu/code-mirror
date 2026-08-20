@@ -288,10 +288,16 @@ export function buildConsoleLayoutProps({
   };
   const sessionDirectory =
     selectedSession?.directory || activeDirectory || projectPathInput.trim();
+  const sessionProject = visibleProjects.find(
+    (project) => project.worktree === sessionDirectory,
+  );
   const sessionProjectId =
-    projectResourcesByDirectory[sessionDirectory]?.id || canonicalProjectId;
+    projectResourcesByDirectory[sessionDirectory]?.id ||
+    sessionProject?.id ||
+    canonicalProjectId;
   const desktopSessionTitle =
     projectResourcesByDirectory[sessionDirectory]?.title?.trim() ||
+    sessionProject?.title?.trim() ||
     (sessionDirectory ? projectDirectoryName(sessionDirectory) : "Project");
 
   return {

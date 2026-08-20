@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import {
   isNotFoundOrForbiddenError,
   getPiSession,
+  isPiProjectWorkspaceKey,
   isValidPiSessionId,
   listPiProjects,
   logFrontend,
@@ -11,6 +12,7 @@ import {
   resolveSession,
   supportsOpenCode,
   supportsPi,
+  type PiProject,
   type ProjectResource,
   type SessionResource,
 } from "./api";
@@ -123,8 +125,13 @@ export function useRouteHydration({
   const resolvedProjectGraceRef = useRef(
     new Map<string, { project: ProjectResource; baselineSeen: boolean }>(),
   );
+  // Pi projects are authorized by the coding-agent catalog rather than the
+  // generic project resource list. Keep the latest successful catalog per
+  // user/device so first-snapshot cleanup does not revoke a cold Pi route.
+  const piCatalogProjectsRef = useRef(new Map<string, ProjectResource[]>());
   const graceKeyFor = (deviceId: string, projectId: string) =>
     `${currentUserId}:${deviceId}:${projectId}`;
+  const piCatalogKeyFor = (deviceId: string) => `${currentUserId}:${deviceId}`;
   const previousGracePathnameRef = useRef<string | undefined>(undefined);
   const previousGraceUserRef = useRef<string | undefined>(undefined);
   // The last authoritative project snapshot reference, so only genuine project
@@ -187,8 +194,12 @@ export function useRouteHydration({
   // mirrors the first-snapshot retry trigger but stays inline to the runtime
   // path so a revoked project cannot sit with a half-cleaned attachment
   // record until the next revocation.
-  const currentProjectResourcesRef = useRef(projectResources);
-  currentProjectResourcesRef.current = projectResources;
+  const piCatalogProjects = Array.from(piCatalogProjectsRef.current.entries())
+    .filter(([key]) => key.startsWith(`${currentUserId}:`))
+    .flatMap(([, projects]) => projects);
+  const authorizedProjectResources = [...projectResources, ...piCatalogProjects];
+  const currentProjectResourcesRef = useRef(authorizedProjectResources);
+  currentProjectResourcesRef.current = authorizedProjectResources;
   const currentSessionResourcesRef = useRef(sessionResources);
   currentSessionResourcesRef.current = sessionResources;
   const currentResolvedProjectGraceRef = useRef(resolvedProjectGraceRef.current);
@@ -241,7 +252,7 @@ export function useRouteHydration({
       ),
     );
     const retainedSessionIds = new Set<string>();
-    const revokedProject = [...prevProjects, ...projectResources].find(
+    const revokedProject = [...prevProjects, ...authorizedProjectResources].find(
       (p) => p.deviceId === deviceId && p.id === projectId,
     );
     const projectDir = revokedProject?.directory || "";
@@ -374,7 +385,7 @@ export function useRouteHydration({
     );
     const purgePromises: Promise<unknown>[] = [];
     for (const purge of firstSnapshotRevokedSessionPurges(
-      projectResources,
+      authorizedProjectResources,
       sessionResources,
       graceProjects,
     )) {
@@ -384,7 +395,7 @@ export function useRouteHydration({
     }
     if (currentUserId && devicesLoaded) {
       for (const device of devices) {
-        const scope = buildDeviceAuthorizationScope(device.id, projectResources, sessionResources, graceProjects);
+        const scope = buildDeviceAuthorizationScope(device.id, authorizedProjectResources, sessionResources, graceProjects);
         purgePromises.push(
           deleteUnauthorizedProjectAttachmentDrafts(device.id, scope, currentUserId),
         );
@@ -494,6 +505,36 @@ export function useRouteHydration({
       }, 1000);
     }
 
+    function rememberPiCatalog(deviceId: string, projects: PiProject[]) {
+      if (!isCurrentHydration()) return;
+      const deviceProjects = projects.filter((project) => project.deviceId === deviceId);
+      piCatalogProjectsRef.current.set(
+        piCatalogKeyFor(deviceId),
+        deviceProjects.map((project) => ({
+          id: project.id,
+          deviceId: project.deviceId,
+          ownerUserId: "",
+          directory: piProjectWorkspaceKey(project.id),
+          title: project.title,
+          accessRole: project.accessRole,
+          createdAt: "",
+          updatedAt: "",
+        })),
+      );
+      const store = useWebStore.getState();
+      store.setDeviceProjects(deviceId, [
+        ...(store.projectsByDeviceId[deviceId] || []).filter(
+          (project) => !isPiProjectWorkspaceKey(project.worktree),
+        ),
+        ...deviceProjects.map((project) => ({
+          id: project.id,
+          worktree: piProjectWorkspaceKey(project.id),
+          title: project.title,
+          accessRole: project.accessRole,
+        })),
+      ]);
+    }
+
     async function resolveLegacySession(sessionId: string) {
       try {
         const session = await resolveSession(sessionId, { signal });
@@ -597,6 +638,7 @@ export function useRouteHydration({
           try {
             const candidate = await Promise.any([
               listPiProjects(route.deviceId, { signal }).then((entries) => {
+                rememberPiCatalog(route.deviceId, entries);
                 const match = entries.find((entry) => entry.id === route.projectId);
                 if (!match) throw new Error("Pi project not found");
                 return { kind: "pi" as const, project: match };
@@ -623,7 +665,9 @@ export function useRouteHydration({
         }
         if (!project && !piProject && supportsPi(backendKind)) {
           try {
-            piProject = (await listPiProjects(route.deviceId, { signal })).find(
+            const entries = await listPiProjects(route.deviceId, { signal });
+            rememberPiCatalog(route.deviceId, entries);
+            piProject = entries.find(
               (entry) => entry.id === route.projectId,
             );
             if (!isCurrentHydration()) return;
@@ -811,10 +855,26 @@ export function useRouteHydration({
         }
 
         if (isValidPiSessionId(route.sessionId)) {
-          useWebStore.getState().setSessions((current) => [
-            session,
-            ...current.filter((candidate) => candidate.id !== session.id),
-          ]);
+          const store = useWebStore.getState();
+          const projectKey = `${route.deviceId}:${project.directory}`;
+          const routedSession = {
+            ...session,
+            projectID: session.projectId,
+          };
+          const nextSessions = [
+            routedSession,
+            ...(store.sessionsByProjectKey[projectKey] || []).filter(
+              (candidate) => candidate.id !== session.id,
+            ),
+          ];
+          store.rememberSessionProjects([routedSession], project.directory, route.deviceId);
+          store.setProjectSessionCache(
+            projectKey,
+            nextSessions,
+            session.id,
+            store.hasOlderSessionsByProjectKey[projectKey] || false,
+          );
+          store.setSessions(nextSessions);
         }
 
         const sessionChanged = selectedSessionId !== route.sessionId;
@@ -867,7 +927,7 @@ export function useRouteHydration({
     // with different project/session/grace content). This protects drafts
     // that become newly authorized when a grant arrives between sweep
     // enqueue and execution, without looping on no-op renders.
-    const projectSig = projectResources
+    const projectSig = authorizedProjectResources
       .map((p) => `${p.deviceId}:${p.id}:${p.directory}`)
       .sort()
       .join("|");
@@ -887,7 +947,7 @@ export function useRouteHydration({
       }
     }
     const projectKeys = new Set(
-      projectResources.map((project) => `${project.deviceId}:${project.id}`),
+      authorizedProjectResources.map((project) => `${project.deviceId}:${project.id}`),
     );
     const sessionKeys = new Set(
       sessionResources.map((session) => `${session.deviceId}:${session.id}`),
@@ -987,7 +1047,7 @@ export function useRouteHydration({
       projects: projectKeys,
       sessions: sessionKeys,
     };
-    previousProjectResourcesRef.current = projectResources;
+    previousProjectResourcesRef.current = authorizedProjectResources;
     previousSessionResourcesRef.current = sessionResources;
     const launchFirstSnapshotPurge = () => {
       firstSnapshotPurgeInFlightRef.current = true;
