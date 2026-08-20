@@ -34,7 +34,7 @@ function PiRuntimePanel({ piRuntime }: { piRuntime?: PiRuntimeStatus }) {
       {piRuntime?.sdkVersion ? <small>SDK {piRuntime.sdkVersion} · protocol {piRuntime.protocolVersion}</small> : null}
       {piRuntime?.pid ? <small>PID {piRuntime.pid}</small> : null}
       {!configured ? <small>Bridge path not set — runtime unavailable</small> : null}
-      {state === "ready" ? <small>Health and capabilities only · chat unavailable in this phase</small> : null}
+      {state === "ready" ? <small>Catalog, text chat, cancellation, and streaming events available</small> : null}
       {state === "unhealthy" ? <small>{piRuntime?.errorCategory ?? "Runtime unhealthy"}</small> : null}
     </div>
   );
@@ -115,12 +115,12 @@ export function DashboardPage(props: DashboardPageProps) {
              <ServeList serves={opencodeServes} />
            </>
          )}
-         {showPi && (
-           <div className="runtime-note">
-             <span>Health only</span>
-             <p>Pi sidecar exposes health and capability status. Chat, events, and direct transport are not yet available in this runtime.</p>
-           </div>
-         )}
+          {showPi && (
+            <div className="runtime-note">
+              <span>Local runtime</span>
+              <p>Pi sidecar keeps models and credentials local. Browser access is limited to catalog and text chat operations.</p>
+            </div>
+          )}
 
          {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
        </section>
