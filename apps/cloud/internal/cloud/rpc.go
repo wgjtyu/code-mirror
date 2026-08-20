@@ -91,11 +91,16 @@ type tunnelRegistry struct {
 }
 
 type agentTunnel struct {
-	conn      *websocket.Conn
-	writeGate chan struct{}
-	mu        sync.Mutex
-	pending   map[string]chan tunnelResult
-	closed    error
+	conn               *websocket.Conn
+	writeGate          chan struct{}
+	mu                 sync.Mutex
+	pending            map[string]chan tunnelResult
+	closed             error
+	backendKind        protocol.BackendKind
+	agentVersion       string
+	agentPlatform      string
+	connectedAt        time.Time
+	disconnectCategory string
 }
 
 type tunnelResult struct {
@@ -135,9 +140,11 @@ func newTunnelRegistry() *tunnelRegistry {
 
 func newAgentTunnel(conn *websocket.Conn) *agentTunnel {
 	return &agentTunnel{
-		conn:      conn,
-		pending:   make(map[string]chan tunnelResult),
-		writeGate: make(chan struct{}, 1),
+		conn:               conn,
+		pending:            make(map[string]chan tunnelResult),
+		writeGate:          make(chan struct{}, 1),
+		connectedAt:        time.Now(),
+		disconnectCategory: agentTunnelDisconnectClosed,
 	}
 }
 

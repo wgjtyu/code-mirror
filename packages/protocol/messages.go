@@ -5,16 +5,17 @@ import "encoding/json"
 type MessageType string
 
 const (
-	MessageTypeRequest      MessageType = "opencode.request"
-	MessageTypeCancel       MessageType = "opencode.cancel"
-	MessageTypeResponse     MessageType = "opencode.response"
-	MessageTypeEvent        MessageType = "opencode.event"
-	MessageTypeHeartbeat    MessageType = "heartbeat"
-	MessageTypeHeartbeatAck MessageType = "heartbeat.ack"
-	MessageTypeError        MessageType = "error"
-	TunnelReadLimit                     = 64 << 20
-	MaxSerializedEnvelope               = 60 << 20
-	MaxResponseBody                     = 48 << 20
+	MessageTypeRequest         MessageType = "opencode.request"
+	MessageTypeCancel          MessageType = "opencode.cancel"
+	MessageTypeResponse        MessageType = "opencode.response"
+	MessageTypeEvent           MessageType = "opencode.event"
+	MessageTypeHeartbeat       MessageType = "heartbeat"
+	MessageTypeHeartbeatAck    MessageType = "heartbeat.ack"
+	MessageTypeAgentDiagnostic MessageType = "agent.diagnostic"
+	MessageTypeError           MessageType = "error"
+	TunnelReadLimit                        = 64 << 20
+	MaxSerializedEnvelope                  = 60 << 20
+	MaxResponseBody                        = 48 << 20
 	// MaxSessionCatalogBodyBytes bounds one catalog body. Agent output and Cloud
 	// input share this limit so Cloud never rejects a catalog the Agent built;
 	// it is deliberately below the general 48 MiB response limit.

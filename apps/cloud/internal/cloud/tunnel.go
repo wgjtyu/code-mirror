@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -35,6 +36,12 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "backend_declaration_rejected", err.Error())
 		return
 	}
+	agentVersion, agentPlatform, err := validateAgentIdentityHeaders(r.Header)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "agent_headers_rejected", err.Error())
+		return
+	}
+	backendKind := s.devices.backendKind(deviceID)
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
@@ -43,6 +50,9 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(protocol.TunnelReadLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	tunnel := newAgentTunnel(conn)
+	tunnel.backendKind = backendKind
+	tunnel.agentVersion = agentVersion
+	tunnel.agentPlatform = agentPlatform
 
 	unlock := s.deviceLocks.lock(deviceID)
 	if !s.devices.authenticate(deviceID, token) {
@@ -53,12 +63,14 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	previous := s.tunnels.take(deviceID)
 	leases := s.directLeases.removeDevice(deviceID)
 	if previous != nil {
+		previous.setDisconnectCategory(agentTunnelDisconnectReplaced)
 		previous.closePending(ErrTunnelClosed)
 		if previous.conn != nil {
 			previous.conn.CloseNow()
 		}
 		s.eventBridges.removeDevice(deviceID)
 		s.piEventBridges.removeDevice(deviceID)
+		logAgentTunnelLifecycle("agent tunnel replaced", deviceID, previous, agentTunnelDisconnectReplaced)
 		zap.L().Warn("agent tunnel replaced event bridge", zap.String("deviceID", deviceID))
 	}
 	s.tunnels.install(deviceID, tunnel)
@@ -66,6 +78,7 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 	unlock()
 	s.schedulePromptWatchReconciliation(deviceID)
 	s.closeActiveDirectLeases(leases)
+	logAgentTunnelLifecycle("agent tunnel connected", deviceID, tunnel, "")
 	defer func() {
 		tunnel.closePending(ErrTunnelClosed)
 		unlock := s.deviceLocks.lock(deviceID)
@@ -78,6 +91,10 @@ func (s *Server) handleAgentTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		unlock()
 		s.closeActiveDirectLeases(leases)
+		disconnectCategory := tunnel.getDisconnectCategory()
+		if disconnectCategory != agentTunnelDisconnectReplaced {
+			logAgentTunnelLifecycle("agent tunnel disconnected", deviceID, tunnel, disconnectCategory)
+		}
 	}()
 
 	s.serveAgentTunnel(r.Context(), deviceID, tunnel)
@@ -89,6 +106,7 @@ func (s *Server) disconnectDeviceLocked(deviceID string) []*directLease {
 	tunnel := s.tunnels.take(deviceID)
 	leases := s.directLeases.removeDevice(deviceID)
 	if tunnel != nil {
+		tunnel.setDisconnectCategory(agentTunnelDisconnectCloudAction)
 		tunnel.closePending(ErrTunnelClosed)
 		if tunnel.conn != nil {
 			tunnel.conn.CloseNow()
@@ -101,9 +119,24 @@ func (s *Server) disconnectDeviceLocked(deviceID string) []*directLease {
 }
 
 func (s *Server) serveAgentTunnel(ctx context.Context, deviceID string, tunnel *agentTunnel) {
+	diagnosticLimits := newAgentDiagnosticLimits()
 	for {
+		var rawMessage json.RawMessage
+		if err := wsjson.Read(ctx, tunnel.conn, &rawMessage); err != nil {
+			if ctx.Err() == nil {
+				zap.L().Warn("agent tunnel closed", zap.String("deviceID", deviceID), zap.Error(err))
+			}
+			return
+		}
+		var header struct {
+			Type protocol.MessageType `json:"type"`
+		}
+		if err := json.Unmarshal(rawMessage, &header); err == nil && header.Type == protocol.MessageTypeAgentDiagnostic {
+			s.handleAgentDiagnostic(rawMessage, deviceID, tunnel.backendKind, tunnel.agentVersion, tunnel.agentPlatform, diagnosticLimits)
+			continue
+		}
 		var message protocol.Envelope
-		if err := wsjson.Read(ctx, tunnel.conn, &message); err != nil {
+		if err := json.Unmarshal(rawMessage, &message); err != nil {
 			if ctx.Err() == nil {
 				zap.L().Warn("agent tunnel closed", zap.String("deviceID", deviceID), zap.Error(err))
 			}

@@ -14,9 +14,16 @@ code_mirror_local_tls_key_path=deploy/certs/origin.key
 code_mirror_tls_cert_path=/etc/caddy/certs/code-mirror-origin.crt
 code_mirror_tls_key_path=/etc/caddy/certs/code-mirror-origin.key
 
-code_mirror_log_backend=
-code_mirror_log_project_id=0
-code_mirror_log_key=
+# Cloud local logs and authenticated Agent structured diagnostics are forwarded
+# to LogMansion only when this complete set is present. Keep the key in Ansible
+# Vault for production; it is rendered only into the root-owned 0600 Cloud env
+# and is never sent to an Agent. Set code_mirror_log_enabled=false and leave the
+# remaining values empty to disable remote forwarding.
+code_mirror_log_enabled=true
+code_mirror_log_backend=https://logs.example.com/
+code_mirror_log_project_id=replace-with-project-id
+code_mirror_log_key=replace-with-project-key
+code_mirror_log_level=debug
 # Optional idle Web Push (VAPID). All three values must be set together, or
 # all left unset to disable Web Push; the playbook and Cloud reject a partial
 # set. Generate a fresh pair with:

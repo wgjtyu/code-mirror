@@ -53,6 +53,12 @@ type opencodeBackend struct {
 // pi fields are nil when the corresponding backend is not enabled, which makes
 // routing fail closed for requests targeting an absent backend.
 func NewBackendRouter(config Config, logger *zap.Logger) *BackendRouter {
+	return NewBackendRouterWithDiagnostics(config, logger, nil)
+}
+
+// NewBackendRouterWithDiagnostics builds the composite with a process-scoped
+// best-effort diagnostic emitter.
+func NewBackendRouterWithDiagnostics(config Config, logger *zap.Logger, diagnostics *DiagnosticEmitter) *BackendRouter {
 	if logger == nil {
 		logger = zap.L()
 	}
@@ -64,7 +70,7 @@ func NewBackendRouter(config Config, logger *zap.Logger) *BackendRouter {
 		rt.opencode = &opencodeBackend{manager: manager, proxy: proxy, direct: direct}
 	}
 	if protocol.SupportsPi(protocol.BackendKind(config.BackendKind)) {
-		rt.pi = NewPiRuntime(config, logger)
+		rt.pi = NewPiRuntimeWithDiagnostics(config, logger, diagnostics)
 	}
 	return rt
 }

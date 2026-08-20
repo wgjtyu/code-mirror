@@ -1,0 +1,99 @@
+---
+- name: Verify LogMansion inventory preflight and env template
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  vars:
+    fixture_root: /tmp/code-mirror-logging-fixture
+    code_mirror_public_url: https://fixture.example.test
+    code_mirror_cloud_password: fixture-password
+    code_mirror_resource_secret: fixture-resource-secret
+  tasks:
+    - name: Prepare isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: directory
+        mode: "0700"
+
+    - name: Accept a complete LogMansion configuration
+      ansible.builtin.include_tasks: ../tasks/logging-preflight.yml
+      vars:
+        code_mirror_log_backend: https://logs.example.test/
+        code_mirror_log_project_id: 42
+        code_mirror_log_key: fixture-log-key
+        code_mirror_log_level: info
+
+    - name: Render Cloud env with inventory LogMansion values
+      ansible.builtin.template:
+        src: ../templates/code-mirror.env.j2
+        dest: "{{ fixture_root }}/cloud.env"
+        mode: "0600"
+      vars:
+        code_mirror_log_backend: https://logs.example.test/
+        code_mirror_log_project_id: 42
+        code_mirror_log_key: fixture-log-key
+        code_mirror_log_level: info
+
+    - name: Read rendered Cloud env
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/cloud.env"
+      register: code_mirror_logging_env
+
+    - name: Assert inventory LogMansion values render into Cloud env
+      ansible.builtin.assert:
+        that:
+          - "'CODE_MIRROR_LOG_ENABLED=true' in (code_mirror_logging_env.content | b64decode)"
+          - "'CODE_MIRROR_LOG_BACKEND=https://logs.example.test/' in (code_mirror_logging_env.content | b64decode)"
+          - "'CODE_MIRROR_LOG_PROJECT_ID=42' in (code_mirror_logging_env.content | b64decode)"
+          - "'CODE_MIRROR_LOG_KEY=fixture-log-key' in (code_mirror_logging_env.content | b64decode)"
+          - "'CODE_MIRROR_LOG_LEVEL=info' in (code_mirror_logging_env.content | b64decode)"
+
+    - name: Reject incomplete LogMansion configuration
+      block:
+        - ansible.builtin.include_tasks: ../tasks/logging-preflight.yml
+          vars:
+            code_mirror_log_enabled: true
+            code_mirror_log_backend: https://logs.example.test/
+            code_mirror_log_project_id: 0
+            code_mirror_log_key: ""
+        - ansible.builtin.fail:
+            msg: Preflight accepted an incomplete LogMansion configuration.
+      rescue:
+        - ansible.builtin.set_fact:
+            code_mirror_partial_logging_rejected: true
+
+    - name: Assert incomplete LogMansion configuration was rejected
+      ansible.builtin.assert:
+        that: code_mirror_partial_logging_rejected | default(false) | bool
+
+    - name: Accept explicitly disabled remote logging
+      ansible.builtin.include_tasks: ../tasks/logging-preflight.yml
+      vars:
+        code_mirror_log_enabled: "false"
+        code_mirror_log_backend: ""
+        code_mirror_log_project_id: 0
+        code_mirror_log_key: ""
+
+    - name: Render disabled string boolean as false
+      ansible.builtin.template:
+        src: ../templates/code-mirror.env.j2
+        dest: "{{ fixture_root }}/cloud-disabled.env"
+        mode: "0600"
+      vars:
+        code_mirror_log_enabled: "false"
+
+    - name: Read disabled Cloud env
+      ansible.builtin.slurp:
+        src: "{{ fixture_root }}/cloud-disabled.env"
+      register: code_mirror_disabled_logging_env
+
+    - name: Assert string false disables remote forwarding
+      ansible.builtin.assert:
+        that: "'CODE_MIRROR_LOG_ENABLED=false' in (code_mirror_disabled_logging_env.content | b64decode)"
+
+    - name: Remove isolated fixture directory
+      ansible.builtin.file:
+        path: "{{ fixture_root }}"
+        state: absent

@@ -6,11 +6,44 @@ import (
 	"embed"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Observation struct {
+	Outcome       string
+	BridgeVersion string
+	Duration      time.Duration
+	CacheHit      bool
+	Category      string
+}
+
+type Observer func(Observation)
+
+const (
+	OutcomeStarted   = "started"
+	OutcomeCacheHit  = "cache_hit"
+	OutcomeSucceeded = "succeeded"
+	OutcomeFailed    = "failed"
+	OutcomeCanceled  = "canceled"
+
+	CategoryCacheIO          = "cache_io"
+	CategoryEmbeddedAssets   = "embedded_assets_unavailable"
+	CategoryNPMNotFound      = "npm_not_found"
+	CategoryNPMInstallFailed = "npm_install_failed"
+	CategoryNPMDNS           = "npm_dns"
+	CategoryNPMTLS           = "npm_tls"
+	CategoryNPMAuth          = "npm_auth"
+	CategoryPermission       = "permission"
+	CategoryPackageIntegrity = "package_integrity"
+	CategoryCanceled         = "canceled"
 )
 
 //go:embed assets/*
@@ -27,48 +60,126 @@ const (
 // installs its pinned Pi SDK dependencies there. The package directory is the
 // module root so Node's normal module resolution finds node_modules.
 func Materialize(ctx context.Context, nodePath string) (string, error) {
+	return MaterializeWithObserver(ctx, nodePath, nil)
+}
+
+// MaterializeWithObserver preserves Materialize behavior while reporting only
+// bounded lifecycle metadata. It never exposes commands, paths, or process
+// output to the observer.
+func MaterializeWithObserver(ctx context.Context, nodePath string, observe Observer) (string, error) {
+	started := time.Now()
 	data, err := embeddedFiles()
 	if err != nil {
+		if observe != nil {
+			observe(Observation{Outcome: OutcomeStarted})
+			observe(Observation{Outcome: OutcomeFailed, Duration: time.Since(started), Category: CategoryEmbeddedAssets})
+		}
 		return "", err
 	}
+	return materialize(ctx, nodePath, data, observe)
+}
+
+func materialize(ctx context.Context, nodePath string, data map[string][]byte, observe Observer) (string, error) {
+	started := time.Now()
 	hash := sha256.New()
 	for _, name := range []string{bridgeMain, packageJSON, packageLock, notices} {
 		_, _ = hash.Write(data[name])
 	}
 	version := hex.EncodeToString(hash.Sum(nil))[:16]
+	emit := func(outcome, category string, cacheHit bool) {
+		if observe != nil {
+			observe(Observation{Outcome: outcome, BridgeVersion: version, Duration: time.Since(started), CacheHit: cacheHit, Category: category})
+		}
+	}
+	emit(OutcomeStarted, "", false)
 	cache, err := os.UserCacheDir()
 	if err != nil {
+		emit(OutcomeFailed, CategoryCacheIO, false)
 		return "", fmt.Errorf("locate Pi bridge cache: %w", err)
 	}
 	root := filepath.Join(cache, "code-mirror-agent", "pi-bridge", version)
 	if err := os.MkdirAll(root, 0o700); err != nil {
+		emit(OutcomeFailed, CategoryCacheIO, false)
 		return "", fmt.Errorf("create Pi bridge cache: %w", err)
 	}
 	for _, name := range []string{bridgeMain, packageJSON, packageLock, notices} {
 		target := filepath.Join(root, filepath.Base(name))
 		if err := os.WriteFile(target, data[name], 0o600); err != nil {
+			emit(OutcomeFailed, CategoryCacheIO, false)
 			return "", fmt.Errorf("write Pi bridge asset %s: %w", name, err)
 		}
 	}
 	marker := filepath.Join(root, ".npm-install-complete")
 	if _, err := os.Stat(marker); err == nil {
+		emit(OutcomeCacheHit, "", true)
 		return filepath.Join(root, "main.js"), nil
 	}
 	npm, err := npmPath()
 	if err != nil {
+		emit(OutcomeFailed, CategoryNPMNotFound, false)
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, npm, "ci", "--omit=dev", "--ignore-scripts")
 	cmd.Dir = root
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	var output boundedCapture
+	localOutput := io.MultiWriter(os.Stderr, &output)
+	cmd.Stdout = localOutput
+	cmd.Stderr = localOutput
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			emit(OutcomeCanceled, CategoryCanceled, false)
+		} else {
+			emit(OutcomeFailed, classifyNPMFailure(output.String()), false)
+		}
 		return "", fmt.Errorf("install Pi SDK dependencies with npm: %w", err)
 	}
 	if err := os.WriteFile(marker, []byte(version+"\n"), 0o600); err != nil {
+		emit(OutcomeFailed, CategoryCacheIO, false)
 		return "", fmt.Errorf("mark Pi SDK installation: %w", err)
 	}
+	emit(OutcomeSucceeded, "", false)
 	return filepath.Join(root, "main.js"), nil
+}
+
+const maxClassifiedNPMOutputBytes = 64 << 10
+
+type boundedCapture struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (w *boundedCapture) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	remaining := maxClassifiedNPMOutputBytes - len(w.data)
+	if remaining > 0 {
+		w.data = append(w.data, p[:min(len(p), remaining)]...)
+	}
+	return len(p), nil
+}
+
+func (w *boundedCapture) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return string(w.data)
+}
+
+func classifyNPMFailure(output string) string {
+	lower := strings.ToLower(output)
+	switch {
+	case strings.Contains(lower, "enotfound"), strings.Contains(lower, "eai_again"), strings.Contains(lower, "getaddrinfo"):
+		return CategoryNPMDNS
+	case strings.Contains(lower, "certificate"), strings.Contains(lower, "self signed"), strings.Contains(lower, "unable to verify"), strings.Contains(lower, " tls"), strings.Contains(lower, "ssl"):
+		return CategoryNPMTLS
+	case strings.Contains(lower, "e401"), strings.Contains(lower, "e403"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "forbidden"), strings.Contains(lower, "authentication"):
+		return CategoryNPMAuth
+	case strings.Contains(lower, "eacces"), strings.Contains(lower, "eperm"), strings.Contains(lower, "permission denied"):
+		return CategoryPermission
+	case strings.Contains(lower, "eintegrity"), strings.Contains(lower, "integrity checksum"):
+		return CategoryPackageIntegrity
+	default:
+		return CategoryNPMInstallFailed
+	}
 }
 
 func embeddedFiles() (map[string][]byte, error) {

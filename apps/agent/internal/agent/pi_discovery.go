@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,17 +16,19 @@ import (
 
 const piMinimumNodeVersion = 22<<16 | 19<<8
 
+var errPiNodeNotFound = errors.New("Node.js 22.19 or newer was not found")
+
 type piRuntimePaths struct {
 	node   string
 	bridge string
 }
 
-func discoverPiRuntime(ctx context.Context) (piRuntimePaths, error) {
+func discoverPiRuntime(ctx context.Context, observe pibridgeembed.Observer) (piRuntimePaths, error) {
 	node, err := discoverNode()
 	if err != nil {
 		return piRuntimePaths{}, err
 	}
-	bridge, err := pibridgeembed.Materialize(ctx, node)
+	bridge, err := pibridgeembed.MaterializeWithObserver(ctx, node, observe)
 	if err != nil {
 		return piRuntimePaths{}, err
 	}
@@ -50,7 +53,7 @@ func discoverNode() (string, error) {
 			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("Node.js 22.19 or newer was not found")
+	return "", errPiNodeNotFound
 }
 
 func nodeVersion(path string) (int, bool) {

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"code-mirror/apps/agent/internal/pibridgeembed"
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
 )
@@ -270,6 +271,7 @@ type piGen struct {
 type PiRuntime struct {
 	config       Config
 	logger       *zap.Logger
+	diagnostics  *DiagnosticEmitter
 	readyTimeout time.Duration
 
 	// workspaceRoots are the canonical (symlink-resolved) configured roots,
@@ -348,12 +350,17 @@ type PiRuntime struct {
 }
 
 func NewPiRuntime(config Config, logger *zap.Logger) *PiRuntime {
+	return NewPiRuntimeWithDiagnostics(config, logger, nil)
+}
+
+func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics *DiagnosticEmitter) *PiRuntime {
 	if logger == nil {
 		logger = zap.L()
 	}
 	rt := &PiRuntime{
 		config:           config,
 		logger:           logger,
+		diagnostics:      diagnostics,
 		readyTimeout:     piReadyTimeout,
 		state:            PiStateStopped,
 		pending:          make(map[string]*piPending),
@@ -399,6 +406,81 @@ func NewPiRuntimeWithGrace(config Config, logger *zap.Logger, grace time.Duratio
 		rt.hungGrace = grace
 	}
 	return rt
+}
+
+func (r *PiRuntime) emitMaterializeObservation(observation pibridgeembed.Observation) {
+	outcome := protocol.AgentDiagnosticOutcome(observation.Outcome)
+	bridgeVersion := observation.BridgeVersion
+	diagnostic := protocol.AgentDiagnostic{
+		Event:   protocol.AgentDiagnosticEventPiMaterialize,
+		Outcome: outcome,
+	}
+	if bridgeVersion != "" {
+		diagnostic.BridgeVersion = &bridgeVersion
+	}
+	if outcome != protocol.AgentDiagnosticOutcomeStarted {
+		cacheHit := observation.CacheHit
+		diagnostic.DurationMS = diagnosticDurationValue(observation.Duration)
+		diagnostic.CacheHit = &cacheHit
+		diagnostic.ErrorCategory = diagnosticCategory(protocol.AgentDiagnosticErrorCategory(observation.Category))
+	}
+	r.diagnostics.Emit(diagnostic)
+}
+
+func (r *PiRuntime) emitProcessStartTerminal(ch *genChannels, outcome protocol.AgentDiagnosticOutcome, category protocol.AgentDiagnosticErrorCategory) {
+	ch.processStartOnce.Do(func() {
+		r.diagnostics.Emit(protocol.AgentDiagnostic{
+			Event:         protocol.AgentDiagnosticEventPiProcessStart,
+			Outcome:       outcome,
+			DurationMS:    diagnosticDuration(ch.startedAt),
+			ErrorCategory: diagnosticCategory(category),
+		})
+	})
+}
+
+func (r *PiRuntime) emitReadyTerminal(ch *genChannels, outcome protocol.AgentDiagnosticOutcome, category protocol.AgentDiagnosticErrorCategory, frame *piFrame) {
+	ch.readyOnce.Do(func() {
+		ch.mu.Lock()
+		readyStartedAt := ch.readyStartedAt
+		ch.mu.Unlock()
+		diagnostic := protocol.AgentDiagnostic{
+			Event:         protocol.AgentDiagnosticEventPiReady,
+			Outcome:       outcome,
+			DurationMS:    diagnosticDuration(readyStartedAt),
+			ErrorCategory: diagnosticCategory(category),
+		}
+		if outcome == protocol.AgentDiagnosticOutcomeSucceeded && frame != nil {
+			nodeVersion := frame.Version
+			sdkVersion := frame.SDKVersion
+			protocolVersion := frame.ProtocolVersion
+			diagnostic.NodeVersion = &nodeVersion
+			diagnostic.SDKVersion = &sdkVersion
+			diagnostic.ProtocolVersion = &protocolVersion
+		}
+		r.diagnostics.Emit(diagnostic)
+	})
+}
+
+func (r *PiRuntime) emitProcessExit(ch *genChannels, expected bool, exitCode int) {
+	ch.exitOnce.Do(func() {
+		ch.mu.Lock()
+		processStartedAt := ch.processStartedAt
+		ch.mu.Unlock()
+		outcome := protocol.AgentDiagnosticOutcomeUnexpected
+		if expected {
+			outcome = protocol.AgentDiagnosticOutcomeExpected
+		}
+		diagnostic := protocol.AgentDiagnostic{
+			Event:      protocol.AgentDiagnosticEventPiProcessExit,
+			Outcome:    outcome,
+			DurationMS: diagnosticDuration(processStartedAt),
+			ExitCode:   &exitCode,
+		}
+		if lines := int(ch.stderrLines.Load()); lines > 0 {
+			diagnostic.StderrLines = &lines
+		}
+		r.diagnostics.Emit(diagnostic)
+	})
 }
 
 // WorkspaceRoots returns the pinned, canonical workspace roots. The slice is
@@ -461,7 +543,7 @@ func (r *PiRuntime) Start(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		// Terminate exactly the generation we started, never a newer one.
-		r.terminateGen(gen)
+		r.cancelStartup(gen, ch)
 		return fmt.Errorf("pi startup canceled: %w", ctx.Err())
 	}
 }
@@ -474,17 +556,34 @@ func (r *PiRuntime) Start(ctx context.Context) error {
 // generation's result after its doneCh closes — never the global r.state/r.startErr
 // of a replacement generation.
 type genChannels struct {
-	reapedOnce sync.Once
-	resultOnce sync.Once
-	doneCh     chan struct{}
-	reapedCh   chan struct{}
-	mu         sync.Mutex
-	state      PiRuntimeState
-	err        error
+	reapedOnce       sync.Once
+	resultOnce       sync.Once
+	processStartOnce sync.Once
+	readyOnce        sync.Once
+	exitOnce         sync.Once
+	expectedExit     atomic.Bool
+	stderrLines      atomic.Int64
+	doneCh           chan struct{}
+	reapedCh         chan struct{}
+	stderrDone       chan struct{}
+	startedAt        time.Time
+	processStartedAt time.Time
+	readyStartedAt   time.Time
+	mu               sync.Mutex
+	state            PiRuntimeState
+	err              error
 }
 
 func (c *genChannels) closeReaped() {
 	c.reapedOnce.Do(func() { close(c.reapedCh) })
+}
+
+func (c *genChannels) markProcessStarted() {
+	startedAt := time.Now()
+	c.mu.Lock()
+	c.processStartedAt = startedAt
+	c.readyStartedAt = startedAt
+	c.mu.Unlock()
 }
 
 // finish sets the generation's terminal result exactly once and closes doneCh.
@@ -527,6 +626,7 @@ func (r *PiRuntime) StartAsync(ctx context.Context) (<-chan struct{}, error) {
 // doneCh/reapedCh belong to that generation and are closed exactly once via
 // genChannels.
 func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen int64, ch *genChannels, err error) {
+	startedAt := time.Now()
 	r.mu.Lock()
 	if r.stopped.Load() {
 		r.mu.Unlock()
@@ -550,11 +650,12 @@ func (r *PiRuntime) startAsync(ctx context.Context) (doneCh <-chan struct{}, gen
 	r.canceled = make(map[string]struct{})
 	r.hungSince = time.Time{}
 	r.supervisorGen.Add(1)
-	ch = &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{})}
+	ch = &genChannels{doneCh: make(chan struct{}), reapedCh: make(chan struct{}), stderrDone: make(chan struct{}), startedAt: startedAt}
 	r.gen = ch
 	doneCh = ch.doneCh
 	r.mu.Unlock()
 
+	r.diagnostics.Emit(protocol.AgentDiagnostic{Event: protocol.AgentDiagnosticEventPiProcessStart, Outcome: protocol.AgentDiagnosticOutcomeStarted})
 	go r.startGen(ctx, gen, ch)
 	return doneCh, gen, ch, nil
 }
@@ -577,9 +678,18 @@ func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
 	if r.config.PiNodePath != "" && r.config.PiBridgePath != "" {
 		nodePath, bridgePath = r.config.PiNodePath, r.config.PiBridgePath
 	} else {
-		paths, err := discoverPiRuntime(ctx)
+		startCategory := protocol.AgentDiagnosticErrorNotConfigured
+		paths, err := discoverPiRuntime(ctx, func(observation pibridgeembed.Observation) {
+			r.emitMaterializeObservation(observation)
+			if observation.Category != "" {
+				startCategory = protocol.AgentDiagnosticErrorCategory(observation.Category)
+			}
+		})
 		if err != nil {
-			r.abortGen(gen, ch, PiErrNotConfigured, err)
+			if errors.Is(err, errPiNodeNotFound) {
+				startCategory = protocol.AgentDiagnosticErrorNodeNotFound
+			}
+			r.abortGen(gen, ch, PiErrNotConfigured, startCategory, err)
 			return
 		}
 		nodePath, bridgePath = paths.node, paths.bridge
@@ -590,13 +700,13 @@ func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
 	// procGen/state under r.mu (never unsynchronized) and, since no child has
 	// been started yet, it is safe to close both channels here.
 	if ctx.Err() != nil {
-		r.abortGen(gen, ch, PiErrStartExpired, ctx.Err())
+		r.abortGen(gen, ch, PiErrStartExpired, protocol.AgentDiagnosticErrorCanceled, ctx.Err())
 		return
 	}
 	r.mu.Lock()
 	if r.procGen != gen || r.stopped.Load() || r.state != PiStateStarting {
 		r.mu.Unlock()
-		r.abortGen(gen, ch, PiErrStartExpired, errors.New("superseded during resolution"))
+		r.abortGen(gen, ch, PiErrStartExpired, protocol.AgentDiagnosticErrorStartExpired, errors.New("superseded during resolution"))
 		return
 	}
 	r.mu.Unlock()
@@ -608,6 +718,10 @@ func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
 	// launchAndInstall installs stdin and process paths exactly once under r.mu.
 	r.launchMu.Lock()
 	proc, stdout, stderr, ok := r.launchAndInstall(gen, nodePath, bridgePath, ch)
+	if ok {
+		r.emitProcessStartTerminal(ch, protocol.AgentDiagnosticOutcomeSucceeded, "")
+		r.diagnostics.Emit(protocol.AgentDiagnostic{Event: protocol.AgentDiagnosticEventPiReady, Outcome: protocol.AgentDiagnosticOutcomeStarted})
+	}
 	r.launchMu.Unlock()
 	if !ok {
 		return // superseded or launch-failed: channels already settled
@@ -615,7 +729,7 @@ func (r *PiRuntime) startGen(ctx context.Context, gen int64, ch *genChannels) {
 
 	pgen := piGen{gen: gen, proc: proc, ch: ch, reapedCloser: ch.closeReaped}
 	go r.readLoop(stdout, pgen)
-	go r.discardStderr(stderr)
+	go r.discardStderr(stderr, ch)
 	go r.waitLoop(pgen)
 	r.runStartupTimer(gen, ch)
 	r.runStartupCancelGuard(gen, ctx, ch)
@@ -632,7 +746,7 @@ func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch 
 	r.mu.Lock()
 	if r.procGen != gen || r.state != PiStateStarting || r.stopped.Load() {
 		r.mu.Unlock()
-		r.abortGen(gen, ch, PiErrStartExpired, errors.New("superseded before launch"))
+		r.abortGen(gen, ch, PiErrStartExpired, protocol.AgentDiagnosticErrorStartExpired, errors.New("superseded before launch"))
 		return nil, nil, nil, false
 	}
 	r.mu.Unlock()
@@ -640,9 +754,10 @@ func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch 
 	// Start the child OUTSIDE r.mu (cmd.Start can block on process spawn).
 	proc, stdin, stdout, stderr, err := r.launchFn(nodePath, bridgePath)
 	if err != nil {
-		r.abortGen(gen, ch, PiErrStartFailed, err)
+		r.abortGen(gen, ch, PiErrStartFailed, protocol.AgentDiagnosticErrorProcessStartFailed, err)
 		return nil, nil, nil, false
 	}
+	ch.markProcessStarted()
 
 	// Postlaunch check + install under r.mu. Cancellation may have mutated state
 	// while launchFn was blocked; reject and reap if no longer current. stdin is
@@ -650,9 +765,27 @@ func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch 
 	r.mu.Lock()
 	if r.procGen != gen || r.state != PiStateStarting || r.stopped.Load() {
 		r.mu.Unlock()
+		ch.expectedExit.Store(true)
 		r.killProcess(proc)
-		proc.Wait() // synchronous reap of the orphan; owned by this generation
-		r.abortGen(gen, ch, PiErrStartExpired, errors.New("superseded after launch"))
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		_ = proc.Wait() // synchronous reap of the orphan; owned by this generation
+		if stdout != nil {
+			_ = stdout.Close()
+		}
+		if stderr != nil {
+			_ = stderr.Close()
+		}
+		r.abortGen(gen, ch, PiErrStartExpired, protocol.AgentDiagnosticErrorStartExpired, errors.New("superseded after launch"))
+		exitCode := -1
+		if proc.ProcessState != nil {
+			exitCode = proc.ProcessState.ExitCode()
+			if exitCode < -1 || exitCode > 255 {
+				exitCode = -1
+			}
+		}
+		r.emitProcessExit(ch, true, exitCode)
 		return nil, nil, nil, false
 	}
 	r.proc = proc
@@ -667,7 +800,7 @@ func (r *PiRuntime) launchAndInstall(gen int64, nodePath, bridgePath string, ch 
 // prevents retry from advancing procGen between state exposure and channel
 // closure. If the generation is already stale, its captured channels are still
 // closed (they belong to that generation) but current state is never mutated.
-func (r *PiRuntime) abortGen(gen int64, ch *genChannels, cat PiErrorCategory, err error) {
+func (r *PiRuntime) abortGen(gen int64, ch *genChannels, cat PiErrorCategory, diagnosticCat protocol.AgentDiagnosticErrorCategory, err error) {
 	// Mirror to global state first (under r.mu) for the current generation so
 	// Status() reflects it; then set the generation's terminal result, which
 	// closes doneCh. Updating global state before the close establishes
@@ -682,16 +815,31 @@ func (r *PiRuntime) abortGen(gen int64, ch *genChannels, cat PiErrorCategory, er
 	// closes doneCh. Post-ready failures cannot overwrite a finished Ready.
 	ch.finish(PiStateUnhealthy, err)
 	ch.closeReaped()
+	outcome := protocol.AgentDiagnosticOutcomeFailed
+	if diagnosticCat == protocol.AgentDiagnosticErrorCanceled {
+		outcome = protocol.AgentDiagnosticOutcomeCanceled
+	}
+	r.emitProcessStartTerminal(ch, outcome, diagnosticCat)
 }
 
 func (r *PiRuntime) runStartupCancelGuard(gen int64, ctx context.Context, ch *genChannels) {
 	go func() {
 		select {
 		case <-ctx.Done():
-			r.terminateGen(gen)
+			select {
+			case <-ch.doneCh:
+				return
+			default:
+			}
+			r.cancelStartup(gen, ch)
 		case <-ch.doneCh:
 		}
 	}()
+}
+
+func (r *PiRuntime) cancelStartup(gen int64, ch *genChannels) {
+	r.emitReadyTerminal(ch, protocol.AgentDiagnosticOutcomeCanceled, protocol.AgentDiagnosticErrorCanceled, nil)
+	r.terminateGen(gen)
 }
 
 // runStartupTimer bounds how long startup may take before the ready frame
@@ -712,6 +860,7 @@ func (r *PiRuntime) runStartupTimer(gen int64, ch *genChannels) {
 				proc := r.proc
 				r.mu.Unlock()
 				ch.finish(PiStateUnhealthy, timeoutErr)
+				r.emitReadyTerminal(ch, protocol.AgentDiagnosticOutcomeTimedOut, protocol.AgentDiagnosticErrorReadyTimeout, nil)
 				r.killProcess(proc)
 				return
 			}
@@ -730,6 +879,9 @@ func (r *PiRuntime) terminateGen(gen int64) {
 		return
 	}
 	proc := r.proc
+	if proc != nil && r.gen != nil {
+		r.gen.expectedExit.Store(true)
+	}
 	r.failPendingLocked("pi terminated")
 	r.mu.Unlock()
 	r.killProcess(proc)
@@ -806,6 +958,7 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 		// child so the process does not wedge (E11).
 		r.logger.Warn("pi stdout read error", zap.Error(err))
 		r.mu.Lock()
+		startupFailure := false
 		if r.procGen == pgen.gen {
 			r.failPendingLocked("pi stdout read error")
 			if r.state == PiStateReady {
@@ -813,6 +966,7 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 			} else if r.state == PiStateStarting && r.startErr == nil {
 				r.startErr = err
 				r.setStateLocked(PiStateUnhealthy, PiErrStartExpired)
+				startupFailure = true
 			}
 		}
 		r.mu.Unlock()
@@ -821,6 +975,9 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 		// (resultOnce). If already Ready, calling finish(Unhealthy,...) is safe
 		// because Ready already won.
 		pgen.ch.finish(PiStateUnhealthy, err)
+		if startupFailure {
+			r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorReadyInvalid, nil)
+		}
 		// pgen.proc is the captured process for this generation; a scanner error
 		// means this generation's output stream is corrupt, so kill it
 		// unconditionally. It is never the replacement generation's process (a new
@@ -848,15 +1005,20 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 		// Finish the generation's terminal result (unhealthy). EOF during
 		// startup: capture the exact startup error.
 		pgen.ch.finish(PiStateUnhealthy, startupErr)
+		r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorStartExpired, nil)
 	}
 }
 
-func (r *PiRuntime) discardStderr(stderr io.ReadCloser) {
+func (r *PiRuntime) discardStderr(stderr io.ReadCloser, ch *genChannels) {
 	defer stderr.Close()
+	defer close(ch.stderrDone)
 	scanner := bufio.NewScanner(stderr)
 	var count int
 	for scanner.Scan() {
-		count++
+		if count < 100_000 {
+			count++
+			ch.stderrLines.Store(int64(count))
+		}
 	}
 	if count > 0 {
 		r.logger.Debug("pi stderr discarded", zap.Int("lines", count))
@@ -882,6 +1044,7 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 		if r.state == PiStateStarting {
 			r.terminateStartupLocked(pgen.ch, errors.New("pi malformed frame during startup"), PiErrReadyInvalid)
 			r.mu.Unlock()
+			r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorReadyInvalid, nil)
 			return
 		}
 		if r.state == PiStateReady {
@@ -914,17 +1077,20 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 
 func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	// Generation-scoped: a ready frame from a superseded generation must not
 	// overwrite the new generation's caps/sdkVersion or close its doneCh.
 	if r.procGen != pgen.gen {
+		r.mu.Unlock()
 		return
 	}
 	if r.state != PiStateStarting {
+		r.mu.Unlock()
 		return
 	}
 	if !r.validateReadyLocked(frame) {
 		r.terminateStartupLocked(pgen.ch, errors.New("pi ready frame invalid"), PiErrReadyInvalid)
+		r.mu.Unlock()
+		r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorReadyInvalid, nil)
 		return
 	}
 	r.caps = frame.Capabilities
@@ -941,6 +1107,8 @@ func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 		r.eventRestoring[subscriptionID] = subscriber.token
 		go r.restoreSidecarEventSubscription(pgen.gen, subscriptionID, subscriber)
 	}
+	r.mu.Unlock()
+	r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeSucceeded, "", &frame)
 }
 
 func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
@@ -1434,6 +1602,7 @@ func (r *PiRuntime) writePipeLocked(data []byte) error {
 func (r *PiRuntime) waitLoop(pgen piGen) {
 	proc := pgen.proc
 	err := proc.Wait()
+	<-pgen.ch.stderrDone
 	r.mu.Lock()
 	// Only mutate shared generation state if this waitLoop still belongs to the
 	// current process generation. After a restart the new generation owns
@@ -1445,6 +1614,7 @@ func (r *PiRuntime) waitLoop(pgen piGen) {
 		r.proc = nil
 	}
 	wasReady := r.state == PiStateReady
+	expectedExit := pgen.ch.expectedExit.Load()
 	var startupErr error
 	if curr {
 		if r.state == PiStateStarting && r.startErr == nil {
@@ -1463,7 +1633,16 @@ func (r *PiRuntime) waitLoop(pgen piGen) {
 		// startup error. If the generation already finished (e.g. ready then
 		// process exited), finish is a no-op (resultOnce).
 		pgen.ch.finish(PiStateUnhealthy, startupErr)
+		r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorStartExpired, nil)
 	}
+	exitCode := -1
+	if proc.ProcessState != nil {
+		exitCode = proc.ProcessState.ExitCode()
+		if exitCode < -1 || exitCode > 255 {
+			exitCode = -1
+		}
+	}
+	r.emitProcessExit(pgen.ch, expectedExit, exitCode)
 	// Release the stdin handle under writeMu so clear/write/close share one
 	// discipline. Ordering here is writeMu only (r.mu already released). Only
 	// the reap belonging to the current generation releases stdin.
@@ -1539,6 +1718,9 @@ func (r *PiRuntime) Stop() {
 	// require PiStateStarting), so Start waiters on this generation hang.
 	var startingGen *genChannels
 	var stopErr error
+	if r.gen != nil && r.proc != nil && (r.state == PiStateStarting || r.state == PiStateReady) {
+		r.gen.expectedExit.Store(true)
+	}
 	if r.state == PiStateStarting {
 		startingGen = r.gen
 		stopErr = errors.New("pi stopped during startup")
@@ -1557,6 +1739,12 @@ func (r *PiRuntime) Stop() {
 	// observes stopped.
 	if startingGen != nil {
 		startingGen.finish(PiStateStopped, stopErr)
+		startingGen.mu.Lock()
+		readyStarted := !startingGen.readyStartedAt.IsZero()
+		startingGen.mu.Unlock()
+		if readyStarted {
+			r.emitReadyTerminal(startingGen, protocol.AgentDiagnosticOutcomeCanceled, protocol.AgentDiagnosticErrorCanceled, nil)
+		}
 	}
 
 	// No live child (e.g. not configured, or already reaped).
@@ -1633,7 +1821,16 @@ func (r *PiRuntime) setStateLocked(state PiRuntimeState, errCat PiErrorCategory)
 	}
 }
 
-func (r *PiRuntime) Handle(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
+func (r *PiRuntime) Handle(ctx context.Context, request protocol.Envelope) (response protocol.Envelope, responseErr error) {
+	if request.Path == "/cm/coding-agent" {
+		started := time.Now()
+		operation, observed := diagnosticOperation(request.Body)
+		if observed {
+			defer func() {
+				r.emitOperationDiagnostic(ctx, operation, started, response, responseErr)
+			}()
+		}
+	}
 	if bad := rejectClientEnvelopeClaim(request); bad != "" {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: bad}, nil
 	}
@@ -1647,6 +1844,51 @@ func (r *PiRuntime) Handle(ctx context.Context, request protocol.Envelope) (prot
 	default:
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi backend does not support this request"}, nil
 	}
+}
+
+func diagnosticOperation(body json.RawMessage) (string, bool) {
+	if len(body) == 0 || hasDuplicateJSONKeys(body) {
+		return "", false
+	}
+	var command protocol.PiAgentCommand
+	if err := decodeJSONExact(&command, body); err != nil || command.Validate() != nil {
+		return "", false
+	}
+	return command.Operation, true
+}
+
+func (r *PiRuntime) emitOperationDiagnostic(ctx context.Context, operation string, started time.Time, response protocol.Envelope, responseErr error) {
+	status := response.Status
+	if status < 100 || status > 599 {
+		status = http.StatusInternalServerError
+	}
+	outcome := protocol.AgentDiagnosticOutcomeFailed
+	category := protocol.AgentDiagnosticErrorFailed
+	switch {
+	case responseErr == nil && response.OK && status >= 200 && status < 300:
+		outcome = protocol.AgentDiagnosticOutcomeSucceeded
+		category = ""
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || status == http.StatusRequestTimeout || status == http.StatusGatewayTimeout:
+		outcome = protocol.AgentDiagnosticOutcomeTimedOut
+		category = protocol.AgentDiagnosticErrorTimedOut
+	case errors.Is(ctx.Err(), context.Canceled):
+		outcome = protocol.AgentDiagnosticOutcomeCanceled
+		category = protocol.AgentDiagnosticErrorCanceled
+	case status == http.StatusServiceUnavailable:
+		outcome = protocol.AgentDiagnosticOutcomeUnavailable
+		category = protocol.AgentDiagnosticErrorUnavailable
+	case status >= 400 && status < 500 || status == http.StatusNotImplemented:
+		outcome = protocol.AgentDiagnosticOutcomeRejected
+		category = protocol.AgentDiagnosticErrorRejected
+	}
+	r.diagnostics.Emit(protocol.AgentDiagnostic{
+		Event:         protocol.AgentDiagnosticEventPiOperation,
+		Outcome:       outcome,
+		DurationMS:    diagnosticDuration(started),
+		Operation:     &operation,
+		ErrorCategory: diagnosticCategory(category),
+		HTTPStatus:    &status,
+	})
 }
 
 // SubscribeEvents installs the tunnel emitter and returns so the tunnel can

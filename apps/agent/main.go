@@ -32,24 +32,28 @@ var (
 var assets embed.FS
 
 type DesktopApp struct {
-	ctx              context.Context
-	mu               sync.Mutex
-	config           agent.Config
-	cancel           context.CancelFunc
-	router           *agent.BackendRouter
-	store            *agent.OpencodeServeStore
-	status           string
-	runtimeAvailable bool
-	logger           *zap.Logger
-	logPath          string
-	focused          bool
-	pending          bool
-	statusCh         chan struct{}
-	statusStop       chan struct{}
-	statusDone       chan struct{}
-	statusOnce       sync.Once
-	updateMu         sync.Mutex
-	updateRunning    bool
+	ctx                context.Context
+	mu                 sync.Mutex
+	config             agent.Config
+	cancel             context.CancelFunc
+	piCancel           context.CancelFunc
+	router             *agent.BackendRouter
+	store              *agent.OpencodeServeStore
+	status             string
+	runtimeAvailable   bool
+	logger             *zap.Logger
+	diagnostics        *agent.DiagnosticEmitter
+	diagnosticIdentity string
+	quiesce            chan struct{}
+	logPath            string
+	focused            bool
+	pending            bool
+	statusCh           chan struct{}
+	statusStop         chan struct{}
+	statusDone         chan struct{}
+	statusOnce         sync.Once
+	updateMu           sync.Mutex
+	updateRunning      bool
 }
 
 type UpdateCheckResult struct {
@@ -63,7 +67,7 @@ func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if err := agent.CleanupLegacyPiRuntime(); err != nil {
 		logger.Warn("legacy Pi runtime cleanup failed", zap.Error(err))
 	}
-	app := &DesktopApp{config: agent.LoadConfig(), status: "not_configured", runtimeAvailable: true, logger: logger, logPath: logPath, focused: true, statusCh: make(chan struct{}, 1), statusStop: make(chan struct{}), statusDone: make(chan struct{})}
+	app := &DesktopApp{config: agent.LoadConfig(), status: "not_configured", runtimeAvailable: true, logger: logger, diagnostics: agent.NewDiagnosticEmitter(logger), logPath: logPath, focused: true, statusCh: make(chan struct{}, 1), statusStop: make(chan struct{}), statusDone: make(chan struct{})}
 	go app.statusWorker()
 	return app
 }
@@ -244,6 +248,14 @@ func (a *DesktopApp) startup(ctx context.Context) {
 }
 
 func (a *DesktopApp) restartLocked() *agent.PiRuntime {
+	if a.quiesce != nil {
+		close(a.quiesce)
+		a.quiesce = nil
+	}
+	if a.piCancel != nil {
+		a.piCancel()
+		a.piCancel = nil
+	}
 	if a.cancel != nil {
 		a.logger.Info("agent tunnel stopping before restart")
 		a.cancel()
@@ -277,9 +289,18 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 		}
 		return detached
 	}
+	identity := config.CloudURL + "\x00" + config.DeviceID + "\x00" + config.BackendKind
+	if a.diagnosticIdentity != identity {
+		a.diagnostics = agent.NewDiagnosticEmitter(a.logger)
+		a.diagnosticIdentity = identity
+	}
 
 	runCtx, cancel := context.WithCancel(a.ctx)
 	a.cancel = cancel
+	piCtx, cancelPi := context.WithCancel(a.ctx)
+	a.piCancel = cancelPi
+	quiesce := make(chan struct{})
+	a.quiesce = quiesce
 
 	if UpdateURL != "" {
 		a.logger.Info("agent update check scheduled", zap.String("updateURL", UpdateURL))
@@ -296,7 +317,7 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 
 	a.logger.Info("agent tunnel starting", zap.String("cloudURL", config.CloudURL), zap.String("deviceID", config.DeviceID), zap.String("backendKind", config.BackendKind), zap.Int("workspaceRootCount", len(config.WorkspaceRoots)))
 
-	router := agent.NewBackendRouter(config, a.logger)
+	router := agent.NewBackendRouterWithDiagnostics(config, a.logger, a.diagnostics)
 
 	// Desktop-specific: attach the opencode serve store for restore across
 	// restarts. The store is a desktop-only concern (the CLI does not persist).
@@ -325,7 +346,7 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 	// router identity (a.router == router) rather than a raw PiRuntime
 	// pointer to detect whether this generation is still current.
 	if router.SupportsPi() {
-		doneCh, err := router.StartPi(runCtx)
+		doneCh, err := router.StartPi(piCtx)
 		if err != nil {
 			a.logger.Warn("agent pi runtime failed to launch", zap.Error(err))
 		}
@@ -358,20 +379,25 @@ func (a *DesktopApp) restartLocked() *agent.PiRuntime {
 		}
 	}
 	tunnel := agent.TunnelClient{
-		CloudURL:     config.CloudURL,
-		DeviceID:     config.DeviceID,
-		DeviceToken:  config.DeviceToken,
-		BackendKind:  config.BackendKind,
-		Handler:      router.Handle,
-		EventHandler: router.EventHandler(),
-		OnDisconnect: router.OnDisconnect,
-		OnStatus:     connStatus,
-		Logger:       a.logger,
+		CloudURL:          config.CloudURL,
+		DeviceID:          config.DeviceID,
+		DeviceToken:       config.DeviceToken,
+		BackendKind:       config.BackendKind,
+		AgentVersion:      agent.Version,
+		AgentPlatform:     agent.AgentPlatform(),
+		DiagnosticEmitter: a.diagnostics,
+		Quiesce:           quiesce,
+		Handler:           router.Handle,
+		EventHandler:      router.EventHandler(),
+		OnDisconnect:      router.OnDisconnect,
+		OnStatus:          connStatus,
+		Logger:            a.logger,
 	}
 	go func() {
 		if err := tunnel.Run(runCtx); err != nil {
 			a.logger.Error("agent tunnel stopped with error", zap.Error(err))
 		}
+		cancelPi()
 		// Stop opencode + detach Pi under lock; stop the blocking Pi reap
 		// outside the lock to avoid deadlock.
 		a.mu.Lock()
@@ -431,8 +457,18 @@ func (a *DesktopApp) shutdown(ctx context.Context) {
 	a.statusOnce.Do(func() { close(a.statusStop) })
 	<-a.statusDone
 	a.mu.Lock()
+	var cancel context.CancelFunc
+	if a.quiesce != nil {
+		close(a.quiesce)
+		a.quiesce = nil
+	}
+	if a.piCancel != nil {
+		a.piCancel()
+		a.piCancel = nil
+	}
 	if a.cancel != nil {
-		a.cancel()
+		cancel = a.cancel
+		a.cancel = nil
 	}
 	var detached *agent.PiRuntime
 	if a.router != nil {
@@ -450,6 +486,12 @@ func (a *DesktopApp) shutdown(ctx context.Context) {
 	// Stop outside lock to avoid blocking reap under mutex.
 	if detached != nil {
 		detached.Stop()
+	}
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	a.diagnostics.WaitUntilDrained(drainCtx)
+	cancelDrain()
+	if cancel != nil {
+		cancel()
 	}
 }
 

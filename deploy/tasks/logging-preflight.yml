@@ -1,0 +1,22 @@
+---
+- name: Resolve LogMansion forwarding state
+  ansible.builtin.set_fact:
+    code_mirror_log_effective_enabled: >-
+      {{ (code_mirror_log_enabled | bool) if code_mirror_log_enabled is defined else
+         ((code_mirror_log_backend | default('') | trim | length > 0) and
+          (code_mirror_log_project_id | default(0) | int > 0) and
+          (code_mirror_log_key | default('') | length > 0)) }}
+
+- name: Validate optional LogMansion forwarding configuration
+  ansible.builtin.assert:
+    that:
+      - not (code_mirror_log_effective_enabled | bool) or (code_mirror_log_backend | default('') | trim is match('^https://.+/$'))
+      - not (code_mirror_log_effective_enabled | bool) or (code_mirror_log_project_id | default(0) | string is match('^[0-9]+$'))
+      - not (code_mirror_log_effective_enabled | bool) or (code_mirror_log_project_id | default(0) | int > 0)
+      - not (code_mirror_log_effective_enabled | bool) or (code_mirror_log_key | default('') | length > 0)
+      - code_mirror_log_level | default('debug') in ['debug', 'info', 'warn', 'warning', 'error']
+    fail_msg: >-
+      LogMansion forwarding is enabled but incomplete. Set code_mirror_log_backend to an HTTPS URL ending in /,
+      code_mirror_log_project_id to a positive integer, code_mirror_log_key to the project key, and
+      code_mirror_log_level to debug, info, warn, warning, or error. Set code_mirror_log_enabled=false
+      to keep Cloud logs local only. Store the key in Ansible Vault rather than plain inventory.

@@ -60,6 +60,41 @@ when available, one hybrid device:
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 
+## Agent Diagnostics And LogMansion
+
+Agents send bounded, structured Pi lifecycle and operation diagnostics through
+the authenticated Cloud tunnel. Cloud adds the authenticated device identity,
+backend kind, Agent version, and platform before writing the event to its normal
+logger. When Cloud LogMansion forwarding is enabled, these records appear with
+the fixed message `agent diagnostic`. Tunnel lifecycle records use `agent tunnel
+connected`, `agent tunnel replaced`, and `agent tunnel disconnected`.
+
+Configure forwarding in `deploy/hosts.ini` or Ansible Vault using the variables
+documented in `deploy/hosts.ini.example`:
+
+```ini
+code_mirror_log_enabled=true
+code_mirror_log_backend=https://logs.example.com/
+code_mirror_log_project_id=replace-with-project-id
+code_mirror_log_key=replace-with-project-key
+code_mirror_log_level=debug
+```
+
+The backend URL must end in `/` because the LogMansion client appends its API
+path directly. For compatibility, a complete backend/project/key set enables
+forwarding when `code_mirror_log_enabled` is omitted. The playbook rejects an
+incomplete explicitly enabled configuration. Set
+`code_mirror_log_enabled=false` to keep Cloud logs local only. The LogMansion
+key is rendered only into the root-owned Cloud environment file and is never
+sent to an Agent.
+
+Diagnostics use the exact-key allowlist documented in ADR-0059 and enforced by
+`packages/protocol/agent_diagnostics.go`. They do not contain workspace paths,
+prompts or messages, request or session IDs,
+provider or model data, credentials, environment variables, PIDs, or raw npm and
+sidecar output. Sending diagnostics does not add a Pi fallback, retry a failed
+runtime, or change a coding-agent response.
+
 ## Security Boundary
 
 - Cloud accepts browser traffic over HTTPS.

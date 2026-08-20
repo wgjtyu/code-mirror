@@ -19,16 +19,21 @@ import (
 )
 
 type TunnelClient struct {
-	CloudURL     string
-	DeviceID     string
-	DeviceToken  string
-	BackendKind  string
-	HTTPClient   *http.Client
-	Reconnect    time.Duration
-	Heartbeat    time.Duration
-	Handler      RequestHandler
-	EventHandler EventHandler
-	OnStatus     func(string)
+	CloudURL          string
+	DeviceID          string
+	DeviceToken       string
+	BackendKind       string
+	AgentVersion      string
+	AgentPlatform     string
+	DiagnosticEmitter *DiagnosticEmitter
+	Diagnostics       <-chan protocol.AgentDiagnostic
+	Quiesce           <-chan struct{}
+	HTTPClient        *http.Client
+	Reconnect         time.Duration
+	Heartbeat         time.Duration
+	Handler           RequestHandler
+	EventHandler      EventHandler
+	OnStatus          func(string)
 	// OnDisconnect runs after an authenticated tunnel connection ends.
 	OnDisconnect func()
 	Logger       *zap.Logger
@@ -55,6 +60,8 @@ type eventSubscription struct {
 }
 
 var errEnvelopeOversize = errors.New("tunnel envelope exceeds safety limit")
+
+const diagnosticQueueMaxAge = 5 * time.Minute
 
 func (c *TunnelClient) Run(ctx context.Context) error {
 	if c.Reconnect == 0 {
@@ -93,6 +100,12 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+c.DeviceToken)
+	if c.AgentVersion != "" {
+		headers.Set("X-Code-Mirror-Agent-Version", c.AgentVersion)
+	}
+	if c.AgentPlatform != "" {
+		headers.Set("X-Code-Mirror-Agent-Platform", c.AgentPlatform)
+	}
 	conn, response, err := websocket.Dial(ctx, tunnelURL, &websocket.DialOptions{
 		HTTPClient: c.HTTPClient,
 		HTTPHeader: headers,
@@ -116,6 +129,17 @@ func (c *TunnelClient) runOnce(ctx context.Context) error {
 func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) error {
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	requestCtx, quiesceRequests := context.WithCancel(connCtx)
+	defer quiesceRequests()
+	if c.Quiesce != nil {
+		go func() {
+			select {
+			case <-c.Quiesce:
+				quiesceRequests()
+			case <-connCtx.Done():
+			}
+		}()
+	}
 	var writeMu sync.Mutex
 	fast := make(chan tunnelJob, 16)
 	heavy := make(chan tunnelJob, 2)
@@ -158,38 +182,32 @@ func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) er
 		start(fast)
 	}
 	start(heavy)
-	done := make(chan error, 2)
-	go func() {
-		done <- c.readLoop(connCtx, conn, &writeMu, fast, heavy, &jobsMu, cancels)
-	}()
-	go func() {
-		done <- c.heartbeatLoop(connCtx, conn, &writeMu)
-	}()
+	producers := []func() error{
+		func() error { return c.readLoop(connCtx, requestCtx, conn, &writeMu, fast, heavy, &jobsMu, cancels) },
+		func() error { return c.heartbeatLoop(connCtx, conn, &writeMu) },
+		func() error { return c.diagnosticLoop(connCtx, conn, &writeMu) },
+	}
+	done := make(chan error, len(producers))
+	for _, produce := range producers {
+		go func() { done <- produce() }()
+	}
 
 	var result error
-	producerResult := false
+	remaining := len(producers)
 	select {
 	case <-ctx.Done():
 		result = ctx.Err()
 	case result = <-workerErr:
 	case result = <-done:
-		producerResult = true
+		remaining--
 	}
 	cancel()
-	// Both producers must stop before queues are closed.
-	first, second := error(nil), error(nil)
-	if producerResult {
-		first = result
-		second = <-done
-	} else {
-		first = <-done
-		second = <-done
-	}
-	if result == nil || result == context.Canceled || result == context.DeadlineExceeded {
-		if first != nil && first != context.Canceled && first != context.DeadlineExceeded {
-			result = first
-		} else if second != nil && second != context.Canceled && second != context.DeadlineExceeded {
-			result = second
+	// Every producer must stop before worker queues are closed.
+	for remaining > 0 {
+		producerErr := <-done
+		remaining--
+		if (result == nil || errors.Is(result, context.Canceled) || errors.Is(result, context.DeadlineExceeded)) && producerErr != nil && !errors.Is(producerErr, context.Canceled) && !errors.Is(producerErr, context.DeadlineExceeded) {
+			result = producerErr
 		}
 	}
 	jobsMu.Lock()
@@ -203,7 +221,7 @@ func (c *TunnelClient) messageLoop(ctx context.Context, conn *websocket.Conn) er
 	return result
 }
 
-func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, fast, heavy chan tunnelJob, jobsMu *sync.Mutex, cancels map[string]context.CancelFunc) error {
+func (c *TunnelClient) readLoop(ctx, requestCtx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, fast, heavy chan tunnelJob, jobsMu *sync.Mutex, cancels map[string]context.CancelFunc) error {
 	subscriptions := map[string]eventSubscription{}
 	var generation uint64
 	var subscriptionsMu sync.Mutex
@@ -264,7 +282,7 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 				if old.cancel != nil {
 					old.cancel()
 				}
-				subCtx, cancel := context.WithCancel(ctx)
+				subCtx, cancel := context.WithCancel(requestCtx)
 				subscriptionsMu.Lock()
 				generation++
 				myGeneration := generation
@@ -354,10 +372,10 @@ func (c *TunnelClient) readLoop(ctx context.Context, conn *websocket.Conn, write
 			continue
 		}
 
-		jobCtx, cancel := context.WithCancel(ctx)
+		jobCtx, cancel := context.WithCancel(requestCtx)
 		if message.TimeoutMS > 0 {
 			cancel()
-			jobCtx, cancel = context.WithTimeout(ctx, time.Duration(message.TimeoutMS)*time.Millisecond)
+			jobCtx, cancel = context.WithTimeout(requestCtx, time.Duration(message.TimeoutMS)*time.Millisecond)
 		}
 		jobsMu.Lock()
 		cancels[message.ID] = cancel
@@ -485,6 +503,61 @@ func (c *TunnelClient) heartbeatLoop(ctx context.Context, conn *websocket.Conn, 
 			}
 		}
 	}
+}
+
+func (c *TunnelClient) diagnosticLoop(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex) error {
+	diagnostics := c.Diagnostics
+	for {
+		var diagnostic protocol.AgentDiagnostic
+		if c.DiagnosticEmitter != nil {
+			var ok bool
+			diagnostic, ok = c.DiagnosticEmitter.next(ctx)
+			if !ok {
+				return ctx.Err()
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case varDiagnostic, ok := <-diagnostics:
+				if !ok {
+					diagnostics = nil
+					continue
+				}
+				diagnostic = varDiagnostic
+			}
+		}
+		err := c.writeDiagnostic(ctx, conn, writeMu, diagnostic)
+		if c.DiagnosticEmitter != nil {
+			c.DiagnosticEmitter.processed()
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (c *TunnelClient) writeDiagnostic(ctx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, diagnostic protocol.AgentDiagnostic) error {
+	if err := diagnostic.Validate(); err != nil {
+		c.logger().Warn("agent tunnel diagnostic invalid; discarded")
+		return nil
+	}
+	occurredAt, _ := time.Parse(time.RFC3339Nano, diagnostic.OccurredAt)
+	age := time.Since(occurredAt)
+	if age > diagnosticQueueMaxAge || age < -diagnosticQueueMaxAge {
+		c.logger().Warn("agent tunnel diagnostic expired; discarded")
+		return nil
+	}
+	body, err := json.Marshal(diagnostic)
+	if err != nil {
+		c.logger().Warn("agent tunnel diagnostic marshal failed; discarded")
+		return nil
+	}
+	envelope := protocol.Envelope{Type: protocol.MessageTypeAgentDiagnostic, Body: body}
+	writeMu.Lock()
+	err = writeBoundedEnvelope(ctx, conn, envelope)
+	writeMu.Unlock()
+	return err
 }
 
 func UnsupportedBackendHandler(ctx context.Context, request protocol.Envelope) (protocol.Envelope, error) {
