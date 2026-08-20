@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { PiBridge, SidecarSessionCatalog, createStaticCredentialStore, normalizeTextMessages, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
 
 function makeManager() {
   return {
@@ -235,4 +235,160 @@ test('bridge event subscriptions are explicit and idempotent', async () => {
   assert.deepEqual((await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })).body, { subscribed: true })
   assert.deepEqual((await bridge.handle('chat.unsubscribe', { subscriptionId: 'sub.1' })).body, { unsubscribed: true })
   assert.equal((await bridge.handle('chat.subscribe', { subscriptionId: '../bad' })).status, 400)
+})
+
+test('model sanitizer exposes only bounded public fields', () => {
+  const models = sanitizeModels([{
+    provider: 'local', providerName: 'Local Provider', id: 'model-1', name: 'Model One',
+    contextWindow: 32000, maxTokens: 4096, reasoning: true,
+    api: 'openai-completions', baseUrl: 'http://secret', headers: { Authorization: 'secret' },
+    cost: { input: 1 }, samplingParams: { temperature: 1 }, compat: { hidden: true }, apiKey: 'secret', path: '/secret',
+  }])
+  assert.deepEqual(models, [{
+    providerId: 'local', providerName: 'Local Provider', modelId: 'model-1', name: 'Model One',
+    contextWindow: 32000, maxOutputTokens: 4096, reasoning: true,
+  }])
+  const encoded = JSON.stringify(models)
+  for (const hidden of ['api', 'baseUrl', 'headers', 'cost', 'samplingParams', 'compat', 'apiKey', 'path']) {
+    assert.equal(encoded.includes(hidden), false)
+  }
+  assert.throws(() => sanitizeModels([
+    { provider: 'local', id: 'same', reasoning: false },
+    { provider: 'local', id: 'same', reasoning: false },
+  ]), /invalid model catalog/)
+  assert.throws(() => sanitizeModels(Array.from({ length: MAX_MODELS + 1 })), /invalid model catalog/)
+  assert.throws(() => sanitizeModels([{ provider: 'bad provider', id: 'model', reasoning: false }]), /invalid model catalog/)
+  assert.throws(() => sanitizeModels([{ provider: 'local', id: ' model', reasoning: false }]), /invalid model catalog/)
+  assert.throws(() => sanitizeModels([{ provider: 'local', id: 'model', contextWindow: 0, reasoning: false }]), /invalid model catalog/)
+  assert.deepEqual(sanitizeModels([
+    { provider: 'openrouter', id: 'anthropic/claude', providerName: 'Provider [/Users/private/config]', name: 'endpoint:https://secret.invalid/v1', reasoning: false },
+    { provider: 'local', id: '/Users/private/model.gguf', reasoning: false },
+    { provider: 'local', id: '../private/model.gguf', reasoning: false },
+    { provider: 'local', id: 'C:\\private\\model.gguf', reasoning: false },
+  ]), [{ providerId: 'openrouter', modelId: 'anthropic/claude', reasoning: false }])
+})
+
+test('model list and set use exact SDK snapshot objects and report current selection', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  const first = { provider: 'local', id: 'model-1', name: 'One', contextWindow: 1000, maxTokens: 100, reasoning: false, apiKey: 'hidden' }
+  const second = { provider: 'local', id: 'model-2', name: 'Two', contextWindow: 2000, maxTokens: 200, reasoning: true, headers: { Authorization: 'hidden' } }
+  const snapshot = [first, second]
+  let selected: unknown
+  const session: {
+    abort(): Promise<void>
+    state: { messages: unknown[] }
+    model: unknown
+    modelRuntime: { getAvailableSnapshot(): readonly unknown[] }
+    setModel(model: unknown): Promise<void>
+  } = {
+    abort: async () => {}, state: { messages: [] }, model: first,
+    modelRuntime: { getAvailableSnapshot: () => snapshot },
+    setModel: async (model) => { selected = model; session.model = model },
+  }
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({ session, dispose: async () => {} }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+
+  const listed = await bridge.handle('model.list', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  assert.equal(listed.status, 200)
+  assert.deepEqual((listed.body as { current: unknown }).current, { providerId: 'local', modelId: 'model-1' })
+  assert.equal(JSON.stringify(listed.body).includes('apiKey'), false)
+
+  const set = await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'model-2' })
+  assert.deepEqual(set, { status: 200, ok: true, body: { model: { providerId: 'local', modelId: 'model-2' } } })
+  assert.equal(selected, second, 'setModel must receive the SDK-owned snapshot object')
+  assert.deepEqual((await bridge.handle('model.list', { cwd: '/work/proj', sessionId: 'pi_chat' })).body, {
+    models: [
+      { providerId: 'local', modelId: 'model-1', name: 'One', contextWindow: 1000, maxOutputTokens: 100, reasoning: false },
+      { providerId: 'local', modelId: 'model-2', name: 'Two', contextWindow: 2000, maxOutputTokens: 200, reasoning: true },
+    ],
+    current: { providerId: 'local', modelId: 'model-2' },
+  })
+  assert.deepEqual(await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'missing' }), {
+    status: 409, ok: false, body: { error: 'model_unavailable' },
+  })
+  assert.equal((await bridge.handle('model.list', { cwd: '/work/proj', sessionId: 'pi_chat', nativeId: 'forged' })).status, 400)
+})
+
+test('model set rejects models omitted from the public catalog', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  const visible = { provider: 'local', id: 'model-1', reasoning: false }
+  const hidden = { provider: 'local', id: '/Users/private/model.gguf', reasoning: false }
+  let selected: unknown
+  const session = {
+    abort: async () => {}, state: { messages: [] }, model: visible,
+    modelRuntime: { getAvailableSnapshot: () => [visible, hidden] },
+    setModel: async (model: unknown) => { selected = model },
+  }
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({ session, dispose: async () => {} }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+
+  assert.deepEqual(await bridge.handle('model.set', {
+    cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: '/Users/private/model.gguf',
+  }), { status: 409, ok: false, body: { error: 'model_unavailable' } })
+  assert.equal(selected, undefined)
+})
+
+test('model list uses a temporary read-only session runtime', async () => {
+  const catalog = new SidecarSessionCatalog()
+  let modelChanges = 0
+  let thinkingChanges = 0
+  let disposed = 0
+  const manager = {
+    ...makeManager(),
+    appendModelChange: () => { modelChanges++; return 'model-change' },
+    appendThinkingLevelChange: () => { thinkingChanges++; return 'thinking-change' },
+  }
+  const model = { provider: 'local', id: 'model-1', reasoning: false }
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async (readOnlyManager) => {
+    ;(readOnlyManager as typeof manager).appendModelChange()
+    ;(readOnlyManager as typeof manager).appendThinkingLevelChange()
+    return {
+      session: { abort: async () => {}, state: { messages: [] }, model, modelRuntime: { getAvailableSnapshot: () => [model] } },
+      dispose: async () => { disposed++ },
+    }
+  })
+  await catalog.createSession({ cwd: '/work/proj' })
+
+  const result = await catalog.modelList({ cwd: '/work/proj', sessionId: 'pi_chat' })
+
+  assert.deepEqual(result.current, { providerId: 'local', modelId: 'model-1' })
+  assert.equal(modelChanges, 0)
+  assert.equal(thinkingChanges, 0)
+  assert.equal(disposed, 1)
+  assert.equal(catalog.activeEntry('/work/proj', 'pi_chat')?.chatReady, false)
+})
+
+test('model set rejects while a chat run is active', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  const model = { provider: 'local', id: 'model-1', reasoning: false }
+  let settle!: () => void
+  const session = {
+    abort: async () => { settle() }, state: { messages: [] as unknown[] }, model,
+    modelRuntime: { getAvailableSnapshot: () => [model] }, setModel: async () => {},
+    prompt: async (_text: string, options?: { preflightResult?: (accepted: boolean) => void }) => {
+      options?.preflightResult?.(true)
+      await new Promise<void>((resolve) => { settle = resolve })
+    },
+  }
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({ session, dispose: async () => {} }))
+  await catalog.createSession({ cwd: '/work/proj' })
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'run' })
+  assert.deepEqual(await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'model-1' }), {
+    status: 409, ok: false, body: { error: 'session_busy' },
+  })
+  settle()
 })

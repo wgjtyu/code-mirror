@@ -29,6 +29,10 @@ type fakePiAgent struct {
 	strictEnvelope bool
 	envelopeErrors []string
 	seededSessions []seededSession
+	modelSetError  string
+	modelSetStatus int
+	modelListBody  json.RawMessage
+	modelSetBody   json.RawMessage
 }
 
 type seededSession struct {
@@ -131,6 +135,32 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 			delete(a.created, cmd.NativeID)
 			a.mu.Unlock()
 			resp.Body = json.RawMessage(`{"ok":true,"sessionId":"` + cmd.NativeID + `"}`)
+		case protocol.PiOpModelList:
+			a.mu.Lock()
+			modelListBody := append(json.RawMessage(nil), a.modelListBody...)
+			a.mu.Unlock()
+			if len(modelListBody) == 0 {
+				modelListBody = json.RawMessage(`{"models":[{"providerId":"local","providerName":"Local","modelId":"model-1","name":"Model One","contextWindow":32000,"maxOutputTokens":4096,"reasoning":false}],"current":{"providerId":"local","modelId":"model-1"}}`)
+			}
+			resp.Body = modelListBody
+		case protocol.PiOpModelSet:
+			a.mu.Lock()
+			modelSetError := a.modelSetError
+			modelSetStatus := a.modelSetStatus
+			modelSetBody := append(json.RawMessage(nil), a.modelSetBody...)
+			a.mu.Unlock()
+			if modelSetError != "" {
+				resp.OK = false
+				resp.Status = modelSetStatus
+				if resp.Status == 0 {
+					resp.Status = http.StatusConflict
+				}
+				resp.Error = modelSetError
+			} else if len(modelSetBody) > 0 {
+				resp.Body = modelSetBody
+			} else {
+				resp.Body, _ = json.Marshal(protocol.PiModelSetResult{Model: protocol.PiModelRef{ProviderID: cmd.ProviderID, ModelID: cmd.ModelID}})
+			}
 		default:
 			resp.OK = false
 			resp.Status = http.StatusNotImplemented
@@ -253,6 +283,27 @@ func (a *fakePiAgent) envelopesWithOperation(op string) []protocol.Envelope {
 		}
 	}
 	return out
+}
+
+func (a *fakePiAgent) setModelError(code string) {
+	a.mu.Lock()
+	a.modelSetError = code
+	a.modelSetStatus = 0
+	a.mu.Unlock()
+}
+
+func (a *fakePiAgent) setModelFailure(status int, code string) {
+	a.mu.Lock()
+	a.modelSetError = code
+	a.modelSetStatus = status
+	a.mu.Unlock()
+}
+
+func (a *fakePiAgent) setModelBodies(list, set json.RawMessage) {
+	a.mu.Lock()
+	a.modelListBody = append(a.modelListBody[:0], list...)
+	a.modelSetBody = append(a.modelSetBody[:0], set...)
+	a.mu.Unlock()
 }
 
 func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
@@ -535,12 +586,18 @@ func TestEndToEndCrossDeviceSessionRejected(t *testing.T) {
 		t.Fatalf("insert: %v", err)
 	}
 
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"pis_cross_test"}`))
-	req.AddCookie(adminCookie)
-	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("cross-device get status = %d, want 404", rec.Code)
+	for _, operation := range []string{protocol.PiOpSessionGet, protocol.PiOpModelList, protocol.PiOpModelSet} {
+		body := `{"operation":"` + operation + `","sessionId":"pis_cross_test"}`
+		if operation == protocol.PiOpModelSet {
+			body = `{"operation":"model.set","sessionId":"pis_cross_test","providerId":"local","modelId":"model-1"}`
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(body))
+		req.AddCookie(adminCookie)
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("cross-device %s status = %d, want 404", operation, rec.Code)
+		}
 	}
 }
 
@@ -662,6 +719,30 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		t.Fatalf("session.list accessRole = %q, want viewer", listResp.Sessions[0].AccessRole)
 	}
 
+	modelListRec := httptest.NewRecorder()
+	modelListReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.list","sessionId":"`+seededSessionID+`"}`))
+	modelListReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(modelListRec, modelListReq)
+	if modelListRec.Code != http.StatusOK {
+		t.Fatalf("viewer model.list status = %d, body: %s", modelListRec.Code, modelListRec.Body.String())
+	}
+	assertNoLeak(t, modelListRec.Body)
+	var modelList protocol.PiModelListResult
+	if err := json.NewDecoder(modelListRec.Body).Decode(&modelList); err != nil || modelList.Validate() != nil || len(modelList.Models) != 1 {
+		t.Fatalf("viewer model.list invalid: %+v err=%v", modelList, err)
+	}
+
+	viewerSetRec := httptest.NewRecorder()
+	viewerSetReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
+	viewerSetReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(viewerSetRec, viewerSetReq)
+	if viewerSetRec.Code != http.StatusForbidden {
+		t.Fatalf("viewer model.set status = %d, want 403", viewerSetRec.Code)
+	}
+	if got := len(strictAgent.envelopesWithOperation(protocol.PiOpModelSet)); got != 0 {
+		t.Fatalf("viewer model.set reached tunnel %d time(s)", got)
+	}
+
 	getRec := httptest.NewRecorder()
 	getReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.get","sessionId":"`+seededSessionID+`"}`))
 	getReq.AddCookie(memberCookie)
@@ -701,6 +782,76 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	if updateRec.Code != http.StatusOK {
 		t.Fatalf("upgrade grant status = %d", updateRec.Code)
 	}
+
+	operatorSetRec := httptest.NewRecorder()
+	operatorSetReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
+	operatorSetReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(operatorSetRec, operatorSetReq)
+	if operatorSetRec.Code != http.StatusOK {
+		t.Fatalf("operator model.set status = %d, body: %s", operatorSetRec.Code, operatorSetRec.Body.String())
+	}
+	assertNoLeak(t, operatorSetRec.Body)
+	setEnvelopes := strictAgent.envelopesWithOperation(protocol.PiOpModelSet)
+	if len(setEnvelopes) != 1 {
+		t.Fatalf("operator model.set tunnel calls = %d, want 1", len(setEnvelopes))
+	}
+	var forwarded protocol.PiAgentCommand
+	if err := json.Unmarshal(setEnvelopes[0].Body, &forwarded); err != nil {
+		t.Fatalf("decode forwarded model.set: %v", err)
+	}
+	if forwarded.Cwd != projectDir || forwarded.NativeID != seededNative || forwarded.ProviderID != "local" || forwarded.ModelID != "model-1" {
+		t.Fatalf("forwarded model.set = %+v", forwarded)
+	}
+	if setEnvelopes[0].ProjectPath != projectDir || setEnvelopes[0].ProjectID != projectID {
+		t.Fatalf("forwarded scope = path %q project %q", setEnvelopes[0].ProjectPath, setEnvelopes[0].ProjectID)
+	}
+
+	for _, code := range []string{"session_busy", "model_unavailable"} {
+		strictAgent.setModelError(code)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
+		req.AddCookie(memberCookie)
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"`+code+`"`) {
+			t.Fatalf("%s mapping status=%d body=%s", code, rec.Code, rec.Body.String())
+		}
+	}
+	strictAgent.setModelError("raw sidecar secret")
+	malformedRec := httptest.NewRecorder()
+	malformedReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
+	malformedReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(malformedRec, malformedReq)
+	if malformedRec.Code != http.StatusBadGateway || strings.Contains(malformedRec.Body.String(), "sidecar secret") {
+		t.Fatalf("malformed model error status=%d body=%s", malformedRec.Code, malformedRec.Body.String())
+	}
+	strictAgent.setModelFailure(http.StatusNotImplemented, "pi model selection is not supported by this sidecar")
+	unsupportedRec := httptest.NewRecorder()
+	unsupportedReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
+	unsupportedReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(unsupportedRec, unsupportedReq)
+	if unsupportedRec.Code != http.StatusNotImplemented || !strings.Contains(unsupportedRec.Body.String(), `"code":"model_operation_unsupported"`) {
+		t.Fatalf("unsupported model.set status=%d body=%s", unsupportedRec.Code, unsupportedRec.Body.String())
+	}
+	strictAgent.setModelError("")
+	strictAgent.setModelBodies(
+		json.RawMessage(`{"models":[{"providerId":"local","modelId":"model-1","reasoning":false}]}`),
+		json.RawMessage(`{"model":{"providerId":"local","modelId":"different"}}`),
+	)
+	invalidSetRec := httptest.NewRecorder()
+	invalidSetReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
+	invalidSetReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(invalidSetRec, invalidSetReq)
+	if invalidSetRec.Code != http.StatusBadGateway {
+		t.Fatalf("mismatched model.set response status=%d body=%s", invalidSetRec.Code, invalidSetRec.Body.String())
+	}
+	invalidListRec := httptest.NewRecorder()
+	invalidListReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.list","sessionId":"`+seededSessionID+`"}`))
+	invalidListReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(invalidListRec, invalidListReq)
+	if invalidListRec.Code != http.StatusBadGateway {
+		t.Fatalf("missing-current model.list response status=%d body=%s", invalidListRec.Code, invalidListRec.Body.String())
+	}
+	strictAgent.setModelBodies(nil, nil)
 
 	operatorProjectRec := httptest.NewRecorder()
 	operatorProjectReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"project.list"}`))

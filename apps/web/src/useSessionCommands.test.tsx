@@ -2,12 +2,13 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionCommands } from "./useSessionCommands";
 import { useWebStore } from "./store";
-import { cancelPiChat, createPiSession, opencode } from "./api";
+import { cancelPiChat, createPiSession, opencode, setPiModel } from "./api";
 
-vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), createPiSession: vi.fn(), opencode: vi.fn() }));
+vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), createPiSession: vi.fn(), opencode: vi.fn(), setPiModel: vi.fn() }));
 const mockedOpencode = vi.mocked(opencode);
 const mockedCancelPiChat = vi.mocked(cancelPiChat);
 const mockedCreatePiSession = vi.mocked(createPiSession);
+const mockedSetPiModel = vi.mocked(setPiModel);
 
 const source = { id: "ses_1", title: "Old", directory: "/repo" };
 const other = { id: "ses_2", title: "Other", directory: "/repo" };
@@ -20,7 +21,7 @@ function baseOptions() {
     createNotification: vi.fn(async () => {}), deviceName: "dev name",
     loadSessions: vi.fn(async () => {}), promptWithoutSession: "", projectPathInput: "/input",
     refreshModelLimits: vi.fn(async () => {}), refreshProjectsAndResources: vi.fn(async () => {}), refreshSelectedSessionStatus: vi.fn(async () => {}),
-    rememberSessionProjects: state.rememberSessionProjects, selectedDeviceId: "dev_1", selectedSessionId: "ses_1", selectedSessionViewOnly: false,
+    rememberSessionProjects: state.rememberSessionProjects, selectedDeviceId: "dev_1", selectedSessionId: "ses_1", selectedSessionViewOnly: false, sessionStatus: "idle",
     sessions: [source, other], setBusyAction: vi.fn(), setError: vi.fn(), setOlderMessagesAvailable: vi.fn(),
     setProjectSessionCache: state.setProjectSessionCache, setPromptDraft: vi.fn(), setPromptWithoutSession: vi.fn(), bindSelectedSession: state.bindSelectedSession,
     setSelectedSessionModel: vi.fn(), setSessionStatus: vi.fn(), setSessions: state.setSessions, statusRequestDirectory: () => "/status",
@@ -166,7 +167,7 @@ describe("useSessionCommands restartCurrentServe", () => {
 });
 
 describe("useSessionCommands Pi chat", () => {
-  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); mockedCreatePiSession.mockReset(); });
+  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); mockedCreatePiSession.mockReset(); mockedSetPiModel.mockReset(); });
 
   it("creates a Pi session without using the OpenCode session API", async () => {
     useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "pi-project:pip_project" });
@@ -254,5 +255,129 @@ describe("useSessionCommands Pi chat", () => {
       await result.current.regenerateSessionTitle({ id: "pis_1", title: "Pi", directory: "pi-project:pip_project" });
     });
     expect(mockedOpencode).not.toHaveBeenCalled();
+  });
+
+  it("sets a Pi model for an operator and updates local state only after success", async () => {
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "pis_1",
+      sessions: [{ id: "pis_1", title: "Pi", directory: "pi-project:pip_1" }],
+    });
+    let resolve!: (value: { providerId: string; modelId: string }) => void;
+    mockedSetPiModel.mockImplementation(() => new Promise((complete) => { resolve = complete; }));
+    const setSelectedSessionModel = vi.fn();
+    const options = {
+      ...baseOptions(),
+      selectedSessionId: "pis_1",
+      selectedSessionViewOnly: false,
+      sessionStatus: "idle",
+      setSelectedSessionModel,
+    };
+    const { result } = renderHook(() => useSessionCommands(options));
+
+    act(() => result.current.changeSessionModel("anthropic/claude-sonnet"));
+    expect(mockedSetPiModel).toHaveBeenCalledWith("dev_1", "pis_1", "anthropic", "claude-sonnet");
+    expect(setSelectedSessionModel).not.toHaveBeenCalled();
+    expect(result.current.piModelChangePending).toBe(true);
+
+    await act(async () => resolve({ providerId: "anthropic", modelId: "claude-sonnet" }));
+    await waitFor(() => expect(result.current.piModelChangePending).toBe(false));
+    expect(setSelectedSessionModel).toHaveBeenCalledWith("pis_1", {
+      providerID: "anthropic",
+      modelID: "claude-sonnet",
+    });
+    expect(useWebStore.getState().sessions[0].model).toEqual(expect.objectContaining({
+      providerID: "anthropic",
+      id: "claude-sonnet",
+    }));
+  });
+
+  it.each([
+    ["viewer", { selectedSessionViewOnly: true, sessionStatus: "idle" }],
+    ["busy chat", { selectedSessionViewOnly: false, sessionStatus: "busy" }],
+  ])("blocks Pi model changes for a %s", (_name, guard) => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "pis_1" });
+    const options = { ...baseOptions(), selectedSessionId: "pis_1", ...guard };
+    const { result } = renderHook(() => useSessionCommands(options));
+    act(() => result.current.changeSessionModel("anthropic/claude-sonnet"));
+    expect(mockedSetPiModel).not.toHaveBeenCalled();
+    expect(options.setSelectedSessionModel).not.toHaveBeenCalled();
+  });
+
+  it("keeps the prior Pi model when model.set fails", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "pis_1" });
+    useWebStore.getState().setSelectedSessionModel("pis_1", { providerID: "old", modelID: "old-model" });
+    mockedSetPiModel.mockRejectedValue(new Error("model unavailable"));
+    const options = {
+      ...baseOptions(),
+      selectedSessionId: "pis_1",
+      setSelectedSessionModel: useWebStore.getState().setSelectedSessionModel,
+    };
+    const { result } = renderHook(() => useSessionCommands(options));
+    act(() => result.current.changeSessionModel("new/new-model"));
+    await waitFor(() => expect(options.setError).toHaveBeenCalledWith("model unavailable"));
+    expect(useWebStore.getState().selectedModelBySessionId.pis_1).toEqual({
+      providerID: "old",
+      modelID: "old-model",
+    });
+  });
+
+  it("ignores model.set success after the selected identity changes", async () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "pis_1" });
+    let resolve!: (value: { providerId: string; modelId: string }) => void;
+    mockedSetPiModel.mockImplementation(() => new Promise((complete) => { resolve = complete; }));
+    const options = { ...baseOptions(), selectedSessionId: "pis_1" };
+    const { result } = renderHook(() => useSessionCommands(options));
+    act(() => result.current.changeSessionModel("new/new-model"));
+    useWebStore.setState({ selectedDeviceId: "dev_2", selectedSessionId: "pis_2" });
+    await act(async () => resolve({ providerId: "new", modelId: "new-model" }));
+    expect(options.setSelectedSessionModel).not.toHaveBeenCalled();
+  });
+
+  it("tracks concurrent model changes by session and rejects ABA completions", async () => {
+    const resolvers = new Map<string, (value: { providerId: string; modelId: string }) => void>();
+    mockedSetPiModel.mockImplementation((_deviceId, sessionId) => new Promise((resolve) => {
+      resolvers.set(sessionId, resolve);
+    }));
+    const setSelectedSessionModel = vi.fn();
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "pis_a" });
+    let current = { ...baseOptions(), selectedSessionId: "pis_a", setSelectedSessionModel };
+    const { result, rerender } = renderHook(() => useSessionCommands(current));
+
+    act(() => result.current.changeSessionModel("local/model-a"));
+    expect(result.current.piModelChangePending).toBe(true);
+
+    useWebStore.setState({ selectedSessionId: "pis_b" });
+    current = { ...current, selectedSessionId: "pis_b" };
+    rerender();
+    act(() => result.current.changeSessionModel("local/model-b"));
+    expect(result.current.piModelChangePending).toBe(true);
+
+    useWebStore.setState({ selectedSessionId: "pis_a" });
+    current = { ...current, selectedSessionId: "pis_a" };
+    rerender();
+    expect(result.current.piModelChangePending).toBe(true);
+    await act(async () => resolvers.get("pis_a")?.({ providerId: "local", modelId: "model-a" }));
+    expect(result.current.piModelChangePending).toBe(false);
+    expect(setSelectedSessionModel).not.toHaveBeenCalled();
+
+    useWebStore.setState({ selectedSessionId: "pis_b" });
+    current = { ...current, selectedSessionId: "pis_b" };
+    rerender();
+    expect(result.current.piModelChangePending).toBe(true);
+    await act(async () => resolvers.get("pis_b")?.({ providerId: "local", modelId: "model-b" }));
+    expect(result.current.piModelChangePending).toBe(false);
+    expect(setSelectedSessionModel).not.toHaveBeenCalled();
+  });
+
+  it("preserves OpenCode's local model selection behavior", () => {
+    const options = { ...baseOptions(), selectedSessionViewOnly: true, sessionStatus: "busy" };
+    const { result } = renderHook(() => useSessionCommands(options));
+    act(() => result.current.changeSessionModel("openai/gpt-5"));
+    expect(options.setSelectedSessionModel).toHaveBeenCalledWith("ses_1", {
+      providerID: "openai",
+      modelID: "gpt-5",
+    });
+    expect(mockedSetPiModel).not.toHaveBeenCalled();
   });
 });

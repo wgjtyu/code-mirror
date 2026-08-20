@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -19,6 +21,8 @@ const (
 	PiOpChatHistory   = "chat.history"
 	PiOpChatPrompt    = "chat.prompt"
 	PiOpChatCancel    = "chat.cancel"
+	PiOpModelList     = "model.list"
+	PiOpModelSet      = "model.set"
 )
 
 const (
@@ -32,8 +36,8 @@ const MaxPiTitleBytes = 256
 
 const MaxPiNativeIDBytes = 256
 
-// Pi chat is deliberately text-only. Provider selection, credentials, tools,
-// attachments, and arbitrary SDK options are not part of this wire contract.
+// Pi prompts are deliberately text-only. Credentials, tools, attachments, and
+// arbitrary SDK options are not part of this wire contract.
 const MaxPiPromptBytes = 32 << 10
 
 const MaxPiHistoryMessages = 1000
@@ -43,6 +47,14 @@ const MaxPiHistoryMessages = 1000
 const MaxPiEventBytes = 256 << 10
 
 const MaxPiMessageCount = 1 << 30
+
+const (
+	MaxPiModels          = 4096
+	MaxPiProviderIDBytes = 128
+	MaxPiModelIDBytes    = 512
+	MaxPiModelNameBytes  = 256
+	MaxPiModelTokenLimit = 1<<31 - 1
+)
 
 // isDriveLetter reports whether b is an ASCII letter usable as a Windows drive
 // letter. Kept to ASCII (not Unicode) to match Windows drive-letter rules and
@@ -263,6 +275,154 @@ type PiChatCancelResult struct {
 	Canceled bool `json:"canceled"`
 }
 
+type PiModel struct {
+	ProviderID      string `json:"providerId"`
+	ProviderName    string `json:"providerName,omitempty"`
+	ModelID         string `json:"modelId"`
+	Name            string `json:"name,omitempty"`
+	ContextWindow   *int   `json:"contextWindow,omitempty"`
+	MaxOutputTokens *int   `json:"maxOutputTokens,omitempty"`
+	Reasoning       *bool  `json:"reasoning,omitempty"`
+}
+
+func (m PiModel) Validate() error {
+	if err := validatePiProviderID(m.ProviderID); err != nil {
+		return err
+	}
+	if err := validatePiModelID(m.ModelID); err != nil {
+		return err
+	}
+	if err := validatePiDisplayName("providerName", m.ProviderName); err != nil {
+		return err
+	}
+	if err := validatePiDisplayName("name", m.Name); err != nil {
+		return err
+	}
+	for field, value := range map[string]*int{"contextWindow": m.ContextWindow, "maxOutputTokens": m.MaxOutputTokens} {
+		if value != nil && (*value <= 0 || *value > MaxPiModelTokenLimit) {
+			return fmt.Errorf("%s out of range", field)
+		}
+	}
+	return nil
+}
+
+func (m *PiModel) UnmarshalJSON(data []byte) error {
+	allowed := map[string]bool{
+		"providerId": true, "providerName": true, "modelId": true, "name": true,
+		"contextWindow": true, "maxOutputTokens": true, "reasoning": true,
+	}
+	if err := checkExactObjectKeys(data, "PiModel", allowed); err != nil {
+		return err
+	}
+	type plain PiModel
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	*m = PiModel(decoded)
+	return nil
+}
+
+type PiModelRef struct {
+	ProviderID string `json:"providerId"`
+	ModelID    string `json:"modelId"`
+}
+
+func (m PiModelRef) Validate() error {
+	if err := validatePiProviderID(m.ProviderID); err != nil {
+		return err
+	}
+	return validatePiModelID(m.ModelID)
+}
+
+func (m *PiModelRef) UnmarshalJSON(data []byte) error {
+	if err := checkExactObjectKeys(data, "PiModelRef", map[string]bool{"providerId": true, "modelId": true}); err != nil {
+		return err
+	}
+	type plain PiModelRef
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	*m = PiModelRef(decoded)
+	return nil
+}
+
+type PiModelListResult struct {
+	Models  []PiModel   `json:"models"`
+	Current *PiModelRef `json:"current"`
+}
+
+func (r PiModelListResult) Validate() error {
+	if len(r.Models) > MaxPiModels {
+		return fmt.Errorf("too many models")
+	}
+	seen := make(map[string]struct{}, len(r.Models))
+	for _, model := range r.Models {
+		if err := model.Validate(); err != nil {
+			return err
+		}
+		key := model.ProviderID + "\x00" + model.ModelID
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("duplicate model")
+		}
+		seen[key] = struct{}{}
+	}
+	if r.Current != nil {
+		if err := r.Current.Validate(); err != nil {
+			return err
+		}
+		if _, ok := seen[r.Current.ProviderID+"\x00"+r.Current.ModelID]; !ok {
+			return fmt.Errorf("current model is not listed")
+		}
+	}
+	return nil
+}
+
+type PiModelSetResult struct {
+	Model PiModelRef `json:"model"`
+}
+
+func (r PiModelSetResult) Validate() error {
+	return r.Model.Validate()
+}
+
+func validatePiProviderID(providerID string) error {
+	if providerID == "" || len(providerID) > MaxPiProviderIDBytes || !utf8.ValidString(providerID) {
+		return fmt.Errorf("invalid providerId")
+	}
+	for _, char := range providerID {
+		if unicode.IsSpace(char) || unicode.IsControl(char) || char == '/' || char == '\\' {
+			return fmt.Errorf("invalid providerId")
+		}
+	}
+	return nil
+}
+
+func validatePiModelID(modelID string) error {
+	if modelID == "" || len(modelID) > MaxPiModelIDBytes || !utf8.ValidString(modelID) || strings.TrimSpace(modelID) != modelID {
+		return fmt.Errorf("invalid modelId")
+	}
+	for _, char := range modelID {
+		if unicode.IsControl(char) {
+			return fmt.Errorf("invalid modelId")
+		}
+	}
+	return nil
+}
+
+func validatePiDisplayName(field, value string) error {
+	if len(value) > MaxPiModelNameBytes || !utf8.ValidString(value) {
+		return fmt.Errorf("%s too long", field)
+	}
+	for _, char := range value {
+		if unicode.IsControl(char) {
+			return fmt.Errorf("invalid %s", field)
+		}
+	}
+	return nil
+}
+
 type PiProject struct {
 	Cwd string `json:"cwd"`
 }
@@ -279,11 +439,13 @@ type PiSession struct {
 }
 
 type PiAgentCommand struct {
-	Operation string `json:"operation"`
-	Cwd       string `json:"cwd"`
-	Title     string `json:"title"`
-	NativeID  string `json:"nativeId"`
-	Prompt    string `json:"prompt"`
+	Operation  string `json:"operation"`
+	Cwd        string `json:"cwd"`
+	Title      string `json:"title"`
+	NativeID   string `json:"nativeId"`
+	Prompt     string `json:"prompt"`
+	ProviderID string `json:"providerId,omitempty"`
+	ModelID    string `json:"modelId,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -315,7 +477,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpChatHistory, PiOpChatCancel:
+	case PiOpSessionGet, PiOpSessionClose, PiOpChatHistory, PiOpChatCancel, PiOpModelList:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}
@@ -325,7 +487,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
 			return fmt.Errorf("nativeId contains invalid characters")
 		}
-		if c.Title != "" || c.Prompt != "" {
+		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" {
 			return fmt.Errorf("title not allowed")
 		}
 	case PiOpChatPrompt:
@@ -338,8 +500,24 @@ func (c PiAgentCommand) Validate() error {
 		if len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
 			return fmt.Errorf("nativeId contains invalid characters")
 		}
+		if c.ProviderID != "" || c.ModelID != "" {
+			return fmt.Errorf("model fields not allowed")
+		}
+	case PiOpModelSet:
+		if c.Cwd == "" || c.NativeID == "" {
+			return fmt.Errorf("cwd and nativeId required")
+		}
+		if c.Title != "" || c.Prompt != "" || len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("invalid model.set scope")
+		}
+		if err := (PiModelRef{ProviderID: c.ProviderID, ModelID: c.ModelID}).Validate(); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported operation: %s", c.Operation)
+	}
+	if c.Operation != PiOpModelSet && (c.ProviderID != "" || c.ModelID != "") {
+		return fmt.Errorf("model fields not allowed")
 	}
 	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
 		return fmt.Errorf("cwd must be absolute and clean")
@@ -461,6 +639,10 @@ var piSessionFieldNames = map[string]bool{
 // Nested/scalar values are skipped. Malformed input is reported as clean so the
 // real decoder surfaces the underlying error.
 func checkExactSessionKeys(data []byte) error {
+	return checkExactObjectKeys(data, "PiSession", piSessionFieldNames)
+}
+
+func checkExactObjectKeys(data []byte, typeName string, allowed map[string]bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
 	if err != nil {
@@ -480,11 +662,11 @@ func checkExactSessionKeys(data []byte) error {
 		if !ok {
 			return nil
 		}
-		if !piSessionFieldNames[key] {
-			return fmt.Errorf("PiSession unexpected or case-variant key %q", key)
+		if !allowed[key] {
+			return fmt.Errorf("%s unexpected or case-variant key %q", typeName, key)
 		}
 		if _, dup := seen[key]; dup {
-			return fmt.Errorf("PiSession duplicate key %q", key)
+			return fmt.Errorf("%s duplicate key %q", typeName, key)
 		}
 		seen[key] = struct{}{}
 		var skip json.RawMessage
@@ -493,6 +675,21 @@ func checkExactSessionKeys(data []byte) error {
 		}
 	}
 	return nil
+}
+
+func decodeExactJSONValue(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); errors.Is(err, io.EOF) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return fmt.Errorf("trailing data after JSON value")
 }
 
 func (s *PiSession) assignFromRaw(raw *piSessionRaw) error {

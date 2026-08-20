@@ -418,6 +418,7 @@ export class RequestError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: string,
   ) {
     super(message);
     this.name = "RequestError";
@@ -1279,7 +1280,7 @@ async function request<T = unknown>(
     }
     const message =
       data?.error?.message || `request failed: ${response.status}`;
-    throw new RequestError(message, response.status);
+    throw new RequestError(message, response.status, data?.error?.code);
   }
   return data as T;
 }
@@ -1324,11 +1325,24 @@ export type PiCodingAgentOperation =
   | 'session.close'
   | 'chat.history'
   | 'chat.prompt'
-  | 'chat.cancel';
+  | 'chat.cancel'
+  | 'model.list'
+  | 'model.set';
 
 export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text: string; createdAt: string };
 export type PiChatCursor = { epoch: string; sequence: number };
 export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle' };
+export type PiModel = {
+  providerId: string;
+  providerName?: string;
+  modelId: string;
+  name?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  reasoning?: boolean;
+};
+export type PiModelSelection = { providerId: string; modelId: string };
+export type PiModelCatalog = { models: PiModel[]; current: PiModelSelection | null };
 
 // Discriminated request union: each operation accepts only its legal public
 // fields. The public request never carries cwd/nativeId — those are resolved
@@ -1341,7 +1355,9 @@ export type PiCodingAgentRequest =
   | { operation: 'session.close'; sessionId: string }
   | { operation: 'chat.history'; sessionId: string }
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
-  | { operation: 'chat.cancel'; sessionId: string };
+  | { operation: 'chat.cancel'; sessionId: string }
+  | { operation: 'model.list'; sessionId: string }
+  | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string };
 
 async function piCodingAgentSend<T>(
   deviceId: string,
@@ -1364,10 +1380,11 @@ async function piCodingAgentSend<T>(
     throw new RequestError(
       data?.error?.message || `coding-agent failed: ${response.status}`,
       response.status,
+      data?.error?.code,
     );
   }
   if (data && data.error) {
-    throw new RequestError(data.error.message || 'coding-agent error', response.status);
+    throw new RequestError(data.error.message || 'coding-agent error', response.status, data.error.code);
   }
   return data as T;
 }
@@ -1452,6 +1469,41 @@ export async function cancelPiChat(deviceId: string, sessionId: string, options:
   await piCodingAgentSend<{ canceled: true }>(deviceId, { operation: 'chat.cancel', sessionId }, options);
 }
 
+export async function listPiModels(
+  deviceId: string,
+  sessionId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiModelCatalog> {
+  return await piCodingAgentSend<PiModelCatalog>(
+    deviceId,
+    { operation: 'model.list', sessionId },
+    options,
+  );
+}
+
+export async function setPiModel(
+  deviceId: string,
+  sessionId: string,
+  providerId: string,
+  modelId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiModelSelection> {
+  const data = await piCodingAgentSend<{ model: PiModelSelection }>(
+    deviceId,
+    { operation: 'model.set', sessionId, providerId, modelId },
+    options,
+  );
+  if (!isPiModelSelection(data?.model)) throw new Error('coding-agent model.set response is malformed');
+  return { providerId: data.model.providerId.trim(), modelId: data.model.modelId.trim() };
+}
+
+function isPiModelSelection(value: unknown): value is PiModelSelection {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const model = value as Record<string, unknown>;
+  return typeof model.providerId === 'string' && Boolean(model.providerId.trim())
+    && typeof model.modelId === 'string' && Boolean(model.modelId.trim());
+}
+
 export function isValidPiSessionId(value: unknown): value is string {
   return typeof value === 'string' && value.startsWith('pis_');
 }
@@ -1465,6 +1517,8 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'session.close' ||
     value === 'chat.history' ||
     value === 'chat.prompt' ||
-    value === 'chat.cancel'
+    value === 'chat.cancel' ||
+    value === 'model.list' ||
+    value === 'model.set'
   );
 }

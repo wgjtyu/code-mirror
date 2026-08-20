@@ -44,6 +44,7 @@ type UseConsoleLayoutPropsOptions = {
   changePromptAgent: (agent: PromptAgent) => void;
   changeSessionModel: (modelKey: string | null) => void;
   createSession: () => Promise<void> | void;
+  piModelChangePending: boolean;
   regenerateSessionTitle: (session: Session) => Promise<void> | void;
   regeneratingSessionIds: Set<string>;
   currentPromptAgent: PromptAgent;
@@ -158,6 +159,7 @@ export function buildConsoleLayoutProps({
   changePromptAgent,
   changeSessionModel,
   createSession,
+  piModelChangePending,
   regenerateSessionTitle,
   regeneratingSessionIds,
   currentPromptAgent,
@@ -369,6 +371,7 @@ export function buildConsoleLayoutProps({
       disabled:
         !selectedSessionId ||
         selectedSessionViewOnly ||
+        (piTextOnly && piModelChangePending) ||
         (piTextOnly
           ? !prompt.trim()
           : (!prompt.trim() && promptAttachments.length === 0) || !attachmentsReady),
@@ -393,7 +396,9 @@ export function buildConsoleLayoutProps({
       modelSelectDisabled:
         !selectedSessionId ||
         selectedSessionViewOnly ||
-        busyAction === "sendPrompt",
+        busyAction === "sendPrompt" ||
+        (piTextOnly && (sessionStatus !== "idle" || piModelChangePending)),
+      modelPickerInspectable: piTextOnly,
       olderMessagesLoading,
       onAgentChange: changePromptAgent,
       onAttachmentsChange: setPromptAttachments,

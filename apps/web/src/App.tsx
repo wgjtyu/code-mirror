@@ -63,6 +63,7 @@ import { useDeviceResources } from "./useDeviceResources";
 import { useSessionStatusRefresh } from "./useSessionStatusRefresh";
 import { useRealtimeEventStream } from "./useRealtimeEventStream";
 import { useModelManagement } from "./useModelManagement";
+import { usePiModelManagement } from "./usePiModelManagement";
 import { useStorageStats } from "./useStorageStats";
 import { useShareActions } from "./useShareActions";
 import { useNavigationActions } from "./useNavigationActions";
@@ -1264,9 +1265,15 @@ export function App() {
     selectedDeviceId,
     selectedSession: derived.selectedSession,
   });
-  const modelOptions = isPiProjectWorkspaceKey(activeDirectory) || isValidPiSessionId(selectedSessionId)
-    ? []
-    : mergeModels(models, modelLimits);
+  const piModels = usePiModelManagement({
+    accountId: currentUser?.id || "",
+    auth,
+    selectedDeviceId,
+    selectedSessionId,
+    setSelectedSessionModel,
+  });
+  const piModelSelection = isPiProjectWorkspaceKey(activeDirectory) || isValidPiSessionId(selectedSessionId);
+  const modelOptions = piModelSelection ? piModels.models : mergeModels(models, modelLimits);
 
   useIdleProjectPromotion({
     enabled: currentRoute?.name === "projects",
@@ -1281,6 +1288,7 @@ export function App() {
     abortSelectedSession,
     changeSessionModel,
     createSession,
+    piModelChangePending,
     regenerateSessionTitle,
     regeneratingSessionIds,
     restartCurrentServe,
@@ -1302,6 +1310,7 @@ export function App() {
     selectedDeviceId,
     selectedSessionId,
     selectedSessionViewOnly: derived.selectedSessionViewOnly,
+    sessionStatus,
     sessions,
     setBusyAction,
     setError,
@@ -1340,6 +1349,7 @@ export function App() {
       prompt,
       promptAttachments: composerAttachments,
       promptAttachmentToken: isRoutedSessionMatch ? attachmentToken : "",
+      piModelChangePending,
       resolveSessionTitle,
       scrollMessagesToEnd,
       selectedDeviceId,
@@ -1619,6 +1629,7 @@ export function App() {
     changePromptAgent,
     changeSessionModel,
     createSession,
+    piModelChangePending,
     regenerateSessionTitle,
     regeneratingSessionIds,
     currentPromptAgent,
@@ -1737,7 +1748,7 @@ export function App() {
     selectedDevice: derived.selectedDevice,
     selectedDeviceId,
     selectedContextUsage: derived.selectedContextUsage,
-    selectedModelKey: derived.selectedModelKey,
+    selectedModelKey: piModelSelection && piModels.status !== "ready" ? "" : derived.selectedModelKey,
     selectedSession: derived.selectedSession,
     selectedSessionId,
     selectedSessionTerminalError: derived.selectedSessionTerminalError,

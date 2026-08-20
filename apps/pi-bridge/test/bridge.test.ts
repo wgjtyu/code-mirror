@@ -37,18 +37,20 @@ function writeReq(child: import('node:child_process').ChildProcess, id: string, 
   child.stdin.write(JSON.stringify({ type: 'request', id, operation, params }) + '\n')
 }
 
-test('fixture bridge emits ready frame with v4 text-chat event capabilities', async () => {
+test('fixture bridge emits ready frame with v5 model capabilities', async () => {
   const bridge = await startBridge()
   try {
     const line = await bridge.readLine()
     const frame = JSON.parse(line)
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v4')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v5')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.events, true)
     assert.equal(frame.capabilities.direct, false)
+    assert.equal(frame.capabilities.modelCatalog, true)
+    assert.equal(frame.capabilities.modelSelection, true)
     assert.equal(frame.capabilities.modelInvocation, false)
     assert.equal(frame.capabilities.projects, true)
     assert.equal(frame.capabilities.sessionCatalog, true)
@@ -93,6 +95,37 @@ test('fixture bridge answers diagnostics.health via operation/params', async () 
     assert.equal(frame.status, 200)
     assert.equal(frame.body.status, 'ok')
     assert.equal(frame.body.sdkVersion, '0.84.1')
+  } finally {
+    await bridge.stop()
+  }
+})
+
+test('fixture bridge lists and selects exact models', async () => {
+  const bridge = await startBridge()
+  try {
+    await bridge.readLine()
+    const scope = { cwd: '/work/a', sessionId: 'native-1' }
+    writeReq(bridge.child, 'model-list-1', 'model.list', scope)
+    let frame = JSON.parse(await bridge.readLine())
+    assert.equal(frame.ok, true)
+    assert.deepEqual(frame.body.current, null)
+    assert.deepEqual(frame.body.models, [{
+      providerId: 'local', providerName: 'Local', modelId: 'model-1', name: 'Model One',
+      contextWindow: 32000, maxOutputTokens: 4096, reasoning: false,
+    }])
+
+    writeReq(bridge.child, 'model-set-1', 'model.set', { ...scope, providerId: 'local', modelId: 'model-1' })
+    frame = JSON.parse(await bridge.readLine())
+    assert.deepEqual(frame.body, { model: { providerId: 'local', modelId: 'model-1' } })
+
+    writeReq(bridge.child, 'model-list-2', 'model.list', scope)
+    frame = JSON.parse(await bridge.readLine())
+    assert.deepEqual(frame.body.current, { providerId: 'local', modelId: 'model-1' })
+
+    writeReq(bridge.child, 'model-set-2', 'model.set', { ...scope, providerId: 'local', modelId: 'missing' })
+    frame = JSON.parse(await bridge.readLine())
+    assert.equal(frame.status, 409)
+    assert.equal(frame.body.error, 'model_unavailable')
   } finally {
     await bridge.stop()
   }

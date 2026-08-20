@@ -113,4 +113,21 @@ describe("useConsoleDerivedData Pi access roles", () => {
     expect(result.current.selectedSessionViewOnly).toBe(false);
     expect(result.current.sessionAccessRoles.pis_1).toBe("operator");
   });
+
+  it("does not revive a stale session model after an authoritative Pi choice is cleared", () => {
+    const { result } = renderHook(() => useConsoleDerivedData({
+      ...baseInputs(),
+      activeDirectory: "pi-project:pip_1",
+      devices: [device({ id: "dev_1", backendKind: "pi" })],
+      selectedSessionId: "pis_1",
+      sessions: [{
+        id: "pis_1",
+        directory: "pi-project:pip_1",
+        model: { providerID: "stale", id: "stale-model", variant: "default" },
+      }],
+    }));
+
+    expect(result.current.selectedModelKey).toBe("");
+    expect(result.current.selectedPromptModel).toBeUndefined();
+  });
 });

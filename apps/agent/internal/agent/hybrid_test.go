@@ -537,6 +537,24 @@ func TestPiStateReadyReportsAvailableAndRunning(t *testing.T) {
 	if got.Pi.Status != "ready" {
 		t.Fatalf("ready pi status = %q, want ready", got.Pi.Status)
 	}
+
+	capsResp, err := router.Handle(context.Background(), protocol.Envelope{
+		ID:     "2",
+		Type:   protocol.MessageTypeRequest,
+		Method: http.MethodGet,
+		Path:   "/cm/backend-capabilities",
+		Target: protocol.RouteTargetAgent,
+	})
+	if err != nil || !capsResp.OK {
+		t.Fatalf("capabilities: ok=%v err=%v response=%q", capsResp.OK, err, capsResp.Error)
+	}
+	var caps hybridCapabilities
+	if err := json.Unmarshal(capsResp.Body, &caps); err != nil {
+		t.Fatalf("unmarshal capabilities: %v", err)
+	}
+	if caps.Pi == nil || !caps.Pi.ModelCatalog || !caps.Pi.ModelSelection || caps.Pi.ModelInvocation {
+		t.Fatalf("pi model capabilities = %+v", caps.Pi)
+	}
 }
 
 // piSlowBridgeScript writes a Node bridge that sends the ready frame and
@@ -549,7 +567,7 @@ const rl = r.createInterface({ input: process.stdin, terminal: false, crlfDelay:
 function writeFrame(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
-writeFrame({kind:"ready",version:process.version,sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v4",capabilities:{health:true,chat:true,events:true,direct:false,modelInvocation:false,projects:true,sessionCatalog:true,sessionCreate:true,sessionClose:true,multiProject:true,sdkPackage:"@earendil-works/pi-coding-agent",sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v4"}});
+writeFrame({kind:"ready",version:process.version,sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v5",capabilities:{health:true,chat:true,events:true,direct:false,modelCatalog:true,modelSelection:true,modelInvocation:false,projects:true,sessionCatalog:true,sessionCreate:true,sessionClose:true,multiProject:true,sdkPackage:"@earendil-works/pi-coding-agent",sdkVersion:"0.84.1",protocolVersion:"pi-bridge.v5"}});
 for await (const line of rl) {
   let p; try { p = JSON.parse(line); } catch { continue; }
   if (p && p.type === 'request') {

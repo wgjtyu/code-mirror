@@ -151,7 +151,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v4","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v4"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v5","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v5"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -169,7 +169,7 @@ func TestFakeBridgeReadyHandshake(t *testing.T) {
 	if frame.ProtocolVersion != piProtocolVersion {
 		t.Fatalf("protocol version = %q, want %q", frame.ProtocolVersion, piProtocolVersion)
 	}
-	if frame.Capabilities == nil || !frame.Capabilities.Health || !frame.Capabilities.Chat || !frame.Capabilities.Events || frame.Capabilities.Direct {
+	if frame.Capabilities == nil || !frame.Capabilities.Health || !frame.Capabilities.Chat || !frame.Capabilities.Events || frame.Capabilities.Direct || !frame.Capabilities.ModelCatalog || !frame.Capabilities.ModelSelection || frame.Capabilities.ModelInvocation {
 		t.Fatalf("unexpected capabilities: %+v", frame.Capabilities)
 	}
 }
@@ -546,8 +546,8 @@ func TestPiRuntimeReadyWrongCapabilities(t *testing.T) {
 // (e.g. "chat") must be rejected rather than decoded as the zero value. The
 // full happy-path frame includes all fields.
 func TestPiRuntimeReadyOmittedFalseBoolFails(t *testing.T) {
-	explicit := `{"kind":"ready","version":"v22.0.0","protocolVersion":"pi-bridge.v4","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v4"}}`
-	for _, omit := range []string{"chat", "events", "projects", "sdkVersion", "protocolVersion"} {
+	explicit := readyFrame()
+	for _, omit := range []string{"chat", "events", "modelCatalog", "modelSelection", "projects", "sdkVersion", "protocolVersion"} {
 		var parsed map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(explicit), &parsed); err != nil {
 			t.Fatalf("parse explicit: %v", err)
@@ -593,7 +593,7 @@ func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
 			SDKVersion:      piExpectedSDKVersion,
 			Capabilities: &PiRuntimeCapabilities{
 				Health: true, Chat: true, Events: true, Direct: false,
-				ModelInvocation: false, Projects: true, SessionCatalog: true,
+				ModelCatalog: true, ModelSelection: true, ModelInvocation: false, Projects: true, SessionCatalog: true,
 				SessionCreate: true, SessionClose: true, MultiProject: true,
 				SDKPackage: piSDKPackage, SDKVersion: piExpectedSDKVersion,
 				ProtocolVersion: piProtocolVersion,
@@ -619,6 +619,46 @@ func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
 			}
 		}
 		rt.Stop()
+	}
+}
+
+func TestPiRuntimeAcceptsV4WithoutModelCapabilities(t *testing.T) {
+	legacy := `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v4","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v4"}}`
+	frame, err := decodeFrameStrict([]byte(legacy))
+	if err != nil {
+		t.Fatalf("decode v4 ready: %v", err)
+	}
+	rt := newTestRuntime(t, Config{})
+	if !rt.validateReadyLocked(frame) {
+		t.Fatal("v4 chat/catalog sidecar should remain compatible")
+	}
+	if frame.Capabilities.ModelCatalog || frame.Capabilities.ModelSelection {
+		t.Fatalf("v4 model capabilities = %+v, want false", frame.Capabilities)
+	}
+}
+
+func TestPiRuntimeV4ModelOperationsAreUnsupported(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	rt.mu.Lock()
+	rt.caps = &PiRuntimeCapabilities{Chat: true}
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	rt.mu.Unlock()
+
+	for _, command := range []protocol.PiAgentCommand{
+		{Operation: protocol.PiOpModelList, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: protocol.PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1"},
+	} {
+		body, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := rt.Handle(context.Background(), protocol.Envelope{
+			ID: "legacy-model", Type: protocol.MessageTypeRequest, Method: http.MethodPost,
+			Path: "/cm/coding-agent", CloudOrigin: true, Body: body,
+		})
+		if err != nil || resp.Status != http.StatusNotImplemented || resp.OK {
+			t.Fatalf("%s response = status %d ok=%v err=%v", command.Operation, resp.Status, resp.OK, err)
+		}
 	}
 }
 
@@ -1004,6 +1044,72 @@ func TestCodingAgentResponseStrictBoundary(t *testing.T) {
 	}
 }
 
+func TestCodingAgentModelResponseValidationAndErrorMapping(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	contextWindow, maxOutput, reasoning := 32000, 4096, true
+	validList, _ := json.Marshal(protocol.PiModelListResult{
+		Models:  []protocol.PiModel{{ProviderID: "local", ModelID: "model-1", Name: "One", ContextWindow: &contextWindow, MaxOutputTokens: &maxOutput, Reasoning: &reasoning}},
+		Current: &protocol.PiModelRef{ProviderID: "local", ModelID: "model-1"},
+	})
+	if err := rt.validateSidecarResponse(protocol.PiOpModelList, "/work/proj", "proj_x", "/work/proj", "native_1", "", "", validList); err != nil {
+		t.Fatalf("valid model.list rejected: %v", err)
+	}
+	for name, body := range map[string]json.RawMessage{
+		"unlisted current": json.RawMessage(`{"models":[{"providerId":"local","modelId":"model-1","reasoning":false}],"current":{"providerId":"local","modelId":"other"}}`),
+		"duplicate":        json.RawMessage(`{"models":[{"providerId":"local","modelId":"model-1","reasoning":false},{"providerId":"local","modelId":"model-1","reasoning":false}],"current":null}`),
+		"raw field":        json.RawMessage(`{"models":[{"providerId":"local","modelId":"model-1","reasoning":false,"baseUrl":"secret"}],"current":null}`),
+		"null models":      json.RawMessage(`{"models":null,"current":null}`),
+	} {
+		if err := rt.validateSidecarResponse(protocol.PiOpModelList, "/work/proj", "proj_x", "/work/proj", "native_1", "", "", body); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+	setBody := json.RawMessage(`{"model":{"providerId":"local","modelId":"model-2"}}`)
+	if err := rt.validateSidecarResponse(protocol.PiOpModelSet, "/work/proj", "proj_x", "/work/proj", "native_1", "local", "model-2", setBody); err != nil {
+		t.Fatalf("valid model.set rejected: %v", err)
+	}
+	if err := rt.validateSidecarResponse(protocol.PiOpModelSet, "/work/proj", "proj_x", "/work/proj", "native_1", "local", "other", setBody); err == nil {
+		t.Fatal("mismatched selected model accepted")
+	}
+
+	cmd := protocol.PiAgentCommand{Operation: protocol.PiOpModelSet, Cwd: "/work/proj", NativeID: "native_1", ProviderID: "local", ModelID: "model-2"}
+	for _, code := range []string{"session_busy", "model_unavailable"} {
+		resp, err := rt.validateAndBuildEnvelope("model-1", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "model-1", Ok: false, Status: http.StatusConflict, Body: json.RawMessage(`{"error":"` + code + `"}`)})
+		if err != nil || resp.Status != http.StatusConflict || resp.Error != code {
+			t.Fatalf("%s mapping = %+v err=%v", code, resp, err)
+		}
+	}
+	for name, body := range map[string]json.RawMessage{
+		"unknown code": json.RawMessage(`{"error":"raw_failure"}`),
+		"extra field":  json.RawMessage(`{"error":"session_busy","detail":"secret"}`),
+		"duplicate":    json.RawMessage(`{"error":"session_busy","error":"model_unavailable"}`),
+	} {
+		resp, err := rt.validateAndBuildEnvelope("model-1", "/work/proj", "proj_x", cmd, piFrame{Kind: "result", ID: "model-1", Ok: false, Status: http.StatusConflict, Body: body})
+		if err != nil || resp.Status != http.StatusBadGateway || strings.Contains(resp.Error, "raw_failure") {
+			t.Fatalf("%s malformed mapping = %+v err=%v", name, resp, err)
+		}
+	}
+}
+
+func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	list, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelList, Cwd: "/work/proj", NativeID: "native_1"})
+	if err != nil || string(list) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
+		t.Fatalf("model.list params = %s err=%v", list, err)
+	}
+	set, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelSet, Cwd: "/work/proj", NativeID: "native_1", ProviderID: "local", ModelID: "model-2"})
+	if err != nil {
+		t.Fatalf("model.set params: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(set, &got); err != nil {
+		t.Fatalf("decode params: %v", err)
+	}
+	if len(got) != 4 || got["cwd"] != "/work/proj" || got["sessionId"] != "native_1" || got["providerId"] != "local" || got["modelId"] != "model-2" {
+		t.Fatalf("model.set params = %#v", got)
+	}
+}
+
 func jsonBody(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
@@ -1047,7 +1153,7 @@ func TestCodingAgentRejectsDuplicateResponseKeys(t *testing.T) {
 		{"clean session.close", json.RawMessage(`{"ok":true,"sessionId":"nat_1"}`), protocol.PiOpSessionClose, proj, "proj_x", proj, "nat_1", false},
 	}
 	for _, tc := range cases {
-		err := rt.validateSidecarResponse(tc.op, tc.reqPath, tc.reqID, tc.cwd, tc.native, tc.body)
+		err := rt.validateSidecarResponse(tc.op, tc.reqPath, tc.reqID, tc.cwd, tc.native, "", "", tc.body)
 		if (err != nil) != tc.wantErr {
 			t.Errorf("%s: validateSidecarResponse err=%v, wantErr=%v", tc.name, err, tc.wantErr)
 		}

@@ -247,3 +247,91 @@ func TestPiChatCursorAndEventValidate(t *testing.T) {
 		t.Fatal("invalid cursor epoch accepted")
 	}
 }
+
+func TestPiModelCatalogValidation(t *testing.T) {
+	contextWindow, maxOutput, reasoning := 200000, 8192, true
+	valid := PiModelListResult{
+		Models:  []PiModel{{ProviderID: "anthropic", ProviderName: "Anthropic", ModelID: "claude-test", Name: "Claude Test", ContextWindow: &contextWindow, MaxOutputTokens: &maxOutput, Reasoning: &reasoning}},
+		Current: &PiModelRef{ProviderID: "anthropic", ModelID: "claude-test"},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid catalog rejected: %v", err)
+	}
+
+	cases := []struct {
+		name string
+		mut  func(*PiModelListResult)
+	}{
+		{"provider whitespace", func(r *PiModelListResult) { r.Models[0].ProviderID = "bad provider" }},
+		{"provider slash", func(r *PiModelListResult) { r.Models[0].ProviderID = "bad/provider" }},
+		{"provider too long", func(r *PiModelListResult) { r.Models[0].ProviderID = strings.Repeat("p", MaxPiProviderIDBytes+1) }},
+		{"model surrounding whitespace", func(r *PiModelListResult) { r.Models[0].ModelID = " model" }},
+		{"model control", func(r *PiModelListResult) { r.Models[0].ModelID = "model\n" }},
+		{"model too long", func(r *PiModelListResult) { r.Models[0].ModelID = strings.Repeat("m", MaxPiModelIDBytes+1) }},
+		{"display name too long", func(r *PiModelListResult) { r.Models[0].Name = strings.Repeat("n", MaxPiModelNameBytes+1) }},
+		{"context zero", func(r *PiModelListResult) { zero := 0; r.Models[0].ContextWindow = &zero }},
+		{"output over max", func(r *PiModelListResult) { over := MaxPiModelTokenLimit + 1; r.Models[0].MaxOutputTokens = &over }},
+		{"duplicate pair", func(r *PiModelListResult) { r.Models = append(r.Models, r.Models[0]) }},
+		{"current absent", func(r *PiModelListResult) { r.Current = &PiModelRef{ProviderID: "anthropic", ModelID: "other"} }},
+		{"too many", func(r *PiModelListResult) { r.Models = make([]PiModel, MaxPiModels+1) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := valid
+			got.Models = append([]PiModel(nil), valid.Models...)
+			tc.mut(&got)
+			if err := got.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestPiModelJSONStrictFields(t *testing.T) {
+	valid := `{"providerId":"local","modelId":"model-1","contextWindow":1000,"reasoning":false}`
+	var model PiModel
+	if err := json.Unmarshal([]byte(valid), &model); err != nil {
+		t.Fatalf("valid model decode: %v", err)
+	}
+	for name, body := range map[string]string{
+		"unknown":         `{"providerId":"local","modelId":"model-1","api":"secret"}`,
+		"case alias":      `{"ProviderId":"local","modelId":"model-1"}`,
+		"duplicate":       `{"providerId":"local","providerId":"other","modelId":"model-1"}`,
+		"nested trailing": `{"providerId":"local","modelId":"model-1"}{}`,
+	} {
+		if err := json.Unmarshal([]byte(body), &model); err == nil {
+			t.Errorf("%s: expected decode error", name)
+		}
+	}
+	var ref PiModelRef
+	if err := json.Unmarshal([]byte(`{"providerId":"local","modelId":"model-1","nativeId":"hidden"}`), &ref); err == nil {
+		t.Fatal("model ref accepted unknown nativeId")
+	}
+}
+
+func TestPiModelCommandsAreSessionScoped(t *testing.T) {
+	list := PiAgentCommand{Operation: PiOpModelList, Cwd: "/work/project", NativeID: "native_1"}
+	set := PiAgentCommand{Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1"}
+	if err := list.Validate(); err != nil {
+		t.Fatalf("valid model.list rejected: %v", err)
+	}
+	if err := set.Validate(); err != nil {
+		t.Fatalf("valid model.set rejected: %v", err)
+	}
+	encodedList, err := json.Marshal(list)
+	if err != nil {
+		t.Fatalf("marshal model.list: %v", err)
+	}
+	if strings.Contains(string(encodedList), "providerId") || strings.Contains(string(encodedList), "modelId") {
+		t.Fatalf("model.list emitted model.set-only fields: %s", encodedList)
+	}
+	for name, command := range map[string]PiAgentCommand{
+		"list without native":  {Operation: PiOpModelList, Cwd: "/work/project"},
+		"set without provider": {Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ModelID: "model-1"},
+		"catalog model fields": {Operation: PiOpSessionList, Cwd: "/work/project", ProviderID: "local", ModelID: "model-1"},
+	} {
+		if err := command.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}

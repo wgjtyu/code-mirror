@@ -20,6 +20,7 @@ export type UsePromptSubmissionOptions = {
   prompt: string;
   promptAttachments: File[];
   promptAttachmentToken: string;
+  piModelChangePending?: boolean;
   resolveSessionTitle: (sessionID: string) => string;
   scrollMessagesToEnd: () => void;
   selectedDeviceId: string;
@@ -50,6 +51,7 @@ export function usePromptSubmission({
   prompt,
   promptAttachments,
   promptAttachmentToken,
+  piModelChangePending = false,
   resolveSessionTitle,
   scrollMessagesToEnd,
   selectedDeviceId,
@@ -125,6 +127,7 @@ export function usePromptSubmission({
     if (!selectedDeviceId || !selectedSessionId) return;
     if (piSession ? !prompt.trim() : !prompt.trim() && promptAttachments.length === 0) return;
     if (selectedSessionViewOnly) return;
+    if (piSession && piModelChangePending) return;
     if (busyAction === "sendPrompt") return;
     const requestGeneration = ++submissionGenerationRef.current;
     const requestDeviceId = selectedDeviceId;

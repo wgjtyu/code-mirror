@@ -1,5 +1,5 @@
 const EXPECTED_SDK_VERSION = '0.84.1'
-const PROTOCOL_VERSION = 'pi-bridge.v4'
+const PROTOCOL_VERSION = 'pi-bridge.v5'
 const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 
 const capabilities = {
@@ -7,6 +7,8 @@ const capabilities = {
   chat: true,
   events: true,
   direct: false,
+  modelCatalog: true,
+  modelSelection: true,
   modelInvocation: false,
   projects: true,
   sessionCatalog: true,
@@ -17,6 +19,12 @@ const capabilities = {
   sdkVersion: EXPECTED_SDK_VERSION,
   protocolVersion: PROTOCOL_VERSION,
 }
+
+const models = [{
+  providerId: 'local', providerName: 'Local', modelId: 'model-1', name: 'Model One',
+  contextWindow: 32000, maxOutputTokens: 4096, reasoning: false,
+}]
+const selectedModels = new Map()
 
 // handle dispatches an operation. session.create honors an optional
 // __delayMs param (test hook) so a cancel can arrive mid-construction.
@@ -53,6 +61,25 @@ function handle(operation, params) {
       return { status: 400, ok: false, body: { error: 'sessionId is required' } }
     }
     return { status: 200, ok: true, body: { ok: true, sessionId: params.sessionId } }
+  }
+  if (operation === 'model.list') {
+    if (!params || !params.cwd || !params.sessionId) {
+      return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+    }
+    const current = selectedModels.get(`${params.cwd}\0${params.sessionId}`) || null
+    return { status: 200, ok: true, body: { models, current } }
+  }
+  if (operation === 'model.set') {
+    if (!params || !params.cwd || !params.sessionId || !params.providerId || !params.modelId) {
+      return { status: 400, ok: false, body: { error: 'cwd, sessionId, providerId, and modelId are required' } }
+    }
+    const model = models.find((candidate) => candidate.providerId === params.providerId && candidate.modelId === params.modelId)
+    if (!model) {
+      return { status: 409, ok: false, body: { error: 'model_unavailable' } }
+    }
+    const selected = { providerId: model.providerId, modelId: model.modelId }
+    selectedModels.set(`${params.cwd}\0${params.sessionId}`, selected)
+    return { status: 200, ok: true, body: { model: selected } }
   }
   if (operation === 'chat.subscribe') {
     return { status: 200, ok: true, body: { subscribed: true } }

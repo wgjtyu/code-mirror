@@ -112,13 +112,18 @@ in standard macOS and Windows installation locations. On first Pi use it runs
 the pinned SDK dependencies. No Pi path settings are required.
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
-Code Mirror `pi-bridge.v4` JSONL protocol. Version 4 supports the catalog,
-text-only chat commands, and bounded sequenced chat events. Do not configure
-the npm `pi` CLI, `pi.cmd`, or another CLI wrapper as the bridge.
+Code Mirror `pi-bridge.v5` JSONL protocol. Version 5 supports the session
+catalog, text-only chat commands, bounded sequenced chat events, and native
+model catalog and selection operations. Agents still accept version 4 with
+model capabilities disabled. Do not configure the npm `pi` CLI, `pi.cmd`, or
+another CLI wrapper as the bridge.
 
 Pi chat reads only literal API keys or OAuth records from the local Pi
-`auth.json`. Command-backed credentials are rejected and never executed. Tools,
-attachments, extensions, prompt templates, and model selection remain disabled.
+`auth.json`. Command-backed credentials are rejected and never executed. Model
+responses expose only bounded identifiers, display names, token limits, and a
+reasoning flag. Provider credentials, URLs, headers, costs, sampling and
+compatibility data, native session IDs, and workspace paths remain local. Tools,
+attachments, extensions, prompt templates, and model invocation remain disabled.
 
 ## Verification
 

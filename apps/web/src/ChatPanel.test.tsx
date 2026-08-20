@@ -186,6 +186,10 @@ describe("ChatPanel delete action", () => {
     stopSessionDisabled?: boolean;
     selectedSession?: { id: string; title: string };
     hasSelectedSession?: boolean;
+    modelPickerInspectable?: boolean;
+    models?: import("./api").ModelInfo[];
+    modelSelectDisabled?: boolean;
+    selectedModelKey?: string;
   } = {}) {
     const hasSelectedSession = overrides.hasSelectedSession ?? true;
     const selectedSession = hasSelectedSession
@@ -214,8 +218,9 @@ describe("ChatPanel delete action", () => {
           messagesLoading={false}
           messagesRefreshing={false}
           messages={[]}
-          models={[]}
-          modelSelectDisabled={false}
+          models={overrides.models ?? []}
+          modelPickerInspectable={overrides.modelPickerInspectable}
+          modelSelectDisabled={overrides.modelSelectDisabled ?? false}
           olderMessagesLoading={false}
           onAgentChange={vi.fn()}
           onAttachmentsChange={vi.fn()}
@@ -233,7 +238,7 @@ describe("ChatPanel delete action", () => {
           promptInputRef={createRef<HTMLTextAreaElement>()}
           readOnlyNotice=""
           selectedSession={selectedSession}
-          selectedModelKey=""
+          selectedModelKey={overrides.selectedModelKey ?? ""}
           sendShortcut="shift-enter"
           sendShortcutLabel={() => "Shift Enter"}
           sessionStatus={overrides.sessionStatus ?? "idle"}
@@ -266,6 +271,27 @@ describe("ChatPanel delete action", () => {
     renderPanel({ sessionStatus: "retry" });
     const button = screen.getByRole("button", { name: "Delete session Session" });
     expect(button).toBeDisabled();
+  });
+
+  it("opens a read-only Pi catalog while model changes are disabled", async () => {
+    renderPanel({
+      modelPickerInspectable: true,
+      modelSelectDisabled: true,
+      models: [{ key: "anthropic/sonnet", providerID: "anthropic", modelID: "sonnet", name: "Sonnet" }],
+      selectedModelKey: "anthropic/sonnet",
+    });
+    const trigger = screen.getByRole("button", { name: "Choose model" });
+    expect(trigger).toBeEnabled();
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("button", { name: "Use selected model" })).toBeDisabled();
+  });
+
+  it("keeps the disabled OpenCode model trigger behavior unchanged", () => {
+    renderPanel({
+      modelSelectDisabled: true,
+      models: [{ key: "openai/gpt-5", providerID: "openai", modelID: "gpt-5" }],
+    });
+    expect(screen.getByRole("button", { name: "Choose model" })).toBeDisabled();
   });
 
   it("renders a loading spinner while the same session id is pending", () => {

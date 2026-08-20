@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
@@ -81,7 +81,7 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v4')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v5')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.chat, true)
@@ -279,6 +279,167 @@ test('real SDK chat prompt restores a custom local model', async () => {
   }
 })
 
+test('real SDK model selection persists through model_change and close/reopen', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-model-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-model-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ local: { type: 'api_key', key: 'literal-test-key' } }))
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions', apiKey: 'literal-test-key',
+          models: [
+            { id: 'model-1', name: 'Model One', contextWindow: 32000, maxTokens: 4096, reasoning: false },
+            { id: 'model-2', name: 'Model Two', contextWindow: 64000, maxTokens: 8192, reasoning: true },
+          ],
+        },
+      },
+    }))
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'persist me', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant', content: [{ type: 'text', text: 'persisted reply' }], api: 'openai-completions',
+      provider: 'local', model: 'model-1', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop', timestamp: 6,
+    })
+    manager.appendModelChange('local', 'model-1')
+    const nativeId = manager.getSessionId()
+
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)])
+    writeOp(child, 'models-1', 'model.list', { cwd: projectDir, sessionId: nativeId })
+    const before = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(before.ok, true, JSON.stringify(before))
+    assert.deepEqual(before.body.current, { providerId: 'local', modelId: 'model-1' })
+    assert.equal(before.body.models.length, 2)
+    assert.equal(JSON.stringify(before.body).includes('baseUrl'), false)
+    assert.equal(JSON.stringify(before.body).includes('apiKey'), false)
+
+    writeOp(child, 'models-2', 'model.set', { cwd: projectDir, sessionId: nativeId, providerId: 'local', modelId: 'model-2' })
+    const selected = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.deepEqual(selected.body, { model: { providerId: 'local', modelId: 'model-2' } })
+    writeOp(child, 'models-close', 'session.close', { cwd: projectDir, sessionId: nativeId })
+    assert.equal(JSON.parse(await Promise.race([next(), failAfter(10000)])).ok, true)
+
+    writeOp(child, 'models-reopen', 'model.list', { cwd: projectDir, sessionId: nativeId })
+    const reopened = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(reopened.ok, true, JSON.stringify(reopened))
+    assert.deepEqual(reopened.body.current, { providerId: 'local', modelId: 'model-2' })
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
+test('real SDK model list keeps an empty session read-only', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-model-read-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-model-read-project-'))
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ local: { type: 'api_key', key: 'literal-test-key' } }))
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions', apiKey: 'literal-test-key',
+          models: [{ id: 'model-1', name: 'Model One', contextWindow: 32000, maxTokens: 4096, reasoning: false }],
+        },
+      },
+    }))
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)])
+
+    writeOp(child, 'create-read', 'session.create', { cwd: projectDir })
+    const created = JSON.parse(await Promise.race([next(), failAfter(15000)]))
+    assert.equal(created.ok, true, JSON.stringify(created))
+    assert.equal(created.body.session.persisted, false)
+    const nativeId = created.body.session.nativeId
+
+    writeOp(child, 'models-read', 'model.list', { cwd: projectDir, sessionId: nativeId })
+    const models = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(models.ok, true, JSON.stringify(models))
+    assert.equal(models.body.models.length, 1)
+
+    writeOp(child, 'list-after-models', 'session.list', { cwd: projectDir })
+    const sessions = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(sessions.ok, true, JSON.stringify(sessions))
+    assert.equal(sessions.body.sessions.length, 1)
+    assert.equal(sessions.body.sessions[0].persisted, false)
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
+test('real SDK model list does not activate or rewrite a persisted session', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-model-read-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-model-read-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    writeFileSync(join(agentDir, 'auth.json'), JSON.stringify({ local: { type: 'api_key', key: 'literal-test-key' } }))
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions', apiKey: 'literal-test-key',
+          models: [{ id: 'model-1', name: 'Model One', contextWindow: 32000, maxTokens: 4096, reasoning: false }],
+        },
+      },
+    }))
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'persist me', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant', content: [{ type: 'text', text: 'persisted reply' }], api: 'openai-completions',
+      provider: 'local', model: 'model-1', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop', timestamp: 6,
+    })
+    manager.appendModelChange('local', 'model-1')
+    const nativeId = manager.getSessionId()
+    const sessionFile = manager.getSessionFile()
+    assert.ok(sessionFile)
+    await new Promise((resolve) => setImmediate(resolve))
+    const before = readFileSync(sessionFile)
+
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)])
+    writeOp(child, 'models-read-persisted', 'model.list', { cwd: projectDir, sessionId: nativeId })
+    const models = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(models.ok, true, JSON.stringify(models))
+    assert.deepEqual(models.body.current, { providerId: 'local', modelId: 'model-1' })
+
+    writeOp(child, 'list-after-persisted-models', 'session.list', { cwd: projectDir })
+    const sessions = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(sessions.ok, true, JSON.stringify(sessions))
+    assert.equal(sessions.body.sessions[0].active, false)
+    assert.deepEqual(readFileSync(sessionFile), before)
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
 test('real SDK catalog: no JSONL path leak in list responses', async () => {
   const child = startRealBridge()
   try {
@@ -353,7 +514,7 @@ test('real SDK catalog: malformed/unknown/oversized requests handled safely', as
   }
 })
 
-test('real SDK catalog: capabilities v4 reports text chat events without model control', async () => {
+test('real SDK catalog: capabilities v5 reports catalog and native selection without invocation', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
@@ -362,6 +523,8 @@ test('real SDK catalog: capabilities v4 reports text chat events without model c
     assert.equal(ready.capabilities.chat, true)
     assert.equal(ready.capabilities.events, true)
     assert.equal(ready.capabilities.direct, false)
+    assert.equal(ready.capabilities.modelCatalog, true)
+    assert.equal(ready.capabilities.modelSelection, true)
     assert.equal(ready.capabilities.modelInvocation, false)
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)

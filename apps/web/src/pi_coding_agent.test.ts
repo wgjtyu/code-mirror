@@ -5,8 +5,10 @@ import {
   getPiSession,
   isValidPiOperation,
   isValidPiSessionId,
+  listPiModels,
   listPiProjects,
   listPiSessions,
+  setPiModel,
   type PiCodingAgentRequest,
   type PiSession,
 } from "./api"
@@ -21,6 +23,8 @@ export const _piRequestDiscriminated = {
   sessionCreate: (): PiCodingAgentRequest => ({ operation: "session.create", projectId: "p" }),
   sessionGet: (): PiCodingAgentRequest => ({ operation: "session.get", sessionId: "s" }),
   sessionClose: (): PiCodingAgentRequest => ({ operation: "session.close", sessionId: "s" }),
+  modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
+  modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m" }),
 }
 void _piRequestDiscriminated
 
@@ -103,11 +107,68 @@ describe("piCodingAgent api", () => {
     expect(result.sessionId).toBe("pis_abc")
   })
 
+  it("listPiModels sends only the canonical session ID", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ models: [], current: null }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    await listPiModels("dev_1", "pis_abc")
+
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    expect(String(call[0])).toBe("/api/devices/dev_1/coding-agent")
+    const body = JSON.parse(String(call[1].body))
+    expect(body).toEqual({ operation: "model.list", sessionId: "pis_abc" })
+    expect(body).not.toHaveProperty("cwd")
+    expect(body).not.toHaveProperty("nativeId")
+    expect(body).not.toHaveProperty("config")
+  })
+
+  it("setPiModel sends only canonical session/provider/model fields", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ model: { providerId: "anthropic", modelId: "claude-sonnet" } }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet"))
+      .resolves.toEqual({ providerId: "anthropic", modelId: "claude-sonnet" })
+
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    const body = JSON.parse(String(call[1].body))
+    expect(body).toEqual({
+      operation: "model.set",
+      sessionId: "pis_abc",
+      providerId: "anthropic",
+      modelId: "claude-sonnet",
+    })
+    for (const prohibited of ["cwd", "nativeId", "config", "projectId", "projectPath"]) {
+      expect(body).not.toHaveProperty(prohibited)
+    }
+  })
+
+  it("rejects a malformed model.set response", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ model: { providerId: "anthropic" } }), { status: 200 }),
+    ))
+    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet"))
+      .rejects.toThrow("malformed")
+  })
+
   it("throws on non-200", async () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response(JSON.stringify({ error: { message: "forbidden" } }), { status: 403 }),
     ))
     await expect(listPiProjects("dev_1")).rejects.toThrow()
+  })
+
+  it("preserves structured error codes", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ error: { code: "model_operation_unsupported", message: "unsupported" } }), { status: 501 }),
+    ))
+    await expect(listPiModels("dev_1", "pis_abc")).rejects.toMatchObject({
+      status: 501,
+      code: "model_operation_unsupported",
+    })
   })
 
   it("returns empty list on malformed response", async () => {
@@ -131,7 +192,7 @@ describe("isValidPiSessionId", () => {
 
 describe("isValidPiOperation", () => {
   it("accepts closed set", () => {
-    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close"]) {
+    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "model.list", "model.set"]) {
       expect(isValidPiOperation(op)).toBe(true)
     }
   })

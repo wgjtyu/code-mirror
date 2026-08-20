@@ -37,14 +37,14 @@ const models: ModelInfo[] = [
   },
 ];
 
-function renderPicker(isMobile: boolean, selectedModelKey = "prov1/model-a") {
+function renderPicker(isMobile: boolean, selectedModelKey = "prov1/model-a", disabled = false) {
   const onChange = vi.fn();
   const onClose = vi.fn();
   render(
     <MantineProvider>
       <MobileOverlayProvider isMobile={isMobile}>
         <ModelPickerModal
-          disabled={false}
+          disabled={disabled}
           models={models}
           onChange={onChange}
           onClose={onClose}
@@ -91,6 +91,14 @@ describe("ModelPickerModal", () => {
     expect(screen.getByRole("button", { name: "Close model picker" })).toBeInTheDocument();
   });
 
+  it("allows a viewer to inspect the desktop catalog without confirming", async () => {
+    const { onChange } = renderPicker(false, "prov1/model-a", true);
+    await showAllModels();
+    await userEvent.click(screen.getByRole("button", { name: /Model B/ }));
+    expect(screen.getByRole("button", { name: "Use selected model" })).toBeDisabled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("filters models by search query", async () => {
     renderPicker(false);
     await showAllModels();
@@ -131,6 +139,14 @@ describe("ModelPickerModal", () => {
       await userEvent.click(screen.getByRole("button", { name: /Model B/ }));
       await userEvent.click(screen.getByRole("button", { name: "Use selected model" }));
       expect(onChange).toHaveBeenCalledWith("prov2/model-b");
+    });
+
+    it("keeps mobile confirmation disabled in display-only mode", async () => {
+      const { onChange } = renderPicker(true, "prov1/model-a", true);
+      await showAllModels();
+      await userEvent.click(screen.getByRole("button", { name: /Model B/ }));
+      expect(screen.getByRole("button", { name: "Use selected model" })).toBeDisabled();
+      expect(onChange).not.toHaveBeenCalled();
     });
 
     it("applies safe area padding to mobile footer", () => {

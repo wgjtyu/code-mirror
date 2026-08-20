@@ -1,5 +1,5 @@
 import { canOperate, effectiveAccessRole, isViewOnly } from "./accessRoles";
-import { CurrentUser, Device, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { CurrentUser, Device, isValidPiSessionId, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { contextUsage } from "./contextUsage";
 import { idleProjectActivityTimes, idleProjectPaths } from "./idleProjectPromotion";
 import { sessionHasTerminalError } from "./messageUtils";
@@ -89,7 +89,8 @@ export function useConsoleDerivedData({
   // not by the active project or session role. A legacy device with an
   // undefined accessRole remains eligible.
   const canRestartServe = Boolean(selectedDevice && canOperate(selectedDevice?.accessRole));
-  const selectedPromptModel = selectedModelBySessionId[selectedSessionId] || sessionPromptModel(selectedSession);
+  const selectedPromptModel = selectedModelBySessionId[selectedSessionId]
+    || (isValidPiSessionId(selectedSessionId) ? undefined : sessionPromptModel(selectedSession));
   const selectedModelKey = selectedPromptModel ? modelKey(selectedPromptModel) : "";
   const selectedSessionForContext = selectedSession && selectedPromptModel
     ? { ...selectedSession, model: { ...selectedSession.model, providerID: selectedPromptModel.providerID, id: selectedPromptModel.modelID } }

@@ -1,13 +1,14 @@
 import { createInterface } from 'node:readline'
 import { stdin, stdout, stderr } from 'node:process'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v4'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v5'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -20,12 +21,19 @@ export const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 // rather than emitting a line the reader's scanner would reject.
 export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
 export const MAX_CHAT_TEXT_BYTES = 32 << 10
+export const MAX_MODELS = 4096
+export const MAX_PROVIDER_ID_BYTES = 128
+export const MAX_MODEL_ID_BYTES = 512
+export const MAX_MODEL_NAME_BYTES = 256
+export const MAX_MODEL_TOKEN_LIMIT = 0x7fffffff
 
 export interface SidecarCapabilities {
   health: boolean
   chat: boolean
   events: boolean
   direct: boolean
+  modelCatalog: boolean
+  modelSelection: boolean
   modelInvocation: boolean
   projects: boolean
   sessionCatalog: boolean
@@ -48,6 +56,8 @@ export type SidecarOperation =
   | 'chat.cancel'
   | 'chat.subscribe'
   | 'chat.unsubscribe'
+  | 'model.list'
+  | 'model.set'
   | 'diagnostics.capabilities'
   | 'diagnostics.health'
 
@@ -76,10 +86,34 @@ interface AgentSessionRuntimeLike {
   session: {
     id?: string
     state?: { messages?: unknown[] }
+    model?: unknown
+    modelRuntime?: { getAvailableSnapshot(): readonly unknown[] }
+    setModel?(model: unknown): Promise<void>
     prompt?(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (accepted: boolean) => void }): Promise<void>
     abort(): Promise<void>
   }
   dispose(): Promise<void>
+}
+
+export interface PiModelResult {
+  providerId: string
+  providerName?: string
+  modelId: string
+  name?: string
+  contextWindow?: number
+  maxOutputTokens?: number
+  reasoning?: boolean
+}
+
+export interface PiModelRef {
+  providerId: string
+  modelId: string
+}
+
+class ModelOperationError extends Error {
+  constructor(readonly code: 'session_busy' | 'model_unavailable') {
+    super(code)
+  }
 }
 
 interface ActiveEntry {
@@ -664,6 +698,95 @@ export class SidecarSessionCatalog {
     return { canceled: true }
   }
 
+  async modelList(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ models: PiModelResult[]; current: PiModelRef | null }> {
+    const entry = this.activeEntry(params.cwd, params.sessionId)
+    if (params.signal?.aborted) throw new Error('model list canceled')
+    if (!this.chatRuntimeFactory || !this.sessionManager) throw new Error('model runtime unavailable')
+    let runtime: AgentSessionRuntimeLike
+    let temporary = false
+    let temporaryDir = ''
+    if (entry?.chatReady) {
+      runtime = entry.runtime
+    } else if (entry) {
+      runtime = await this.chatRuntimeFactory(readOnlySessionManager(entry.manager), entry.cwd)
+      temporary = true
+    } else {
+      const closing = this.closing.get(activeKey(params.cwd, params.sessionId))
+      if (closing) {
+        await closing.catch(() => undefined)
+        throw new Error('session is closing')
+      }
+      const pinnedRaw = this.realpathOrNull(params.cwd)
+      const pinned = pinnedRaw ?? params.cwd
+      const pinResolved = pinnedRaw !== null
+      this.assertCwdStable(params.cwd, pinned, pinResolved)
+      const targetCanonical = this.realpathOrNull(params.cwd)
+      const allInfos = await this.sessionManager.listAll()
+      const match = allInfos.find((info) => {
+        if (info.id !== params.sessionId) return false
+        const infoCwd = info.cwd || params.cwd
+        if (infoCwd === params.cwd) return true
+        const infoCanonical = this.realpathOrNull(infoCwd)
+        return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
+      })
+      if (!match) throw new Error('session not found')
+      this.assertCwdStable(params.cwd, pinned, pinResolved)
+      temporaryDir = mkdtempSync(join(tmpdir(), 'code-mirror-pi-model-list-'))
+      const sessionCopy = join(temporaryDir, basename(match.path))
+      try {
+        copyFileSync(match.path, sessionCopy)
+        const manager = this.sessionManager.open(sessionCopy, temporaryDir, params.cwd)
+        runtime = await this.chatRuntimeFactory(readOnlySessionManager(manager), params.cwd)
+      } catch (err) {
+        rmSync(temporaryDir, { recursive: true, force: true })
+        throw err
+      }
+      temporary = true
+    }
+    try {
+      if (params.signal?.aborted) throw new Error('model list canceled')
+      const snapshot = runtime.session.modelRuntime?.getAvailableSnapshot()
+      if (!snapshot) throw new Error('model runtime unavailable')
+      const models = sanitizeModels(snapshot)
+      const current = modelRef(runtime.session.model)
+      return {
+        models,
+        current: current && models.some((model) => model.providerId === current.providerId && model.modelId === current.modelId) ? current : null,
+      }
+    } finally {
+      if (temporary) {
+        try {
+          await this.disposeRuntime(runtime)
+        } catch (err) {
+          this.retainForCleanup(params.sessionId, params.cwd, runtime)
+          throw err
+        } finally {
+          if (temporaryDir) rmSync(temporaryDir, { recursive: true, force: true })
+        }
+      }
+    }
+  }
+
+  async modelSet(params: { sessionId: string; cwd: string; providerId: string; modelId: string; signal?: AbortSignal }): Promise<{ model: PiModelRef }> {
+    const entry = await this.chatEntry(params)
+    if (entry.chatRun) throw new ModelOperationError('session_busy')
+    const snapshot = entry.runtime.session.modelRuntime?.getAvailableSnapshot()
+    const setModel = entry.runtime.session.setModel
+    if (!snapshot || !setModel) throw new Error('model runtime unavailable')
+    const publicModels = sanitizeModels(snapshot)
+    if (!validProviderId(params.providerId) || !validModelId(params.modelId)) throw new ModelOperationError('model_unavailable')
+    if (!publicModels.some((model) => model.providerId === params.providerId && model.modelId === params.modelId)) {
+      throw new ModelOperationError('model_unavailable')
+    }
+    const exact = snapshot.find((model) => {
+      const ref = modelRef(model)
+      return ref?.providerId === params.providerId && ref.modelId === params.modelId
+    })
+    if (!exact) throw new ModelOperationError('model_unavailable')
+    await setModel.call(entry.runtime.session, exact)
+    return { model: { providerId: params.providerId, modelId: params.modelId } }
+  }
+
   private async chatEntry(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ActiveEntry> {
     await this.getSession(params)
     const entry = this.activeEntry(params.cwd, params.sessionId)
@@ -696,6 +819,21 @@ export class SidecarSessionCatalog {
     entry.chatReady = true
     return entry
   }
+}
+
+const readOnlySessionMutations = new Set([
+  'setSessionFile', 'newSession', 'branch', 'resetLeaf', 'branchWithSummary',
+  'createBranchedSession', '_persist',
+])
+
+function readOnlySessionManager(manager: SessionManagerInstance): SessionManagerInstance {
+  return new Proxy(manager, {
+    get(target, property) {
+      if (typeof property === 'string' && (property.startsWith('append') || readOnlySessionMutations.has(property))) return () => 'readonly'
+      const value = Reflect.get(target as object, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
 }
 
 export interface PiChatMessage {
@@ -732,6 +870,79 @@ export function normalizeTextMessages(messages: unknown[]): PiChatMessage[] {
   return normalized.slice(-1000)
 }
 
+function modelRef(value: unknown): PiModelRef | null {
+  if (!value || typeof value !== 'object') return null
+  const model = value as { provider?: unknown; id?: unknown }
+  if (typeof model.provider !== 'string' || typeof model.id !== 'string') return null
+  return { providerId: model.provider, modelId: model.id }
+}
+
+function validProviderId(value: string): boolean {
+  return Buffer.byteLength(value, 'utf8') >= 1
+    && Buffer.byteLength(value, 'utf8') <= MAX_PROVIDER_ID_BYTES
+    && !/[\s/\\\p{Cc}]/u.test(value)
+}
+
+function validModelId(value: string): boolean {
+  return Buffer.byteLength(value, 'utf8') >= 1
+    && Buffer.byteLength(value, 'utf8') <= MAX_MODEL_ID_BYTES
+    && value.trim() === value
+    && !/[\p{Cc}]/u.test(value)
+}
+
+function containsSensitiveLocator(value: string): boolean {
+  return /(?:https?|file):\/\/|(?:^|[^A-Za-z0-9])(?:~[/\\]|\.\.?[/\\]|\/(?![/\s])|[A-Za-z]:[/\\]|\\\\)/iu.test(value)
+}
+
+function optionalDisplayName(value: unknown): string | undefined {
+  if (value === undefined || value === '') return undefined
+  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_MODEL_NAME_BYTES || /[\p{Cc}]/u.test(value)) {
+    throw new Error('invalid model catalog')
+  }
+  if (containsSensitiveLocator(value)) return undefined
+  return value
+}
+
+function optionalTokenLimit(value: unknown): number | undefined {
+  if (value === undefined) return undefined
+  if (!Number.isInteger(value) || (value as number) <= 0 || (value as number) > MAX_MODEL_TOKEN_LIMIT) {
+    throw new Error('invalid model catalog')
+  }
+  return value as number
+}
+
+export function sanitizeModels(snapshot: readonly unknown[]): PiModelResult[] {
+  if (snapshot.length > MAX_MODELS) throw new Error('invalid model catalog')
+  const models: PiModelResult[] = []
+  const seen = new Set<string>()
+  for (const raw of snapshot) {
+    if (!raw || typeof raw !== 'object') throw new Error('invalid model catalog')
+    const model = raw as { provider?: unknown; providerName?: unknown; id?: unknown; name?: unknown; contextWindow?: unknown; maxTokens?: unknown; reasoning?: unknown }
+    if (typeof model.provider !== 'string' || typeof model.id !== 'string' || !validProviderId(model.provider) || !validModelId(model.id)) {
+      throw new Error('invalid model catalog')
+    }
+    if (containsSensitiveLocator(model.id)) continue
+    const key = `${model.provider}\x00${model.id}`
+    if (seen.has(key)) throw new Error('invalid model catalog')
+    seen.add(key)
+    const providerName = optionalDisplayName(model.providerName)
+    const name = optionalDisplayName(model.name)
+    const contextWindow = optionalTokenLimit(model.contextWindow)
+    const maxOutputTokens = optionalTokenLimit(model.maxTokens)
+    if (typeof model.reasoning !== 'boolean') throw new Error('invalid model catalog')
+    models.push({
+      providerId: model.provider,
+      ...(providerName ? { providerName } : {}),
+      modelId: model.id,
+      ...(name ? { name } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      reasoning: model.reasoning,
+    })
+  }
+  return models
+}
+
 function truncateChatText(text: string): string {
   if (Buffer.byteLength(text, 'utf8') <= MAX_CHAT_TEXT_BYTES) return text
   let size = 0
@@ -762,6 +973,8 @@ export class PiBridge {
       chat,
       events: true,
       direct: false,
+      modelCatalog: chat,
+      modelSelection: chat,
       modelInvocation: false,
       projects: true,
       sessionCatalog: true,
@@ -872,6 +1085,24 @@ export class PiBridge {
           this.queueChatReplacement(sessionId, cwd, 'idle')
           return { status: 200, ok: true, body: result }
         }
+        case 'model.list': {
+          if (!this.caps.modelCatalog) return { status: 501, ok: false, body: { error: 'model catalog unavailable' } }
+          if (!hasExactKeys(params, ['cwd', 'sessionId'])) return { status: 400, ok: false, body: { error: 'invalid model.list params' } }
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
+          return { status: 200, ok: true, body: await this.catalog.modelList({ sessionId, cwd, signal }) }
+        }
+        case 'model.set': {
+          if (!this.caps.modelSelection) return { status: 501, ok: false, body: { error: 'model selection unavailable' } }
+          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId'])) return { status: 400, ok: false, body: { error: 'invalid model.set params' } }
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
+          const cwd = typeof params.cwd === 'string' ? params.cwd : ''
+          const providerId = typeof params.providerId === 'string' ? params.providerId : ''
+          const modelId = typeof params.modelId === 'string' ? params.modelId : ''
+          if (!sessionId || !cwd || !providerId || !modelId) return { status: 400, ok: false, body: { error: 'model.set params are required' } }
+          return { status: 200, ok: true, body: await this.catalog.modelSet({ sessionId, cwd, providerId, modelId, signal }) }
+        }
         case 'chat.subscribe': {
           const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : ''
           if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
@@ -896,6 +1127,7 @@ export class PiBridge {
           return { status: 501, ok: false, body: { error: 'unsupported operation', operation } }
       }
     } catch (err) {
+      if (err instanceof ModelOperationError) return { status: 409, ok: false, body: { error: err.code } }
       return { status: 500, ok: false, body: { error: (err as Error).message } }
     }
   }
@@ -932,6 +1164,11 @@ export class PiBridge {
     }
     return roots
   }
+}
+
+function hasExactKeys(value: Record<string, unknown>, expected: string[]): boolean {
+  const keys = Object.keys(value).sort()
+  return keys.length === expected.length && keys.every((key, index) => key === [...expected].sort()[index])
 }
 
 function fatal(message: string): never {

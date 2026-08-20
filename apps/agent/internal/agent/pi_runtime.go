@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	piProtocolVersion    = "pi-bridge.v4"
-	piExpectedSDKVersion = "0.84.1"
-	piSDKPackage         = "@earendil-works/pi-coding-agent"
+	piProtocolVersion       = "pi-bridge.v5"
+	piLegacyProtocolVersion = "pi-bridge.v4"
+	piExpectedSDKVersion    = "0.84.1"
+	piSDKPackage            = "@earendil-works/pi-coding-agent"
 	// piNodeVersionMajor/Minor is the minimum supported Node version for the
 	// sidecar. The ready handshake rejects bridges reporting an older
 	// process.version. Aligned with package.json engines (>=22.19).
@@ -76,6 +77,8 @@ type PiRuntimeCapabilities struct {
 	Chat            bool   `json:"chat"`
 	Events          bool   `json:"events"`
 	Direct          bool   `json:"direct"`
+	ModelCatalog    bool   `json:"modelCatalog"`
+	ModelSelection  bool   `json:"modelSelection"`
 	ModelInvocation bool   `json:"modelInvocation"`
 	Projects        bool   `json:"projects"`
 	SessionCatalog  bool   `json:"sessionCatalog"`
@@ -122,6 +125,8 @@ type piReadyCapabilities struct {
 	Chat            *bool   `json:"chat"`
 	Events          *bool   `json:"events"`
 	Direct          *bool   `json:"direct"`
+	ModelCatalog    *bool   `json:"modelCatalog"`
+	ModelSelection  *bool   `json:"modelSelection"`
 	ModelInvocation *bool   `json:"modelInvocation"`
 	Projects        *bool   `json:"projects"`
 	SessionCatalog  *bool   `json:"sessionCatalog"`
@@ -186,7 +191,7 @@ func decodeFrameStrict(data []byte) (piFrame, error) {
 		if err := decodeJSONExact(&f, data); err != nil {
 			return piFrame{}, fmt.Errorf("ready frame: %w", err)
 		}
-		caps, err := readyCapsToStrict(f.Capabilities)
+		caps, err := readyCapsToStrict(f.Capabilities, f.ProtocolVersion)
 		if err != nil {
 			return piFrame{}, fmt.Errorf("ready frame capabilities: %w", err)
 		}
@@ -980,7 +985,7 @@ func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
 // value is rejected by the JSON decoder before we get here. This is what makes
 // an omitted "chat":false fail the handshake rather than pass as the zero
 // value.
-func readyCapsToStrict(rc *piReadyCapabilities) (*PiRuntimeCapabilities, error) {
+func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRuntimeCapabilities, error) {
 	if rc == nil {
 		return nil, errors.New("capabilities missing")
 	}
@@ -1011,6 +1016,27 @@ func readyCapsToStrict(rc *piReadyCapabilities) (*PiRuntimeCapabilities, error) 
 	direct, err := b("direct", rc.Direct)
 	if err != nil {
 		return nil, err
+	}
+	modelCatalog := false
+	modelSelection := false
+	if protocolVersion == piProtocolVersion {
+		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
+		if err != nil {
+			return nil, err
+		}
+		modelSelection, err = b("modelSelection", rc.ModelSelection)
+		if err != nil {
+			return nil, err
+		}
+	} else if protocolVersion != piLegacyProtocolVersion {
+		return nil, fmt.Errorf("unsupported protocol version")
+	} else {
+		if rc.ModelCatalog != nil {
+			modelCatalog = *rc.ModelCatalog
+		}
+		if rc.ModelSelection != nil {
+			modelSelection = *rc.ModelSelection
+		}
 	}
 	modelInvocation, err := b("modelInvocation", rc.ModelInvocation)
 	if err != nil {
@@ -1044,7 +1070,7 @@ func readyCapsToStrict(rc *piReadyCapabilities) (*PiRuntimeCapabilities, error) 
 	if err != nil {
 		return nil, err
 	}
-	protocolVersion, err := s("protocolVersion", rc.ProtocolVersion)
+	capProtocolVersion, err := s("protocolVersion", rc.ProtocolVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -1053,6 +1079,8 @@ func readyCapsToStrict(rc *piReadyCapabilities) (*PiRuntimeCapabilities, error) 
 		Chat:            chat,
 		Events:          events,
 		Direct:          direct,
+		ModelCatalog:    modelCatalog,
+		ModelSelection:  modelSelection,
 		ModelInvocation: modelInvocation,
 		Projects:        projects,
 		SessionCatalog:  sessionCatalog,
@@ -1061,7 +1089,7 @@ func readyCapsToStrict(rc *piReadyCapabilities) (*PiRuntimeCapabilities, error) 
 		MultiProject:    multiProject,
 		SDKPackage:      sdkPackage,
 		SDKVersion:      sdkVersion,
-		ProtocolVersion: protocolVersion,
+		ProtocolVersion: capProtocolVersion,
 	}, nil
 }
 
@@ -1073,14 +1101,19 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	return frame.ProtocolVersion == piProtocolVersion &&
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piLegacyProtocolVersion
+	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
+	if frame.ProtocolVersion == piProtocolVersion {
+		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
+	}
+	return protocolOK &&
 		frame.SDKVersion == piExpectedSDKVersion &&
 		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&
-		caps.ModelInvocation == false &&
+		modelCapsOK && caps.ModelInvocation == false &&
 		caps.Projects == true && caps.SessionCatalog == true && caps.SessionCreate == true && caps.SessionClose == true && caps.MultiProject == true &&
 		caps.SDKPackage == piSDKPackage &&
 		caps.SDKVersion == piExpectedSDKVersion &&
-		caps.ProtocolVersion == piProtocolVersion
+		caps.ProtocolVersion == frame.ProtocolVersion
 }
 
 // nodeVersionSupported reports whether a ready frame's Node version string is
@@ -1861,6 +1894,12 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if isPiChatOperation(cmd.Operation) && !r.supportsChat() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi chat is not supported by this sidecar"}, nil
 	}
+	if cmd.Operation == protocol.PiOpModelList && !r.supportsModelCatalog() {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi model catalog is not supported by this sidecar"}, nil
+	}
+	if cmd.Operation == protocol.PiOpModelSet && !r.supportsModelSelection() {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi model selection is not supported by this sidecar"}, nil
+	}
 	if cmd.Operation == protocol.PiOpChatPrompt || cmd.Operation == protocol.PiOpChatCancel {
 		r.mu.Lock()
 		restoringEvents := len(r.eventRestoring) > 0
@@ -1919,6 +1958,18 @@ func (r *PiRuntime) supportsEvents() bool {
 	return r.caps != nil && r.caps.Events
 }
 
+func (r *PiRuntime) supportsModelCatalog() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caps != nil && r.caps.ModelCatalog
+}
+
+func (r *PiRuntime) supportsModelSelection() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caps != nil && r.caps.ModelSelection
+}
+
 // validateCodingAgentEnvelopeScope enforces operation-specific project path/ID
 // requirements BEFORE the sidecar is invoked, so a malformed scope never reaches
 // the sidecar. project.list must carry no project path/ID; all session operations
@@ -1929,7 +1980,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}
@@ -1957,10 +2008,12 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
 	case protocol.PiOpChatPrompt:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "prompt": cmd.Prompt})
+	case protocol.PiOpModelSet:
+		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "providerId": cmd.ProviderID, "modelId": cmd.ModelID})
 	default:
 		return nil, fmt.Errorf("unknown operation")
 	}
@@ -1973,6 +2026,14 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 		resp.OK = false
 		resp.Error = "pi request failed"
 		return resp, nil
+	}
+	if frame.Status == http.StatusConflict && !frame.Ok && cmd.Operation == protocol.PiOpModelSet {
+		if code, ok := allowlistedModelError(frame.Body); ok {
+			resp.Status = http.StatusConflict
+			resp.OK = false
+			resp.Error = code
+			return resp, nil
+		}
 	}
 	if frame.Status < 200 || frame.Status >= 300 {
 		resp.Status = http.StatusBadGateway
@@ -1993,7 +2054,7 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 		resp.Error = "pi sidecar returned empty body"
 		return resp, nil
 	}
-	if err := r.validateSidecarResponse(cmd.Operation, requestProjectPath, requestProjectID, cmd.Cwd, cmd.NativeID, frame.Body); err != nil {
+	if err := r.validateSidecarResponse(cmd.Operation, requestProjectPath, requestProjectID, cmd.Cwd, cmd.NativeID, cmd.ProviderID, cmd.ModelID, frame.Body); err != nil {
 		resp.Status = http.StatusBadGateway
 		resp.OK = false
 		resp.Error = "pi sidecar response invalid"
@@ -2009,7 +2070,7 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 // expected for the requested operation. It rejects unknown top-level keys,
 // response-shape mixing, and any item whose cwd/nativeId diverges from the
 // command expectations.
-func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath string, requestProjectID string, expectedCwd string, expectedNative string, body json.RawMessage) error {
+func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath string, requestProjectID string, expectedCwd string, expectedNative string, expectedProvider string, expectedModel string, body json.RawMessage) error {
 	if hasDuplicateJSONKeys(body) {
 		return fmt.Errorf("duplicate JSON keys in sidecar response")
 	}
@@ -2145,9 +2206,48 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 			return fmt.Errorf("invalid chat cancel result")
 		}
 		return nil
+	case protocol.PiOpModelList:
+		if err := expectSingleKey(raw, "models", "current"); err != nil || string(raw["models"]) == "null" {
+			return fmt.Errorf("invalid model list")
+		}
+		var result protocol.PiModelListResult
+		if err := decodeJSONExact(&result, body); err != nil {
+			return err
+		}
+		return result.Validate()
+	case protocol.PiOpModelSet:
+		if err := expectSingleKey(raw, "model"); err != nil {
+			return err
+		}
+		var result protocol.PiModelSetResult
+		if err := decodeJSONExact(&result, body); err != nil {
+			return err
+		}
+		if err := result.Validate(); err != nil {
+			return err
+		}
+		if result.Model.ProviderID != expectedProvider || result.Model.ModelID != expectedModel {
+			return fmt.Errorf("selected model does not match request")
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown operation: %s", operation)
 	}
+}
+
+func allowlistedModelError(body json.RawMessage) (string, bool) {
+	if hasDuplicateJSONKeys(body) {
+		return "", false
+	}
+	var raw map[string]json.RawMessage
+	if err := decodeJSONExact(&raw, body); err != nil || len(raw) != 1 {
+		return "", false
+	}
+	var code string
+	if err := decodeJSONExact(&code, raw["error"]); err != nil {
+		return "", false
+	}
+	return code, code == "session_busy" || code == "model_unavailable"
 }
 
 // workspaceScopeOK reports whether candidate is contained in the pinned,

@@ -134,6 +134,13 @@ type piChatPromptRequest struct {
 	Prompt    string `json:"prompt"`
 }
 
+type piModelSetRequest struct {
+	Operation  string `json:"operation"`
+	SessionID  string `json:"sessionId"`
+	ProviderID string `json:"providerId"`
+	ModelID    string `json:"modelId"`
+}
+
 type piSessionRow struct {
 	ID           string
 	DeviceID     string
@@ -315,6 +322,22 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	if !response.OK || response.Status < 200 || response.Status >= 300 {
 		unlockDevice()
 		unlockUser()
+		if operation == protocol.PiOpModelList || operation == protocol.PiOpModelSet {
+			if operation == protocol.PiOpModelSet && response.Status == http.StatusConflict && (response.Error == "session_busy" || response.Error == "model_unavailable") {
+				message := "session is busy"
+				if response.Error == "model_unavailable" {
+					message = "model is unavailable"
+				}
+				writeError(w, http.StatusConflict, response.Error, message)
+				return
+			}
+			if response.Status == http.StatusNotImplemented {
+				writeError(w, http.StatusNotImplemented, "model_operation_unsupported", "model operation is not supported")
+				return
+			}
+			writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent model operation failed")
+			return
+		}
 		msg := response.Error
 		if msg == "" {
 			msg = "coding-agent operation failed"
@@ -405,6 +428,14 @@ var piOperationKeys = map[string]struct {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
 		optional:  map[string]bool{}, noNull: map[string]bool{},
 	},
+	protocol.PiOpModelList: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
+	protocol.PiOpModelSet: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true, "providerId": true, "modelId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
 }
 
 func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
@@ -444,15 +475,23 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
 		dst = &piSessionActionRequest{}
 	case protocol.PiOpChatPrompt:
 		dst = &piChatPromptRequest{}
+	case protocol.PiOpModelSet:
+		dst = &piModelSetRequest{}
 	default:
 		return "", nil, fmt.Errorf("unsupported operation: %s", operation)
 	}
 	if err := decodeJSONStrict(dst, body); err != nil {
 		return "", nil, err
+	}
+	if operation == protocol.PiOpModelSet {
+		setModel := dst.(*piModelSetRequest)
+		if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID}).Validate(); err != nil {
+			return "", nil, err
+		}
 	}
 	return operation, json.RawMessage(body), nil
 }
@@ -624,6 +663,8 @@ type piAuthContext struct {
 	deviceOwner     string
 	projectViewer   bool
 	grantedSessions map[string]bool
+	providerID      string
+	modelID         string
 }
 
 func (s *Server) authorizeAndResolve(user User, deviceID string, operation string, body json.RawMessage) (piAuthContext, error) {
@@ -694,7 +735,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("title too long")
 		}
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet:
 		var req piSessionActionRequest
 		if operation == protocol.PiOpChatPrompt {
 			var prompt piChatPromptRequest
@@ -705,6 +746,16 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			if len(prompt.Prompt) == 0 || len(prompt.Prompt) > protocol.MaxPiPromptBytes || strings.Contains(prompt.Prompt, "\x00") {
 				return ctx, piForbidden("invalid prompt")
 			}
+		} else if operation == protocol.PiOpModelSet {
+			var setModel piModelSetRequest
+			if err := decodeJSONStrict(&setModel, body); err != nil {
+				return ctx, err
+			}
+			req.SessionID = setModel.SessionID
+			if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID}).Validate(); err != nil {
+				return ctx, piForbidden(err.Error())
+			}
+			ctx.providerID, ctx.modelID = setModel.ProviderID, setModel.ModelID
 		} else if err := decodeJSONStrict(&req, body); err != nil {
 			return ctx, err
 		}
@@ -720,7 +771,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piNotFound("session not found")
 		}
 		requiredRole := resourceRoleViewer
-		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel {
+		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpModelSet {
 			requiredRole = resourceRoleOperator
 		}
 		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
@@ -772,7 +823,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
 		return cmd, nil
@@ -782,6 +833,13 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 			return cmd, err
 		}
 		cmd.Cwd, cmd.NativeID, cmd.Prompt = authCtx.projectPath, authCtx.nativeID, req.Prompt
+		return cmd, nil
+	case protocol.PiOpModelSet:
+		var req piModelSetRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return cmd, err
+		}
+		cmd.Cwd, cmd.NativeID, cmd.ProviderID, cmd.ModelID = authCtx.projectPath, authCtx.nativeID, req.ProviderID, req.ModelID
 		return cmd, nil
 	default:
 		return cmd, errors.New("unknown operation")
@@ -809,6 +867,10 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return respondPiChatPrompt(w, response.Body)
 	case protocol.PiOpChatCancel:
 		return respondPiChatCancel(w, response.Body)
+	case protocol.PiOpModelList:
+		return respondPiModelList(w, response.Body)
+	case protocol.PiOpModelSet:
+		return respondPiModelSet(w, response.Body, authCtx.providerID, authCtx.modelID)
 	default:
 		return piInternalServerError("unknown operation")
 	}
@@ -865,6 +927,35 @@ func respondPiChatCancel(w http.ResponseWriter, body json.RawMessage) error {
 	var result protocol.PiChatCancelResult
 	if err := decodeSidecarResponse(&result, body); err != nil || !result.Canceled {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid chat.cancel response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiModelList(w http.ResponseWriter, body json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil || len(fields) != 2 || !hasNonNullJSONMember(body, "models") {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid model.list response")
+		return nil
+	}
+	if _, ok := fields["current"]; !ok {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid model.list response")
+		return nil
+	}
+	var result protocol.PiModelListResult
+	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid model.list response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiModelSet(w http.ResponseWriter, body json.RawMessage, providerID, modelID string) error {
+	var result protocol.PiModelSetResult
+	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil || result.Model.ProviderID != providerID || result.Model.ModelID != modelID {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid model.set response")
 		return nil
 	}
 	writeJSON(w, http.StatusOK, result)

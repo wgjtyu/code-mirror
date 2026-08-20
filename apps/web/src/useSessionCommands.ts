@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey } from "./api";
+import { CreateCloudNotification, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey, setPiModel } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
@@ -25,6 +25,7 @@ type UseSessionCommandsOptions = {
   selectedDeviceId: string;
   selectedSessionId: string;
   selectedSessionViewOnly: boolean;
+  sessionStatus: string;
   sessions: Session[];
   setBusyAction: (action: BusyAction | null) => void;
   setError: (error: string) => void;
@@ -58,6 +59,7 @@ export function useSessionCommands({
   selectedDeviceId,
   selectedSessionId,
   selectedSessionViewOnly,
+  sessionStatus,
   sessions,
   setBusyAction,
   setError,
@@ -76,8 +78,15 @@ export function useSessionCommands({
   if (identityRef.current.userId !== currentUserId) {
     identityRef.current = { userId: currentUserId, generation: identityRef.current.generation + 1 };
   }
+  const selectedIdentity = `${currentUserId}\0${selectedDeviceId}\0${selectedSessionId}`;
+  const selectedIdentityRef = useRef({ key: selectedIdentity, generation: 0 });
+  if (selectedIdentityRef.current.key !== selectedIdentity) {
+    selectedIdentityRef.current = { key: selectedIdentity, generation: selectedIdentityRef.current.generation + 1 };
+  }
   const [regeneratingSessionIds, setRegeneratingSessionIds] = useState<Set<string>>(new Set());
   const regeneratingSessionIdsRef = useRef(new Set<string>());
+  const [, setPiModelChangesRevision] = useState(0);
+  const piModelChangesRef = useRef(new Set<string>());
   async function abortSelectedSession() {
     if (!selectedDeviceId || !selectedSessionId || selectedSessionViewOnly || busyAction === "abortSession") return;
     setBusyAction("abortSession");
@@ -228,6 +237,57 @@ export function useSessionCommands({
     if (!selectedSessionId || !nextModelKey) return;
     const nextModel = parseModelKey(nextModelKey);
     if (!nextModel) return;
+    if (isValidPiSessionId(selectedSessionId)) {
+      const requestDeviceId = selectedDeviceId;
+      const requestSessionId = selectedSessionId;
+      const requestUserId = currentUserId;
+      const requestGeneration = identityRef.current.generation;
+      const requestSelectionGeneration = selectedIdentityRef.current.generation;
+      const requestKey = `${requestUserId}\0${requestDeviceId}\0${requestSessionId}`;
+      const store = useWebStore.getState();
+      if (!requestDeviceId || selectedSessionViewOnly || sessionStatus !== "idle"
+        || store.selectedDeviceId !== requestDeviceId || store.selectedSessionId !== requestSessionId
+        || piModelChangesRef.current.has(requestKey)) return;
+
+      piModelChangesRef.current.add(requestKey);
+      setPiModelChangesRevision((revision) => revision + 1);
+      setError("");
+      void (async () => {
+        try {
+          const selected = await setPiModel(
+            requestDeviceId,
+            requestSessionId,
+            nextModel.providerID,
+            nextModel.modelID,
+          );
+          const current = useWebStore.getState();
+          if (identityRef.current.userId !== requestUserId
+            || identityRef.current.generation !== requestGeneration
+            || selectedIdentityRef.current.key !== requestKey
+            || selectedIdentityRef.current.generation !== requestSelectionGeneration
+            || current.selectedDeviceId !== requestDeviceId
+            || current.selectedSessionId !== requestSessionId) return;
+          const authoritativeModel = { providerID: selected.providerId, modelID: selected.modelId };
+          setSelectedSessionModel(requestSessionId, authoritativeModel);
+          setSessions((sessions) => sessions.map((session) => session.id === requestSessionId
+            ? { ...session, model: { ...session.model, providerID: authoritativeModel.providerID, id: authoritativeModel.modelID, variant: session.model?.variant || "default" } }
+            : session));
+          void logFrontend("info", "Pi session model selected", { sessionID: requestSessionId, modelKey: `${authoritativeModel.providerID}/${authoritativeModel.modelID}` });
+        } catch (err) {
+          const current = useWebStore.getState();
+          if (identityRef.current.userId === requestUserId
+            && identityRef.current.generation === requestGeneration
+            && selectedIdentityRef.current.key === requestKey
+            && selectedIdentityRef.current.generation === requestSelectionGeneration
+            && current.selectedDeviceId === requestDeviceId
+            && current.selectedSessionId === requestSessionId) setError(errorMessage(err));
+        } finally {
+          piModelChangesRef.current.delete(requestKey);
+          setPiModelChangesRevision((revision) => revision + 1);
+        }
+      })();
+      return;
+    }
     setSelectedSessionModel(selectedSessionId, nextModel);
     setSessions((current) => current.map((session) => session.id === selectedSessionId
       ? { ...session, model: { ...session.model, providerID: nextModel.providerID, id: nextModel.modelID, variant: session.model?.variant || "default" } }
@@ -235,5 +295,13 @@ export function useSessionCommands({
     void logFrontend("info", "session model selected", { sessionID: selectedSessionId, modelKey: nextModelKey });
   }
 
-  return { abortSelectedSession, changeSessionModel, createSession, regenerateSessionTitle, regeneratingSessionIds, restartCurrentServe };
+  return {
+    abortSelectedSession,
+    changeSessionModel,
+    createSession,
+    piModelChangePending: piModelChangesRef.current.has(selectedIdentity),
+    regenerateSessionTitle,
+    regeneratingSessionIds,
+    restartCurrentServe,
+  };
 }

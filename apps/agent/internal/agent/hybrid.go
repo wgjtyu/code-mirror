@@ -258,9 +258,8 @@ func (rt *BackendRouter) handleAgent(ctx context.Context, request protocol.Envel
 	}
 }
 
-// aggregateBackendCapabilities reports both enabled backends and the truthful
-// Pi catalog flags. Per ADR-0050/0052 Pi chat/events/direct/modelInvocation are
-// always false; the Pi sidecar's own capability flags are reported verbatim.
+// aggregateBackendCapabilities reports both enabled backends and the Pi
+// sidecar's validated capabilities verbatim.
 func (rt *BackendRouter) aggregateBackendCapabilities(request protocol.Envelope) (protocol.Envelope, error) {
 	resp := hybridCapabilities{}
 	if rt.opencode != nil {

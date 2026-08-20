@@ -30,6 +30,7 @@ export function ChatPanel({
   messagesRefreshing,
   messages,
   models,
+  modelPickerInspectable = false,
   modelSelectDisabled,
   olderMessagesLoading,
   onAgentChange,
@@ -81,6 +82,7 @@ export function ChatPanel({
   messagesRefreshing?: boolean;
   messages: MessageBundle[];
   models: ModelInfo[];
+  modelPickerInspectable?: boolean;
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
   onAgentChange: (agent: PromptAgent) => void;
@@ -147,7 +149,7 @@ export function ChatPanel({
             <Button
               aria-label="Choose model"
               className="model-select"
-              disabled={modelSelectDisabled || models.length === 0}
+              disabled={models.length === 0 || (modelSelectDisabled && !modelPickerInspectable)}
               size="xs"
               variant="light"
               onClick={() => setModelModalOpen(true)}

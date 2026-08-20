@@ -147,6 +147,15 @@ describe("usePromptSubmission Pi chat", () => {
     hook.unmount();
   });
 
+  it("does not submit while a Pi model change is pending", async () => {
+    const hook = setup({ piModelChangePending: true, selectedSessionId: "pis_1" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(promptPiChat).not.toHaveBeenCalled();
+    expect(opencode).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
   it("sends with the keyboard shortcut before attachment storage is ready", async () => {
     const hook = setup({ attachmentsReady: false, selectedSessionId: "pis_1" });
     await act(async () => {

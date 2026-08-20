@@ -24,10 +24,13 @@ Production Agent packages include the Code Mirror bridge, but not Node.js or
 the Pi SDK dependencies. Users selecting the Pi backend only need Node.js 22.19
 or newer. On first use, the Agent installs the pinned Pi SDK with npm in its
 versioned cache directory. No path settings are required. The Agent uses the
-Code Mirror `pi-bridge.v4` protocol and does not invoke Pi's CLI or RPC mode.
+Code Mirror `pi-bridge.v5` protocol and does not invoke Pi's CLI or RPC mode.
 Pi chat credentials stay on the Agent device in the local Pi `auth.json`; only
 literal API keys and OAuth records are accepted. Command-backed credentials are
-rejected, and Cloud never stores chat messages or credentials.
+rejected, and Cloud never stores chat messages, credentials, or model provider
+configuration. Version 5 adds a redacted model catalog and native session model
+selection; older version 4 sidecars remain chat-compatible but advertise no
+model capabilities.
 
 ### Pi Chat Verification
 
@@ -49,6 +52,11 @@ when available, one hybrid device:
 7. Review Cloud and Agent logs for subscription, reset, invalid-response, or
    tunnel timeout errors. Logs and Cloud storage must not contain prompt text,
    message text, credentials, native Pi session IDs, or workspace paths.
+8. List the session's models as a viewer and confirm the response contains only
+   bounded model metadata. Confirm a viewer cannot change the model, then change
+   it as an operator and verify the selected pair survives closing and reopening
+   the session. Repeat during an active prompt and confirm selection returns
+   `409 session_busy` rather than interrupting the prompt.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 
