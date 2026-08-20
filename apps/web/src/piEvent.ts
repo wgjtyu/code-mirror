@@ -1,4 +1,4 @@
-import type { MessageBundle, PiChatMessage } from "./api";
+import type { MessageBundle, PiChatMessage, PiToolCall } from "./api";
 
 export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
@@ -20,8 +20,12 @@ export function parsePiChatReplacement(data: string): PiChatReplacement | null {
     for (const raw of value.messages) {
       if (!raw || typeof raw !== "object") return null;
       const message = raw as Record<string, unknown>;
-      if (typeof message.id !== "string" || !message.id || (message.role !== "user" && message.role !== "assistant") || typeof message.text !== "string" || !message.text || message.text.length > 32 * 1024 || typeof message.createdAt !== "string" || Number.isNaN(Date.parse(message.createdAt))) return null;
-      messages.push({ id: message.id, role: message.role, text: message.text, createdAt: message.createdAt });
+      if (typeof message.id !== "string" || !message.id || (message.role !== "user" && message.role !== "assistant") || typeof message.createdAt !== "string" || Number.isNaN(Date.parse(message.createdAt))) return null;
+      const text = message.text === undefined ? undefined : typeof message.text === "string" && message.text.length > 0 && utf8Bytes(message.text) <= 32 * 1024 ? message.text : null;
+      if (text === null) return null;
+      const tools = message.tools === undefined ? undefined : parsePiTools(message.tools);
+      if (tools === null || (message.role === "user" && (!text || tools !== undefined)) || (message.role === "assistant" && !text && !tools?.length)) return null;
+      messages.push({ id: message.id, role: message.role, ...(text ? { text } : {}), ...(tools?.length ? { tools } : {}), createdAt: message.createdAt });
     }
     return { type: value.type, sessionId: value.sessionId, epoch: value.epoch, sequence: Number(value.sequence), status: value.status, messages };
   } catch { return null; }
@@ -41,6 +45,64 @@ export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundl
       role: message.role,
       time: Date.parse(message.createdAt) || undefined,
     },
-    parts: [{ id: `${message.id}:text`, type: "text", text: message.text }],
+    parts: [
+      ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
+      ...(message.tools ?? []).map((tool) => ({
+        id: tool.id,
+        type: "tool",
+        tool: tool.name,
+        state: {
+          status: tool.status,
+          input: tool.input,
+          ...(tool.output ? { output: tool.output } : {}),
+        },
+      })),
+    ],
   }));
+}
+
+function parsePiTools(value: unknown): PiToolCall[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 32) return null;
+  const tools: PiToolCall[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") return null;
+    const tool = raw as Record<string, unknown>;
+    if (typeof tool.id !== "string" || !/^[^\s/\\]{1,128}$/.test(tool.id) || (tool.name !== "read" && tool.name !== "grep" && tool.name !== "find" && tool.name !== "ls") || (tool.status !== "running" && tool.status !== "completed" && tool.status !== "error") || !isRecord(tool.input)) return null;
+    let encodedInput = "";
+    try { encodedInput = JSON.stringify(tool.input); } catch { return null; }
+    if (utf8Bytes(encodedInput) > 16 * 1024 || !validPiToolInput(tool.name, tool.input)) return null;
+    if (tool.output !== undefined && (typeof tool.output !== "string" || utf8Bytes(tool.output) > 32 * 1024 || tool.status === "running")) return null;
+    tools.push({ id: tool.id, name: tool.name, input: tool.input, status: tool.status, ...(typeof tool.output === "string" && tool.output ? { output: tool.output } : {}) });
+  }
+  return tools;
+}
+
+function validPiToolInput(name: PiToolCall["name"], input: Record<string, unknown>) {
+  const allowed = new Set(name === "grep"
+    ? ["pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"]
+    : name === "find" ? ["pattern", "path", "limit"] : name === "read" ? ["path", "offset", "limit"] : ["path", "limit"]);
+  for (const [key, value] of Object.entries(input)) {
+    if (!allowed.has(key)) return false;
+    if (["ignoreCase", "literal"].includes(key)) {
+      if (typeof value !== "boolean") return false;
+    } else if (["offset", "context", "limit"].includes(key)) {
+      const max = key === "offset" ? 1_000_000 : key === "context" ? 1000 : 10_000;
+      if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) > max) return false;
+    } else if (typeof value !== "string" || !value || utf8Bytes(value) > 4096 || value.includes("\0")) {
+      return false;
+    }
+    if (key === "path") {
+      const normalized = String(value).replaceAll("\\", "/");
+      if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized) || normalized.split("/").includes("..")) return false;
+    }
+  }
+  return name === "read" ? typeof input.path === "string" : name === "grep" || name === "find" ? typeof input.pattern === "string" : true;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function utf8Bytes(value: string) {
+  return new TextEncoder().encode(value).byteLength;
 }

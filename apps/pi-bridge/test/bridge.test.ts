@@ -37,14 +37,14 @@ function writeReq(child: import('node:child_process').ChildProcess, id: string, 
   child.stdin.write(JSON.stringify({ type: 'request', id, operation, params }) + '\n')
 }
 
-test('fixture bridge emits ready frame with v5 model capabilities', async () => {
+test('fixture bridge emits ready frame with v6 read-only tool capabilities', async () => {
   const bridge = await startBridge()
   try {
     const line = await bridge.readLine()
     const frame = JSON.parse(line)
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v5')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v6')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.events, true)
@@ -52,6 +52,7 @@ test('fixture bridge emits ready frame with v5 model capabilities', async () => 
     assert.equal(frame.capabilities.modelCatalog, true)
     assert.equal(frame.capabilities.modelSelection, true)
     assert.equal(frame.capabilities.modelInvocation, false)
+    assert.equal(frame.capabilities.readOnlyTools, true)
     assert.equal(frame.capabilities.projects, true)
     assert.equal(frame.capabilities.sessionCatalog, true)
     assert.equal(frame.capabilities.sessionCreate, true)

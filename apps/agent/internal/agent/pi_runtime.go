@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	piProtocolVersion       = "pi-bridge.v5"
-	piLegacyProtocolVersion = "pi-bridge.v4"
-	piExpectedSDKVersion    = "0.84.1"
-	piSDKPackage            = "@earendil-works/pi-coding-agent"
+	piProtocolVersion           = "pi-bridge.v6"
+	piModelProtocolVersion      = "pi-bridge.v5"
+	piLegacyChatProtocolVersion = "pi-bridge.v4"
+	piExpectedSDKVersion        = "0.84.1"
+	piSDKPackage                = "@earendil-works/pi-coding-agent"
 	// piNodeVersionMajor/Minor is the minimum supported Node version for the
 	// sidecar. The ready handshake rejects bridges reporting an older
 	// process.version. Aligned with package.json engines (>=22.19).
@@ -80,6 +81,7 @@ type PiRuntimeCapabilities struct {
 	ModelCatalog    bool   `json:"modelCatalog"`
 	ModelSelection  bool   `json:"modelSelection"`
 	ModelInvocation bool   `json:"modelInvocation"`
+	ReadOnlyTools   bool   `json:"readOnlyTools"`
 	Projects        bool   `json:"projects"`
 	SessionCatalog  bool   `json:"sessionCatalog"`
 	SessionCreate   bool   `json:"sessionCreate"`
@@ -128,6 +130,7 @@ type piReadyCapabilities struct {
 	ModelCatalog    *bool   `json:"modelCatalog"`
 	ModelSelection  *bool   `json:"modelSelection"`
 	ModelInvocation *bool   `json:"modelInvocation"`
+	ReadOnlyTools   *bool   `json:"readOnlyTools"`
 	Projects        *bool   `json:"projects"`
 	SessionCatalog  *bool   `json:"sessionCatalog"`
 	SessionCreate   *bool   `json:"sessionCreate"`
@@ -1019,7 +1022,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	modelCatalog := false
 	modelSelection := false
-	if protocolVersion == piProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piModelProtocolVersion {
 		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
 		if err != nil {
 			return nil, err
@@ -1028,7 +1031,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		if err != nil {
 			return nil, err
 		}
-	} else if protocolVersion != piLegacyProtocolVersion {
+	} else if protocolVersion != piLegacyChatProtocolVersion {
 		return nil, fmt.Errorf("unsupported protocol version")
 	} else {
 		if rc.ModelCatalog != nil {
@@ -1041,6 +1044,15 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	modelInvocation, err := b("modelInvocation", rc.ModelInvocation)
 	if err != nil {
 		return nil, err
+	}
+	readOnlyTools := false
+	if protocolVersion == piProtocolVersion {
+		readOnlyTools, err = b("readOnlyTools", rc.ReadOnlyTools)
+		if err != nil {
+			return nil, err
+		}
+	} else if rc.ReadOnlyTools != nil {
+		readOnlyTools = *rc.ReadOnlyTools
 	}
 	projects, err := b("projects", rc.Projects)
 	if err != nil {
@@ -1082,6 +1094,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		ModelCatalog:    modelCatalog,
 		ModelSelection:  modelSelection,
 		ModelInvocation: modelInvocation,
+		ReadOnlyTools:   readOnlyTools,
 		Projects:        projects,
 		SessionCatalog:  sessionCatalog,
 		SessionCreate:   sessionCreate,
@@ -1101,15 +1114,19 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piLegacyProtocolVersion
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
 	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
-	if frame.ProtocolVersion == piProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
 		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
+	}
+	toolCapsOK := !caps.ReadOnlyTools
+	if frame.ProtocolVersion == piProtocolVersion {
+		toolCapsOK = caps.ReadOnlyTools
 	}
 	return protocolOK &&
 		frame.SDKVersion == piExpectedSDKVersion &&
 		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&
-		modelCapsOK && caps.ModelInvocation == false &&
+		modelCapsOK && caps.ModelInvocation == false && toolCapsOK &&
 		caps.Projects == true && caps.SessionCatalog == true && caps.SessionCreate == true && caps.SessionClose == true && caps.MultiProject == true &&
 		caps.SDKPackage == piSDKPackage &&
 		caps.SDKVersion == piExpectedSDKVersion &&

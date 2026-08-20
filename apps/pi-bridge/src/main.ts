@@ -1,14 +1,14 @@
 import { createInterface } from 'node:readline'
 import { stdin, stdout, stderr } from 'node:process'
-import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { copyFileSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v5'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v6'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -21,11 +21,20 @@ export const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 // rather than emitting a line the reader's scanner would reject.
 export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
 export const MAX_CHAT_TEXT_BYTES = 32 << 10
+const MAX_TOOL_FILE_BYTES = 4 << 20
+const MAX_TOOL_TRANSCRIPT_BYTES = 128 << 10
+const MAX_CHAT_HISTORY_MESSAGES = 1000
+const MAX_CHAT_HISTORY_SOURCE_RECORDS = 4000
+const MAX_MESSAGE_CONTENT_PARTS = 128
 export const MAX_MODELS = 4096
 export const MAX_PROVIDER_ID_BYTES = 128
 export const MAX_MODEL_ID_BYTES = 512
 export const MAX_MODEL_NAME_BYTES = 256
 export const MAX_MODEL_TOKEN_LIMIT = 0x7fffffff
+export const MAX_TOOL_CALLS_PER_MESSAGE = 32
+export const MAX_TOOL_INPUT_BYTES = 16 << 10
+export const MAX_TOOL_OUTPUT_BYTES = 32 << 10
+export const READ_ONLY_TOOL_NAMES = ['read', 'grep', 'find', 'ls'] as const
 
 export interface SidecarCapabilities {
   health: boolean
@@ -35,6 +44,7 @@ export interface SidecarCapabilities {
   modelCatalog: boolean
   modelSelection: boolean
   modelInvocation: boolean
+  readOnlyTools: boolean
   projects: boolean
   sessionCatalog: boolean
   sessionCreate: boolean
@@ -110,6 +120,14 @@ export interface PiModelRef {
   modelId: string
 }
 
+export interface PiToolCallResult {
+  id: string
+  name: typeof READ_ONLY_TOOL_NAMES[number]
+  input: Record<string, unknown>
+  status: 'running' | 'completed' | 'error'
+  output?: string
+}
+
 class ModelOperationError extends Error {
   constructor(readonly code: 'session_busy' | 'model_unavailable') {
     super(code)
@@ -162,8 +180,20 @@ interface SdkModule {
   ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }
   getAgentDir(): string
   createAgentSessionServices(options: CreateAgentSessionServicesOptions): Promise<unknown>
-  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; noTools: 'all' }): Promise<{ session: { abort(): Promise<void> }; dispose?: () => Promise<void> }>
+  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; noTools?: 'all'; tools?: string[]; customTools?: unknown[] }): Promise<{ session: { abort(): Promise<void> }; dispose?: () => Promise<void> }>
   createAgentSessionRuntime(createRuntime: (options: { cwd: string; agentDir: string; sessionManager: unknown }) => Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }>, options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<unknown>
+  createReadTool(cwd: string): ReadOnlyToolLike
+  createGrepTool(cwd: string, options?: Record<string, unknown>): ReadOnlyToolLike
+  createFindTool(cwd: string): ReadOnlyToolLike
+  createLsTool(cwd: string, options?: Record<string, unknown>): ReadOnlyToolLike
+}
+
+interface ReadOnlyToolLike {
+  name: string
+  label: string
+  description: string
+  parameters: unknown
+  execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal, onUpdate?: (result: unknown) => void): Promise<unknown>
 }
 
 interface SessionInfo {
@@ -633,7 +663,7 @@ export class SidecarSessionCatalog {
 
   async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ messages: PiChatMessage[]; status: 'busy' | 'idle' }> {
     const entry = await this.chatEntry(params)
-    return { messages: normalizeTextMessages(entry.runtime.session.state?.messages || []), status: entry.chatRun ? 'busy' : 'idle' }
+    return { messages: normalizeTextMessages(entry.runtime.session.state?.messages || [], entry.cwd), status: entry.chatRun ? 'busy' : 'idle' }
   }
 
   async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void }): Promise<{ accepted: true }> {
@@ -839,35 +869,174 @@ function readOnlySessionManager(manager: SessionManagerInstance): SessionManager
 export interface PiChatMessage {
   id: string
   role: 'user' | 'assistant'
-  text: string
+  text?: string
+  tools?: PiToolCallResult[]
   createdAt: string
 }
 
-// normalizeTextMessages exposes only user and assistant text blocks. Tool,
-// thinking, image, and unknown SDK message shapes never cross the sidecar wire.
-export function normalizeTextMessages(messages: unknown[]): PiChatMessage[] {
+// normalizeTextMessages exposes bounded text and the four allowlisted read-only
+// tool records. Raw SDK messages, native call ids, thinking, and images stay local.
+export function normalizeTextMessages(messages: unknown[], cwd = ''): PiChatMessage[] {
+  const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages)
+  const toolResults = new Map<string, { output?: string; isError: boolean }>()
+  let remainingToolOutputBytes = MAX_TOOL_TRANSCRIPT_BYTES
+  for (const message of visibleMessages) {
+    if (!message || typeof message !== 'object') continue
+    const value = message as { role?: unknown; toolCallId?: unknown; content?: unknown; isError?: unknown }
+    if (value.role !== 'toolResult' || typeof value.toolCallId !== 'string') continue
+    const output = remainingToolOutputBytes > 0 ? truncateUtf8(toolResultText(value.content, cwd), remainingToolOutputBytes) : ''
+    remainingToolOutputBytes -= Buffer.byteLength(output, 'utf8')
+    toolResults.set(value.toolCallId, { ...(output ? { output } : {}), isError: value.isError === true })
+  }
   const normalized: PiChatMessage[] = []
-  for (const [sourceIndex, message] of messages.entries()) {
+  for (const [recentIndex, message] of visibleMessages.entries()) {
+    const sourceIndex = sourceOffset + recentIndex
     if (!message || typeof message !== 'object') continue
     const value = message as { role?: unknown; content?: unknown; timestamp?: unknown }
     if (value.role !== 'user' && value.role !== 'assistant') continue
-    const rawText = typeof value.content === 'string'
-      ? value.content
-      : Array.isArray(value.content)
-        ? value.content.filter((part): part is { type: 'text'; text: string } => !!part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string').map((part) => part.text).join('')
-        : ''
-    const text = truncateChatText(rawText.replaceAll('\x00', ''))
-    if (!text) continue
+    const text = boundedMessageText(value.content)
+    const tools = value.role === 'assistant' && Array.isArray(value.content)
+      ? normalizeToolCalls(value.content, toolResults, cwd, sourceIndex)
+      : []
+    if (!text && tools.length === 0) continue
     if (typeof value.timestamp !== 'number' || !Number.isFinite(value.timestamp)) continue
     const time = new Date(value.timestamp)
     if (Number.isNaN(time.valueOf())) continue
     // Pi records do not expose a protocol-safe message ID. Derive one from
     // stable transcript position and visible fields; it identifies replacements,
     // not a persistent SDK object.
-    const id = `pim_${Buffer.from(`${sourceIndex}\x00${value.role}\x00${time.toISOString()}\x00${text}`).toString('base64url').slice(0, 96)}`
-    normalized.push({ id, role: value.role, text, createdAt: time.toISOString() })
+    const toolFingerprint = tools.map((tool) => `${tool.id}:${tool.name}`).join(',')
+    const id = syntheticID('pim', `${sourceIndex}\x00${value.role}\x00${time.toISOString()}\x00${text}\x00${toolFingerprint}`)
+    normalized.push({ id, role: value.role, ...(text ? { text } : {}), ...(tools.length > 0 ? { tools } : {}), createdAt: time.toISOString() })
   }
-  return normalized.slice(-1000)
+  return normalized
+}
+
+function visibleHistoryWindow(messages: unknown[]): { sourceOffset: number; visibleMessages: unknown[] } {
+  let visibleCount = 0
+  const minimumOffset = Math.max(0, messages.length - MAX_CHAT_HISTORY_SOURCE_RECORDS)
+  let sourceOffset = messages.length
+  for (let index = messages.length - 1; index >= minimumOffset; index -= 1) {
+    const message = messages[index]
+    if (message && typeof message === 'object') {
+      const role = (message as { role?: unknown }).role
+      if (role === 'user' || role === 'assistant') {
+        visibleCount += 1
+        if (visibleCount > MAX_CHAT_HISTORY_MESSAGES) break
+      }
+    }
+    sourceOffset = index
+  }
+  return { sourceOffset, visibleMessages: messages.slice(sourceOffset) }
+}
+
+function normalizeToolCalls(content: unknown[], results: Map<string, { output?: string; isError: boolean }>, cwd: string, sourceIndex: number): PiToolCallResult[] {
+  const tools: PiToolCallResult[] = []
+  for (const part of content.slice(0, MAX_MESSAGE_CONTENT_PARTS)) {
+    if (tools.length >= MAX_TOOL_CALLS_PER_MESSAGE || !part || typeof part !== 'object') break
+    const call = part as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }
+    if (call.type !== 'toolCall' || typeof call.id !== 'string' || typeof call.name !== 'string' || !isReadOnlyToolName(call.name)) continue
+    const input = sanitizeToolInput(call.name, call.arguments, cwd)
+    if ((call.name === 'grep' || call.name === 'find') && typeof input.pattern !== 'string') continue
+    const result = results.get(call.id)
+    const id = syntheticID('pit', `${sourceIndex}\x00${tools.length}\x00${call.name}\x00${call.id}`)
+    tools.push({
+      id,
+      name: call.name,
+      input,
+      status: result ? (result.isError ? 'error' : 'completed') : 'running',
+      ...(result?.output ? { output: result.output } : {}),
+    })
+  }
+  return tools
+}
+
+function syntheticID(prefix: 'pim' | 'pit', value: string): string {
+  return `${prefix}_${createHash('sha256').update(value).digest('base64url').slice(0, 32)}`
+}
+
+function boundedMessageText(content: unknown): string {
+  if (typeof content === 'string') return truncateUtf8(content, MAX_CHAT_TEXT_BYTES).replaceAll('\x00', '')
+  if (!Array.isArray(content)) return ''
+  let output = ''
+  for (const part of content.slice(0, MAX_MESSAGE_CONTENT_PARTS)) {
+    if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'text' || typeof (part as { text?: unknown }).text !== 'string') continue
+    const remaining = MAX_CHAT_TEXT_BYTES - Buffer.byteLength(output, 'utf8')
+    if (remaining <= 0) break
+    output += truncateUtf8((part as { text: string }).text, remaining).replaceAll('\x00', '')
+  }
+  return output
+}
+
+function isReadOnlyToolName(name: string): name is typeof READ_ONLY_TOOL_NAMES[number] {
+  return (READ_ONLY_TOOL_NAMES as readonly string[]).includes(name)
+}
+
+function sanitizeToolInput(name: typeof READ_ONLY_TOOL_NAMES[number], value: unknown, cwd: string): Record<string, unknown> {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  const input: Record<string, unknown> = {}
+  const stringField = (key: string, maxBytes: number) => {
+    const field = source[key]
+    if (typeof field === 'string' && field && !field.includes('\x00') && Buffer.byteLength(field, 'utf8') <= maxBytes) input[key] = field
+  }
+  const numberField = (key: string, max: number) => {
+    const field = source[key]
+    if (typeof field === 'number' && Number.isSafeInteger(field) && field >= 0 && field <= max) input[key] = field
+  }
+  const booleanField = (key: string) => {
+    if (typeof source[key] === 'boolean') input[key] = source[key]
+  }
+  if (name === 'read') {
+    input.path = publicToolPath(source.path, cwd)
+    numberField('offset', 1_000_000)
+    numberField('limit', 10_000)
+  } else if (name === 'grep') {
+    stringField('pattern', 4096)
+    if (source.path !== undefined) input.path = publicToolPath(source.path, cwd)
+    stringField('glob', 4096)
+    booleanField('ignoreCase')
+    booleanField('literal')
+    numberField('context', 1000)
+    numberField('limit', 10_000)
+  } else if (name === 'find') {
+    stringField('pattern', 4096)
+    if (source.path !== undefined) input.path = publicToolPath(source.path, cwd)
+    numberField('limit', 10_000)
+  } else if (source.path !== undefined) {
+    input.path = publicToolPath(source.path, cwd)
+    numberField('limit', 10_000)
+  } else {
+    numberField('limit', 10_000)
+  }
+  if (Buffer.byteLength(JSON.stringify(input), 'utf8') > MAX_TOOL_INPUT_BYTES) return {}
+  return input
+}
+
+function publicToolPath(value: unknown, cwd: string): string {
+  if (typeof value !== 'string' || !value || value.includes('\x00') || Buffer.byteLength(value, 'utf8') > 4096) return '.'
+  if (!isAbsolute(value)) {
+    const normalized = relative('.', resolve('.', value)).replaceAll('\\', '/')
+    return normalized === '' ? '.' : normalized.startsWith('../') || normalized === '..' ? '[outside workspace]' : normalized
+  }
+  if (!cwd) return '[absolute path]'
+  const rel = relative(cwd, value)
+  if (rel === '') return '.'
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return '[outside workspace]'
+  return rel.replaceAll('\\', '/')
+}
+
+function toolResultText(value: unknown, cwd: string): string {
+  if (!Array.isArray(value)) return ''
+  let output = ''
+  for (const part of value.slice(0, MAX_MESSAGE_CONTENT_PARTS)) {
+    if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'text' || typeof (part as { text?: unknown }).text !== 'string') continue
+    const remaining = MAX_TOOL_OUTPUT_BYTES - Buffer.byteLength(output, 'utf8')
+    if (remaining <= 0) break
+    const text = truncateUtf8((part as { text: string }).text, remaining).replaceAll('\x00', '')
+    const redacted = cwd ? text.replaceAll(cwd, '.').replaceAll(cwd.replaceAll('\\', '/'), '.') : text
+    output += redacted
+  }
+  return output
 }
 
 function modelRef(value: unknown): PiModelRef | null {
@@ -943,17 +1112,16 @@ export function sanitizeModels(snapshot: readonly unknown[]): PiModelResult[] {
   return models
 }
 
-function truncateChatText(text: string): string {
-  if (Buffer.byteLength(text, 'utf8') <= MAX_CHAT_TEXT_BYTES) return text
+function truncateUtf8(text: string, maxBytes: number): string {
   let size = 0
-  let result = ''
+  let end = 0
   for (const char of text) {
     const bytes = Buffer.byteLength(char, 'utf8')
-    if (size + bytes > MAX_CHAT_TEXT_BYTES) break
-    result += char
+    if (size + bytes > maxBytes) break
     size += bytes
+    end += char.length
   }
-  return result
+  return end === text.length ? text : text.slice(0, end)
 }
 
 export class PiBridge {
@@ -976,6 +1144,7 @@ export class PiBridge {
       modelCatalog: chat,
       modelSelection: chat,
       modelInvocation: false,
+      readOnlyTools: chat,
       projects: true,
       sessionCatalog: true,
       sessionCreate: true,
@@ -1176,6 +1345,122 @@ function fatal(message: string): never {
   process.exit(1)
 }
 
+export function createConfinedReadOnlyTools(sdk: SdkModule, cwd: string): unknown[] {
+  const root = realpathSync(cwd)
+  const grep = sdk.createGrepTool(root, { operations: {
+    isDirectory: (path: string) => statSync(pinWorkspaceToolPath(root, path)).isDirectory(),
+    readFile: (path: string) => readBoundedToolFile(root, path),
+  } })
+  const ls = sdk.createLsTool(root, { operations: {
+    exists: (path: string) => {
+      try {
+        lstatSync(workspaceLexicalPath(root, path))
+        return true
+      } catch {
+        return false
+      }
+    },
+    stat: (path: string) => lstatSync(workspaceLexicalPath(root, path)),
+    readdir: (path: string) => readdirSync(pinWorkspaceToolPath(root, path)),
+  } })
+  const tools = [sdk.createReadTool(root), grep, sdk.createFindTool(root), ls]
+  const snippets: Record<string, string> = {
+    read: 'Read file contents inside the current workspace',
+    grep: 'Search file contents inside the current workspace',
+    find: 'Find files inside the current workspace',
+    ls: 'List directories inside the current workspace',
+  }
+  return tools.map((tool) => {
+    if (!isReadOnlyToolName(tool.name)) throw new Error('unexpected read-only tool')
+    const toolName = tool.name
+    const execute = tool.execute.bind(tool)
+    return {
+      ...tool,
+      promptSnippet: snippets[toolName],
+      promptGuidelines: toolName === 'read' ? ['Use read to examine files. All tools are limited to the current workspace.'] : ['All tool paths are limited to the current workspace.'],
+      async execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+        assertWorkspaceRootStable(cwd, root)
+        const safeParams = validateExecutionToolInput(toolName, params)
+        const path = pinWorkspaceToolPath(root, safeParams.path)
+        const stat = statSync(path)
+        if ((!stat.isFile() && !stat.isDirectory()) || (toolName === 'read' && (!stat.isFile() || stat.size > MAX_TOOL_FILE_BYTES))) {
+          throw new Error('tool path type or size is not allowed')
+        }
+        const result = await execute(toolCallId, { ...safeParams, path }, signal)
+        assertWorkspaceRootStable(cwd, root)
+        return result
+      },
+    }
+  })
+}
+
+function readBoundedToolFile(root: string, value: string): string {
+  const path = pinWorkspaceToolPath(root, value)
+  const stat = statSync(path)
+  if (!stat.isFile() || stat.size > MAX_TOOL_FILE_BYTES) throw new Error('tool path type or size is not allowed')
+  return readFileSync(path, 'utf8')
+}
+
+function workspaceLexicalPath(root: string, value: string): string {
+  const path = resolve(root, value)
+  if (!pathContained(root, path)) throw new Error('tool path is unavailable or outside workspace')
+  return path
+}
+
+function pinWorkspaceToolPath(root: string, value: unknown): string {
+  if (value !== undefined && (typeof value !== 'string' || value.includes('\x00') || Buffer.byteLength(value, 'utf8') > 4096)) {
+    throw new Error('invalid tool path')
+  }
+  let target: string
+  try {
+    const requested = typeof value === 'string' && value ? value : '.'
+    const lexical = resolve(root, requested)
+    if (!pathContained(root, lexical)) throw new Error('outside')
+    target = realpathSync(lexical)
+  } catch {
+    throw new Error('tool path is unavailable or outside workspace')
+  }
+  if (!pathContained(root, target)) throw new Error('tool path is unavailable or outside workspace')
+  return target
+}
+
+function assertWorkspaceRootStable(cwd: string, root: string): void {
+  try {
+    if (realpathSync(cwd) === root && realpathSync(root) === root) return
+  } catch {
+    // Fall through to the public error below.
+  }
+  throw new Error('workspace changed while executing tool')
+}
+
+function validateExecutionToolInput(name: typeof READ_ONLY_TOOL_NAMES[number], params: Record<string, unknown>): Record<string, unknown> {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('invalid tool input')
+  const allowed = new Set(name === 'grep'
+    ? ['pattern', 'path', 'glob', 'ignoreCase', 'literal', 'context', 'limit']
+    : name === 'find' ? ['pattern', 'path', 'limit'] : name === 'read' ? ['path', 'offset', 'limit'] : ['path', 'limit'])
+  const result: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(params)) {
+    if (!allowed.has(key)) throw new Error('invalid tool input field')
+    if (key === 'ignoreCase' || key === 'literal') {
+      if (typeof value !== 'boolean') throw new Error('invalid tool boolean input')
+    } else if (key === 'offset' || key === 'context' || key === 'limit') {
+      const max = key === 'offset' ? 1_000_000 : key === 'context' ? 1000 : 10_000
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > max) throw new Error('invalid tool numeric input')
+    } else if (typeof value !== 'string' || !value || value.includes('\x00') || Buffer.byteLength(value, 'utf8') > 4096) {
+      throw new Error('invalid tool string input')
+    }
+    result[key] = value
+  }
+  if (name === 'read' && typeof result.path !== 'string') throw new Error('read tool path missing')
+  if ((name === 'grep' || name === 'find') && typeof result.pattern !== 'string') throw new Error('search tool pattern missing')
+  return result
+}
+
+function pathContained(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate)
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
+}
+
 async function verifySdk(): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
   let mod: unknown
   try {
@@ -1184,7 +1469,7 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
     fatal(`failed to import SDK: ${(err as Error).message}`)
   }
   const sdk = mod as SdkModule
-  const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'ModelRuntime', 'SessionManager', 'getAgentDir']
+  const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'createReadTool', 'createGrepTool', 'createFindTool', 'createLsTool', 'ModelRuntime', 'SessionManager', 'getAgentDir']
   for (const name of required) {
     const value = (mod as Record<string, unknown>)[name]
     if (typeof value !== 'function') {
@@ -1234,7 +1519,7 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
     modelsPath: null,
   })
 
-  const createRuntimeFactoryFor = (modelRuntime: unknown) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
+  const createRuntimeFactoryFor = (modelRuntime: unknown, readOnlyTools: boolean) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
     const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
       const services = await sdk.createAgentSessionServices({
         cwd: options.cwd,
@@ -1248,7 +1533,12 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
           noContextFiles: true,
         },
       })
-      const created = await sdk.createAgentSessionFromServices({
+      const created = await sdk.createAgentSessionFromServices(readOnlyTools ? {
+        services,
+        sessionManager: options.sessionManager,
+        tools: [...READ_ONLY_TOOL_NAMES],
+        customTools: createConfinedReadOnlyTools(sdk, options.cwd),
+      } : {
         services,
         sessionManager: options.sessionManager,
         noTools: 'all',
@@ -1280,8 +1570,8 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
     version,
     pkg: EXPECTED_SDK_PACKAGE,
     SessionManager,
-    createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime),
-    createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime),
+    createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime, false),
+    createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, true),
   }
 }
 

@@ -1329,7 +1329,14 @@ export type PiCodingAgentOperation =
   | 'model.list'
   | 'model.set';
 
-export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text: string; createdAt: string };
+export type PiToolCall = {
+  id: string;
+  name: 'read' | 'grep' | 'find' | 'ls';
+  input: Record<string, unknown>;
+  status: 'running' | 'completed' | 'error';
+  output?: string;
+};
+export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: string; tools?: PiToolCall[]; createdAt: string };
 export type PiChatCursor = { epoch: string; sequence: number };
 export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle' };
 export type PiModel = {

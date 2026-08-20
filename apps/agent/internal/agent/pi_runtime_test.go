@@ -151,7 +151,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v5","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v5"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v6","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v6"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -169,7 +169,7 @@ func TestFakeBridgeReadyHandshake(t *testing.T) {
 	if frame.ProtocolVersion != piProtocolVersion {
 		t.Fatalf("protocol version = %q, want %q", frame.ProtocolVersion, piProtocolVersion)
 	}
-	if frame.Capabilities == nil || !frame.Capabilities.Health || !frame.Capabilities.Chat || !frame.Capabilities.Events || frame.Capabilities.Direct || !frame.Capabilities.ModelCatalog || !frame.Capabilities.ModelSelection || frame.Capabilities.ModelInvocation {
+	if frame.Capabilities == nil || !frame.Capabilities.Health || !frame.Capabilities.Chat || !frame.Capabilities.Events || frame.Capabilities.Direct || !frame.Capabilities.ModelCatalog || !frame.Capabilities.ModelSelection || frame.Capabilities.ModelInvocation || !frame.Capabilities.ReadOnlyTools {
 		t.Fatalf("unexpected capabilities: %+v", frame.Capabilities)
 	}
 }
@@ -547,7 +547,7 @@ func TestPiRuntimeReadyWrongCapabilities(t *testing.T) {
 // full happy-path frame includes all fields.
 func TestPiRuntimeReadyOmittedFalseBoolFails(t *testing.T) {
 	explicit := readyFrame()
-	for _, omit := range []string{"chat", "events", "modelCatalog", "modelSelection", "projects", "sdkVersion", "protocolVersion"} {
+	for _, omit := range []string{"chat", "events", "modelCatalog", "modelSelection", "readOnlyTools", "projects", "sdkVersion", "protocolVersion"} {
 		var parsed map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(explicit), &parsed); err != nil {
 			t.Fatalf("parse explicit: %v", err)
@@ -593,7 +593,7 @@ func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
 			SDKVersion:      piExpectedSDKVersion,
 			Capabilities: &PiRuntimeCapabilities{
 				Health: true, Chat: true, Events: true, Direct: false,
-				ModelCatalog: true, ModelSelection: true, ModelInvocation: false, Projects: true, SessionCatalog: true,
+				ModelCatalog: true, ModelSelection: true, ModelInvocation: false, ReadOnlyTools: true, Projects: true, SessionCatalog: true,
 				SessionCreate: true, SessionClose: true, MultiProject: true,
 				SDKPackage: piSDKPackage, SDKVersion: piExpectedSDKVersion,
 				ProtocolVersion: piProtocolVersion,
@@ -634,6 +634,24 @@ func TestPiRuntimeAcceptsV4WithoutModelCapabilities(t *testing.T) {
 	}
 	if frame.Capabilities.ModelCatalog || frame.Capabilities.ModelSelection {
 		t.Fatalf("v4 model capabilities = %+v, want false", frame.Capabilities)
+	}
+	if frame.Capabilities.ReadOnlyTools {
+		t.Fatalf("v4 read-only tool capability = true, want false")
+	}
+}
+
+func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
+	legacy := `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v5","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v5"}}`
+	frame, err := decodeFrameStrict([]byte(legacy))
+	if err != nil {
+		t.Fatalf("decode v5 ready: %v", err)
+	}
+	rt := newTestRuntime(t, Config{})
+	if !rt.validateReadyLocked(frame) {
+		t.Fatal("v5 model sidecar should remain compatible")
+	}
+	if !frame.Capabilities.ModelCatalog || !frame.Capabilities.ModelSelection || frame.Capabilities.ReadOnlyTools {
+		t.Fatalf("v5 capabilities = %+v", frame.Capabilities)
 	}
 }
 

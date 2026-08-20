@@ -36,11 +36,19 @@ const MaxPiTitleBytes = 256
 
 const MaxPiNativeIDBytes = 256
 
-// Pi prompts are deliberately text-only. Credentials, tools, attachments, and
-// arbitrary SDK options are not part of this wire contract.
+// Pi prompts are deliberately text-only. Credentials, attachments, and
+// arbitrary SDK options are not part of this wire contract. Read-only tool
+// records may appear in responses, but clients cannot submit tool calls.
 const MaxPiPromptBytes = 32 << 10
 
 const MaxPiHistoryMessages = 1000
+
+const (
+	MaxPiToolCallsPerMessage = 32
+	MaxPiToolIDBytes         = 128
+	MaxPiToolInputBytes      = 16 << 10
+	MaxPiToolOutputBytes     = 32 << 10
+)
 
 // MaxPiEventBytes bounds a complete replacement event. Pi events are ephemeral
 // hints; clients repair from chat.history after a gap.
@@ -193,10 +201,11 @@ type PiSessionCloseResult struct {
 }
 
 type PiChatMessage struct {
-	ID        string `json:"id"`
-	Role      string `json:"role"`
-	Text      string `json:"text"`
-	CreatedAt string `json:"createdAt"`
+	ID        string       `json:"id"`
+	Role      string       `json:"role"`
+	Text      string       `json:"text,omitempty"`
+	Tools     []PiToolCall `json:"tools,omitempty"`
+	CreatedAt string       `json:"createdAt"`
 }
 
 func (m PiChatMessage) Validate() error {
@@ -206,13 +215,161 @@ func (m PiChatMessage) Validate() error {
 	if m.Role != "user" && m.Role != "assistant" {
 		return fmt.Errorf("invalid chat role")
 	}
-	if m.Text == "" || len(m.Text) > MaxPiPromptBytes || strings.Contains(m.Text, "\x00") {
+	if len(m.Text) > MaxPiPromptBytes || strings.Contains(m.Text, "\x00") {
 		return fmt.Errorf("invalid chat text")
+	}
+	if m.Role == "user" && (m.Text == "" || len(m.Tools) != 0) {
+		return fmt.Errorf("invalid user chat message")
+	}
+	if m.Role == "assistant" && m.Text == "" && len(m.Tools) == 0 {
+		return fmt.Errorf("empty assistant chat message")
+	}
+	if len(m.Tools) > MaxPiToolCallsPerMessage {
+		return fmt.Errorf("too many chat tools")
+	}
+	toolIDs := make(map[string]struct{}, len(m.Tools))
+	for _, tool := range m.Tools {
+		if err := tool.Validate(); err != nil {
+			return err
+		}
+		if _, exists := toolIDs[tool.ID]; exists {
+			return fmt.Errorf("duplicate chat tool id")
+		}
+		toolIDs[tool.ID] = struct{}{}
 	}
 	if _, err := time.Parse(time.RFC3339Nano, m.CreatedAt); err != nil {
 		return fmt.Errorf("invalid chat timestamp: %w", err)
 	}
 	return nil
+}
+
+type PiToolCall struct {
+	ID     string         `json:"id"`
+	Name   string         `json:"name"`
+	Input  map[string]any `json:"input"`
+	Status string         `json:"status"`
+	Output string         `json:"output,omitempty"`
+}
+
+func (t *PiToolCall) UnmarshalJSON(data []byte) error {
+	if err := checkExactObjectKeys(data, "PiToolCall", map[string]bool{
+		"id": true, "name": true, "input": true, "status": true, "output": true,
+	}); err != nil {
+		return err
+	}
+	type plain PiToolCall
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Input == nil {
+		return fmt.Errorf("PiToolCall input is required")
+	}
+	*t = PiToolCall(decoded)
+	return nil
+}
+
+func (t PiToolCall) Validate() error {
+	if t.ID == "" || len(t.ID) > MaxPiToolIDBytes || strings.ContainsAny(t.ID, "\x00\n\r\t /\\") {
+		return fmt.Errorf("invalid pi tool id")
+	}
+	if t.Name != "read" && t.Name != "grep" && t.Name != "find" && t.Name != "ls" {
+		return fmt.Errorf("invalid pi tool name")
+	}
+	if t.Status != "running" && t.Status != "completed" && t.Status != "error" {
+		return fmt.Errorf("invalid pi tool status")
+	}
+	if t.Input == nil {
+		return fmt.Errorf("invalid pi tool input")
+	}
+	if len(t.Output) > MaxPiToolOutputBytes || strings.Contains(t.Output, "\x00") || (t.Status == "running" && t.Output != "") {
+		return fmt.Errorf("invalid pi tool output")
+	}
+	encoded, err := json.Marshal(t.Input)
+	if err != nil || len(encoded) > MaxPiToolInputBytes {
+		return fmt.Errorf("invalid pi tool input")
+	}
+	return validatePiToolInput(t.Name, t.Input)
+}
+
+func validatePiToolInput(name string, input map[string]any) error {
+	allowed := map[string]string{"path": "string", "limit": "number"}
+	switch name {
+	case "read":
+		allowed["offset"] = "number"
+	case "grep":
+		allowed["pattern"] = "string"
+		allowed["glob"] = "string"
+		allowed["ignoreCase"] = "boolean"
+		allowed["literal"] = "boolean"
+		allowed["context"] = "number"
+	case "find":
+		allowed["pattern"] = "string"
+	}
+	for key, value := range input {
+		kind, ok := allowed[key]
+		if !ok {
+			return fmt.Errorf("invalid pi tool input field")
+		}
+		switch kind {
+		case "string":
+			text, ok := value.(string)
+			if !ok || text == "" || len(text) > 4096 || strings.Contains(text, "\x00") {
+				return fmt.Errorf("invalid pi tool string input")
+			}
+			if key == "path" {
+				normalized := strings.ReplaceAll(text, "\\", "/")
+				if strings.HasPrefix(normalized, "/") || (len(normalized) >= 2 && isDriveLetter(normalized[0]) && normalized[1] == ':') {
+					return fmt.Errorf("invalid pi tool public path")
+				}
+				for _, segment := range strings.Split(normalized, "/") {
+					if segment == ".." {
+						return fmt.Errorf("invalid pi tool public path")
+					}
+				}
+			}
+		case "number":
+			if !validPiToolNumber(key, value) {
+				return fmt.Errorf("invalid pi tool numeric input")
+			}
+		case "boolean":
+			if _, ok := value.(bool); !ok {
+				return fmt.Errorf("invalid pi tool boolean input")
+			}
+		}
+	}
+	if name == "read" {
+		if _, ok := input["path"]; !ok {
+			return fmt.Errorf("read tool path missing")
+		}
+	}
+	if name == "grep" || name == "find" {
+		if _, ok := input["pattern"]; !ok {
+			return fmt.Errorf("search tool pattern missing")
+		}
+	}
+	return nil
+}
+
+func validPiToolNumber(key string, value any) bool {
+	var number float64
+	switch typed := value.(type) {
+	case float64:
+		number = typed
+	case int:
+		number = float64(typed)
+	case int64:
+		number = float64(typed)
+	default:
+		return false
+	}
+	maximum := float64(10_000)
+	if key == "offset" {
+		maximum = 1_000_000
+	} else if key == "context" {
+		maximum = 1000
+	}
+	return number >= 0 && number <= maximum && number == float64(int64(number))
 }
 
 // PiChatEvent is a bounded, full replacement of one session's text history.

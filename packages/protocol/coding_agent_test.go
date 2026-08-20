@@ -218,6 +218,59 @@ func TestPiChatMessageValidate(t *testing.T) {
 	}
 }
 
+func TestPiReadOnlyToolMessageValidate(t *testing.T) {
+	valid := PiChatMessage{
+		ID: "pim_tools", Role: "assistant", CreatedAt: testNow,
+		Tools: []PiToolCall{{ID: "pit_1", Name: "read", Input: map[string]any{"path": "src/main.go", "offset": 1}, Status: "completed", Output: "package main"}},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid tool message rejected: %v", err)
+	}
+	for name, tool := range map[string]PiToolCall{
+		"write tool":        {ID: "pit_1", Name: "write", Input: map[string]any{}, Status: "completed"},
+		"absolute path":     {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file"}, Status: "completed"},
+		"absolute trailing": {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file/"}, Status: "completed"},
+		"absolute repeated": {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private//file"}, Status: "completed"},
+		"windows rooted":    {ID: "pit_1", Name: "read", Input: map[string]any{"path": `\private\file`}, Status: "completed"},
+		"windows drive":     {ID: "pit_1", Name: "read", Input: map[string]any{"path": `C:\private\file\`}, Status: "completed"},
+		"backslash parent":  {ID: "pit_1", Name: "read", Input: map[string]any{"path": `..\private\file`}, Status: "completed"},
+		"parent path":       {ID: "pit_1", Name: "ls", Input: map[string]any{"path": "../private"}, Status: "completed"},
+		"unknown input":     {ID: "pit_1", Name: "read", Input: map[string]any{"path": "a", "secret": true}, Status: "completed"},
+		"missing pattern":   {ID: "pit_1", Name: "grep", Input: map[string]any{}, Status: "completed"},
+		"oversized context": {ID: "pit_1", Name: "grep", Input: map[string]any{"pattern": "x", "context": 1001}, Status: "completed"},
+		"oversized limit":   {ID: "pit_1", Name: "ls", Input: map[string]any{"limit": 10_001}, Status: "completed"},
+		"running output":    {ID: "pit_1", Name: "ls", Input: map[string]any{}, Status: "running", Output: "premature"},
+		"oversized output":  {ID: "pit_1", Name: "ls", Input: map[string]any{}, Status: "completed", Output: strings.Repeat("x", MaxPiToolOutputBytes+1)},
+	} {
+		message := PiChatMessage{ID: "pim_tools", Role: "assistant", CreatedAt: testNow, Tools: []PiToolCall{tool}}
+		if err := message.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+	userWithTool := valid
+	userWithTool.Role = "user"
+	userWithTool.Text = "run"
+	if err := userWithTool.Validate(); err == nil {
+		t.Fatal("user tool message accepted")
+	}
+	duplicate := valid
+	duplicate.Tools = append(duplicate.Tools, duplicate.Tools[0])
+	if err := duplicate.Validate(); err == nil {
+		t.Fatal("duplicate tool id accepted")
+	}
+	for name, body := range map[string]string{
+		"missing input": `{"id":"pit_1","name":"ls","status":"completed"}`,
+		"null input":    `{"id":"pit_1","name":"ls","input":null,"status":"completed"}`,
+		"case alias":    `{"id":"pit_1","name":"ls","Input":{},"status":"completed"}`,
+		"unknown field": `{"id":"pit_1","name":"ls","input":{},"status":"completed","nativeId":"private"}`,
+	} {
+		var tool PiToolCall
+		if err := json.Unmarshal([]byte(body), &tool); err == nil {
+			t.Errorf("%s: expected strict decode error", name)
+		}
+	}
+}
+
 func TestPiChatCursorAndEventValidate(t *testing.T) {
 	cursor := PiChatCursor{Epoch: "abcdefghijklmnop", Sequence: 0}
 	if err := cursor.Validate(); err != nil {

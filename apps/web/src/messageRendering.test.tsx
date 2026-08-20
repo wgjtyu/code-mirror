@@ -41,6 +41,14 @@ function renderBlocks(parts: Array<Record<string, unknown>>, sessionId = "ses_1"
 
 describe("messageBlocks attachment tool predicate", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it("renders a Pi read tool as a standard tool card", async () => {
+    renderBlocks([{ id: "pit_1", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/main.ts" }, output: "source" } }]);
+    expect(screen.getByText("Read src/main.ts")).toBeInTheDocument();
+    expect(screen.getByText("completed")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(await screen.findByText("source")).toBeInTheDocument();
+  });
+
   it("renders metadata-only apply_patch details and loads its blob with the exact tuple", async () => {
     const blobID = "c".repeat(64);
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => new Response(JSON.stringify({ ok: true, status: 200, body: { blobID, field: "diff", offset: 0, nextOffset: 2, totalBytes: 2, eof: true, encoding: "base64", dataBase64: btoa("ok") } }), { headers: { "Content-Type": "application/json" } })));

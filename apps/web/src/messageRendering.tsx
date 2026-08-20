@@ -670,7 +670,10 @@ function partKey(part: MessageBundle["parts"][number], index: number) {
 }
 
 function toolTitle(tool: string, input: Record<string, unknown>) {
-  if (tool === "read") return `Read ${shortPath(stringPartValue(input.filePath))}`;
+  if (tool === "read") return `Read ${shortPath(stringPartValue(input.filePath) || stringPartValue(input.path))}`;
+  if (tool === "grep") return `Search ${shortPath(stringPartValue(input.path) || ".")}`;
+  if (tool === "find") return `Find files in ${shortPath(stringPartValue(input.path) || ".")}`;
+  if (tool === "ls") return `List ${shortPath(stringPartValue(input.path) || ".")}`;
   if (tool === "apply_patch") return "Edited files";
   if (tool === "bash") return stringPartValue(input.description) || truncateText(stringPartValue(input.command), 90);
   if (tool === "todowrite") return "Updated task list";

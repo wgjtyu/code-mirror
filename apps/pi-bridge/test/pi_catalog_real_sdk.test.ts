@@ -81,10 +81,11 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v5')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v6')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.chat, true)
+    assert.equal(ready.capabilities.readOnlyTools, true)
 
     const dir1 = mkdtempSync(join(tmpdir(), 'cm-pi-test-1-'))
     const dir2 = mkdtempSync(join(tmpdir(), 'cm-pi-test-2-'))

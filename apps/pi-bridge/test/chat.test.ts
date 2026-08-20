@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
 
 function makeManager() {
   return {
@@ -12,7 +12,7 @@ function makeManager() {
   }
 }
 
-test('chat history normalizes only timestamped user and assistant text', () => {
+test('chat history normalizes text and drops unknown SDK content', () => {
   const messages = normalizeTextMessages([
     { role: 'user', content: 'hello', timestamp: 1 },
     { role: 'assistant', content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'world' }, { type: 'toolCall', id: 'tool' }], timestamp: 2 },
@@ -24,6 +24,107 @@ test('chat history normalizes only timestamped user and assistant text', () => {
     { role: 'assistant', text: 'world', createdAt: '1970-01-01T00:00:00.002Z' },
   ])
   assert.ok(messages.every((message) => message.id.startsWith('pim_')))
+})
+
+test('chat history exposes bounded read-only tool records with relative paths', () => {
+  const messages = normalizeTextMessages([
+    { role: 'user', content: 'inspect', timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'Checking.' }, { type: 'toolCall', id: 'native secret id', name: 'read', arguments: { path: '/work/proj/src/main.ts', offset: 1, secret: 'drop' } }], timestamp: 2 },
+    { role: 'toolResult', toolCallId: 'native secret id', toolName: 'read', content: [{ type: 'text', text: 'from /work/proj/src/main.ts' }], isError: false, timestamp: 3 },
+  ], '/work/proj')
+  assert.equal(messages.length, 2)
+  assert.equal(messages[1].text, 'Checking.')
+  assert.deepEqual(messages[1].tools?.map(({ id, ...tool }) => tool), [{
+    name: 'read', input: { path: 'src/main.ts', offset: 1 }, status: 'completed', output: 'from ./src/main.ts',
+  }])
+  assert.match(messages[1].id, /^pim_[A-Za-z0-9_-]{32}$/)
+  assert.match(messages[1].tools?.[0].id || '', /^pit_[A-Za-z0-9_-]{32}$/)
+  assert.doesNotMatch(JSON.stringify(messages), /native secret id|\/work\/proj/)
+})
+
+test('chat history enforces a cumulative tool output budget', () => {
+  const raw: unknown[] = []
+  for (let i = 0; i < 8; i += 1) {
+    raw.push({ role: 'assistant', content: [{ type: 'toolCall', id: `native-${i}`, name: 'ls', arguments: {} }], timestamp: i * 2 + 1 })
+    raw.push({ role: 'toolResult', toolCallId: `native-${i}`, toolName: 'ls', content: [{ type: 'text', text: 'x'.repeat(32 << 10) }], timestamp: i * 2 + 2 })
+  }
+  const messages = normalizeTextMessages(raw, '/work/proj')
+  const outputBytes = messages.flatMap((message) => message.tools ?? []).reduce((total, tool) => total + Buffer.byteLength(tool.output ?? '', 'utf8'), 0)
+  assert.equal(outputBytes, 128 << 10)
+})
+
+test('chat history bounds raw records and sanitizes execution limits consistently', () => {
+  const messages = normalizeTextMessages([
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'native-limit', name: 'ls', arguments: { limit: 10_001 } }], timestamp: 1 },
+    { role: 'toolResult', toolCallId: 'native-limit', toolName: 'ls', content: [{ type: 'text', text: 'done' }], timestamp: 2 },
+  ], '/work/proj')
+  assert.deepEqual(messages[0].tools?.[0].input, {})
+  const invalidSearch = normalizeTextMessages([
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'native-search', name: 'grep', arguments: { pattern: '' } }], timestamp: 1 },
+    { role: 'toolResult', toolCallId: 'native-search', toolName: 'grep', content: [{ type: 'text', text: 'rejected' }], timestamp: 2 },
+  ], '/work/proj')
+  assert.deepEqual(invalidSearch, [])
+  const oversized = [{ role: 'assistant', content: 'old', timestamp: 1 }, ...Array.from({ length: 5000 }, (_, index) => ({ role: 'toolResult', toolCallId: `old-${index}`, content: [] }))]
+  assert.deepEqual(normalizeTextMessages(oversized, '/work/proj'), [])
+})
+
+test('chat history truncates individual content before exposing it', () => {
+  const huge = 'x'.repeat(1 << 20)
+  const messages = normalizeTextMessages([
+    { role: 'assistant', content: [{ type: 'text', text: huge }, { type: 'toolCall', id: 'native-huge', name: 'ls', arguments: {} }], timestamp: 1 },
+    { role: 'toolResult', toolCallId: 'native-huge', toolName: 'ls', content: [{ type: 'text', text: huge }], timestamp: 2 },
+  ], '/work/proj')
+  assert.equal(Buffer.byteLength(messages[0].text ?? '', 'utf8'), 32 << 10)
+  assert.equal(Buffer.byteLength(messages[0].tools?.[0].output ?? '', 'utf8'), 32 << 10)
+})
+
+test('confined read tool rejects parent traversal and reads inside the workspace', async () => {
+  const sdk = await import('@earendil-works/pi-coding-agent')
+  const root = mkdtempSync(join(tmpdir(), 'cm-pi-tools-root-'))
+  const outside = mkdtempSync(join(tmpdir(), 'cm-pi-tools-outside-'))
+  try {
+    writeFileSync(join(root, 'inside.txt'), 'inside')
+    writeFileSync(join(outside, 'outside.txt'), 'outside')
+    const tools = createConfinedReadOnlyTools(sdk as never, root) as Array<{ name: string; execute(id: string, input: Record<string, unknown>): Promise<{ content: Array<{ type: string; text?: string }> }> }>
+    assert.deepEqual(tools.map((tool) => tool.name), ['read', 'grep', 'find', 'ls'])
+    const read = tools[0]
+    const result = await read.execute('call-1', { path: 'inside.txt' })
+    assert.equal(result.content[0]?.text, 'inside')
+    symlinkSync(join(outside, 'outside.txt'), join(root, 'linked.txt'))
+    await assert.rejects(() => read.execute('call-symlink', { path: 'linked.txt' }), /outside workspace/)
+    symlinkSync(outside, join(root, 'linked-dir'), 'dir')
+    const listed = await tools[3].execute('call-ls', { path: '.' })
+    assert.match(listed.content[0]?.text ?? '', /linked-dir/)
+    assert.doesNotMatch(listed.content[0]?.text ?? '', /linked-dir\//)
+    await assert.rejects(() => read.execute('call-2', { path: join(outside, 'outside.txt') }), /outside workspace/)
+    await assert.rejects(() => read.execute('call-3', { path: '../outside.txt' }), /outside workspace/)
+    await assert.rejects(() => read.execute('call-limit', { path: 'inside.txt', limit: 10_001 }), /numeric input/)
+    await assert.rejects(() => read.execute('call-field', { path: 'inside.txt', command: 'whoami' }), /input field/)
+    writeFileSync(join(root, 'huge.txt'), Buffer.alloc((4 << 20) + 1))
+    await assert.rejects(() => read.execute('call-huge', { path: 'huge.txt' }), /size is not allowed/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('confined tools retain the canonical workspace root for their lifetime', async () => {
+  const sdk = await import('@earendil-works/pi-coding-agent')
+  const root = mkdtempSync(join(tmpdir(), 'cm-pi-tools-root-'))
+  const moved = `${root}-moved`
+  const outside = mkdtempSync(join(tmpdir(), 'cm-pi-tools-outside-'))
+  try {
+    writeFileSync(join(root, 'inside.txt'), 'inside')
+    writeFileSync(join(outside, 'inside.txt'), 'outside')
+    const tools = createConfinedReadOnlyTools(sdk as never, root) as Array<{ name: string; execute(id: string, input: Record<string, unknown>): Promise<unknown> }>
+    renameSync(root, moved)
+    symlinkSync(outside, root)
+    await assert.rejects(() => tools[0].execute('call-replaced-root', { path: 'inside.txt' }), /workspace changed/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+    rmSync(moved, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
 })
 
 test('chat credentials reject command-backed keys without executing them', async () => {

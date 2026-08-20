@@ -49,6 +49,15 @@ export type PiRuntimeStatus = {
     chat: boolean;
     events: boolean;
     direct: boolean;
+    modelCatalog: boolean;
+    modelSelection: boolean;
+    modelInvocation: boolean;
+    readOnlyTools: boolean;
+    projects: boolean;
+    sessionCatalog: boolean;
+    sessionCreate: boolean;
+    sessionClose: boolean;
+    multiProject: boolean;
     sdkPackage: string;
     sdkVersion: string;
     protocolVersion: string;
