@@ -1028,16 +1028,16 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
       dispose: async () => { await runtime.dispose() },
     }
   }
-  // Chat uses only literal API keys or OAuth records from the local auth file.
-  // The SDK's normal file store resolves !command values via a shell, so it is
-  // deliberately not used here.
+  // Chat uses local model definitions plus literal API keys or OAuth records.
+  // Reject models.json when it contains command-backed auth/header values
+  // before the SDK can resolve them via a shell.
   const chatModelRuntime = await (sdk.ModelRuntime as {
     create(opts?: Record<string, unknown>): Promise<unknown>
   }).create({
     credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
     refreshOnCreate: false,
     allowModelNetwork: false,
-    modelsPath: null,
+    modelsPath: staticChatModelsPath(join(sdk.getAgentDir(), 'models.json')),
   })
   return {
     version,
@@ -1051,6 +1051,29 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
 type StaticCredential =
   | { type: 'api_key'; key?: string; env?: Record<string, string> }
   | { type: 'oauth'; access: string; refresh: string; expires: number }
+
+export function staticChatModelsPath(modelsPath: string): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(modelsPath, 'utf8'))
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const providers = (parsed as { providers?: unknown }).providers
+  if (providers === undefined) return modelsPath
+  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return null
+  for (const provider of Object.values(providers)) {
+    if (!provider || typeof provider !== 'object' || Array.isArray(provider)) return null
+    const config = provider as { apiKey?: unknown; headers?: unknown }
+    if (typeof config.apiKey === 'string' && config.apiKey.startsWith('!')) return null
+    if (config.headers !== undefined) {
+      if (!config.headers || typeof config.headers !== 'object' || Array.isArray(config.headers)) return null
+      if (Object.values(config.headers).some((value) => typeof value === 'string' && value.startsWith('!'))) return null
+    }
+  }
+  return modelsPath
+}
 
 // createStaticCredentialStore reads the Agent's credential file only for chat
 // and rejects command-backed values before the SDK can treat them as usable.

@@ -228,6 +228,57 @@ test('real SDK chat history reads restored AgentSession state', async () => {
   }
 })
 
+test('real SDK chat prompt restores a custom local model', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    writeFileSync(join(agentDir, 'models.json'), JSON.stringify({
+      providers: {
+        local: {
+          baseUrl: 'http://127.0.0.1:1/v1',
+          api: 'openai-completions',
+          apiKey: 'literal-test-key',
+          models: [{ id: 'test-model' }],
+        },
+      },
+    }))
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'persisted history', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'persisted reply' }],
+      api: 'openai-completions',
+      provider: 'local',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 6,
+    })
+    const nativeId = manager.getSessionId()
+
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)])
+    writeOp(child, 'prompt-1', 'chat.prompt', { cwd: projectDir, sessionId: nativeId, prompt: 'reply without tools' })
+    const prompt = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+
+    assert.equal(prompt.ok, true, JSON.stringify(prompt))
+    assert.deepEqual(prompt.body, { accepted: true })
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
 test('real SDK catalog: no JSONL path leak in list responses', async () => {
   const child = startRealBridge()
   try {

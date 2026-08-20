@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { PiBridge, SidecarSessionCatalog, createStaticCredentialStore, normalizeTextMessages } from '../dist/main.js'
+import { PiBridge, SidecarSessionCatalog, createStaticCredentialStore, normalizeTextMessages, staticChatModelsPath } from '../dist/main.js'
 
 function makeManager() {
   return {
@@ -35,6 +35,23 @@ test('chat credentials reject command-backed keys without executing them', async
     const credentials = createStaticCredentialStore(authPath)
     await assert.rejects(() => credentials.read('anthropic'), /command-backed credentials/)
     assert.equal(existsSync(marker), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('chat models allow static config and reject command-backed values', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-models-'))
+  const modelsPath = join(dir, 'models.json')
+  try {
+    writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: 'literal', headers: { Authorization: '$LOCAL_KEY' }, models: [{ id: 'test' }] } } }))
+    assert.equal(staticChatModelsPath(modelsPath), modelsPath)
+
+    writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: '!read-secret', models: [{ id: 'test' }] } } }))
+    assert.equal(staticChatModelsPath(modelsPath), null)
+
+    writeFileSync(modelsPath, JSON.stringify({ providers: { local: { headers: { Authorization: '!read-secret' }, models: [{ id: 'test' }] } } }))
+    assert.equal(staticChatModelsPath(modelsPath), null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
