@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -14,9 +15,10 @@ import (
 )
 
 const (
-	maxPiApprovalIdentityBytes = 256
-	maxPiApprovalCWDBytes      = 4096
-	maxPiApprovalScopeBytes    = 64 << 10
+	maxPiApprovalIdentityBytes  = 256
+	maxPiApprovalCWDBytes       = 4096
+	maxPiApprovalScopeBytes     = 64 << 10
+	maxPiWorkspaceIdentityBytes = 1024
 )
 
 var errPiApprovalStoreClosed = errors.New("pi approval store is closed")
@@ -106,23 +108,63 @@ func (s *PiApprovalStore) migrate() error {
 	if err := s.ready(); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS pi_session_approval_rules (
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("open pi approval migration connection: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("begin pi approval migration: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
+	var legacyTableExists bool
+	if err := conn.QueryRowContext(ctx, `
+SELECT EXISTS(
+  SELECT 1 FROM sqlite_master
+  WHERE type = 'table' AND name = 'pi_session_approval_rules'
+)`).Scan(&legacyTableExists); err != nil {
+		return fmt.Errorf("inspect legacy pi approval rules: %w", err)
+	}
+	// The versioned table prevents an older binary, which does not constrain
+	// workspace identity, from honoring new rules after a rollback. If the
+	// legacy table reappears, an older binary has opened the database and may
+	// have cleared grants without knowing about v2, so invalidate v2 as well.
+	if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS pi_session_approval_rules`); err != nil {
+		return fmt.Errorf("invalidate legacy pi approval rules: %w", err)
+	}
+	_, err = conn.ExecContext(ctx, `
+CREATE TABLE IF NOT EXISTS pi_session_approval_rules_v2 (
   device_id TEXT NOT NULL,
   native_session_id TEXT NOT NULL,
   canonical_cwd TEXT NOT NULL,
+  workspace_digest BLOB NOT NULL CHECK(length(workspace_digest) = 32),
   tool_kind TEXT NOT NULL,
   scope_digest BLOB NOT NULL CHECK(length(scope_digest) = 32),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+  PRIMARY KEY (device_id, native_session_id, canonical_cwd, workspace_digest, tool_kind, scope_digest)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS idx_pi_session_approval_rules_device_session
-  ON pi_session_approval_rules(device_id, native_session_id, canonical_cwd);
+CREATE INDEX IF NOT EXISTS idx_pi_session_approval_rules_v2_device_session
+  ON pi_session_approval_rules_v2(device_id, native_session_id, canonical_cwd);
 `)
 	if err != nil {
 		return fmt.Errorf("migrate pi approval database: %w", err)
 	}
+	if legacyTableExists {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM pi_session_approval_rules_v2`); err != nil {
+			return fmt.Errorf("invalidate pi approval rules after rollback: %w", err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return fmt.Errorf("commit pi approval migration: %w", err)
+	}
+	committed = true
 	return nil
 }
 
@@ -135,8 +177,8 @@ func (s *PiApprovalStore) Close() error {
 
 // AllowSession durably records approval for one exact raw scope. Existing
 // approvals retain their creation time and refresh their update time.
-func (s *PiApprovalStore) AllowSession(deviceID, nativeSessionID, canonicalCWD, toolKind, scope string) error {
-	digest, err := validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, toolKind, scope)
+func (s *PiApprovalStore) AllowSession(deviceID, nativeSessionID, canonicalCWD, workspaceIdentity, toolKind, scope string) error {
+	workspaceDigest, scopeDigest, err := validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, workspaceIdentity, toolKind, scope)
 	if err != nil {
 		return err
 	}
@@ -145,12 +187,12 @@ func (s *PiApprovalStore) AllowSession(deviceID, nativeSessionID, canonicalCWD, 
 	}
 	now := piApprovalTimestamp()
 	_, err = s.db.Exec(`
-INSERT INTO pi_session_approval_rules
-  (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+INSERT INTO pi_session_approval_rules_v2
+  (device_id, native_session_id, canonical_cwd, workspace_digest, tool_kind, scope_digest, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, native_session_id, canonical_cwd, workspace_digest, tool_kind, scope_digest)
 DO UPDATE SET updated_at = excluded.updated_at`,
-		deviceID, nativeSessionID, canonicalCWD, toolKind, digest[:], now, now,
+		deviceID, nativeSessionID, canonicalCWD, workspaceDigest[:], toolKind, scopeDigest[:], now, now,
 	)
 	if err != nil {
 		return fmt.Errorf("persist pi session approval: %w", err)
@@ -160,8 +202,8 @@ DO UPDATE SET updated_at = excluded.updated_at`,
 
 // IsAllowed reports whether an approval exists for the exact supplied tuple.
 // Validation and database failures are returned with false so callers fail closed.
-func (s *PiApprovalStore) IsAllowed(deviceID, nativeSessionID, canonicalCWD, toolKind, scope string) (bool, error) {
-	digest, err := validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, toolKind, scope)
+func (s *PiApprovalStore) IsAllowed(deviceID, nativeSessionID, canonicalCWD, workspaceIdentity, toolKind, scope string) (bool, error) {
+	workspaceDigest, scopeDigest, err := validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, workspaceIdentity, toolKind, scope)
 	if err != nil {
 		return false, err
 	}
@@ -170,10 +212,10 @@ func (s *PiApprovalStore) IsAllowed(deviceID, nativeSessionID, canonicalCWD, too
 	}
 	var present int
 	err = s.db.QueryRow(`
-SELECT 1 FROM pi_session_approval_rules
+SELECT 1 FROM pi_session_approval_rules_v2
 WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?
-  AND tool_kind = ? AND scope_digest = ?`,
-		deviceID, nativeSessionID, canonicalCWD, toolKind, digest[:],
+  AND workspace_digest = ? AND tool_kind = ? AND scope_digest = ?`,
+		deviceID, nativeSessionID, canonicalCWD, workspaceDigest[:], toolKind, scopeDigest[:],
 	).Scan(&present)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -194,7 +236,7 @@ func (s *PiApprovalStore) DeleteSession(deviceID, nativeSessionID, canonicalCWD 
 		return 0, err
 	}
 	result, err := s.db.Exec(`
-DELETE FROM pi_session_approval_rules
+DELETE FROM pi_session_approval_rules_v2
 WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?`,
 		deviceID, nativeSessionID, canonicalCWD,
 	)
@@ -222,7 +264,7 @@ func (s *PiApprovalStore) PruneOtherDevices(currentDeviceID string) (int64, erro
 	if err := s.ready(); err != nil {
 		return 0, err
 	}
-	result, err := s.db.Exec(`DELETE FROM pi_session_approval_rules WHERE device_id <> ?`, currentDeviceID)
+	result, err := s.db.Exec(`DELETE FROM pi_session_approval_rules_v2 WHERE device_id <> ?`, currentDeviceID)
 	if err != nil {
 		return 0, fmt.Errorf("prune pi approvals for other devices: %w", err)
 	}
@@ -240,17 +282,20 @@ func (s *PiApprovalStore) ready() error {
 	return nil
 }
 
-func validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, toolKind, scope string) ([sha256.Size]byte, error) {
+func validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, workspaceIdentity, toolKind, scope string) ([sha256.Size]byte, [sha256.Size]byte, error) {
 	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
-		return [sha256.Size]byte{}, err
+		return [sha256.Size]byte{}, [sha256.Size]byte{}, err
+	}
+	if workspaceIdentity == "" || len(workspaceIdentity) > maxPiWorkspaceIdentityBytes || !utf8.ValidString(workspaceIdentity) || strings.ContainsRune(workspaceIdentity, '\x00') {
+		return [sha256.Size]byte{}, [sha256.Size]byte{}, errors.New("invalid pi workspace identity")
 	}
 	if !validPiApprovalTool(toolKind) {
-		return [sha256.Size]byte{}, errors.New("invalid pi approval tool kind")
+		return [sha256.Size]byte{}, [sha256.Size]byte{}, errors.New("invalid pi approval tool kind")
 	}
 	if scope == "" || len(scope) > maxPiApprovalScopeBytes || !utf8.ValidString(scope) || strings.ContainsRune(scope, '\x00') || strings.TrimSpace(scope) == "" {
-		return [sha256.Size]byte{}, errors.New("invalid pi approval scope")
+		return [sha256.Size]byte{}, [sha256.Size]byte{}, errors.New("invalid pi approval scope")
 	}
-	return sha256.Sum256([]byte(scope)), nil
+	return sha256.Sum256([]byte(workspaceIdentity)), sha256.Sum256([]byte(scope)), nil
 }
 
 func validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD string) error {

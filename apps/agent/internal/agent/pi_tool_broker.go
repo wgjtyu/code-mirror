@@ -62,8 +62,9 @@ type piToolExecution struct {
 }
 
 type piToolSessionScope struct {
-	cwd  string
-	info os.FileInfo
+	cwd      string
+	identity string
+	info     os.FileInfo
 }
 
 type piPendingApproval struct {
@@ -71,6 +72,7 @@ type piPendingApproval struct {
 	cwd          string
 	toolID       string
 	scope        string
+	workspaceID  string
 	decision     chan string
 	responseDone chan struct{}
 }
@@ -88,6 +90,7 @@ type piApprovalDecisionTombstone struct {
 
 type piResolvedToolPath struct {
 	target string
+	anchor string
 	info   os.FileInfo
 }
 
@@ -367,12 +370,12 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		defer bound.Close()
 	}
 	if external {
-		allowed, storeErr := r.piApprovalAllowed(req, approvalScope)
+		allowed, storeErr := r.piApprovalAllowed(req, scope.identity, approvalScope)
 		if storeErr != nil {
 			return "", "tool_broker_unavailable"
 		}
 		if !allowed {
-			decision, waitErr := r.waitForToolApproval(ctx, req, approvalScope, target.target)
+			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target)
 			if waitErr != nil {
 				if errors.Is(waitErr, context.Canceled) {
 					return "", "tool_canceled"
@@ -411,7 +414,7 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 	case protocol.PiApprovalToolRead:
 		output, err = executePiRead(bound.file, req.Input.Offset, req.Input.Limit)
 	case protocol.PiApprovalToolWrite:
-		err = atomicPiWrite(bound.root, bound.name, []byte(req.Input.Content), 0, target.info != nil)
+		err = atomicPiWrite(bound.root, bound.name, []byte(req.Input.Content), 0, target.info)
 		output = "ok"
 	case protocol.PiApprovalToolEdit:
 		err = executePiEdit(bound, req.Input.Edits)
@@ -430,7 +433,7 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 
 var errPiApprovalExpired = errors.New("pi approval expired")
 
-func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, scope, target string) (string, error) {
+func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, workspaceID, scope, target string) (string, error) {
 	now := time.Now().UTC()
 	id, err := randomPiID(protocol.PiApprovalIDPrefix)
 	if err != nil {
@@ -442,7 +445,7 @@ func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, 
 	} else {
 		approval.Path = target
 	}
-	pending := &piPendingApproval{approval: approval, cwd: req.CWD, toolID: req.ID, scope: scope, decision: make(chan string, 1), responseDone: make(chan struct{})}
+	pending := &piPendingApproval{approval: approval, cwd: req.CWD, toolID: req.ID, scope: scope, workspaceID: workspaceID, decision: make(chan string, 1), responseDone: make(chan struct{})}
 	r.mu.Lock()
 	if len(r.approvals) >= piMaxActiveToolRequests {
 		r.mu.Unlock()
@@ -475,12 +478,12 @@ func (r *PiRuntime) removePendingApproval(id string, pending *piPendingApproval)
 	r.mu.Unlock()
 }
 
-func (r *PiRuntime) piApprovalAllowed(req piToolRequest, scope string) (bool, error) {
+func (r *PiRuntime) piApprovalAllowed(req piToolRequest, workspaceID, scope string) (bool, error) {
 	store, err := r.ensurePiApprovalStore()
 	if err != nil {
 		return false, err
 	}
-	return store.IsAllowed(r.config.DeviceID, req.SessionID, req.CWD, req.Tool, scope)
+	return store.IsAllowed(r.config.DeviceID, req.SessionID, req.CWD, workspaceID, req.Tool, scope)
 }
 
 func (r *PiRuntime) ensurePiApprovalStore() (*PiApprovalStore, error) {
@@ -592,7 +595,7 @@ func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, e
 	if decision == protocol.PiApprovalDecisionSession {
 		store, err := r.ensurePiApprovalStore()
 		if err == nil {
-			err = store.AllowSession(r.config.DeviceID, sessionID, cwd, pending.approval.Tool, pending.scope)
+			err = store.AllowSession(r.config.DeviceID, sessionID, cwd, pending.workspaceID, pending.approval.Tool, pending.scope)
 		}
 		if err != nil {
 			r.mu.Unlock()
@@ -696,8 +699,17 @@ func (r *PiRuntime) registerToolSession(sessionID, cwd string) error {
 	if !ok || resolved != cwd {
 		return errors.New("invalid pi tool workspace")
 	}
-	info, err := os.Stat(cwd)
+	workspace, err := os.Open(cwd)
+	if err != nil {
+		return errors.New("invalid pi tool workspace")
+	}
+	defer workspace.Close()
+	info, err := workspace.Stat()
 	if err != nil || !info.IsDir() {
+		return errors.New("invalid pi tool workspace")
+	}
+	identity, err := piWorkspaceIdentity(workspace, info)
+	if err != nil {
 		return errors.New("invalid pi tool workspace")
 	}
 	r.mu.Lock()
@@ -725,7 +737,7 @@ func (r *PiRuntime) registerToolSession(sessionID, cwd string) error {
 		}
 		return nil
 	}
-	r.sessionScopes[sessionID] = piToolSessionScope{cwd: cwd, info: info}
+	r.sessionScopes[sessionID] = piToolSessionScope{cwd: cwd, identity: identity, info: info}
 	return nil
 }
 
@@ -865,7 +877,7 @@ func resolvePiToolPath(cwd, requested string, write bool) (piResolvedToolPath, e
 			for _, component := range suffix {
 				target = filepath.Join(target, component)
 			}
-			return piResolvedToolPath{target: filepath.Clean(target)}, nil
+			return piResolvedToolPath{target: filepath.Clean(target), anchor: filepath.Clean(resolved)}, nil
 		}
 		if !os.IsNotExist(err) {
 			return piResolvedToolPath{}, err
@@ -880,7 +892,13 @@ func bindPiToolPath(scope piToolSessionScope, resolved piResolvedToolPath, tool 
 	name, err := filepath.Rel(rootPath, resolved.target)
 	if external {
 		rootPath = filepath.Dir(resolved.target)
-		name = filepath.Base(resolved.target)
+		if resolved.info == nil {
+			rootPath = resolved.anchor
+		}
+		name, err = filepath.Rel(rootPath, resolved.target)
+		if err != nil || filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+			return nil, errors.New("invalid external rooted tool path")
+		}
 	} else if err != nil || filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
 		return nil, errors.New("invalid rooted tool path")
 	}
@@ -1040,11 +1058,7 @@ func executePiEdit(target *piBoundToolPath, edits []piToolEdit) error {
 	if output.Len() > piToolFileLimit {
 		return errors.New("edited file too large")
 	}
-	if err := target.file.Close(); err != nil {
-		return err
-	}
-	target.file = nil
-	return atomicPiWrite(target.root, target.name, output.Bytes(), mode, true)
+	return atomicPiWrite(target.root, target.name, output.Bytes(), mode, target.resolved.info)
 }
 
 func readPiRegularFile(file *os.File) ([]byte, os.FileMode, error) {
@@ -1065,7 +1079,7 @@ func readPiRegularFile(file *os.File) ([]byte, os.FileMode, error) {
 	return data, info.Mode().Perm(), nil
 }
 
-func atomicPiWrite(root *os.Root, name string, data []byte, mode os.FileMode, replace bool) error {
+func atomicPiWrite(root *os.Root, name string, data []byte, mode os.FileMode, expected os.FileInfo) error {
 	if len(data) > piToolContentLimit && mode == 0 {
 		return errors.New("write content too large")
 	}
@@ -1073,18 +1087,15 @@ func atomicPiWrite(root *os.Root, name string, data []byte, mode os.FileMode, re
 		return errors.New("invalid rooted write path")
 	}
 	dirName := filepath.Dir(name)
-	if err := root.MkdirAll(dirName, 0o755); err != nil {
-		return err
-	}
-	dir, err := root.OpenRoot(dirName)
+	dir, err := openPiWriteDir(root, dirName)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
 	base := filepath.Base(name)
 	existing, statErr := dir.Lstat(base)
-	if replace {
-		if statErr != nil || !existing.Mode().IsRegular() {
+	if expected != nil {
+		if statErr != nil || !existing.Mode().IsRegular() || !os.SameFile(expected, existing) {
 			return errors.New("write target changed")
 		}
 		if mode == 0 {
@@ -1096,7 +1107,7 @@ func atomicPiWrite(root *os.Root, name string, data []byte, mode os.FileMode, re
 	if mode == 0 {
 		mode = 0o644
 	}
-	if !replace {
+	if expected == nil {
 		file, createErr := dir.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 		if createErr != nil {
 			return createErr
@@ -1128,7 +1139,52 @@ func atomicPiWrite(root *os.Root, name string, data []byte, mode os.FileMode, re
 	if err := writeAndSyncPiFile(temp, data); err != nil {
 		return err
 	}
+	current, err := dir.Stat(base)
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(expected, current) {
+		return errors.New("write target changed")
+	}
 	return dir.Rename(tempName, base)
+}
+
+func openPiWriteDir(root *os.Root, name string) (*os.Root, error) {
+	if root == nil {
+		return nil, errors.New("unsafe write directory")
+	}
+	current, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	if name == "." {
+		return current, nil
+	}
+	for _, component := range strings.Split(filepath.Clean(name), string(filepath.Separator)) {
+		entry, statErr := current.Lstat(component)
+		if os.IsNotExist(statErr) {
+			if err := current.Mkdir(component, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+				current.Close()
+				return nil, err
+			}
+			entry, statErr = current.Lstat(component)
+		}
+		if statErr != nil || entry.Mode()&os.ModeSymlink != 0 || !entry.IsDir() {
+			current.Close()
+			return nil, errors.New("unsafe write directory")
+		}
+		next, openErr := current.OpenRoot(component)
+		if openErr != nil {
+			current.Close()
+			return nil, openErr
+		}
+		opened, openedErr := next.Stat(".")
+		if openedErr != nil || !os.SameFile(entry, opened) {
+			next.Close()
+			current.Close()
+			return nil, errors.New("write directory changed")
+		}
+		current.Close()
+		current = next
+	}
+	return current, nil
 }
 
 func writeAndSyncPiFile(file *os.File, data []byte) error {

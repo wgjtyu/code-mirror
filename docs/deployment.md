@@ -24,13 +24,13 @@ Production Agent packages include the Code Mirror bridge, but not Node.js or
 the Pi SDK dependencies. Users selecting the Pi backend only need Node.js 22.19
 or newer. On first use, the Agent installs the pinned Pi SDK with npm in its
 versioned cache directory. No path settings are required. The Agent uses the
-Code Mirror `pi-bridge.v7` protocol and does not invoke Pi's CLI or RPC mode.
+Code Mirror `pi-bridge.v8` protocol and does not invoke Pi's CLI or RPC mode.
 Pi chat credentials stay on the Agent device in the local Pi `auth.json`; only
 literal API keys and OAuth records are accepted. Command-backed credentials are
 rejected, and Cloud never stores chat messages, credentials, or model provider
-configuration. Version 6 adds workspace-contained read-only tools; version 5
-sidecars remain model-selection compatible without tools, and version 4
-sidecars remain chat-compatible without model or tool capabilities.
+configuration. Version 8 adds Agent-brokered workspace mutations and Web Inbox
+approvals for external files and shell commands. Older sidecars keep their
+reported reduced capabilities and cannot accept Pi approval operations.
 
 ### Pi Chat Verification
 
@@ -57,6 +57,19 @@ when available, one hybrid device:
    it as an operator and verify the selected pair survives closing and reopening
    the session. Repeat during an active prompt and confirm selection returns
    `409 session_busy` rather than interrupting the prompt.
+9. Write and edit a file inside the selected workspace and confirm no approval
+   is requested. Read or write one exact external file and run one harmless
+   shell command; confirm each operation appears independently in the Web Inbox.
+10. Approve one external operation for the session, restart the Agent, and
+    confirm the same exact operation remains allowed while a different path or
+    command still requests approval. Use **Clear session approvals** and confirm
+    the exact operation requests approval again.
+11. Leave an approval pending, navigate to another session and device, and
+    confirm the Inbox still discovers it without exposing the path or command in
+    a notification. Reject it and confirm the originating tool returns an error.
+12. Confirm Cloud logs and browser-persisted storage contain no approval path,
+    command, file content, shell output, native Pi session ID, or raw workspace
+    filesystem identity.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 
@@ -95,7 +108,7 @@ provider or model data, credentials, environment variables, PIDs, or raw npm and
 sidecar output. Sending diagnostics does not add a Pi fallback, retry a failed
 runtime, or change a coding-agent response.
 
-With `pi-bridge.v7`, `pi.ready_stage` records identify the last bounded pre-ready
+With `pi-bridge.v7` and later, `pi.ready_stage` records identify the last bounded pre-ready
 stage as `sdk_import`, `sdk_validate`, `model_runtime_create`, or `ready_write`.
 See ADR-0060. Stage records contain no exception text or process output.
 

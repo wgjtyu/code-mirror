@@ -20,32 +20,33 @@ func TestPiApprovalStoreDoesNotPersistPlaintextScope(t *testing.T) {
 	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
 	externalPath := filepath.Join(string(filepath.Separator), "private", "pi-secret-path-sentinel-84391")
 	command := "printf pi-command-sentinel-75820"
+	workspaceIdentity := "workspace-identity-sentinel-91347"
 
-	if err := store.AllowSession("device-a", "session-a", cwd, "read", externalPath); err != nil {
+	if err := store.AllowSession("device-a", "session-a", cwd, workspaceIdentity, "read", externalPath); err != nil {
 		t.Fatalf("allow path: %v", err)
 	}
-	if err := store.AllowSession("device-a", "session-a", cwd, "bash", command); err != nil {
+	if err := store.AllowSession("device-a", "session-a", cwd, workspaceIdentity, "bash", command); err != nil {
 		t.Fatalf("allow command: %v", err)
 	}
 
-	rows, err := store.db.Query(`SELECT device_id, native_session_id, canonical_cwd, tool_kind, typeof(scope_digest), length(scope_digest), created_at, updated_at FROM pi_session_approval_rules`)
+	rows, err := store.db.Query(`SELECT device_id, native_session_id, canonical_cwd, tool_kind, typeof(workspace_digest), length(workspace_digest), typeof(scope_digest), length(scope_digest), created_at, updated_at FROM pi_session_approval_rules_v2`)
 	if err != nil {
 		t.Fatalf("query rules: %v", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var device, session, rowCWD, tool, digestType string
-		var digestLength int
+		var device, session, rowCWD, tool, workspaceDigestType, scopeDigestType string
+		var workspaceDigestLength, scopeDigestLength int
 		var createdAt, updatedAt int64
-		if err := rows.Scan(&device, &session, &rowCWD, &tool, &digestType, &digestLength, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&device, &session, &rowCWD, &tool, &workspaceDigestType, &workspaceDigestLength, &scopeDigestType, &scopeDigestLength, &createdAt, &updatedAt); err != nil {
 			t.Fatalf("scan rule: %v", err)
 		}
-		joined := strings.Join([]string{device, session, rowCWD, tool, digestType}, "\x00")
-		if strings.Contains(joined, externalPath) || strings.Contains(joined, command) {
+		joined := strings.Join([]string{device, session, rowCWD, tool, workspaceDigestType, scopeDigestType}, "\x00")
+		if strings.Contains(joined, externalPath) || strings.Contains(joined, command) || strings.Contains(joined, workspaceIdentity) {
 			t.Fatal("plaintext scope was returned from persisted columns")
 		}
-		if digestType != "blob" || digestLength != 32 {
-			t.Fatalf("digest = %s/%d, want blob/32", digestType, digestLength)
+		if workspaceDigestType != "blob" || workspaceDigestLength != 32 || scopeDigestType != "blob" || scopeDigestLength != 32 {
+			t.Fatalf("digests = workspace %s/%d scope %s/%d, want blob/32", workspaceDigestType, workspaceDigestLength, scopeDigestType, scopeDigestLength)
 		}
 		if createdAt <= 0 || updatedAt < createdAt {
 			t.Fatalf("invalid timestamps: created=%d updated=%d", createdAt, updatedAt)
@@ -62,7 +63,7 @@ func TestPiApprovalStoreDoesNotPersistPlaintextScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read database: %v", err)
 	}
-	for _, plaintext := range []string{externalPath, command} {
+	for _, plaintext := range []string{externalPath, command, workspaceIdentity} {
 		if bytes.Contains(databaseBytes, []byte(plaintext)) {
 			t.Fatalf("database contains plaintext scope %q", plaintext)
 		}
@@ -74,7 +75,7 @@ func TestPiApprovalStoreExactMatchSurvivesReopen(t *testing.T) {
 	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
 	otherCWD := canonicalPiApprovalTestDir(t, t.TempDir())
 	store := openTestPiApprovalStore(t, path)
-	if err := store.AllowSession("device-a", "session-a", cwd, "bash", "go test ./..."); err != nil {
+	if err := store.AllowSession("device-a", "session-a", cwd, "workspace-a", "bash", "go test ./..."); err != nil {
 		t.Fatalf("allow: %v", err)
 	}
 	if err := store.Close(); err != nil {
@@ -83,6 +84,9 @@ func TestPiApprovalStoreExactMatchSurvivesReopen(t *testing.T) {
 
 	store = openTestPiApprovalStore(t, path)
 	assertPiApprovalAllowed(t, store, "device-a", "session-a", cwd, "bash", "go test ./...", true)
+	if allowed, err := store.IsAllowed("device-a", "session-a", cwd, "workspace-b", "bash", "go test ./..."); err != nil || allowed {
+		t.Fatalf("replacement workspace inherited approval: allowed=%t err=%v", allowed, err)
+	}
 	for _, mismatch := range []struct {
 		device, session, cwd, tool, scope string
 	}{
@@ -96,15 +100,134 @@ func TestPiApprovalStoreExactMatchSurvivesReopen(t *testing.T) {
 	}
 }
 
+func TestPiApprovalStoreInvalidatesRulesWithoutWorkspaceIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+CREATE TABLE pi_session_approval_rules (
+  device_id TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  canonical_cwd TEXT NOT NULL,
+  tool_kind TEXT NOT NULL,
+  scope_digest BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+) WITHOUT ROWID;
+INSERT INTO pi_session_approval_rules VALUES ('device-a', 'session-a', '/workspace', 'bash', zeroblob(32), 1, 1);`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := openTestPiApprovalStore(t, path)
+	defer store.Close()
+	var count int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM pi_session_approval_rules_v2`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("legacy approval count = %d, want 0", count)
+	}
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'pi_session_approval_rules'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("legacy approval table remained readable after migration")
+	}
+}
+
+func TestPiApprovalStoreInvalidatesV2RulesAfterLegacyRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
+	store := openTestPiApprovalStore(t, path)
+	if err := store.AllowSession("device-a", "session-a", cwd, "workspace-a", "bash", "go test ./..."); err != nil {
+		t.Fatalf("allow: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE pi_session_approval_rules (
+  device_id TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  canonical_cwd TEXT NOT NULL,
+  tool_kind TEXT NOT NULL,
+  scope_digest BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+) WITHOUT ROWID`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store = openTestPiApprovalStore(t, path)
+	defer store.Close()
+	assertPiApprovalAllowed(t, store, "device-a", "session-a", cwd, "bash", "go test ./...", false)
+}
+
+func TestPiApprovalStoreConcurrentMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE pi_session_approval_rules (
+  device_id TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  canonical_cwd TEXT NOT NULL,
+  tool_kind TEXT NOT NULL,
+  scope_digest BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+) WITHOUT ROWID`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			store, err := openPiApprovalStore(path)
+			if err == nil {
+				err = store.Close()
+			}
+			errs <- err
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestPiApprovalStoreDeleteAndClearSession(t *testing.T) {
 	store := openTestPiApprovalStore(t, filepath.Join(t.TempDir(), "state.db"))
 	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
 	for _, scope := range []string{"command one", "command two"} {
-		if err := store.AllowSession("device-a", "session-a", cwd, "bash", scope); err != nil {
+		if err := store.AllowSession("device-a", "session-a", cwd, "workspace-a", "bash", scope); err != nil {
 			t.Fatalf("allow session-a: %v", err)
 		}
 	}
-	if err := store.AllowSession("device-a", "session-b", cwd, "bash", "command three"); err != nil {
+	if err := store.AllowSession("device-a", "session-b", cwd, "workspace-a", "bash", "command three"); err != nil {
 		t.Fatalf("allow session-b: %v", err)
 	}
 
@@ -135,7 +258,7 @@ func TestPiApprovalStorePrunesOtherDevices(t *testing.T) {
 	store := openTestPiApprovalStore(t, filepath.Join(t.TempDir(), "state.db"))
 	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
 	for _, device := range []string{"device-current", "device-old-a", "device-old-b"} {
-		if err := store.AllowSession(device, "session-a", cwd, "write", "/outside/file"); err != nil {
+		if err := store.AllowSession(device, "session-a", cwd, "workspace-a", "write", "/outside/file"); err != nil {
 			t.Fatalf("allow %s: %v", device, err)
 		}
 	}
@@ -185,14 +308,17 @@ func TestPiApprovalStoreRejectsInvalidAndCorruptInputs(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := store.AllowSession(test.device, test.session, test.cwd, test.tool, test.scope); err == nil {
+			if err := store.AllowSession(test.device, test.session, test.cwd, "workspace-a", test.tool, test.scope); err == nil {
 				t.Fatal("AllowSession accepted invalid input")
 			}
-			allowed, err := store.IsAllowed(test.device, test.session, test.cwd, test.tool, test.scope)
+			allowed, err := store.IsAllowed(test.device, test.session, test.cwd, "workspace-a", test.tool, test.scope)
 			if err == nil || allowed {
 				t.Fatalf("IsAllowed = %v, %v; want false and error", allowed, err)
 			}
 		})
+	}
+	if err := store.AllowSession("device-a", "session-a", cwd, "", "bash", "true"); err == nil {
+		t.Fatal("AllowSession accepted an empty workspace identity")
 	}
 	if _, err := store.DeleteSession("", "session-a", cwd); err == nil {
 		t.Fatal("DeleteSession accepted invalid device")
@@ -202,16 +328,16 @@ func TestPiApprovalStoreRejectsInvalidAndCorruptInputs(t *testing.T) {
 	}
 
 	var nilStore *PiApprovalStore
-	if err := nilStore.AllowSession("device-a", "session-a", cwd, "bash", "true"); err == nil {
+	if err := nilStore.AllowSession("device-a", "session-a", cwd, "workspace-a", "bash", "true"); err == nil {
 		t.Fatal("nil store accepted write")
 	}
-	if allowed, err := nilStore.IsAllowed("device-a", "session-a", cwd, "bash", "true"); err == nil || allowed {
+	if allowed, err := nilStore.IsAllowed("device-a", "session-a", cwd, "workspace-a", "bash", "true"); err == nil || allowed {
 		t.Fatalf("nil store check = %v, %v; want false and error", allowed, err)
 	}
 	if err := store.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	if err := store.AllowSession("device-a", "session-a", cwd, "bash", "true"); err == nil {
+	if err := store.AllowSession("device-a", "session-a", cwd, "workspace-a", "bash", "true"); err == nil {
 		t.Fatal("closed store accepted write")
 	}
 
@@ -236,11 +362,11 @@ func TestPiApprovalStoreConcurrentAllowAndCheck(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			scope := fmt.Sprintf("command-%d", i)
-			if err := store.AllowSession("device-a", "session-a", cwd, "bash", scope); err != nil {
+			if err := store.AllowSession("device-a", "session-a", cwd, "workspace-a", "bash", scope); err != nil {
 				errs <- fmt.Errorf("allow %d: %w", i, err)
 				return
 			}
-			allowed, err := store.IsAllowed("device-a", "session-a", cwd, "bash", scope)
+			allowed, err := store.IsAllowed("device-a", "session-a", cwd, "workspace-a", "bash", scope)
 			if err != nil {
 				errs <- fmt.Errorf("check %d: %w", i, err)
 			} else if !allowed {
@@ -284,7 +410,7 @@ func TestPiApprovalStoreMigrationIsIdempotentAndCoexists(t *testing.T) {
 		t.Fatalf("coexisting row = %q, want /kept", kept)
 	}
 	var tableCount int
-	if err := store.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'pi_session_approval_rules'`).Scan(&tableCount); err != nil {
+	if err := store.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'pi_session_approval_rules_v2'`).Scan(&tableCount); err != nil {
 		t.Fatalf("check migration table: %v", err)
 	}
 	if tableCount != 1 {
@@ -356,7 +482,7 @@ func canonicalPiApprovalTestDir(t *testing.T, path string) string {
 
 func assertPiApprovalAllowed(t *testing.T, store *PiApprovalStore, device, session, cwd, tool, scope string, want bool) {
 	t.Helper()
-	allowed, err := store.IsAllowed(device, session, cwd, tool, scope)
+	allowed, err := store.IsAllowed(device, session, cwd, "workspace-a", tool, scope)
 	if err != nil {
 		t.Fatalf("check approval: %v", err)
 	}

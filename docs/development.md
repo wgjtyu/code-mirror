@@ -112,14 +112,14 @@ in standard macOS and Windows installation locations. On first Pi use it runs
 the pinned SDK dependencies. No Pi path settings are required.
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
-Code Mirror `pi-bridge.v7` JSONL protocol. Version 7 adds bounded pre-ready
-startup-stage diagnostics; version 6 added workspace-contained read-only tools.
-The protocol also supports the session catalog, text chat, bounded sequenced
-chat events, and native model catalog and selection operations. Agents still
-accept version 4 with model and tool capabilities disabled, version 5 with tool
-capabilities disabled, and version 6 without startup-stage frames. Do not
-configure the npm `pi` CLI, `pi.cmd`, or
-another CLI wrapper as the bridge.
+Code Mirror `pi-bridge.v8` JSONL protocol. Version 8 adds Agent-brokered
+`write`, `edit`, and `bash` tools with Pi-owned approvals; version 7 added
+bounded pre-ready startup-stage diagnostics, and version 6 added
+workspace-contained read-only tools. The protocol also supports the session
+catalog, text chat, bounded sequenced chat events, and native model catalog and
+selection operations. Agents still accept versions 4 through 7 with their
+reported capabilities disabled or reduced. Do not configure the npm `pi` CLI,
+`pi.cmd`, or another CLI wrapper as the bridge.
 
 Pi chat reads only literal API keys or OAuth records from the local Pi
 `auth.json`. Command-backed credentials are rejected and never executed. Model
@@ -127,8 +127,10 @@ responses expose only bounded identifiers, display names, token limits, and a
 reasoning flag. Provider credentials, URLs, headers, costs, sampling and
 compatibility data, native session IDs, and absolute workspace paths remain
 local. The `read`, `grep`, `find`, and `ls` tools are confined to the current
-workspace. Attachments, mutations, shell execution, extensions, prompt
-templates, and model invocation remain disabled.
+workspace. Workspace-contained `write` and `edit` operations execute through
+the Agent broker; external files and every shell command require a Web Inbox
+approval. Attachments, extensions, prompt templates, and direct SDK mutation or
+shell tools remain disabled.
 
 ## Verification
 

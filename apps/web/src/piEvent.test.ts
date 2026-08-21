@@ -34,12 +34,17 @@ describe("Pi chat events", () => {
     }]);
   });
 
-  it("rejects mutating tools and private paths", () => {
+  it("accepts redacted mutation tools and rejects private inputs", () => {
     const event = (tool: Record<string, unknown>) => JSON.stringify({ body: {
       type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle",
       messages: [{ id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z", tools: [tool] }],
     } });
-    expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "src/main.ts" }, status: "completed" }))).toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "src/main.ts" }, status: "completed" }))).not.toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "edit", input: { external: true }, status: "completed" }))).not.toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "bash", input: {}, status: "error", output: "failed" }))).not.toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "/private/file", content: "secret" }, status: "completed" }))).toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "src/main.ts" }, status: "completed", output: "" }))).toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "bash", input: { command: "secret" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "/Users/private/file" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "../private/file" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "\\private\\file" }, status: "completed" }))).toBeNull();

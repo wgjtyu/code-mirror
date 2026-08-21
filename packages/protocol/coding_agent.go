@@ -290,6 +290,15 @@ func (t *PiToolCall) UnmarshalJSON(data []byte) error {
 	if decoded.Input == nil {
 		return fmt.Errorf("PiToolCall input is required")
 	}
+	if decoded.Name == "write" || decoded.Name == "edit" {
+		var fields map[string]json.RawMessage
+		if err := decodeExactJSONValue(data, &fields); err != nil {
+			return err
+		}
+		if _, hasOutput := fields["output"]; hasOutput {
+			return fmt.Errorf("PiToolCall mutation output is not public")
+		}
+	}
 	*t = PiToolCall(decoded)
 	return nil
 }
@@ -307,7 +316,7 @@ func (t PiToolCall) Validate() error {
 	if t.Input == nil {
 		return fmt.Errorf("invalid pi tool input")
 	}
-	if len(t.Output) > MaxPiToolOutputBytes || strings.Contains(t.Output, "\x00") || (t.Status == "running" && t.Output != "") {
+	if len(t.Output) > MaxPiToolOutputBytes || strings.Contains(t.Output, "\x00") || (t.Status == "running" && t.Output != "") || ((t.Name == "write" || t.Name == "edit") && t.Output != "") {
 		return fmt.Errorf("invalid pi tool output")
 	}
 	encoded, err := json.Marshal(t.Input)

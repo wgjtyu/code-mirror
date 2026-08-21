@@ -1,7 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listPiApprovals } from "./api";
+import { listPiApprovals, RequestError } from "./api";
 import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
+import { acceptPiPromptSubmission, beginPiPromptSubmission } from "./piPromptTracking";
 import { useWebStore } from "./store";
 
 vi.mock("./api", async (importOriginal) => {
@@ -67,6 +68,7 @@ describe("usePiRealtimeEventStream approvals", () => {
       setSessionStatus: vi.fn(),
       refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),
       scrollMessagesToEndIfNearBottom: vi.fn(),
+      notifyTaskCompleted: vi.fn(),
       onApprovalDiscovered: discovered,
     }));
 
@@ -89,5 +91,77 @@ describe("usePiRealtimeEventStream approvals", () => {
     await waitFor(() => expect(listPiApprovals).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(useWebStore.getState().pendingPiApprovals).toEqual([]));
     unmount();
+  });
+
+  it("clears unsupported approval details and delegates idle completion", async () => {
+    useWebStore.getState().replacePendingPiApprovals("dev_1", "pis_1", [{
+      ...firstApproval,
+      deviceId: "dev_1",
+      projectPath: "/workspace/app",
+    }]);
+    vi.mocked(listPiApprovals).mockRejectedValue(new RequestError("unsupported", 501, "approval_operation_unsupported"));
+    const notifyTaskCompleted = vi.fn();
+    renderHook(() => usePiRealtimeEventStream({
+      auth: "authenticated",
+      backendKind: "pi",
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "pis_1",
+      selectedDeviceIdRef: { current: "dev_1" },
+      selectedSessionIdRef: { current: "pis_1" },
+      setEventState: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),
+      scrollMessagesToEndIfNearBottom: vi.fn(),
+      notifyTaskCompleted,
+    }));
+
+    sources[0].dispatchEvent(new MessageEvent("connected"));
+    await waitFor(() => expect(useWebStore.getState().pendingPiApprovals).toEqual([]));
+    sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+      type: "chat.resync",
+      sessionId: "pis_1",
+      epoch,
+      sequence: 2,
+      status: "idle",
+      messages: [],
+    } }) }));
+    expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_1");
+  });
+
+  it("does not complete a task from idle frames predating prompt acceptance", () => {
+    useWebStore.setState({ currentUserId: "user-a" });
+    const token = beginPiPromptSubmission("user-a", "dev_1", "pis_1");
+    const notifyTaskCompleted = vi.fn();
+    renderHook(() => usePiRealtimeEventStream({
+      auth: "authenticated",
+      backendKind: "pi",
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "pis_1",
+      selectedDeviceIdRef: { current: "dev_1" },
+      selectedSessionIdRef: { current: "pis_1" },
+      setEventState: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),
+      scrollMessagesToEndIfNearBottom: vi.fn(),
+      notifyTaskCompleted,
+    }));
+
+    sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+      type: "chat.resync", sessionId: "pis_1", epoch, sequence: 2, status: "idle", messages: [],
+    } }) }));
+    expect(notifyTaskCompleted).not.toHaveBeenCalled();
+    acceptPiPromptSubmission("user-a", "dev_1", "pis_1", token);
+    sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+      type: "chat.resync", sessionId: "pis_1", epoch, sequence: 3, status: "idle", messages: [],
+    } }) }));
+    expect(notifyTaskCompleted).not.toHaveBeenCalled();
+    sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+      type: "chat.resync", sessionId: "pis_1", epoch, sequence: 4, status: "busy", messages: [],
+    } }) }));
+    expect(notifyTaskCompleted).not.toHaveBeenCalled();
+    sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+      type: "chat.resync", sessionId: "pis_1", epoch, sequence: 5, status: "idle", messages: [],
+    } }) }));
+    expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_1");
   });
 });

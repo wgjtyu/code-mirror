@@ -7,6 +7,7 @@ import { opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParse
 import { SubAgentMessageListener } from "./messageRendering";
 import { OpencodeEvent } from "./useOpencodeEvents";
 import { type PendingPiApproval, useWebStore } from "./store";
+import { usePiBackgroundApprovalStreams } from "./usePiBackgroundApprovalStreams";
 import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
 
 type UseRealtimeEventStreamOptions = {
@@ -46,7 +47,7 @@ type UseRealtimeEventStreamOptions = {
 const DIRECT_HANDOFF_MAX_EVENTS = 256;
 const DIRECT_HANDOFF_MAX_BYTES = 1 << 20;
 
-type EventCursor = { epoch: string; sequence: number };
+type EventCursor = { epoch: string; sequence: number; status?: "busy" | "idle" };
 type BufferedEvent = { data: string; cursor: EventCursor };
 
 export function normalizeSnapshotReplay(data: string): string {
@@ -179,6 +180,14 @@ export function useRealtimeEventStream({
     setSessionStatus,
     refreshSnapshot: refreshSelectedSessionSnapshot,
     scrollMessagesToEndIfNearBottom,
+    notifyTaskCompleted,
+    onApprovalDiscovered: onPiApprovalDiscovered,
+  });
+  usePiBackgroundApprovalStreams({
+    auth,
+    selectedDeviceId,
+    selectedSessionId,
+    notifyTaskCompleted,
     onApprovalDiscovered: onPiApprovalDiscovered,
   });
 

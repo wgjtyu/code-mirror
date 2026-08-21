@@ -1335,7 +1335,7 @@ export type PiCodingAgentOperation =
 
 export type PiToolCall = {
   id: string;
-  name: 'read' | 'grep' | 'find' | 'ls';
+  name: 'read' | 'grep' | 'find' | 'ls' | 'write' | 'edit' | 'bash';
   input: Record<string, unknown>;
   status: 'running' | 'completed' | 'error';
   output?: string;

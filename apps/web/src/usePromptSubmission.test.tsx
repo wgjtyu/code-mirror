@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { opencode, promptPiChat, uploadAttachments } from "./api";
+import { listPiChatHistory, opencode, promptPiChat, uploadAttachments } from "./api";
 import type { BusyAction } from "./appTypes";
 import { usePromptSubmission, type UsePromptSubmissionOptions } from "./usePromptSubmission";
 import { useWebStore } from "./store";
@@ -9,6 +9,7 @@ vi.mock("./api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./api")>()),
   opencode: vi.fn(() => Promise.resolve({})),
   promptPiChat: vi.fn(() => Promise.resolve()),
+  listPiChatHistory: vi.fn(() => Promise.resolve({ messages: [], cursor: { epoch: "abcdefghijklmnop", sequence: 1 }, status: "busy" })),
   uploadAttachments: vi.fn(() => Promise.resolve({ attachments: [] })),
   logFrontend: vi.fn(() => Promise.resolve()),
 }));
@@ -17,6 +18,7 @@ const defaultOptions: UsePromptSubmissionOptions = {
   activeDirectory: "/project/a",
   addPendingTaskSession: vi.fn(),
   markPendingSessionActivity: vi.fn(),
+  notifyTaskCompleted: vi.fn(),
   attachmentsReady: true,
   busyAction: null,
   clearPromptDraft: vi.fn(),
@@ -128,14 +130,74 @@ describe("usePromptSubmission readiness guard", () => {
 });
 
 describe("usePromptSubmission Pi chat", () => {
+  beforeEach(() => {
+    useWebStore.setState({ pendingTaskSessionIds: [], pendingTaskSessions: {} });
+    vi.mocked(listPiChatHistory).mockReset().mockResolvedValue({ messages: [], cursor: { epoch: "abcdefghijklmnop", sequence: 1 }, status: "busy" });
+  });
   afterEach(() => { vi.mocked(promptPiChat).mockReset(); });
 
   it("sends Pi prompts without using the OpenCode prompt API", async () => {
-    const hook = setup({ selectedSessionId: "pis_1" });
+    const addPendingTaskSession = vi.fn();
+    const markPendingSessionActivity = vi.fn();
+    const hook = setup({ addPendingTaskSession, markPendingSessionActivity, selectedSessionId: "pis_1" });
     await act(async () => { await hook.result.current.submitPrompt(); });
 
     expect(promptPiChat).toHaveBeenCalledWith("dev-1", "pis_1", "hello");
     expect(opencode).not.toHaveBeenCalled();
+    expect(addPendingTaskSession).toHaveBeenCalledWith("pis_1", expect.objectContaining({ deviceId: "dev-1" }));
+    expect(markPendingSessionActivity).toHaveBeenCalledWith("pis_1");
+    hook.unmount();
+  });
+
+  it("marks Pi tasks before prompt acceptance and removes failed submissions", async () => {
+    let rejectPrompt!: (error: Error) => void;
+    vi.mocked(promptPiChat).mockReturnValue(new Promise((_, reject) => { rejectPrompt = reject; }));
+    const addPendingTaskSession = vi.fn((sessionId: string, task: { title?: string; projectPath?: string; deviceId?: string }) =>
+      useWebStore.getState().addPendingTaskSession(sessionId, task));
+    const hook = setup({ addPendingTaskSession, selectedSessionId: "pis_1" });
+    let submission!: Promise<void>;
+    act(() => { submission = hook.result.current.submitPrompt(); });
+
+    expect(useWebStore.getState().pendingTaskSessionIds).toContain("pis_1");
+    await act(async () => { rejectPrompt(new Error("failed")); await submission; });
+    expect(useWebStore.getState().pendingTaskSessionIds).not.toContain("pis_1");
+    hook.unmount();
+  });
+
+  it("does not resubmit while the Pi task is already pending", async () => {
+    useWebStore.getState().addPendingTaskSession("pis_1", { deviceId: "dev-1", projectPath: "/project/a" });
+    const hook = setup({ selectedSessionId: "pis_1" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+
+    expect(promptPiChat).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  it("reconciles completion immediately after Pi accepts the prompt", async () => {
+    vi.mocked(listPiChatHistory).mockResolvedValueOnce({ messages: [], cursor: { epoch: "abcdefghijklmnop", sequence: 2 }, status: "idle" });
+    const notifyTaskCompleted = vi.fn();
+    const hook = setup({ notifyTaskCompleted, selectedSessionId: "pis_1" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_1");
+    hook.unmount();
+  });
+
+  it("keeps later submissions blocked until acceptance history establishes a generation", async () => {
+    let resolveHistory!: (history: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+    vi.mocked(listPiChatHistory).mockReturnValue(new Promise((resolve) => { resolveHistory = resolve; }));
+    const addPendingTaskSession = vi.fn((sessionId: string, task: { title?: string; projectPath?: string; deviceId?: string }) =>
+      useWebStore.getState().addPendingTaskSession(sessionId, task));
+    const notifyTaskCompleted = vi.fn((sessionId: string) => useWebStore.getState().removePendingTaskSession(sessionId));
+    const hook = setup({ addPendingTaskSession, notifyTaskCompleted, selectedSessionId: "pis_1" });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+    await act(async () => { await hook.result.current.submitPrompt(); });
+    expect(promptPiChat).toHaveBeenCalledTimes(1);
+
+    await act(() => resolveHistory({ messages: [], cursor: { epoch: "abcdefghijklmnop", sequence: 2 }, status: "idle" }));
+    expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_1");
+    expect(useWebStore.getState().pendingTaskSessionIds).not.toContain("pis_1");
     hook.unmount();
   });
 

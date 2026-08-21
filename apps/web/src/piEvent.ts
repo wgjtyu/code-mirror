@@ -67,10 +67,11 @@ function parsePiTools(value: unknown): PiToolCall[] | null {
   for (const raw of value) {
     if (!raw || typeof raw !== "object") return null;
     const tool = raw as Record<string, unknown>;
-    if (typeof tool.id !== "string" || !/^[^\s/\\]{1,128}$/.test(tool.id) || (tool.name !== "read" && tool.name !== "grep" && tool.name !== "find" && tool.name !== "ls") || (tool.status !== "running" && tool.status !== "completed" && tool.status !== "error") || !isRecord(tool.input)) return null;
+    if (typeof tool.id !== "string" || !/^[^\s/\\]{1,128}$/.test(tool.id) || !isPiToolName(tool.name) || (tool.status !== "running" && tool.status !== "completed" && tool.status !== "error") || !isRecord(tool.input)) return null;
     let encodedInput = "";
     try { encodedInput = JSON.stringify(tool.input); } catch { return null; }
     if (utf8Bytes(encodedInput) > 16 * 1024 || !validPiToolInput(tool.name, tool.input)) return null;
+    if ((tool.name === "write" || tool.name === "edit") && Object.hasOwn(tool, "output")) return null;
     if (tool.output !== undefined && (typeof tool.output !== "string" || utf8Bytes(tool.output) > 32 * 1024 || tool.status === "running")) return null;
     tools.push({ id: tool.id, name: tool.name, input: tool.input, status: tool.status, ...(typeof tool.output === "string" && tool.output ? { output: tool.output } : {}) });
   }
@@ -78,6 +79,12 @@ function parsePiTools(value: unknown): PiToolCall[] | null {
 }
 
 function validPiToolInput(name: PiToolCall["name"], input: Record<string, unknown>) {
+  if (name === "bash") return Object.keys(input).length === 0;
+  if (name === "write" || name === "edit") {
+    if (Object.keys(input).length !== 1) return false;
+    if (input.external !== undefined) return input.external === true;
+    return typeof input.path === "string" && validPiPublicPath(input.path);
+  }
   const allowed = new Set(name === "grep"
     ? ["pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"]
     : name === "find" ? ["pattern", "path", "limit"] : name === "read" ? ["path", "offset", "limit"] : ["path", "limit"]);
@@ -91,12 +98,19 @@ function validPiToolInput(name: PiToolCall["name"], input: Record<string, unknow
     } else if (typeof value !== "string" || !value || utf8Bytes(value) > 4096 || value.includes("\0")) {
       return false;
     }
-    if (key === "path") {
-      const normalized = String(value).replaceAll("\\", "/");
-      if (normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized) || normalized.split("/").includes("..")) return false;
-    }
+    if (key === "path" && !validPiPublicPath(String(value))) return false;
   }
   return name === "read" ? typeof input.path === "string" : name === "grep" || name === "find" ? typeof input.pattern === "string" : true;
+}
+
+function isPiToolName(value: unknown): value is PiToolCall["name"] {
+  return value === "read" || value === "grep" || value === "find" || value === "ls" || value === "write" || value === "edit" || value === "bash";
+}
+
+function validPiPublicPath(value: string): boolean {
+  if (!value || utf8Bytes(value) > 4096 || value.includes("\0")) return false;
+  const normalized = value.replaceAll("\\", "/");
+  return !normalized.startsWith("/") && !/^[A-Za-z]:/.test(normalized) && !normalized.split("/").includes("..");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -60,6 +60,6 @@ describe("usePiApprovalResponses", () => {
     useWebStore.setState({ pendingPiApprovals: [approval] });
     await act(() => result.current.clearSessionApprovals());
     expect(clearPiApprovals).toHaveBeenCalledWith("dev_1", "pis_1");
-    expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
+    expect(useWebStore.getState().pendingPiApprovals).toEqual([approval]);
   });
 });

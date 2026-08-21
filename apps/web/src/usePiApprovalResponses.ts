@@ -69,7 +69,6 @@ export function usePiApprovalResponses({
     setError("");
     try {
       await clearPiApprovals(deviceId, sessionId);
-      useWebStore.getState().replacePendingPiApprovals(deviceId, sessionId, []);
       return true;
     } catch (error) {
       if (error instanceof RequestError && error.status === 404) {

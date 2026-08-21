@@ -97,6 +97,11 @@ test('chat history redacts mutation content, commands, external paths, outputs, 
   ])
   assert.doesNotMatch(JSON.stringify(messages), /SECRET|private|pitr_native/)
   assert.ok(messages[0].tools?.every((tool) => /^pit_[A-Za-z0-9_-]{32}$/.test(tool.id)))
+
+  const driveRelative = normalizeTextMessages([{ role: 'assistant', content: [
+    { type: 'toolCall', id: 'pitr_drive', name: 'write', arguments: { path: 'C:private/file.ts', content: 'secret' } },
+  ], timestamp: 1 }], '/work/proj')
+  assert.deepEqual(driveRelative[0].tools?.[0].input, { external: true })
 })
 
 test('chat tools register in v8 order and broker read, write, edit, and bash without local effects', async () => {
@@ -449,6 +454,9 @@ test('close invalidates delayed bridge settlement events', async () => {
   await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })
   await bridge.handle('session.create', { cwd: '/work/proj' })
   await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'hello' })
+  const acceptedHistory = await bridge.handle('chat.history', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  assert.equal((acceptedHistory.body as { status: string }).status, 'busy')
+  assert.equal((acceptedHistory.body as { cursor: { sequence: number } }).cursor.sequence, 1)
   await new Promise((resolve) => setImmediate(resolve))
 
   await bridge.handle('session.close', { cwd: '/work/proj', sessionId: 'pi_chat' })
@@ -456,7 +464,7 @@ test('close invalidates delayed bridge settlement events', async () => {
   await new Promise((resolve) => setImmediate(resolve))
   await new Promise((resolve) => setImmediate(resolve))
 
-  assert.equal(historyCalls, 1)
+  assert.equal(historyCalls, 2)
   assert.equal(catalog.activeEntry('/work/proj', 'pi_chat'), undefined)
 })
 

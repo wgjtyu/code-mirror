@@ -179,6 +179,24 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 	}
 }
 
+func TestPiToolBrokerCreatesNestedExternalWrite(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	target := filepath.Join(t.TempDir(), "nested", "deeper", "file.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_nested_external", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: target, Content: "external"}})
+	approval := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+		t.Fatalf("respond once = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("nested external write = %#v", result)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "external" {
+		t.Fatalf("written file = %q, %v", data, err)
+	}
+}
+
 func TestPiToolBrokerBashPendingAndCancel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell assertion is POSIX-specific")
@@ -250,6 +268,89 @@ func TestPiBoundToolPathRejectsRetargeting(t *testing.T) {
 	}
 }
 
+func TestPiEditUsesPinnedFileAfterPathReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("renaming an open file is platform-specific")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "target.txt")
+	original := filepath.Join(root, "original.txt")
+	if err := os.WriteFile(target, []byte("old content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolvePiToolPath(root, target, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := bindPiToolPath(piToolSessionScope{cwd: root, info: info}, resolved, protocol.PiApprovalToolEdit, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
+	if err := bound.revalidate(resolved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(target, original); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := executePiEdit(bound, []piToolEdit{{OldText: "old", NewText: "new"}}); err == nil {
+		t.Fatal("edit replaced a different directory entry")
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "replacement" {
+		t.Fatalf("replacement file = %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(original); err != nil || string(data) != "old content" {
+		t.Fatalf("pinned file = %q, %v", data, err)
+	}
+}
+
+func TestPiEditDoesNotModifyHardLinkAliases(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "alias.txt")
+	target := filepath.Join(root, "target.txt")
+	if err := os.WriteFile(external, []byte("old content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(external, target); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolvePiToolPath(root, target, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := bindPiToolPath(piToolSessionScope{cwd: root, info: info}, resolved, protocol.PiApprovalToolEdit, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
+	if err := executePiEdit(bound, []piToolEdit{{OldText: "old", NewText: "new"}}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new content" {
+		t.Fatalf("edited path = %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(external); err != nil || string(data) != "old content" {
+		t.Fatalf("external alias = %q, %v", data, err)
+	}
+}
+
 func TestPiRootedWriteDoesNotFollowInsertedSymlinks(t *testing.T) {
 	root := t.TempDir()
 	root, err := filepath.EvalSymlinks(root)
@@ -284,7 +385,7 @@ func TestPiRootedWriteDoesNotFollowInsertedSymlinks(t *testing.T) {
 	if err := os.Symlink(secret, target); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if err := atomicPiWrite(bound.root, bound.name, []byte("changed"), 0, true); err == nil {
+	if err := atomicPiWrite(bound.root, bound.name, []byte("changed"), 0, resolved.info); err == nil {
 		t.Fatal("rooted write followed a replacement symlink")
 	}
 	data, err := os.ReadFile(secret)
@@ -304,11 +405,34 @@ func TestPiRootedWriteDoesNotFollowInsertedSymlinks(t *testing.T) {
 	if err := os.Symlink(external, filepath.Join(root, "nested")); err != nil {
 		t.Skipf("directory symlink unavailable: %v", err)
 	}
-	if err := atomicPiWrite(nestedBound.root, nestedBound.name, []byte("escape"), 0, false); err == nil {
+	if err := atomicPiWrite(nestedBound.root, nestedBound.name, []byte("escape"), 0, nil); err == nil {
 		t.Fatal("rooted nested write escaped through a symlink")
 	}
 	if _, err := os.Stat(filepath.Join(external, "file.txt")); !os.IsNotExist(err) {
 		t.Fatalf("escaped file exists: %v", err)
+	}
+
+	sibling := filepath.Join(root, "sibling")
+	if err := os.Mkdir(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	internal, err := resolvePiToolPath(root, "nested-internal/file.txt", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	internalBound, err := bindPiToolPath(piToolSessionScope{cwd: root, info: info}, internal, protocol.PiApprovalToolWrite, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer internalBound.Close()
+	if err := os.Symlink(sibling, filepath.Join(root, "nested-internal")); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	if err := atomicPiWrite(internalBound.root, internalBound.name, []byte("redirect"), 0, nil); err == nil {
+		t.Fatal("rooted nested write followed an internal symlink")
+	}
+	if _, err := os.Stat(filepath.Join(sibling, "file.txt")); !os.IsNotExist(err) {
+		t.Fatalf("redirected file exists: %v", err)
 	}
 }
 
@@ -331,7 +455,10 @@ func TestRegisterToolSessionClearsRulesWhenWorkspaceIdentityChanges(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AllowSession("device-test", "session-test", cwd, protocol.PiApprovalToolBash, "pwd"); err != nil {
+	rt.mu.Lock()
+	workspaceID := rt.sessionScopes["session-test"].identity
+	rt.mu.Unlock()
+	if err := store.AllowSession("device-test", "session-test", cwd, workspaceID, protocol.PiApprovalToolBash, "pwd"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Rename(cwd, cwd+"-old"); err != nil {
@@ -343,7 +470,7 @@ func TestRegisterToolSessionClearsRulesWhenWorkspaceIdentityChanges(t *testing.T
 	if err := rt.registerToolSession("session-test", cwd); err == nil {
 		t.Fatal("replacement workspace retained the session scope")
 	}
-	allowed, err := store.IsAllowed("device-test", "session-test", cwd, protocol.PiApprovalToolBash, "pwd")
+	allowed, err := store.IsAllowed("device-test", "session-test", cwd, workspaceID, protocol.PiApprovalToolBash, "pwd")
 	if err != nil || allowed {
 		t.Fatalf("replacement workspace retained approval: allowed=%t err=%v", allowed, err)
 	}

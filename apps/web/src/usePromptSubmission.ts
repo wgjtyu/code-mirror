@@ -1,8 +1,9 @@
 import { FormEvent, KeyboardEvent, useEffect, useRef } from "react";
-import { FilePartInput, Session, isValidPiSessionId, logFrontend, opencode, promptPiChat, uploadAttachments } from "./api";
+import { FilePartInput, Session, isValidPiSessionId, listPiChatHistory, logFrontend, opencode, promptPiChat, uploadAttachments } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage } from "./appHelpers";
 import { isSendShortcutEvent } from "./modelUtils";
+import { acceptPiPromptSubmission, beginPiPromptSubmission, endPiPromptSubmission, settlePiPromptSubmission } from "./piPromptTracking";
 import { type AttachmentDraftIdentity, PromptAgent, type SelectedModel, type SendShortcut, useWebStore } from "./store";
 
 type AttachmentTarget = AttachmentDraftIdentity & { token: string };
@@ -11,6 +12,7 @@ export type UsePromptSubmissionOptions = {
   activeDirectory: string;
   addPendingTaskSession: (sessionID: string, task: { title?: string; projectPath?: string; deviceId?: string }) => void;
   markPendingSessionActivity: (sessionID: string) => void;
+  notifyTaskCompleted: (sessionID: string) => void;
   attachmentsReady: boolean;
   busyAction: BusyAction | null;
   clearPromptDraft: (sessionID: string) => void;
@@ -42,6 +44,7 @@ export function usePromptSubmission({
   activeDirectory,
   addPendingTaskSession,
   markPendingSessionActivity,
+  notifyTaskCompleted,
   attachmentsReady,
   busyAction,
   clearPromptDraft,
@@ -128,6 +131,10 @@ export function usePromptSubmission({
     if (piSession ? !prompt.trim() : !prompt.trim() && promptAttachments.length === 0) return;
     if (selectedSessionViewOnly) return;
     if (piSession && piModelChangePending) return;
+    if (piSession) {
+      const store = useWebStore.getState();
+      if (store.pendingTaskSessions[selectedSessionId] || store.pendingTaskSessionIds.includes(selectedSessionId)) return;
+    }
     if (busyAction === "sendPrompt") return;
     const requestGeneration = ++submissionGenerationRef.current;
     const requestDeviceId = selectedDeviceId;
@@ -158,13 +165,39 @@ export function usePromptSubmission({
     const projectRefreshApplicable = () =>
       identityIsCurrent()
       && useWebStore.getState().activeProjectPath === requestDirectory;
+    const markTaskPending = () => {
+      const title = resolveSessionTitle(requestSessionId);
+      const projectPath = selectedSession?.directory || requestDirectory;
+      addPendingTaskSession(requestSessionId, { title, projectPath, deviceId: requestDeviceId });
+      markPendingSessionActivity(requestSessionId);
+      void logFrontend("info", "task session marked pending", { projectPath, sessionID: requestSessionId, title });
+    };
     setBusyAction("sendPrompt");
     ownedBusyActionRef.current = "sendPrompt";
     setError("");
     try {
       if (isValidPiSessionId(requestSessionId)) {
-        await promptPiChat(requestDeviceId, requestSessionId, requestText);
-        if (currentUserIdRef.current !== requestUserId) return;
+        const submissionToken = beginPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId);
+        try {
+          markTaskPending();
+          await promptPiChat(requestDeviceId, requestSessionId, requestText);
+        } catch (error) {
+          endPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);
+          if (currentUserIdRef.current === requestUserId) useWebStore.getState().removePendingTaskSession(requestSessionId);
+          throw error;
+        }
+        acceptPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);
+        if (currentUserIdRef.current !== requestUserId) {
+          endPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);
+          return;
+        }
+        void listPiChatHistory(requestDeviceId, requestSessionId).then((history) => {
+          if (settlePiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken, history.cursor)
+            && currentUserIdRef.current === requestUserId
+            && history.status === "idle") notifyTaskCompleted(requestSessionId);
+        }).catch((error) => {
+          void logFrontend("warn", "Pi prompt completion reconciliation failed", { message: errorMessage(error), sessionID: requestSessionId });
+        });
         clearPromptDraft(requestSessionId);
         if (identityIsCurrent()) {
           scrollMessagesToEnd();
@@ -212,15 +245,7 @@ export function usePromptSubmission({
         }, 500);
         delayedRefreshTimersRef.current.push(timer);
       }
-      const pendingTaskTitle = resolveSessionTitle(requestSessionId);
-      const pendingTaskProjectPath = selectedSession?.directory || requestDirectory;
-      addPendingTaskSession(requestSessionId, {
-        title: pendingTaskTitle,
-        projectPath: pendingTaskProjectPath,
-        deviceId: requestDeviceId,
-      });
-      markPendingSessionActivity(requestSessionId);
-      void logFrontend("info", "task session marked pending", { projectPath: pendingTaskProjectPath, sessionID: requestSessionId, title: pendingTaskTitle });
+      markTaskPending();
       const isStillSelectedForSessionA =
         useWebStore.getState().selectedDeviceId === requestDeviceId
         && useWebStore.getState().selectedSessionId === requestSessionId;

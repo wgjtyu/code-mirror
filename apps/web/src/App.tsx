@@ -1357,6 +1357,7 @@ export function App() {
       addPendingTaskSession,
       markPendingSessionActivity: (sessionID: string) =>
         markPendingSessionActivityRef.current(sessionID),
+      notifyTaskCompleted,
       attachmentsReady: composerAttachmentsReady,
       busyAction,
       clearPromptDraft,

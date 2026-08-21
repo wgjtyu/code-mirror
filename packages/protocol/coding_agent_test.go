@@ -239,6 +239,7 @@ func TestPiToolMessageValidate(t *testing.T) {
 	for name, tool := range map[string]PiToolCall{
 		"write missing scope": {ID: "pit_1", Name: "write", Input: map[string]any{}, Status: "completed"},
 		"write private input": {ID: "pit_1", Name: "write", Input: map[string]any{"path": "src/main.go", "content": "secret"}, Status: "completed"},
+		"write output":        {ID: "pit_1", Name: "write", Input: map[string]any{"path": "src/main.go"}, Status: "completed", Output: "secret"},
 		"edit false external": {ID: "pit_1", Name: "edit", Input: map[string]any{"external": false}, Status: "completed"},
 		"bash private input":  {ID: "pit_1", Name: "bash", Input: map[string]any{"command": "secret"}, Status: "completed"},
 		"absolute path":       {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file"}, Status: "completed"},
@@ -272,10 +273,11 @@ func TestPiToolMessageValidate(t *testing.T) {
 		t.Fatal("duplicate tool id accepted")
 	}
 	for name, body := range map[string]string{
-		"missing input": `{"id":"pit_1","name":"ls","status":"completed"}`,
-		"null input":    `{"id":"pit_1","name":"ls","input":null,"status":"completed"}`,
-		"case alias":    `{"id":"pit_1","name":"ls","Input":{},"status":"completed"}`,
-		"unknown field": `{"id":"pit_1","name":"ls","input":{},"status":"completed","nativeId":"private"}`,
+		"missing input":   `{"id":"pit_1","name":"ls","status":"completed"}`,
+		"null input":      `{"id":"pit_1","name":"ls","input":null,"status":"completed"}`,
+		"case alias":      `{"id":"pit_1","name":"ls","Input":{},"status":"completed"}`,
+		"mutation output": `{"id":"pit_1","name":"write","input":{"path":"src/main.go"},"status":"completed","output":""}`,
+		"unknown field":   `{"id":"pit_1","name":"ls","input":{},"status":"completed","nativeId":"private"}`,
 	} {
 		var tool PiToolCall
 		if err := json.Unmarshal([]byte(body), &tool); err == nil {

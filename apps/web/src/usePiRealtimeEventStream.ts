@@ -1,11 +1,14 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
 import { isValidPiSessionId, listPiApprovals, piEventsURL, supportsPi, type BackendKind, type PiApprovalEvent } from "./api";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
+import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement, piChatMessagesToBundles, type PiChatReplacement } from "./piEvent";
+import { getDeviceSessionInfo } from "./pending";
+import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { sessionKey } from "./sessionKeys";
 import { type PendingPiApproval, useWebStore } from "./store";
 
-type EventCursor = { epoch: string; sequence: number };
+type EventCursor = { epoch: string; sequence: number; status?: "busy" | "idle" };
 
 type UsePiRealtimeEventStreamOptions = {
   auth: string;
@@ -18,6 +21,7 @@ type UsePiRealtimeEventStreamOptions = {
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
   refreshSnapshot: () => Promise<EventCursor>;
   scrollMessagesToEndIfNearBottom: () => void;
+  notifyTaskCompleted: (sessionId: string) => void;
   onApprovalDiscovered?: (approval: PendingPiApproval) => void;
 };
 
@@ -35,16 +39,20 @@ export function usePiRealtimeEventStream({
   setSessionStatus,
   refreshSnapshot,
   scrollMessagesToEndIfNearBottom,
+  notifyTaskCompleted,
   onApprovalDiscovered,
 }: UsePiRealtimeEventStreamOptions): void {
+  const currentUserId = useWebStore((state) => state.currentUserId);
   const refreshSnapshotRef = useRef(refreshSnapshot);
   const setSessionStatusRef = useRef(setSessionStatus);
   const scrollMessagesRef = useRef(scrollMessagesToEndIfNearBottom);
   const onApprovalDiscoveredRef = useRef(onApprovalDiscovered);
+  const notifyTaskCompletedRef = useRef(notifyTaskCompleted);
   refreshSnapshotRef.current = refreshSnapshot;
   setSessionStatusRef.current = setSessionStatus;
   scrollMessagesRef.current = scrollMessagesToEndIfNearBottom;
   onApprovalDiscoveredRef.current = onApprovalDiscovered;
+  notifyTaskCompletedRef.current = notifyTaskCompleted;
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !supportsPi(backendKind) || !isValidPiSessionId(selectedSessionId)) return;
@@ -63,9 +71,11 @@ export function usePiRealtimeEventStream({
     let approvalSnapshotGeneration = 0;
     const trustedDeviceId = selectedDeviceId;
     const trustedSessionId = selectedSessionId;
+    const trustedUserId = currentUserId;
     const isCurrent = () => !cancelled
       && selectedDeviceIdRef.current === trustedDeviceId
-      && selectedSessionIdRef.current === trustedSessionId;
+      && selectedSessionIdRef.current === trustedSessionId
+      && useWebStore.getState().currentUserId === trustedUserId;
     const applyReplacement = (replacement: PiChatReplacement) => {
       if (!isCurrent() || !cursor || replacement.epoch !== cursor.epoch || replacement.sequence !== cursor.sequence + 1) return false;
       cursor = { epoch: replacement.epoch, sequence: replacement.sequence };
@@ -74,6 +84,15 @@ export function usePiRealtimeEventStream({
       store.setSessionMessageCache(sessionKey(trustedDeviceId, trustedSessionId), messages);
       store.setMessages(messages);
       setSessionStatusRef.current(replacement.status);
+      const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
+      if (replacement.status === "busy" && promptSubmission) {
+        settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, replacement);
+      }
+      if (replacement.status === "idle"
+        && !isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId)
+        && isPiCompletionAfterFloor(trustedUserId, trustedDeviceId, trustedSessionId, replacement)) {
+        notifyTaskCompletedRef.current(trustedSessionId);
+      }
       scrollMessagesRef.current();
       return true;
     };
@@ -91,7 +110,7 @@ export function usePiRealtimeEventStream({
     const replaceApprovals = (approvals: PiApprovalEvent["approvals"]) => {
       const store = useWebStore.getState();
       const known = new Set(store.pendingPiApprovals.filter((item) => item.deviceId === trustedDeviceId && item.sessionId === trustedSessionId).map((item) => item.id));
-      const projectPath = store.sessionProjectIndex[trustedSessionId]?.projectPath || "";
+      const projectPath = getDeviceSessionInfo(store.sessionProjectIndex[trustedSessionId], trustedDeviceId)?.projectPath || "";
       const pending = approvals.map((approval) => pendingPiApproval(approval, trustedDeviceId, projectPath));
       for (const approval of pending) if (!known.has(approval.id)) onApprovalDiscoveredRef.current?.(approval);
       store.replacePendingPiApprovals(trustedDeviceId, trustedSessionId, pending);
@@ -143,8 +162,11 @@ export function usePiRealtimeEventStream({
             break;
           }
         }
-      } catch {
+      } catch (error) {
         approvalCursor = undefined;
+        if (isCurrent() && generation === approvalSnapshotGeneration && isDefinitivePiApprovalError(error)) {
+          useWebStore.getState().replacePendingPiApprovals(trustedDeviceId, trustedSessionId, []);
+        }
       } finally {
         approvalSnapshotInFlight = false;
         if (approvalSnapshotQueued && isCurrent()) void refreshApprovalSnapshot();
@@ -158,10 +180,23 @@ export function usePiRealtimeEventStream({
       }
       snapshotInFlight = true;
       snapshotQueued = false;
+      const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
+      const protectedAtStart = isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId);
+      const promptGeneration = piPromptGeneration(trustedUserId, trustedDeviceId, trustedSessionId);
       try {
         const boundary = await refreshSnapshotRef.current();
         if (!isCurrent() || !boundary.epoch || boundary.sequence < 0) return;
         cursor = boundary;
+        let settledPrompt = false;
+        if (promptSubmission) {
+          settledPrompt = Boolean(boundary.status) && settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, boundary);
+        }
+        const generationStable = piPromptGeneration(trustedUserId, trustedDeviceId, trustedSessionId) === promptGeneration;
+        const unprotected = !isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId);
+        if (boundary.status === "idle" && (settledPrompt
+          || (unprotected && generationStable && (!protectedAtStart || Boolean(promptSubmission))))) {
+          notifyTaskCompletedRef.current(trustedSessionId);
+        }
         const replay = buffered;
         buffered = [];
         bufferedBytes = 0;
@@ -209,6 +244,15 @@ export function usePiRealtimeEventStream({
       }
       const bytes = new TextEncoder().encode(data).byteLength;
       if (replacement.type === "chat.resync") {
+        const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
+        if (replacement.status === "busy" && promptSubmission) {
+          settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, replacement);
+        }
+        if (replacement.status === "idle"
+          && !isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId)
+          && isPiCompletionAfterFloor(trustedUserId, trustedDeviceId, trustedSessionId, replacement)) {
+          notifyTaskCompletedRef.current(trustedSessionId);
+        }
         cursor = undefined;
         buffered = [];
         bufferedBytes = 0;
@@ -262,12 +306,12 @@ export function usePiRealtimeEventStream({
       approvalBuffered = [];
       approvalBufferedBytes = 0;
       approvalSnapshotGeneration++;
+      void refreshApprovalSnapshot();
       setEventState("reconnecting");
     };
     return () => {
       cancelled = true;
       source.close();
-      useWebStore.getState().replacePendingPiApprovals(trustedDeviceId, trustedSessionId, []);
     };
-  }, [auth, backendKind, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
+  }, [auth, backendKind, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
 }

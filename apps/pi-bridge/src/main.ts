@@ -1182,7 +1182,7 @@ function publicMutationToolInput(value: unknown, cwd: string): Record<string, un
 }
 
 function portableAbsolutePath(value: string): boolean {
-  return isAbsolute(value) || /^[A-Za-z]:[/\\]/.test(value) || /^[/\\]/.test(value)
+  return isAbsolute(value) || /^[A-Za-z]:/.test(value) || /^[/\\]/.test(value)
 }
 
 function publicToolPath(value: unknown, cwd: string): string {
@@ -1482,13 +1482,13 @@ export class PiBridge {
     const key = activeKey(cwd, sessionId)
     if (this.closedSessions.has(key)) return
     const generation = this.sessionEventGenerations.get(key) || 0
+    const sequence = (this.eventSequences.get(sessionId) || 0) + 1
+    this.eventSequences.set(sessionId, sequence)
     this.eventTail = this.eventTail.then(async () => {
       if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
       try {
         const { messages } = await this.catalog.chatHistory({ sessionId, cwd })
         if (this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
-        const sequence = (this.eventSequences.get(sessionId) || 0) + 1
-        this.eventSequences.set(sessionId, sequence)
         const body = { type: 'chat.replaced', sessionId, epoch: this.eventEpoch, sequence, status, messages }
         let encoded = JSON.stringify({ kind: 'event', event: 'pi', body })
         if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {

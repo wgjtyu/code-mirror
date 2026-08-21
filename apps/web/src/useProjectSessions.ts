@@ -2084,7 +2084,7 @@ export function useProjectSessions({
     force?: boolean;
     signal?: AbortSignal;
   };
-  type RealtimeSnapshotBoundary = { epoch: string; sequence: number };
+  type RealtimeSnapshotBoundary = { epoch: string; sequence: number; status?: "busy" | "idle" };
   function loadMessages(sessionId: string | undefined, options: LoadMessagesOptions & { realtimeSnapshot: true }): Promise<RealtimeSnapshotBoundary>;
   function loadMessages(sessionId?: string, options?: LoadMessagesOptions): Promise<void>;
   async function loadMessages(
@@ -2195,7 +2195,7 @@ export function useProjectSessions({
         setOlderMessagesAvailable(sessionId, false);
         setSessionStatus(history.status);
         if (options.scrollToEnd !== false) scrollMessagesToEnd();
-        if (options.realtimeSnapshot) return history.cursor;
+        if (options.realtimeSnapshot) return { ...history.cursor, status: history.status };
         return;
       }
       const result = await opencodeWithMeta<MessageBundle[]>(
