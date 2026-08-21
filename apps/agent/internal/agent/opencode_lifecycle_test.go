@@ -229,6 +229,18 @@ func waitForPort(t *testing.T, host string, port int, d time.Duration) {
 	t.Fatalf("port %s did not open in time", addr)
 }
 
+// freeTestPort returns an OS-assigned ephemeral port that is currently free.
+func freeTestPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
 func portFree(host string, port int) bool {
 	conn, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
@@ -339,6 +351,7 @@ func TestInvalidateRestoredMismatchPreserves(t *testing.T) {
 		return map[string]string{ownershipEnvVar: "wrong-token"}, nil
 	}
 	manager, store := newFakeManagerWithEnv(t, env)
+	manager.processAlive = func(int) bool { return true }
 	serveRoot := root
 	setServes(t, manager, serveRoot, &ServeInstance{ServeRoot: serveRoot, Host: "127.0.0.1", Port: 4600})
 	setRestored(t, manager, serveRoot, restoredProcess{PID: 999901, Token: "expected-token"})
@@ -359,6 +372,7 @@ func TestInvalidateRestoredMismatchPreserves(t *testing.T) {
 func TestInvalidateRestoredNoTokenPreserves(t *testing.T) {
 	root := t.TempDir()
 	manager, store := newFakeManagerWithEnv(t, nil)
+	manager.processAlive = func(int) bool { return true }
 	serveRoot := root
 	setServes(t, manager, serveRoot, &ServeInstance{ServeRoot: serveRoot, Host: "127.0.0.1", Port: 4601})
 	setRestored(t, manager, serveRoot, restoredProcess{PID: 999902, Token: ""})
@@ -382,6 +396,7 @@ func TestInvalidateRestoredUnverifiablePreserves(t *testing.T) {
 		return nil, errors.New("permission denied")
 	}
 	manager, store := newFakeManagerWithEnv(t, env)
+	manager.processAlive = func(int) bool { return true }
 	serveRoot := root
 	setServes(t, manager, serveRoot, &ServeInstance{ServeRoot: serveRoot, Host: "127.0.0.1", Port: 4602})
 	setRestored(t, manager, serveRoot, restoredProcess{PID: 999903, Token: "tok"})
@@ -396,6 +411,38 @@ func TestInvalidateRestoredUnverifiablePreserves(t *testing.T) {
 	}
 	if _, ok := restoredRow(t, store, serveRoot); !ok {
 		t.Fatal("expected store row preserved when unverifiable")
+	}
+}
+
+// TestInvalidateRestoredRetiresDeadProcess verifies that a restored record
+// whose process is dead is retired without ownership proof: the stale endpoint
+// is dropped so the proxy's retry can start a fresh serve. This is the runtime
+// self-heal for a restored serve that died after restore.
+func TestInvalidateRestoredRetiresDeadProcess(t *testing.T) {
+	root := t.TempDir()
+	env := func(pid int) (map[string]string, error) {
+		return nil, errors.New("nope")
+	}
+	manager, store := newFakeManagerWithEnv(t, env)
+	manager.processAlive = func(int) bool { return false }
+	serveRoot := root
+	port := freeTestPort(t)
+	setServes(t, manager, serveRoot, &ServeInstance{ServeRoot: serveRoot, Host: "127.0.0.1", Port: port})
+	setRestored(t, manager, serveRoot, restoredProcess{PID: 999932, Token: "stale"})
+	if err := store.upsert(persistedOpencodeServe{ServeRoot: serveRoot, Host: "127.0.0.1", Port: port, PID: 999932, OwnershipToken: "stale"}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if !manager.InvalidateRestored(serveRoot) {
+		t.Fatal("expected InvalidateRestored to retire dead restored process")
+	}
+	if _, ok := getRestored(t, manager, serveRoot); ok {
+		t.Fatal("expected restored tracking removed")
+	}
+	if _, ok := getServe(t, manager, serveRoot); ok {
+		t.Fatal("expected serves tracking removed")
+	}
+	if _, ok := restoredRow(t, store, serveRoot); ok {
+		t.Fatal("expected store row removed")
 	}
 }
 
@@ -460,6 +507,7 @@ func TestAttachStoreUnhealthyUnverifiedPreserves(t *testing.T) {
 		return map[string]string{ownershipEnvVar: "wrong"}, nil
 	}
 	manager.healthy = func(context.Context, string) (bool, error) { return false, nil }
+	manager.processAlive = func(int) bool { return true }
 	serveRoot, err := manager.serveRoot()
 	if err != nil {
 		t.Fatalf("serveRoot: %v", err)
@@ -478,6 +526,33 @@ func TestAttachStoreUnhealthyUnverifiedPreserves(t *testing.T) {
 	}
 }
 
+// TestAttachStoreRetiresDeadProcessServe verifies that an unhealthy restored
+// record whose process no longer exists is retired and its store row deleted,
+// so EnsureRunning can start a fresh serve instead of trusting a dead endpoint.
+func TestAttachStoreRetiresDeadProcessServe(t *testing.T) {
+	store := newTestServeStore(t)
+	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4500, WorkspaceRoots: []string{t.TempDir()}})
+	manager.healthy = func(context.Context, string) (bool, error) { return false, nil }
+	manager.processAlive = func(int) bool { return false }
+	serveRoot, err := manager.serveRoot()
+	if err != nil {
+		t.Fatalf("serveRoot: %v", err)
+	}
+	port := freeTestPort(t)
+	if err := store.upsert(persistedOpencodeServe{ServeRoot: serveRoot, Host: "127.0.0.1", Port: port, PID: 999931, OwnershipToken: "stale"}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := manager.AttachStore(store); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	if _, ok := getRestored(t, manager, serveRoot); ok {
+		t.Fatal("expected dead-process serve retired, not restored")
+	}
+	if _, ok := restoredRow(t, store, serveRoot); ok {
+		t.Fatal("expected store row deleted after dead-process retirement")
+	}
+}
+
 // ---- StopAll ----
 
 func TestStopAllRetiresVerifiedPreservesUnverified(t *testing.T) {
@@ -492,6 +567,7 @@ func TestStopAllRetiresVerifiedPreservesUnverified(t *testing.T) {
 		return nil, errors.New("nope")
 	}
 	manager, store := newFakeManagerWithEnv(t, env)
+	manager.processAlive = func(int) bool { return true }
 	verifiedRoot := root + "/verified"
 	unverifiedRoot := root + "/unverified"
 	setServes(t, manager, verifiedRoot, &ServeInstance{ServeRoot: verifiedRoot, Host: "127.0.0.1", Port: port})
@@ -519,6 +595,32 @@ func TestStopAllRetiresVerifiedPreservesUnverified(t *testing.T) {
 	}
 	if _, ok := restoredRow(t, store, unverifiedRoot); !ok {
 		t.Fatal("expected unverified store row preserved")
+	}
+}
+
+// TestStopAllRetiresDeadProcessServe verifies that a restored record whose
+// process is dead is retired by StopAll (tracking and store row removed) so a
+// fresh serve can be started instead of a dead endpoint being preserved.
+func TestStopAllRetiresDeadProcessServe(t *testing.T) {
+	root := t.TempDir()
+	manager, store := newFakeManagerWithEnv(t, nil)
+	manager.processAlive = func(int) bool { return false }
+	serveRoot := root
+	port := freeTestPort(t)
+	setServes(t, manager, serveRoot, &ServeInstance{ServeRoot: serveRoot, Host: "127.0.0.1", Port: port})
+	setRestored(t, manager, serveRoot, restoredProcess{PID: 999933, Token: "stale"})
+	if err := store.upsert(persistedOpencodeServe{ServeRoot: serveRoot, Host: "127.0.0.1", Port: port, PID: 999933, OwnershipToken: "stale"}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	manager.StopAll()
+	if _, ok := getRestored(t, manager, serveRoot); ok {
+		t.Fatal("expected dead restored tracking removed")
+	}
+	if _, ok := getServe(t, manager, serveRoot); ok {
+		t.Fatal("expected dead serves entry removed")
+	}
+	if _, ok := restoredRow(t, store, serveRoot); ok {
+		t.Fatal("expected store row removed for dead restored serve")
 	}
 }
 
@@ -671,6 +773,7 @@ func TestRestartUnverifiedPreservesAndErrors(t *testing.T) {
 		return map[string]string{ownershipEnvVar: "wrong"}, nil
 	}
 	manager, store := newFakeManagerWithEnv(t, env)
+	manager.processAlive = func(int) bool { return true }
 	serveRoot := root
 	setServes(t, manager, serveRoot, &ServeInstance{ServeRoot: serveRoot, Host: "127.0.0.1", Port: 4800})
 	setRestored(t, manager, serveRoot, restoredProcess{PID: 999905, Token: "expected"})

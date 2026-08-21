@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -91,6 +92,36 @@ func TestReadProcessEnvInvalidPid(t *testing.T) {
 	}
 	if _, err := readProcessEnv(-1); err == nil {
 		t.Fatal("expected error for negative pid")
+	}
+}
+
+func TestProcessAlive(t *testing.T) {
+	if processAlive(0) {
+		t.Fatal("expected pid 0 to be dead")
+	}
+	if processAlive(-1) {
+		t.Fatal("expected negative pid to be dead")
+	}
+	if !processAlive(os.Getpid()) {
+		t.Fatal("expected current process to be alive")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=TestEnvSubprocessHelper")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start subprocess: %v", err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill subprocess: %v", err)
+	}
+	_ = cmd.Wait()
+	if processAlive(pid) {
+		// On platforms where liveness cannot be probed (e.g. Windows), the
+		// helper conservatively reports alive; only enforce the dead assertion
+		// where the probe is meaningful.
+		if runtime.GOOS == "windows" {
+			return
+		}
+		t.Fatalf("expected reaped child process %d to be dead", pid)
 	}
 }
 

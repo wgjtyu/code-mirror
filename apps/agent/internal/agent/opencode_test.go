@@ -250,9 +250,10 @@ func TestAttachStoreRestoresValidServe(t *testing.T) {
 }
 
 // TestAttachStorePreservesInvalidServe verifies the fail-closed behavior: an
-// unhealthy restored record whose ownership cannot be verified is preserved
-// (tracking + store row) rather than deleted, so the agent never starts a
-// duplicate serve on a port that might be held by an unrelated process.
+// unhealthy restored record whose process is still alive but whose ownership
+// cannot be verified is preserved (tracking + store row) rather than deleted,
+// so the agent never starts a duplicate serve on a port that might be held by
+// an unrelated process.
 func TestAttachStorePreservesInvalidServe(t *testing.T) {
 	workspace := t.TempDir()
 	store := newTestServeStore(t)
@@ -262,6 +263,7 @@ func TestAttachStorePreservesInvalidServe(t *testing.T) {
 
 	manager := NewOpencodeManager(Config{OpencodeHost: "127.0.0.1", PortBase: 4100, WorkspaceRoots: []string{workspace}})
 	manager.healthy = func(context.Context, string) (bool, error) { return false, nil }
+	manager.processAlive = func(int) bool { return true }
 	if err := manager.AttachStore(store); err != nil {
 		t.Fatalf("attach store: %v", err)
 	}

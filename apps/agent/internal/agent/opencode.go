@@ -50,6 +50,11 @@ type OpencodeManager struct {
 	// killProcess kills a directly-managed process. Overridable for tests to
 	// simulate kill failures without signaling a live process.
 	killProcess func(cmd *exec.Cmd) error
+	// processAlive reports whether a restored process is still running. A dead
+	// restored process is trivially safe to retire without ownership proof, so
+	// callers use this to avoid trusting a stale endpoint forever. Overridable
+	// for tests to simulate a live or dead restored process.
+	processAlive func(pid int) bool
 	// managedTokens maps each live managed serve to its ownership token so a
 	// managed process that cannot be retired can be converted to a restored
 	// record instead of being orphaned.
@@ -106,6 +111,7 @@ func NewOpencodeManager(config Config, loggers ...*zap.Logger) *OpencodeManager 
 		sessionProjects:  make(map[string]string),
 		projectIDsByPath: make(map[string]string),
 		envReader:        readProcessEnv,
+		processAlive:     processAlive,
 	}
 	m.retireRetired = func(proc restoredProcess, host string, port int) error {
 		if !m.killRestored(proc) {
@@ -157,10 +163,30 @@ func (m *OpencodeManager) AttachStore(store *OpencodeServeStore) error {
 			m.registerRestored(absolutePath, instance, serve)
 			continue
 		}
-		// Unhealthy. Only retire if we can verify we launched this process;
-		// otherwise preserve it fail-closed so EnsureRunning keeps serving the
-		// endpoint and never starts a duplicate.
+		// Unhealthy. A persisted process that no longer exists is trivially safe
+		// to retire: there is nothing to kill and its port is free, so the stale
+		// record can be dropped and EnsureRunning will start a fresh serve.
+		// Only a live process needs verified ownership before retirement, so an
+		// unrelated process that reused the PID is never killed.
 		proc := restoredProcess{PID: serve.PID, Token: serve.OwnershipToken}
+		if !m.processAlive(serve.PID) {
+			if err := m.retireRetired(proc, serve.Host, serve.Port); err == nil {
+				_ = store.delete(serve.ServeRoot)
+				m.logger.Info("opencode serve retired on restore; process gone",
+					zap.String("serveRoot", absolutePath),
+					zap.String("baseURL", instance.BaseURL()),
+					zap.Int("pid", serve.PID),
+				)
+				continue
+			}
+			m.logger.Warn("opencode serve retirement failed on restore; preserved",
+				zap.String("serveRoot", absolutePath),
+				zap.String("baseURL", instance.BaseURL()),
+				zap.Int("pid", serve.PID),
+			)
+			m.registerRestored(absolutePath, instance, serve)
+			continue
+		}
 		if m.verifyRestoredOwnership(proc) && m.retireRetired(proc, serve.Host, serve.Port) == nil {
 			_ = store.delete(serve.ServeRoot)
 			m.logger.Info("opencode serve retired on restore",
@@ -560,11 +586,11 @@ func (m *OpencodeManager) Restart(ctx context.Context) (OpencodeRestartResult, e
 		m.deletePersisted(instance.ServeRoot)
 	}
 
-	// Retire the restored process only after verified ownership and confirmed
-	// port release. On any failure preserve restored+serve+store and return an
-	// error so the old serve is never orphaned.
+	// Retire the restored process only after it is dead or ownership is verified
+	// and the port is released. On any failure preserve restored+serve+store and
+	// return an error so the old serve is never orphaned.
 	if restored && restoredProc.PID != 0 {
-		if !m.verifyRestoredOwnership(restoredProc) {
+		if m.processAlive(restoredProc.PID) && !m.verifyRestoredOwnership(restoredProc) {
 			return m.abortRestartLocked(instance.ServeRoot, restoredProc,
 				fmt.Errorf("restart %s: cannot verify ownership of restored pid %d", instance.ServeRoot, restoredProc.PID))
 		}
@@ -654,13 +680,14 @@ func (m *OpencodeManager) IsRestored(requestDirectory string) bool {
 // InvalidateRestored removes only an instance restored from persistence. A managed
 // process that started concurrently is left untouched.
 //
-// To avoid killing an unrelated process that reused a stale PID, the restored
-// process is retired only when the live target PID's environment proves the
-// ownership token we persisted when we launched it. A verified match kills the
-// process, boundedly waits for the port, then removes tracking and the store
-// row. Token absence, mismatch, unverifiable env, kill failure, or wait timeout
-// preserves tracking and the store row and returns false, so the proxy does not
-// retry into a duplicate serve.
+// To avoid killing an unrelated process that reused a stale PID, a restored
+// process is retired only when it is dead or the live target PID's environment
+// proves the ownership token we persisted when we launched it. A dead process
+// is trivially safe to retire; a verified live match kills the process,
+// boundedly waits for the port, then removes tracking and the store row. An
+// alive-but-unverifiable process, token absence, mismatch, unverifiable env,
+// kill failure, or wait timeout preserves tracking and the store row and
+// returns false, so the proxy does not retry into a duplicate serve.
 func (m *OpencodeManager) InvalidateRestored(requestDirectory string) bool {
 	m.lifecycleMu.Lock()
 	absolutePath, err := m.serveRootForRequest(requestDirectory)
@@ -675,7 +702,7 @@ func (m *OpencodeManager) InvalidateRestored(requestDirectory string) bool {
 		return false
 	}
 
-	if !m.verifyRestoredOwnership(restoredProc) {
+	if m.processAlive(restoredProc.PID) && !m.verifyRestoredOwnership(restoredProc) {
 		m.lifecycleMu.Unlock()
 		return false
 	}
@@ -748,6 +775,24 @@ func isProcessGone(err error) bool {
 		return true
 	}
 	return errors.Is(err, syscall.ESRCH)
+}
+
+// processAlive reports whether a process with the given PID is running. A dead
+// or never-existing process returns false; a live process (even one that cannot
+// be signaled due to permissions) returns true so callers fail closed rather
+// than retire a process they cannot prove is gone.
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	if err := process.Signal(syscall.Signal(0)); err != nil {
+		return !isProcessGone(err)
+	}
+	return true
 }
 
 func (m *OpencodeManager) persist(instance *ServeInstance, pid int, token string) {
@@ -857,15 +902,16 @@ func (m *OpencodeManager) StopAll() {
 	for root, instance := range m.serves {
 		serves[root] = instance
 	}
-	// Partition restored processes: retire verified ones, preserve the rest so
-	// unverified records (and their store rows) survive.
+	// Partition restored processes: retire verified or dead ones, preserve only
+	// live-but-unverifiable records (and their store rows) so an unrelated
+	// process that reused the PID is never killed.
 	retire := make(map[string]restoredProcess)
 	preserve := make(map[string]restoredProcess)
 	for root, proc := range m.restored {
-		if m.verifyRestoredOwnership(proc) {
-			retire[root] = proc
-		} else {
+		if m.processAlive(proc.PID) && !m.verifyRestoredOwnership(proc) {
 			preserve[root] = proc
+		} else {
+			retire[root] = proc
 		}
 	}
 	m.processes = make(map[string]*exec.Cmd)
