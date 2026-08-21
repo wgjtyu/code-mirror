@@ -216,6 +216,43 @@ describe("useNotifications", () => {
     expect(useWebStore.getState().notificationUnreadCount).toBe(1);
   });
 
+  it("keeps Pi path and command details out of generic notifications and history", () => {
+    const { result } = renderHook(() => useNotifications({
+      notifiedPermissionIdsRef: { current: new Set() },
+      notifiedQuestionIdsRef: { current: new Set() },
+      resolveNotificationContext: () => ({ projectName: "Pi project", sessionName: "Refactor" }),
+      resolveSessionTitle: () => "Refactor",
+      scrollMessagesToEnd: vi.fn(),
+      sessionsRef: { current: [] },
+    }));
+    result.current.notifyPiApprovalRequested({
+      id: "pia_1",
+      deviceId: "dev_1",
+      projectPath: "pi-project:pip_1",
+      sessionId: "pis_1",
+      tool: "bash",
+      command: "printf private-command",
+      createdAt: "2026-08-21T09:00:00Z",
+      expiresAt: "2026-08-21T09:05:00Z",
+    });
+    result.current.notifyPiApprovalRequested({
+      id: "pia_2",
+      deviceId: "dev_1",
+      projectPath: "pi-project:pip_1",
+      sessionId: "pis_1",
+      tool: "write",
+      path: "/Users/alice/private/file.ts",
+      createdAt: "2026-08-21T09:00:00Z",
+      expiresAt: "2026-08-21T09:05:00Z",
+    });
+
+    const notification = JSON.stringify(showNotification.mock.calls);
+    expect(notification).toContain("Pi needs tool approval");
+    expect(notification).not.toContain("printf private-command");
+    expect(notification).not.toContain("/Users/alice/private/file.ts");
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+  });
+
   it("toast close button stops propagation and does not open target", () => {
     const openNotificationTarget = vi.fn();
     const { result } = renderHook(() => useNotifications({

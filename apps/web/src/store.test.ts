@@ -1449,6 +1449,26 @@ describe("web store", () => {
     expect(persisted).not.toHaveProperty("messages");
   });
 
+  it("keeps raw Pi approvals out of persisted state and histories", () => {
+    useWebStore.getState().upsertPendingPiApproval({
+      id: "pia_private",
+      deviceId: "dev_1",
+      projectPath: "pi-project:pip_1",
+      sessionId: "pis_1",
+      tool: "bash",
+      command: "secret command",
+      createdAt: "2026-08-21T09:00:00Z",
+      expiresAt: "2026-08-21T09:05:00Z",
+    });
+    const partialize = useWebStore.persist.getOptions().partialize!;
+    const persisted = partialize(useWebStore.getState()) as Record<string, unknown>;
+
+    expect(persisted).not.toHaveProperty("pendingPiApprovals");
+    expect(JSON.stringify(persisted)).not.toContain("secret command");
+    expect(useWebStore.getState().inboxHistory).toEqual([]);
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+  });
+
   it("migrates v3 without message projections or cursors while preserving selection and settings", async () => {
     const migrate = useWebStore.persist.getOptions().migrate!;
     const migrated = (await migrate(

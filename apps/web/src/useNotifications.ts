@@ -1,7 +1,7 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
 import { logFrontend, Session } from "./api";
-import { NotificationTarget, PendingPermission, PendingQuestion, useWebStore } from "./store";
+import { NotificationTarget, PendingPermission, PendingPiApproval, PendingQuestion, useWebStore } from "./store";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
 
@@ -109,6 +109,16 @@ function notificationSubject(projectName?: string, sessionName?: string) {
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
     const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
     presentNotification({ sourceKey: sourceKey("permission", permission.deviceId, permission.id), kind: "warning", title: "opencode needs approval", message, color: "orange", target });
+  }
+
+  function notifyPiApprovalRequested(approval: PendingPiApproval) {
+    const key = `pi:${encodeURIComponent(approval.deviceId || "_")}:${encodeURIComponent(approval.id || "_")}`;
+    if (notifiedPermissionIdsRef.current.has(key)) return;
+    notifiedPermissionIdsRef.current.add(key);
+    const context = resolveNotificationContext(approval.sessionId, approval.projectPath);
+    const message = `${notificationSubject(context.projectName, context.sessionName)}: Pi needs tool approval.`;
+    const target = notificationTarget({ deviceId: approval.deviceId, projectPath: approval.projectPath, sessionID: approval.sessionId });
+    presentNotification({ sourceKey: sourceKey("pi-approval", approval.deviceId, approval.id), kind: "warning", title: "Pi needs approval", message, color: "orange", target });
   }
 
   function notifyQuestionRequested(question: PendingQuestion) {
@@ -223,6 +233,7 @@ function notificationSubject(projectName?: string, sessionName?: string) {
   return {
     notificationPermission,
     notifyPermissionRequested,
+    notifyPiApprovalRequested,
     notifyQuestionRequested,
     notifyTaskCompleted,
     playAlertSound,

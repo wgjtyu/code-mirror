@@ -7,7 +7,7 @@ export type TodosRoute = { name: "todos"; deviceId: string; projectId: string; s
 export type ToolDetailRoute = { name: "toolDetail"; deviceId: string; projectId: string; sessionId: string; messageId: string; partId: string };
 export type SubAgentRoute = { name: "subAgent"; deviceId: string; projectId: string; sessionId: string; subAgentSessionId: string };
 export type InboxRoute = { name: "inbox" };
-export type InboxInteractionRoute = { name: "inboxInteraction"; deviceId: string; kind: "permission" | "question"; interactionId: string };
+export type InboxInteractionRoute = { name: "inboxInteraction"; deviceId: string; kind: "permission" | "pi-approval" | "question"; interactionId: string };
 export type SharesRoute = { name: "shares" };
 export type NotificationsRoute = { name: "notifications" };
 export type AdminRoute = { name: "admin" };
@@ -58,9 +58,12 @@ export const sharesPath = "/shares";
 export const notificationsPath = "/notifications";
 export const adminPath = "/admin";
 
-export function inboxInteractionPath(deviceId: string, kind: "permission" | "question", interactionId: string, projectPath?: string): string {
+export function inboxInteractionPath(deviceId: string, kind: InboxInteractionRoute["kind"], interactionId: string, projectPath?: string, sessionId?: string): string {
   const path = `${inboxPath}/${encodeURIComponent(deviceId)}/${encodeURIComponent(kind)}/${encodeURIComponent(interactionId)}`;
-  return projectPath ? `${path}?projectPath=${encodeURIComponent(projectPath)}` : path;
+  const query = [];
+  if (projectPath) query.push(`projectPath=${encodeURIComponent(projectPath)}`);
+  if (kind === "pi-approval" && sessionId) query.push(`sessionId=${encodeURIComponent(sessionId)}`);
+  return query.length > 0 ? `${path}?${query.join("&")}` : path;
 }
 
 type ParsedRoute =
@@ -95,7 +98,7 @@ export function parseRoute(pathname: string): AppRoute | null {
     const deviceId = decodeSegment(inboxInteractionMatch[1]);
     const kindSegment = decodeSegment(inboxInteractionMatch[2]);
     const interactionId = decodeSegment(inboxInteractionMatch[3]);
-    if (deviceId && (kindSegment === "permission" || kindSegment === "question") && interactionId) {
+    if (deviceId && (kindSegment === "permission" || kindSegment === "pi-approval" || kindSegment === "question") && interactionId) {
       return { name: "inboxInteraction", deviceId, kind: kindSegment, interactionId };
     }
   }
@@ -262,7 +265,7 @@ export function routeTitle(route: AppRoute, deviceName?: string, projectName?: s
     case "inbox":
       return "Inbox";
     case "inboxInteraction":
-      return route.kind === "permission" ? "Permission request" : "Input needed";
+      return route.kind === "question" ? "Input needed" : "Permission request";
     case "shares":
       return "Shares";
     case "notifications":

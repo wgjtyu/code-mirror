@@ -350,6 +350,19 @@ describe("inbox interaction route codec", () => {
     });
   });
 
+  it("round-trips the distinct Pi approval inbox route", () => {
+    expect(inboxInteractionPath("dev_1", "pi-approval", "pia_1")).toBe("/inbox/dev_1/pi-approval/pia_1");
+    expect(inboxInteractionPath("dev_1", "pi-approval", "pia_1", "pi-project:pip_1", "pis_1")).toBe(
+      "/inbox/dev_1/pi-approval/pia_1?projectPath=pi-project%3Apip_1&sessionId=pis_1",
+    );
+    expect(parseRoute("/inbox/dev_1/pi-approval/pia_1")).toEqual({
+      name: "inboxInteraction",
+      deviceId: "dev_1",
+      kind: "pi-approval",
+      interactionId: "pia_1",
+    });
+  });
+
   it("returns null for inbox interaction paths with unknown kinds or extra segments", () => {
     expect(parseRoute("/inbox/dev_1/other/q_1")).toBeNull();
     expect(parseRoute("/inbox/dev_1/permission/perm_1/extra")).toBeNull();

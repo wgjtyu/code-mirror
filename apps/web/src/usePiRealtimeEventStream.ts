@@ -1,8 +1,9 @@
 import { useEffect, useRef, type MutableRefObject } from "react";
-import { isValidPiSessionId, piEventsURL, supportsPi, type BackendKind } from "./api";
+import { isValidPiSessionId, listPiApprovals, piEventsURL, supportsPi, type BackendKind, type PiApprovalEvent } from "./api";
+import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { parsePiChatReplacement, piChatMessagesToBundles, type PiChatReplacement } from "./piEvent";
 import { sessionKey } from "./sessionKeys";
-import { useWebStore } from "./store";
+import { type PendingPiApproval, useWebStore } from "./store";
 
 type EventCursor = { epoch: string; sequence: number };
 
@@ -17,6 +18,7 @@ type UsePiRealtimeEventStreamOptions = {
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
   refreshSnapshot: () => Promise<EventCursor>;
   scrollMessagesToEndIfNearBottom: () => void;
+  onApprovalDiscovered?: (approval: PendingPiApproval) => void;
 };
 
 const REPLAY_MAX_EVENTS = 256;
@@ -33,13 +35,16 @@ export function usePiRealtimeEventStream({
   setSessionStatus,
   refreshSnapshot,
   scrollMessagesToEndIfNearBottom,
+  onApprovalDiscovered,
 }: UsePiRealtimeEventStreamOptions): void {
   const refreshSnapshotRef = useRef(refreshSnapshot);
   const setSessionStatusRef = useRef(setSessionStatus);
   const scrollMessagesRef = useRef(scrollMessagesToEndIfNearBottom);
+  const onApprovalDiscoveredRef = useRef(onApprovalDiscovered);
   refreshSnapshotRef.current = refreshSnapshot;
   setSessionStatusRef.current = setSessionStatus;
   scrollMessagesRef.current = scrollMessagesToEndIfNearBottom;
+  onApprovalDiscoveredRef.current = onApprovalDiscovered;
 
   useEffect(() => {
     if (auth !== "authenticated" || !selectedDeviceId || !supportsPi(backendKind) || !isValidPiSessionId(selectedSessionId)) return;
@@ -50,6 +55,12 @@ export function usePiRealtimeEventStream({
     let bufferedBytes = 0;
     let snapshotInFlight = false;
     let snapshotQueued = false;
+    let approvalCursor: EventCursor | undefined;
+    let approvalBuffered: Array<{ replacement: PiApprovalEvent; bytes: number }> = [];
+    let approvalBufferedBytes = 0;
+    let approvalSnapshotInFlight = false;
+    let approvalSnapshotQueued = false;
+    let approvalSnapshotGeneration = 0;
     const trustedDeviceId = selectedDeviceId;
     const trustedSessionId = selectedSessionId;
     const isCurrent = () => !cancelled
@@ -76,6 +87,68 @@ export function usePiRealtimeEventStream({
       }
       buffered.push({ replacement, bytes });
       bufferedBytes += bytes;
+    };
+    const replaceApprovals = (approvals: PiApprovalEvent["approvals"]) => {
+      const store = useWebStore.getState();
+      const known = new Set(store.pendingPiApprovals.filter((item) => item.deviceId === trustedDeviceId && item.sessionId === trustedSessionId).map((item) => item.id));
+      const projectPath = store.sessionProjectIndex[trustedSessionId]?.projectPath || "";
+      const pending = approvals.map((approval) => pendingPiApproval(approval, trustedDeviceId, projectPath));
+      for (const approval of pending) if (!known.has(approval.id)) onApprovalDiscoveredRef.current?.(approval);
+      store.replacePendingPiApprovals(trustedDeviceId, trustedSessionId, pending);
+    };
+    const applyApprovalReplacement = (replacement: PiApprovalEvent) => {
+      if (!isCurrent() || !approvalCursor || replacement.epoch !== approvalCursor.epoch || replacement.sequence !== approvalCursor.sequence + 1) return false;
+      approvalCursor = { epoch: replacement.epoch, sequence: replacement.sequence };
+      replaceApprovals(replacement.approvals);
+      return true;
+    };
+    const queueApprovalReplacement = (replacement: PiApprovalEvent, bytes: number) => {
+      if (approvalBuffered.length >= REPLAY_MAX_EVENTS || approvalBufferedBytes + bytes > REPLAY_MAX_BYTES) {
+        approvalBuffered = [];
+        approvalBufferedBytes = 0;
+        approvalCursor = undefined;
+        approvalSnapshotQueued = true;
+        return;
+      }
+      approvalBuffered.push({ replacement, bytes });
+      approvalBufferedBytes += bytes;
+    };
+    const refreshApprovalSnapshot = async () => {
+      if (!isCurrent()) return;
+      if (approvalSnapshotInFlight) {
+        approvalSnapshotQueued = true;
+        return;
+      }
+      approvalSnapshotInFlight = true;
+      approvalSnapshotQueued = false;
+      const generation = approvalSnapshotGeneration;
+      try {
+        const snapshot = await listPiApprovals(trustedDeviceId, trustedSessionId);
+        if (!isCurrent()) return;
+        if (generation !== approvalSnapshotGeneration) {
+          approvalSnapshotQueued = true;
+          return;
+        }
+        approvalCursor = snapshot.cursor;
+        replaceApprovals(snapshot.approvals);
+        const replay = approvalBuffered;
+        approvalBuffered = [];
+        approvalBufferedBytes = 0;
+        for (const { replacement, bytes } of replay) {
+          if (replacement.epoch !== approvalCursor.epoch || replacement.sequence <= approvalCursor.sequence) continue;
+          if (!applyApprovalReplacement(replacement)) {
+            queueApprovalReplacement(replacement, bytes);
+            approvalCursor = undefined;
+            approvalSnapshotQueued = true;
+            break;
+          }
+        }
+      } catch {
+        approvalCursor = undefined;
+      } finally {
+        approvalSnapshotInFlight = false;
+        if (approvalSnapshotQueued && isCurrent()) void refreshApprovalSnapshot();
+      }
     };
     const refreshAuthoritativeSnapshot = async () => {
       if (!isCurrent()) return;
@@ -118,6 +191,11 @@ export function usePiRealtimeEventStream({
       buffered = [];
       bufferedBytes = 0;
       void refreshAuthoritativeSnapshot();
+      approvalCursor = undefined;
+      approvalBuffered = [];
+      approvalBufferedBytes = 0;
+      approvalSnapshotGeneration++;
+      void refreshApprovalSnapshot();
     });
     source.addEventListener("pi", (event) => {
       if (!isCurrent() || !(event instanceof MessageEvent)) return;
@@ -147,16 +225,49 @@ export function usePiRealtimeEventStream({
         void refreshAuthoritativeSnapshot();
       }
     });
+    source.addEventListener("pi-approval", (event) => {
+      if (!isCurrent() || !(event instanceof MessageEvent)) return;
+      const data = String(event.data);
+      const replacement = parsePiApprovalEvent(data);
+      if (!replacement || replacement.sessionId !== trustedSessionId) {
+        approvalCursor = undefined;
+        approvalSnapshotQueued = true;
+        void refreshApprovalSnapshot();
+        return;
+      }
+      const bytes = new TextEncoder().encode(data).byteLength;
+      if (replacement.type === "approval.resync") {
+        approvalCursor = undefined;
+        approvalBuffered = [];
+        approvalBufferedBytes = 0;
+        void refreshApprovalSnapshot();
+        return;
+      }
+      if (approvalSnapshotInFlight || !approvalCursor) {
+        queueApprovalReplacement(replacement, bytes);
+        return;
+      }
+      if (!applyApprovalReplacement(replacement)) {
+        queueApprovalReplacement(replacement, bytes);
+        approvalCursor = undefined;
+        void refreshApprovalSnapshot();
+      }
+    });
     source.onerror = () => {
       if (!isCurrent()) return;
       cursor = undefined;
       buffered = [];
       bufferedBytes = 0;
+      approvalCursor = undefined;
+      approvalBuffered = [];
+      approvalBufferedBytes = 0;
+      approvalSnapshotGeneration++;
       setEventState("reconnecting");
     };
     return () => {
       cancelled = true;
       source.close();
+      useWebStore.getState().replacePendingPiApprovals(trustedDeviceId, trustedSessionId, []);
     };
   }, [auth, backendKind, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);
 }

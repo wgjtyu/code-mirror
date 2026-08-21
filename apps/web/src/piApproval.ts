@@ -1,0 +1,108 @@
+import type { PiApproval, PiApprovalCursor, PiApprovalList, PiApprovalEvent } from "./api";
+import type { PendingPiApproval } from "./store";
+
+const cursorKeys = new Set(["epoch", "sequence"]);
+const approvalKeys = new Set(["id", "sessionId", "tool", "path", "command", "createdAt", "expiresAt"]);
+const listKeys = new Set(["approvals", "cursor"]);
+const eventKeys = new Set(["type", "sessionId", "epoch", "sequence", "approvals"]);
+const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export function parsePiApproval(value: unknown): PiApproval | null {
+  if (!isExactRecord(value, approvalKeys)) return null;
+  if (typeof value.id !== "string" || !/^pia_[A-Za-z0-9_-]+$/.test(value.id) || utf8Bytes(value.id) > 128) return null;
+  if (!validSessionId(value.sessionId)) return null;
+  if (value.tool !== "read" && value.tool !== "write" && value.tool !== "edit" && value.tool !== "bash") return null;
+  if (typeof value.createdAt !== "string" || typeof value.expiresAt !== "string" || !rfc3339.test(value.createdAt) || !rfc3339.test(value.expiresAt)) return null;
+  const createdAt = Date.parse(value.createdAt);
+  const expiresAt = Date.parse(value.expiresAt);
+  if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= createdAt) return null;
+  if (value.tool === "bash") {
+    if ("path" in value || typeof value.command !== "string" || !value.command || value.command.includes("\0") || utf8Bytes(value.command) > 8192) return null;
+    return { id: value.id, sessionId: value.sessionId, tool: value.tool, command: value.command, createdAt: value.createdAt, expiresAt: value.expiresAt };
+  }
+  if ("command" in value || typeof value.path !== "string" || !validAbsoluteWirePath(value.path) || utf8Bytes(value.path) > 4096) return null;
+  return { id: value.id, sessionId: value.sessionId, tool: value.tool, path: value.path, createdAt: value.createdAt, expiresAt: value.expiresAt };
+}
+
+export function parsePiApprovalCursor(value: unknown): PiApprovalCursor | null {
+  if (!isExactRecord(value, cursorKeys) || typeof value.epoch !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value.epoch) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 0) return null;
+  return { epoch: value.epoch, sequence: Number(value.sequence) };
+}
+
+export function parsePiApprovalList(value: unknown, expectedSessionId?: string): PiApprovalList | null {
+  if (!isExactRecord(value, listKeys) || !Array.isArray(value.approvals) || value.approvals.length > 1000) return null;
+  const cursor = parsePiApprovalCursor(value.cursor);
+  if (!cursor) return null;
+  const approvals = parseApprovalArray(value.approvals, expectedSessionId);
+  return approvals ? { approvals, cursor } : null;
+}
+
+export function parsePiApprovalEvent(data: string): PiApprovalEvent | null {
+  try {
+    const outer: unknown = JSON.parse(data);
+    const value = isRecord(outer) && isRecord(outer.body) ? outer.body : outer;
+    if (!isExactRecord(value, eventKeys)) return null;
+    if ((value.type !== "approval.replaced" && value.type !== "approval.resync") || !validSessionId(value.sessionId) || !Array.isArray(value.approvals) || value.approvals.length > 1000) return null;
+    const cursor = parsePiApprovalCursor({ epoch: value.epoch, sequence: value.sequence });
+    if (!cursor || cursor.sequence < 1 || (value.type === "approval.resync" && value.approvals.length !== 0)) return null;
+    const approvals = parseApprovalArray(value.approvals, value.sessionId);
+    if (!approvals) return null;
+    return { type: value.type, sessionId: value.sessionId, ...cursor, approvals };
+  } catch {
+    return null;
+  }
+}
+
+export function pendingPiApproval(approval: PiApproval, deviceId: string, projectPath = ""): PendingPiApproval {
+  return { ...approval, deviceId, projectPath };
+}
+
+function parseApprovalArray(values: unknown[], expectedSessionId?: string): PiApproval[] | null {
+  const approvals: PiApproval[] = [];
+  const ids = new Set<string>();
+  let sessionId = expectedSessionId;
+  if (sessionId !== undefined && !validSessionId(sessionId)) return null;
+  for (const value of values) {
+    const approval = parsePiApproval(value);
+    if (!approval || ids.has(approval.id)) return null;
+    sessionId ||= approval.sessionId;
+    if (approval.sessionId !== sessionId) return null;
+    ids.add(approval.id);
+    approvals.push(approval);
+  }
+  return approvals;
+}
+
+function validSessionId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && utf8Bytes(value) <= 256 && !/[\0\n\r\t /\\]/.test(value);
+}
+
+function validAbsoluteWirePath(value: string): boolean {
+  if (!value || value.includes("\0") || /[\\/]$/.test(value)) return false;
+  let tail = value;
+  let minimumSegments = 0;
+  if (/^[\\/]{2}/.test(value)) {
+    tail = value.slice(2);
+    minimumSegments = 2;
+  } else if (value.startsWith("/")) {
+    tail = value.slice(1);
+  } else if (/^[A-Za-z]:[\\/]/.test(value)) {
+    tail = value.slice(3);
+  } else {
+    return false;
+  }
+  const segments = tail.split(/[\\/]/);
+  return segments.length >= minimumSegments && segments.every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+function isExactRecord(value: unknown, allowed: ReadonlySet<string>): value is Record<string, unknown> {
+  return isRecord(value) && Object.keys(value).every((key) => allowed.has(key));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}

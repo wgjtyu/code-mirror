@@ -6,9 +6,12 @@ import {
   isValidPiOperation,
   isValidPiSessionId,
   listPiModels,
+  listPiApprovals,
   listPiProjects,
   listPiSessions,
   setPiModel,
+  respondPiApproval,
+  clearPiApprovals,
   type PiCodingAgentRequest,
   type PiSession,
 } from "./api"
@@ -25,6 +28,9 @@ export const _piRequestDiscriminated = {
   sessionClose: (): PiCodingAgentRequest => ({ operation: "session.close", sessionId: "s" }),
   modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
   modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m" }),
+  approvalList: (): PiCodingAgentRequest => ({ operation: "approval.list", sessionId: "s" }),
+  approvalRespond: (): PiCodingAgentRequest => ({ operation: "approval.respond", sessionId: "s", approvalId: "pia_1", decision: "session" }),
+  approvalClear: (): PiCodingAgentRequest => ({ operation: "approval.clear", sessionId: "s" }),
 }
 void _piRequestDiscriminated
 
@@ -161,6 +167,27 @@ describe("piCodingAgent api", () => {
     await expect(listPiProjects("dev_1")).rejects.toThrow()
   })
 
+  it("dispatches approval list/respond/clear through coding-agent", async () => {
+    const responses = [
+      { approvals: [], cursor: { epoch: "abcdefghijklmnop", sequence: 0 } },
+      { ok: true, approvalId: "pia_1" },
+      { cleared: true },
+    ]
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(responses.shift()), { status: 200 }))
+    vi.stubGlobal("fetch", fetchMock)
+
+    await listPiApprovals("dev_1", "pis_1")
+    await respondPiApproval("dev_1", "pis_1", "pia_1", "session")
+    await clearPiApprovals("dev_1", "pis_1")
+
+    const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo, RequestInit]>
+    expect(calls.map((call) => JSON.parse(String(call[1].body)))).toEqual([
+      { operation: "approval.list", sessionId: "pis_1" },
+      { operation: "approval.respond", sessionId: "pis_1", approvalId: "pia_1", decision: "session" },
+      { operation: "approval.clear", sessionId: "pis_1" },
+    ])
+  })
+
   it("preserves structured error codes", async () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response(JSON.stringify({ error: { code: "model_operation_unsupported", message: "unsupported" } }), { status: 501 }),
@@ -192,7 +219,7 @@ describe("isValidPiSessionId", () => {
 
 describe("isValidPiOperation", () => {
   it("accepts closed set", () => {
-    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "model.list", "model.set"]) {
+    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear"]) {
       expect(isValidPiOperation(op)).toBe(true)
     }
   })

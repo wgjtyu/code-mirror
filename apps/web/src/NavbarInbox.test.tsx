@@ -112,6 +112,73 @@ describe("NavbarInboxPopover", () => {
   });
 });
 
+describe("Pi approval presentation", () => {
+  const approval = {
+    id: "pia_1",
+    deviceId: "dev_1",
+    projectPath: "pi-project:pip_1",
+    sessionId: "pis_1",
+    tool: "bash" as const,
+    command: "printf private-command",
+    createdAt: "2026-08-21T09:00:00Z",
+    expiresAt: "2026-08-21T09:05:00Z",
+  };
+
+  it("omits external command details and controls from the read-only Inbox list", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          count={1}
+          questions={[]}
+          permissions={[]}
+          piApprovals={[approval]}
+          inboxHistory={[]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+          onRespondPiApproval={vi.fn()}
+          canRespondPiApproval={() => false}
+        />
+      </MantineProvider>,
+    );
+    expect(screen.getByText("Pi requests tool approval")).toBeInTheDocument();
+    expect(screen.queryByText(approval.command)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
+  });
+
+  it("shows exact details only in the active card and maps shortcut 2 to session", () => {
+    const onRespond = vi.fn();
+    render(
+      <MantineProvider>
+        <InboxSingleInteraction
+          question={null}
+          permission={null}
+          piApproval={approval}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          approvingPiApprovalAction={null}
+          projectResources={[]}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+          onRespondPiApproval={onRespond}
+        />
+      </MantineProvider>,
+    );
+    expect(screen.getByText(approval.command)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow for session" })).toHaveAttribute("aria-keyshortcuts", "2");
+    fireEvent.keyDown(window, { key: "2" });
+    expect(onRespond).toHaveBeenCalledWith(approval, "session");
+  });
+});
+
 describe("NavbarInboxContent calendar time", () => {
   afterEach(() => vi.useRealTimers());
 

@@ -797,6 +797,7 @@ export function resetStore() {
     notificationHistory: [],
     notificationUnreadCount: 0,
     pendingPermissions: [],
+    pendingPiApprovals: [],
     pendingQuestions: [],
     inboxHistory: [],
     createdSessionIds: {},

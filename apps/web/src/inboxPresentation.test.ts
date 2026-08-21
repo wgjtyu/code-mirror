@@ -46,7 +46,8 @@ describe("inboxInteractionKey", () => {
     const a = inboxInteractionKey("permission", "dev_1", "id_1");
     const b = inboxInteractionKey("question", "dev_1", "id_1");
     const c = inboxInteractionKey("permission", "dev_2", "id_1");
-    expect(new Set([a, b, c]).size).toBe(3);
+    const d = inboxInteractionKey("pi-approval", "dev_1", "id_1");
+    expect(new Set([a, b, c, d]).size).toBe(4);
   });
 });
 

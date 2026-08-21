@@ -3,14 +3,16 @@ import { Badge, Box, Button, Group, Modal, Stack, Text, Title } from "@mantine/c
 import { IconInbox } from "@tabler/icons-react";
 import { InboxSingleInteraction } from "./NavbarInbox";
 import { InboxInteraction } from "./inboxPresentation";
-import { OpencodeProject, ProjectResource } from "./api";
-import { PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
+import { OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api";
+import { PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
+import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 
 export type InboxInteractionModalProps = {
   interaction: InboxInteraction | null;
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
+  approvingPiApprovalAction?: ApprovingPiApprovalAction;
   projectResources: ProjectResource[];
   opencodeProjects: OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
@@ -18,6 +20,7 @@ export type InboxInteractionModalProps = {
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
   onLater: () => void;
   dismissDisabled?: boolean;
 };
@@ -26,6 +29,7 @@ export function InboxInteractionModal({
   interaction,
   answeringQuestionId,
   approvingPermissionAction,
+  approvingPiApprovalAction = null,
   projectResources,
   opencodeProjects,
   sessionProjectIndex,
@@ -33,19 +37,23 @@ export function InboxInteractionModal({
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
+  onRespondPiApproval,
   onLater,
   dismissDisabled = false,
 }: InboxInteractionModalProps) {
   const question = interaction?.kind === "question" ? interaction.item : null;
   const permission = interaction?.kind === "permission" ? interaction.item : null;
+  const piApproval = interaction?.kind === "pi-approval" ? interaction.item : null;
   const title = useMemo(() => {
     if (permission) return permission.title || "opencode requests permission";
+    if (piApproval) return "Pi requests tool approval";
     if (question) return question.questions[0]?.header || "opencode needs input";
     return "Inbox";
-  }, [permission, question]);
+  }, [permission, piApproval, question]);
   const isBusy = Boolean(
     (question && answeringQuestionId === question.id) ||
-    (permission && approvingPermissionAction?.id === permission.id),
+    (permission && approvingPermissionAction?.id === permission.id) ||
+    (piApproval && approvingPiApprovalAction?.id === piApproval.id),
   );
   return (
     <Modal
@@ -80,19 +88,22 @@ export function InboxInteractionModal({
     >
       <Stack gap="md" className="inbox-interaction-modal-body">
         <Text size="sm" c="dimmed">
-          Approve or answer the most recent opencode request, or pick Later to keep it in the Inbox.
+          Approve or answer the most recent request, or pick Later to keep it in the Inbox.
         </Text>
         <InboxSingleInteraction
           question={question}
           permission={permission}
+          piApproval={piApproval}
           answeringQuestionId={answeringQuestionId}
           approvingPermissionAction={approvingPermissionAction}
+          approvingPiApprovalAction={approvingPiApprovalAction}
           projectResources={projectResources}
           opencodeProjects={opencodeProjects}
           sessionProjectIndex={sessionProjectIndex}
           onRespondQuestion={onRespondQuestion}
           onRejectQuestion={onRejectQuestion}
           onRespondPermission={onRespondPermission}
+          onRespondPiApproval={onRespondPiApproval}
         />
         <Group justify="flex-end" gap="xs" className="inbox-interaction-modal-actions">
           <Button

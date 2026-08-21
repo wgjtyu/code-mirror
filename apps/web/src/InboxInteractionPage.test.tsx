@@ -12,6 +12,26 @@ afterEach(() => {
 });
 
 describe("InboxInteractionPage direct routes", () => {
+  it("loads a cold Pi approval using the session query", async () => {
+    resetStore();
+    useWebStore.setState({ selectedDeviceId: "dev_1" });
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [{ id: "dev_1", name: "Mac", backendKind: "pi", revoked: false, online: true, createdAt: "" }] } },
+      { path: "/api/resources/projects", body: { projects: [{ id: "proj_pi", deviceId: "dev_1", ownerUserId: "usr_test", directory: "pi-project:pip_1", title: "Pi project", createdAt: "", updatedAt: "" }] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ id: "pis_1", deviceId: "dev_1", projectId: "proj_pi", ownerUserId: "usr_test", directory: "pi-project:pip_1", seenAt: "" }] } },
+      { path: "/api/devices/dev_1/coding-agent", codingAgentOperation: "approval.list", body: { approvals: [{ id: "pia_cold", sessionId: "pis_1", tool: "write", path: "/private/file.ts", createdAt: "2026-08-21T09:00:00Z", expiresAt: "2026-08-21T09:05:00Z" }], cursor: { epoch: "abcdefghijklmnop", sequence: 1 } } },
+    ], { matchByPath: true });
+
+    renderAppWithHistory(["/inbox/dev_1/pi-approval/pia_cold?sessionId=pis_1"]);
+
+    await waitFor(() => expect(fetchMock.mock.calls.map(([input, init]) => ({ path: new URL(String(input), "http://localhost").pathname, operation: JSON.parse(String(init?.body || "{}")).operation }))).toContainEqual({ path: "/api/devices/dev_1/coding-agent", operation: "approval.list" }));
+    await waitFor(() => expect(useWebStore.getState().pendingPiApprovals.map((approval) => approval.id)).toEqual(["pia_cold"]));
+    await waitFor(() => expect(screen.getByText("Pi requests tool approval")).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.getByText("write")).toBeInTheDocument();
+    expect(screen.getByText("/private/file.ts")).toBeInTheDocument();
+  });
+
   it("loads a cold permission using the project query", async () => {
     resetStore();
     useWebStore.setState({ selectedDeviceId: "dev_1", projectPath: "/workspace/app", activeProjectPath: "/workspace/app" });

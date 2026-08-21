@@ -3,9 +3,10 @@ import { ActionIcon, AppShell, Box, Button, Group, Menu, Title } from "@mantine/
 import { recentSessionsPath, projectListPath, parseRoute } from "./routes";
 import { useDisclosure } from "@mantine/hooks";
 import { IconArrowLeft, IconBell, IconLayoutDashboard, IconLock, IconLogout, IconMenu2, IconSettings } from "@tabler/icons-react";
-import { CurrentUser, OpencodeProject, ProjectResource, SessionResource } from "./api";
-import { InboxHistoryItem, NotificationHistoryItem, PendingPermission, PendingQuestion, SessionProjectInfo } from "./store";
+import { CurrentUser, OpencodeProject, ProjectResource, SessionResource, type PiApprovalDecision } from "./api";
+import { InboxHistoryItem, NotificationHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, NavbarInboxPopover, PermissionResponse } from "./NavbarInbox";
+import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 import { NavbarNotificationsPopover } from "./NavbarNotifications";
 import { NavbarSharedPopover } from "./NavbarShared";
 import { BrowserNotificationPermission } from "./useNotifications";
@@ -13,6 +14,7 @@ import { BrowserNotificationPermission } from "./useNotifications";
 export function ConsoleHeader({
   answeringQuestionId,
   approvingPermissionAction,
+  approvingPiApprovalAction,
   currentUser,
   desktopPermission,
   deviceNames,
@@ -29,6 +31,7 @@ export function ConsoleHeader({
   onManageSharedProject,
   onManageSharedSession,
   onRespondPermission,
+  onRespondPiApproval,
   onRespondQuestion,
   onSettings,
   onMobileBack,
@@ -37,6 +40,8 @@ export function ConsoleHeader({
   mobile = false,
   pendingInteractionCount,
   permissions,
+  piApprovals,
+  canRespondPiApproval,
   projectResources,
   questions,
   opencodeProjects,
@@ -51,6 +56,7 @@ export function ConsoleHeader({
 }: {
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
+  approvingPiApprovalAction?: ApprovingPiApprovalAction;
   currentUser: CurrentUser | null;
   desktopPermission: BrowserNotificationPermission;
   deviceNames: Record<string, string>;
@@ -67,6 +73,7 @@ export function ConsoleHeader({
   onRejectQuestion: (question: PendingQuestion) => void;
   onRequestNotifications: () => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onSettings: () => void;
   onMobileBack?: () => void;
@@ -75,6 +82,8 @@ export function ConsoleHeader({
   mobile?: boolean;
   pendingInteractionCount: number;
   permissions: PendingPermission[];
+  piApprovals?: PendingPiApproval[];
+  canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
   projectResources: ProjectResource[];
   questions: PendingQuestion[];
   opencodeProjects: OpencodeProject[];
@@ -98,15 +107,19 @@ export function ConsoleHeader({
     count: pendingInteractionCount,
     questions,
     permissions,
+    piApprovals,
     inboxHistory,
     projectResources,
     answeringQuestionId,
     approvingPermissionAction,
+    approvingPiApprovalAction,
     opencodeProjects,
     sessionProjectIndex,
     onRespondQuestion: onRespondQuestion,
     onRejectQuestion: onRejectQuestion,
     onRespondPermission: onRespondPermission,
+    onRespondPiApproval,
+    canRespondPiApproval,
   };
   const sharedProps = {
     deviceNames,

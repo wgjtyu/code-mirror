@@ -19,6 +19,7 @@ export type ConsoleContextValue = {
   registerSubAgentMessageListener: RegisterSubAgentMessageListener;
   refreshPendingPermissions: (options?: import("./usePendingInteractions").RefreshPendingPermissionsOptions) => Promise<boolean>;
   refreshPendingQuestions: (reason?: string, options?: { deviceId?: string; projectPath?: string; signal?: AbortSignal }) => Promise<boolean>;
+  refreshPiApprovals: (options?: { deviceId?: string; sessionId?: string; signal?: AbortSignal }) => Promise<boolean>;
   selectedDeviceId: string;
   selectedProjectId: string;
   activeDirectory: string;

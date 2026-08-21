@@ -1,11 +1,12 @@
-import { PendingPermission, PendingQuestion } from "./store";
+import { PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
 import { canOperate, effectiveAccessRole, AccessRole } from "./accessRoles";
 import { Device, ProjectResource, SessionResource } from "./api";
 
-export type InboxInteractionKind = "permission" | "question";
+export type InboxInteractionKind = "permission" | "pi-approval" | "question";
 
 export type InboxInteraction =
   | { kind: "permission"; item: PendingPermission }
+  | { kind: "pi-approval"; item: PendingPiApproval }
   | { kind: "question"; item: PendingQuestion };
 
 export function inboxInteractionKey(kind: InboxInteractionKind, deviceId: string, interactionId: string): string {
@@ -24,7 +25,9 @@ export function inboxInteractionKeyForItem(interaction: InboxInteraction): strin
 
 export function sortInboxInteractions(items: InboxInteraction[]): InboxInteraction[] {
   return [...items].sort((left, right) => {
-    if (left.item.createdAt !== right.item.createdAt) return left.item.createdAt - right.item.createdAt;
+    const leftCreatedAt = interactionCreatedAt(left);
+    const rightCreatedAt = interactionCreatedAt(right);
+    if (leftCreatedAt !== rightCreatedAt) return leftCreatedAt - rightCreatedAt;
     const leftKey = inboxInteractionKeyForItem(left);
     const rightKey = inboxInteractionKeyForItem(right);
     if (!leftKey && !rightKey) return 0;
@@ -32,6 +35,18 @@ export function sortInboxInteractions(items: InboxInteraction[]): InboxInteracti
     if (!rightKey) return 1;
     return leftKey.localeCompare(rightKey);
   });
+}
+
+export function interactionSessionId(interaction: InboxInteraction): string {
+  return interaction.kind === "pi-approval" ? interaction.item.sessionId : interaction.item.sessionID;
+}
+
+export function interactionProjectPath(interaction: InboxInteraction): string {
+  return interaction.item.projectPath;
+}
+
+function interactionCreatedAt(interaction: InboxInteraction): number {
+  return interaction.kind === "pi-approval" ? Date.parse(interaction.item.createdAt) || 0 : interaction.item.createdAt;
 }
 
 export type QueueBuildResult<T> = {
@@ -114,6 +129,7 @@ export function resolveInboxOperability({ selectedDeviceId, itemDeviceId, sessio
 export function annotateInboxInteractions(
   permissions: PendingPermission[],
   questions: PendingQuestion[],
+  piApprovals: PendingPiApproval[] = [],
 ): InboxInteraction[] {
   const interactions: InboxInteraction[] = [];
   for (const permission of permissions) {
@@ -121,6 +137,9 @@ export function annotateInboxInteractions(
   }
   for (const question of questions) {
     interactions.push({ kind: "question", item: question });
+  }
+  for (const approval of piApprovals) {
+    interactions.push({ kind: "pi-approval", item: approval });
   }
   return sortInboxInteractions(interactions);
 }

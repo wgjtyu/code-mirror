@@ -44,6 +44,7 @@ describe("isStandaloneRoute", () => {
 
   it("returns true for inbox interaction detail routes", () => {
     expect(isStandaloneRoute("/inbox/dev_1/permission/perm_1")).toBe(true);
+    expect(isStandaloneRoute("/inbox/dev_1/pi-approval/pia_1")).toBe(true);
     expect(isStandaloneRoute("/inbox/dev_1/question/q_1")).toBe(true);
   });
 

@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActionIcon, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { IconInbox } from "@tabler/icons-react";
 import { isEditableTarget } from "./appHelpers";
-import { MessageBundle, logFrontend, OpencodeProject, ProjectResource } from "./api";
+import { MessageBundle, logFrontend, OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
 import { formatCalendarTime } from "./timeUtils";
 import { getExactSessionProjectInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
-import { InboxHistoryItem, PendingPermission, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
+import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
+import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
 
 const INBOX_HISTORY_PAGE_SIZE = 50;
 
@@ -27,30 +28,38 @@ export type NavbarInboxContentProps = {
   count: number;
   questions: PendingQuestion[];
   permissions: PendingPermission[];
+  piApprovals?: PendingPiApproval[];
   inboxHistory: InboxHistoryItem[];
   projectResources: readonly ProjectResource[];
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
+  approvingPiApprovalAction?: ApprovingPiApprovalAction;
   opencodeProjects: readonly OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  canRespondPiApproval?: (approval: PendingPiApproval) => boolean;
 };
 
 export function NavbarInboxContent({
   count,
   questions,
   permissions,
+  piApprovals = [],
   inboxHistory,
   projectResources,
   answeringQuestionId,
   approvingPermissionAction,
+  approvingPiApprovalAction = null,
   opencodeProjects,
   sessionProjectIndex,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
+  onRespondPiApproval,
+  canRespondPiApproval,
 }: NavbarInboxContentProps) {
   const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`), ...permissions.map((permission) => `permission:${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`)]), [permissions, questions]);
   const visibleHistory = inboxHistory.filter((item) => !pendingIds.has(item.id));
@@ -80,6 +89,15 @@ export function NavbarInboxContent({
         sessionProjectIndex={sessionProjectIndex}
         onRespond={onRespondPermission}
       />
+      <PiApprovalInbox
+        approvals={piApprovals}
+        approvingAction={approvingPiApprovalAction}
+        projectResources={projectResources}
+        opencodeProjects={opencodeProjects}
+        sessionProjectIndex={sessionProjectIndex}
+        onRespond={onRespondPiApproval}
+        canRespond={canRespondPiApproval}
+      />
       <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} />
     </Stack>
   );
@@ -89,15 +107,19 @@ export function NavbarInboxPopover({
   count,
   questions,
   permissions,
+  piApprovals = [],
   inboxHistory,
   projectResources,
   answeringQuestionId,
   approvingPermissionAction,
+  approvingPiApprovalAction = null,
   opencodeProjects,
   sessionProjectIndex,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
+  onRespondPiApproval,
+  canRespondPiApproval,
   compact = false,
 }: NavbarInboxContentProps & { compact?: boolean }) {
   return (
@@ -120,15 +142,19 @@ export function NavbarInboxPopover({
             count={count}
             questions={questions}
             permissions={permissions}
+            piApprovals={piApprovals}
             inboxHistory={inboxHistory}
             projectResources={projectResources}
             answeringQuestionId={answeringQuestionId}
             approvingPermissionAction={approvingPermissionAction}
+            approvingPiApprovalAction={approvingPiApprovalAction}
             opencodeProjects={opencodeProjects}
             sessionProjectIndex={sessionProjectIndex}
             onRespondQuestion={onRespondQuestion}
             onRejectQuestion={onRejectQuestion}
             onRespondPermission={onRespondPermission}
+            onRespondPiApproval={onRespondPiApproval}
+            canRespondPiApproval={canRespondPiApproval}
           />
         </ScrollArea.Autosize>
       </Popover.Dropdown>
@@ -139,27 +165,33 @@ export function NavbarInboxPopover({
 export function InboxSingleInteraction({
   question,
   permission,
+  piApproval = null,
   answeringQuestionId,
   approvingPermissionAction,
+  approvingPiApprovalAction = null,
   projectResources,
   opencodeProjects,
   sessionProjectIndex,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
+  onRespondPiApproval,
   emptyState = "No pending interaction",
   readOnly = false,
 }: {
   question: PendingQuestion | null;
   permission: PendingPermission | null;
+  piApproval?: PendingPiApproval | null;
   answeringQuestionId: string;
   approvingPermissionAction: ApprovingPermissionAction;
+  approvingPiApprovalAction?: ApprovingPiApprovalAction;
   projectResources: readonly ProjectResource[];
   opencodeProjects: readonly OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
+  onRespondPiApproval?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
   emptyState?: string;
   readOnly?: boolean;
 }) {
@@ -170,15 +202,14 @@ export function InboxSingleInteraction({
 
   useEffect(() => {
     submittedRef.current = false;
-  }, [permission?.deviceId, permission?.id]);
+  }, [permission?.deviceId, permission?.id, piApproval?.deviceId, piApproval?.id]);
 
   useEffect(() => {
-    if (!approvingPermissionAction) submittedRef.current = false;
-  }, [approvingPermissionAction]);
+    if (!approvingPermissionAction && !approvingPiApprovalAction) submittedRef.current = false;
+  }, [approvingPermissionAction, approvingPiApprovalAction]);
 
   useEffect(() => {
-    if (!permission || readOnly || approvingPermissionAction) return;
-    const activePermission = permission;
+    if ((!permission && !piApproval) || readOnly || approvingPermissionAction || approvingPiApprovalAction) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
@@ -194,16 +225,17 @@ export function InboxSingleInteraction({
       const root = rootRef.current;
       if (overlays.length > 0 && !overlays.every((overlay) => root && overlay.contains(root))) return;
 
-      const response: PermissionResponse = event.key === "1" ? "once" : event.key === "2" ? "always" : "reject";
+      const response = event.key === "1" ? "once" : event.key === "2" ? (piApproval ? "session" : "always") : "reject";
       submittedRef.current = true;
       event.preventDefault();
       event.stopPropagation();
-      onRespondPermission(activePermission, response);
+      if (piApproval) onRespondPiApproval?.(piApproval, response as PiApprovalDecision);
+      else if (permission) onRespondPermission(permission, response as PermissionResponse);
     }
 
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [permission, readOnly, approvingPermissionAction, onRespondPermission]);
+  }, [permission, piApproval, readOnly, approvingPermissionAction, approvingPiApprovalAction, onRespondPermission, onRespondPiApproval]);
 
   if (question) {
     return (
@@ -221,6 +253,21 @@ export function InboxSingleInteraction({
           permission={permission}
           onRespond={onRespondPermission}
           readOnly={readOnly}
+          showShortcuts
+        />
+      </Stack>
+    );
+  }
+  if (piApproval) {
+    return (
+      <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
+        <PiPermissionCard
+          approval={piApproval}
+          busyDecision={approvingPiApprovalAction?.id === piApproval.id ? approvingPiApprovalAction.decision : undefined}
+          context={interactionDisplayContext(piApproval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          onRespond={onRespondPiApproval}
+          readOnly={readOnly}
+          showSensitiveDetails
           showShortcuts
         />
       </Stack>
@@ -496,6 +543,42 @@ function PermissionInbox({
   );
 }
 
+function PiApprovalInbox({
+  approvals,
+  approvingAction,
+  opencodeProjects,
+  projectResources,
+  sessionProjectIndex,
+  onRespond,
+  canRespond,
+}: {
+  approvals: PendingPiApproval[];
+  approvingAction: ApprovingPiApprovalAction;
+  opencodeProjects: readonly OpencodeProject[];
+  projectResources: readonly ProjectResource[];
+  sessionProjectIndex: Record<string, SessionProjectInfo>;
+  onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  canRespond?: (approval: PendingPiApproval) => boolean;
+}) {
+  const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
+  const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
+  if (approvals.length === 0) return null;
+  return (
+    <Stack gap="sm" mb="md">
+      {approvals.map((approval) => (
+        <PiPermissionCard
+          key={`${approval.deviceId}:${approval.id}`}
+          approval={approval}
+          busyDecision={approvingAction?.id === approval.id ? approvingAction.decision : undefined}
+          context={interactionDisplayContext(approval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          onRespond={onRespond}
+          readOnly={canRespond ? !canRespond(approval) : false}
+        />
+      ))}
+    </Stack>
+  );
+}
+
 type InteractionDisplayContext = {
   projectName: string;
   projectPath: string;
@@ -519,24 +602,18 @@ function PermissionCard({
 }) {
   const toolCall = usePermissionToolCall(permission);
   return (
-    <Card className="permission-card" withBorder>
-      <Group justify="space-between" align="flex-start" gap="sm">
-        <Box>
-          <Group gap="xs" mb={6}>
-            <Badge color="orange" variant="filled">approval</Badge>
-            {permission.type && <Badge color="blue" variant="light">{permission.type}</Badge>}
-          </Group>
-          <Text fw={800}>{permission.title || "opencode requests permission"}</Text>
-          <Stack gap={2} mt={4}>
-            <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
-            <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
-            {context.projectPath && context.projectPath !== context.projectName && (
-              <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
-            )}
-          </Stack>
-        </Box>
-        <Text size="xs" c="dimmed">{formatCalendarTime(permission.createdAt)}</Text>
-      </Group>
+    <PermissionCardLayout
+      busyResponse={busyResponse}
+      context={context}
+      createdAt={permission.createdAt}
+      onRespond={(response) => onRespond(permission, response as PermissionResponse)}
+      readOnly={readOnly}
+      secondDecision="always"
+      secondLabel="Always allow"
+      showShortcuts={showShortcuts}
+      title={permission.title || "opencode requests permission"}
+      type={permission.type}
+    >
       {permission.pattern && (
         <Text size="sm" mt="sm">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
       )}
@@ -548,17 +625,94 @@ function PermissionCard({
           <Code block>{truncateText(formatJSON(redactMessagePart(permission.metadata)), 4000)}</Code>
         </details>
       )}
+    </PermissionCardLayout>
+  );
+}
+
+type ApprovalDecision = PermissionResponse | PiApprovalDecision;
+
+function PiPermissionCard({ approval, busyDecision, context, onRespond, readOnly = false, showSensitiveDetails = false, showShortcuts = false }: {
+  approval: PendingPiApproval;
+  busyDecision?: PiApprovalDecision;
+  context: InteractionDisplayContext;
+  onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
+  readOnly?: boolean;
+  showSensitiveDetails?: boolean;
+  showShortcuts?: boolean;
+}) {
+  return (
+    <PermissionCardLayout
+      busyResponse={busyDecision}
+      context={context}
+      createdAt={Date.parse(approval.createdAt)}
+      onRespond={(decision) => onRespond?.(approval, decision as PiApprovalDecision)}
+      readOnly={readOnly}
+      secondDecision="session"
+      secondLabel="Allow for session"
+      showProjectPath={false}
+      showShortcuts={showShortcuts}
+      source="Pi"
+      title="Pi requests tool approval"
+      type={approval.tool}
+    >
+      {showSensitiveDetails && approval.path && <Text size="sm" mt="sm">Target: <Code>{approval.path}</Code></Text>}
+      {showSensitiveDetails && approval.command && (
+        <Box mt="sm">
+          <Text size="xs" c="dimmed" mb={4}>Command</Text>
+          <Code block className="permission-command-code">{approval.command}</Code>
+        </Box>
+      )}
+    </PermissionCardLayout>
+  );
+}
+
+function PermissionCardLayout({ busyResponse, children, context, createdAt, onRespond, readOnly, secondDecision, secondLabel, showProjectPath = true, showShortcuts, source, title, type }: {
+  busyResponse?: ApprovalDecision;
+  children?: ReactNode;
+  context: InteractionDisplayContext;
+  createdAt: number;
+  onRespond: (decision: ApprovalDecision) => void;
+  readOnly: boolean;
+  secondDecision: "always" | "session";
+  secondLabel: string;
+  showProjectPath?: boolean;
+  showShortcuts: boolean;
+  source?: string;
+  title: string;
+  type?: string;
+}) {
+  return (
+    <Card className="permission-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="orange" variant="filled">approval</Badge>
+            {source && <Badge color="gray" variant="light">{source}</Badge>}
+            {type && <Badge color="blue" variant="light">{type}</Badge>}
+          </Group>
+          <Text fw={800}>{title}</Text>
+          <Stack gap={2} mt={4}>
+            <Text size="xs" c="dimmed">Project <Code>{context.projectName}</Code></Text>
+            <Text size="xs" c="dimmed">Session <Code>{context.sessionName}</Code></Text>
+            {showProjectPath && context.projectPath && context.projectPath !== context.projectName && (
+              <Text size="xs" c="dimmed" title={context.projectPath}>{truncateText(context.projectPath, 88)}</Text>
+            )}
+          </Stack>
+        </Box>
+        <Text size="xs" c="dimmed">{formatCalendarTime(createdAt)}</Text>
+      </Group>
+      {children}
       {!readOnly && (
         <Box className="permission-actions" role="group" aria-label="Permission response">
-          <Button className="permission-action permission-action--once" size="sm" radius="xl" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond(permission, "once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>
+          <Button className="permission-action permission-action--once" size="sm" radius="xl" color="green" loading={busyResponse === "once"} disabled={Boolean(busyResponse && busyResponse !== "once")} onClick={() => onRespond("once")} aria-keyshortcuts={showShortcuts ? "1" : undefined}>
             <span className="permission-action-label">Allow once</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">1</Kbd>}
           </Button>
-          <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === "always"} disabled={Boolean(busyResponse && busyResponse !== "always")} onClick={() => onRespond(permission, "always")} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
-            <span className="permission-action-label">Always allow</span>
+          <Button className="permission-action permission-action--always" size="sm" radius="xl" color="blue" variant="light" loading={busyResponse === secondDecision} disabled={Boolean(busyResponse && busyResponse !== secondDecision)} onClick={() => onRespond(secondDecision)} aria-keyshortcuts={showShortcuts ? "2" : undefined}>
+            <span className="permission-action-label">{secondLabel}</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">2</Kbd>}
           </Button>
-          <Button className="permission-action permission-action--reject" size="sm" radius="xl" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond(permission, "reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>
+          <Button className="permission-action permission-action--reject" size="sm" radius="xl" color="red" variant="light" loading={busyResponse === "reject"} disabled={Boolean(busyResponse && busyResponse !== "reject")} onClick={() => onRespond("reject")} aria-keyshortcuts={showShortcuts ? "3" : undefined}>
             <span className="permission-action-label">Reject</span>
             {showShortcuts && <Kbd className="permission-action-key" aria-hidden="true">3</Kbd>}
           </Button>
@@ -647,14 +801,16 @@ function toolCallID(part: MessageBundle["parts"][number]) {
     || stringPartValue(input?.callId);
 }
 
-export function interactionSessionName(item: PendingPermission | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>): string {
-  const info = getExactSessionProjectInfo(sessionProjectIndex[item.sessionID], item.deviceId, item.projectPath?.trim());
+export function interactionSessionName(item: PendingPermission | PendingPiApproval | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>): string {
+  const sessionID = "sessionId" in item ? item.sessionId : item.sessionID;
+  const info = getExactSessionProjectInfo(sessionProjectIndex[sessionID], item.deviceId, item.projectPath?.trim());
   const title = info?.title?.trim();
-  return title || shortID(item.sessionID);
+  return title || shortID(sessionID);
 }
 
-function interactionDisplayContext(item: PendingPermission | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): InteractionDisplayContext {
-  const deviceInfo = getExactSessionProjectInfo(sessionProjectIndex[item.sessionID], item.deviceId, item.projectPath);
+function interactionDisplayContext(item: PendingPermission | PendingPiApproval | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): InteractionDisplayContext {
+  const sessionID = "sessionId" in item ? item.sessionId : item.sessionID;
+  const deviceInfo = getExactSessionProjectInfo(sessionProjectIndex[sessionID], item.deviceId, item.projectPath);
   const projectPath = item.projectPath || deviceInfo?.projectPath || "";
   const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
   const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;

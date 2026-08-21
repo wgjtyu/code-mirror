@@ -915,6 +915,18 @@ describe("useRealtimeEventStream backend gating", () => {
     await act(async () => {});
     expect(eventSources).not.toHaveLength(0);
   });
+
+  it("keeps the device OpenCode stream when the selected OpenCode session changes", () => {
+    const options: Parameters<typeof setupHook>[0] = { backendKind: "hybrid" };
+    const { eventSources, result } = setupHook(options);
+    expect(eventSources).toHaveLength(1);
+
+    options.selectedSessionId = "ses_1";
+    result.rerender();
+
+    expect(eventSources).toHaveLength(1);
+    expect(eventSources[0].readyState).toBe(1);
+  });
 });
 
 describe("useRealtimeEventStream session_deleted", () => {

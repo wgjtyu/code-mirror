@@ -6,7 +6,7 @@ import { decodeOpencodeWSMessage, dispatchSubAgentMessageEvent, errorMessage } f
 import { opencodeEventSessionID, parseOpencodeEvent } from "./opencodeEventParser";
 import { SubAgentMessageListener } from "./messageRendering";
 import { OpencodeEvent } from "./useOpencodeEvents";
-import { useWebStore } from "./store";
+import { type PendingPiApproval, useWebStore } from "./store";
 import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
 
 type UseRealtimeEventStreamOptions = {
@@ -40,6 +40,7 @@ type UseRealtimeEventStreamOptions = {
   purgeSessionData: (deviceId: string, sessionId: string) => Promise<void>;
   onSessionsDeleted: (deviceId: string, sessionIds: string[]) => void;
   navigateHome: () => void;
+  onPiApprovalDiscovered?: (approval: PendingPiApproval) => void;
 };
 
 const DIRECT_HANDOFF_MAX_EVENTS = 256;
@@ -135,6 +136,7 @@ export function useRealtimeEventStream({
   purgeSessionData,
   onSessionsDeleted,
   navigateHome,
+  onPiApprovalDiscovered,
 }: UseRealtimeEventStreamOptions) {
   const refreshSelectedSessionStatusRef = useRef(refreshSelectedSessionStatus);
   const refreshSelectedSessionSnapshotRef = useRef(refreshSelectedSessionSnapshot);
@@ -177,12 +179,14 @@ export function useRealtimeEventStream({
     setSessionStatus,
     refreshSnapshot: refreshSelectedSessionSnapshot,
     scrollMessagesToEndIfNearBottom,
+    onApprovalDiscovered: onPiApprovalDiscovered,
   });
 
+  const usesPiRealtime = isValidPiSessionId(selectedSessionId) && supportsPi(backendKind);
   useEffect(() => {
     // Pi sessions use their own relay even on a hybrid device. Never bootstrap
     // OpenCode events or direct transport for a canonical Pi session ID.
-    if (isValidPiSessionId(selectedSessionId) && supportsPi(backendKind)) return;
+    if (usesPiRealtime) return;
     if (auth !== "authenticated" || !selectedDeviceId || !supportsOpenCode(backendKind)) {
       setEventState("offline");
       return;
@@ -874,5 +878,5 @@ export function useRealtimeEventStream({
       retireSSE();
       transitionToNonLive("offline");
     };
-  }, [auth, selectedDeviceId, selectedSessionId, backendKind]);
+  }, [auth, selectedDeviceId, backendKind, usesPiRealtime]);
 }

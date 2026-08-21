@@ -152,6 +152,9 @@ export function purgeDeviceState<T extends StateRecord>(
     pendingPermissions: array(state.pendingPermissions).filter(
       (item) => !isRecord(item) || item.deviceId !== deviceId,
     ),
+    pendingPiApprovals: array(state.pendingPiApprovals).filter(
+      (item) => !isRecord(item) || item.deviceId !== deviceId,
+    ),
     pendingQuestions: array(state.pendingQuestions).filter(
       (item) => !isRecord(item) || item.deviceId !== deviceId,
     ),
@@ -318,6 +321,12 @@ export function purgeSessionState<T extends StateRecord>(
         !isRecord(item) ||
         item.deviceId !== deviceId ||
         item.sessionID !== sessionId,
+    ),
+    pendingPiApprovals: array(state.pendingPiApprovals).filter(
+      (item) =>
+        !isRecord(item) ||
+        item.deviceId !== deviceId ||
+        item.sessionId !== sessionId,
     ),
     pendingQuestions: array(state.pendingQuestions).filter(
       (item) =>

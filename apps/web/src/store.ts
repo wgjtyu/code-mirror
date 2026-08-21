@@ -6,6 +6,7 @@ import {
   MessageBundle,
   ModelLimits,
   OpencodeProject,
+  PiApproval,
   Session,
   Todo,
 } from "./api";
@@ -60,6 +61,11 @@ export type PendingPermission = {
   pattern?: string | string[];
   metadata?: Record<string, unknown>;
   createdAt: number;
+};
+
+export type PendingPiApproval = PiApproval & {
+  deviceId: string;
+  projectPath: string;
 };
 
 export type QuestionOption = {
@@ -195,6 +201,7 @@ type WebState = {
   notificationHistory: NotificationHistoryItem[];
   notificationUnreadCount: number;
   pendingPermissions: PendingPermission[];
+  pendingPiApprovals: PendingPiApproval[];
   pendingQuestions: PendingQuestion[];
   inboxHistory: InboxHistoryItem[];
   deferredInboxKeys: string[];
@@ -290,6 +297,9 @@ type WebState = {
   markNotificationsRead: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
   removePendingPermission: (permissionID: string, deviceId: string) => void;
+  upsertPendingPiApproval: (approval: PendingPiApproval) => void;
+  removePendingPiApproval: (approvalID: string, deviceId: string) => void;
+  replacePendingPiApprovals: (deviceId: string, sessionId: string, approvals: PendingPiApproval[]) => void;
   upsertPendingQuestion: (question: PendingQuestion) => void;
   removePendingQuestion: (questionID: string, deviceId: string) => void;
   recordInboxPermissionResponse: (
@@ -424,6 +434,7 @@ export const useWebStore = create<WebState>()(
       notificationHistory: [],
       notificationUnreadCount: 0,
       pendingPermissions: [],
+      pendingPiApprovals: [],
       pendingQuestions: [],
       inboxHistory: [],
   deferredInboxKeys: [],
@@ -1008,6 +1019,33 @@ export const useWebStore = create<WebState>()(
             ),
           };
         }),
+      upsertPendingPiApproval: (approval) =>
+        set((state) => ({
+          pendingPiApprovals: upsertByDeviceAndId(state.pendingPiApprovals, approval),
+        })),
+      removePendingPiApproval: (approvalID, deviceId) =>
+        set((state) => {
+          const pendingPiApprovals = state.pendingPiApprovals.filter(
+            (approval) => !(approval.id === approvalID && approval.deviceId === deviceId),
+          );
+          const staleKey = pendingKey("pi-approval", deviceId, approvalID);
+          return {
+            pendingPiApprovals,
+            deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey),
+          };
+        }),
+      replacePendingPiApprovals: (deviceId, sessionId, approvals) =>
+        set((state) => {
+          const retained = state.pendingPiApprovals.filter(
+            (approval) => approval.deviceId !== deviceId || approval.sessionId !== sessionId,
+          );
+          const pendingPiApprovals = [...approvals, ...retained];
+          const activeKeys = new Set(pendingPiApprovals.map((approval) => pendingKey("pi-approval", approval.deviceId, approval.id)));
+          return {
+            pendingPiApprovals,
+            deferredInboxKeys: state.deferredInboxKeys.filter((key) => !key.startsWith("pi-approval:") || activeKeys.has(key)),
+          };
+        }),
       upsertPendingQuestion: (question) =>
         set((state) => ({
           pendingQuestions: upsertByDeviceAndId(
@@ -1382,6 +1420,7 @@ export const useWebStore = create<WebState>()(
           notificationHistory: [],
           notificationUnreadCount: 0,
           pendingPermissions: [],
+          pendingPiApprovals: [],
           pendingQuestions: [],
           inboxHistory: [],
           deferredInboxKeys: [],
@@ -1398,6 +1437,8 @@ export const useWebStore = create<WebState>()(
       migrate: async (persistedState, version) =>
         await migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
+        // Pi approvals may contain external paths or commands and are restored
+        // only from the authoritative coding-agent snapshot, never IndexedDB.
         devices: safeArray(state.devices),
         selectedDeviceId: state.selectedDeviceId,
         projectPath: state.projectPath,
@@ -1537,6 +1578,7 @@ subscribeToIndexedDbPurgeSignals((signal) => {
         pendingTaskSessions: {},
         recentIdleSessions: {},
         pendingPermissions: [],
+        pendingPiApprovals: [],
         pendingQuestions: [],
         inboxHistory: [],
         deferredInboxKeys: [],
@@ -1579,7 +1621,7 @@ function upsertByDeviceAndId<T extends { id: string; deviceId: string }>(
 }
 
 function pendingKey(
-  kind: "permission" | "question",
+  kind: "permission" | "pi-approval" | "question",
   deviceId: string,
   id: string,
 ) {
@@ -1646,6 +1688,7 @@ async function migratePersistedState(
       state.notificationHistory,
     ),
     pendingPermissions: normalizePendingItems(state.pendingPermissions),
+    pendingPiApprovals: [],
     pendingQuestions: normalizePendingItems(state.pendingQuestions),
     inboxHistory: normalizeInboxHistory(state.inboxHistory),
     deferredInboxKeys: normalizeDeferredInboxKeys(

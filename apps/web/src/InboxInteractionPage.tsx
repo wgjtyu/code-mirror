@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { Button, Group, Stack, Text } from "@mantine/core";
+import { isValidPiSessionId } from "./api";
 import { StandalonePage } from "./StandalonePage";
 import { InboxSingleInteraction } from "./NavbarInbox";
 import { useConsoleContext } from "./ConsoleContext";
 import { inboxInteractionPath, isTrustedReturnTo, parseRoute, routeToPath } from "./routes";
-import { InboxInteraction, inboxInteractionKey, resolveInboxOperability } from "./inboxPresentation";
+import { InboxInteraction, inboxInteractionKey, interactionProjectPath, interactionSessionId, resolveInboxOperability } from "./inboxPresentation";
 import { useWebStore } from "./store";
 import { inboxPath } from "./routes";
 
@@ -19,7 +20,7 @@ function readReturnTo(location: ReturnType<typeof useLocation>): string | null {
 
 function gotoNextOrReturn(navigate: ReturnType<typeof useNavigate>, next: InboxInteraction | null, returnTo: string | null) {
   if (next) {
-    const path = inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath);
+    const path = inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath, interactionSessionId(next));
     navigate(path, { state: returnTo ? { returnTo } : undefined, replace: true });
     return;
   }
@@ -38,17 +39,21 @@ function gotoNextOrReturn(navigate: ReturnType<typeof useNavigate>, next: InboxI
 export function InboxInteractionPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { inboxProps, inboxPresentation, devices, projectResources, sessionResources, accessResourcesReady, refreshPendingPermissions, refreshPendingQuestions } = useConsoleContext();
+  const { inboxProps, inboxPresentation, devices, projectResources, sessionResources, accessResourcesReady, refreshPendingPermissions, refreshPendingQuestions, refreshPiApprovals } = useConsoleContext();
   const { later } = inboxPresentation;
   const params = useParams();
   const deviceId = params.deviceId || "";
-  const kind = params.kind === "permission" || params.kind === "question" ? params.kind : null;
+  const kind = params.kind === "permission" || params.kind === "pi-approval" || params.kind === "question" ? params.kind : null;
   const interactionId = params.interactionId || "";
   const projectPath = useMemo(() => {
     const value = new URLSearchParams(location.search).get("projectPath");
     return value?.trim() || "";
   }, [location.search]);
-  const routeKey = `${deviceId}:${kind || ""}:${interactionId}:${projectPath}`;
+  const piSessionId = useMemo(() => {
+    const value = new URLSearchParams(location.search).get("sessionId");
+    return isValidPiSessionId(value) ? value : "";
+  }, [location.search]);
+  const routeKey = `${deviceId}:${kind || ""}:${interactionId}:${projectPath}:${piSessionId}`;
   const refreshControllerRef = useRef<AbortController | null>(null);
   const refreshAttemptKeyRef = useRef<string | null>(null);
   const hadInteractionRef = useRef(false);
@@ -58,6 +63,7 @@ export function InboxInteractionPage() {
 
   const permission = useWebStore((state) => (kind === "permission" ? state.pendingPermissions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
   const question = useWebStore((state) => (kind === "question" ? state.pendingQuestions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
+  const piApproval = useWebStore((state) => (kind === "pi-approval" ? state.pendingPiApprovals.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
   const deferredInboxKeys = useWebStore((state) => state.deferredInboxKeys);
 
   const activeKey = useMemo(() => {
@@ -68,8 +74,9 @@ export function InboxInteractionPage() {
   const interaction: InboxInteraction | null = useMemo(() => {
     if (question) return { kind: "question", item: question };
     if (permission) return { kind: "permission", item: permission };
+    if (piApproval) return { kind: "pi-approval", item: piApproval };
     return null;
-  }, [question, permission]);
+  }, [question, permission, piApproval]);
 
   useEffect(() => {
     refreshControllerRef.current?.abort();
@@ -85,35 +92,39 @@ export function InboxInteractionPage() {
   }, [interaction, routeKey]);
 
   useEffect(() => {
-    if (!inboxPresentation.hydrated || !accessResourcesReady || interaction || !projectPath || !kind || refreshAttemptKeyRef.current === routeKey) return;
+    if (!inboxPresentation.hydrated || !accessResourcesReady || interaction || (!projectPath && kind !== "pi-approval") || !kind || refreshAttemptKeyRef.current === routeKey) return;
     refreshAttemptKeyRef.current = routeKey;
     const controller = new AbortController();
     refreshControllerRef.current = controller;
     setTargetedRefreshStatus("loading");
     const refresh = kind === "permission"
       ? refreshPendingPermissions({ deviceId, projectPath, reason: "inbox-direct-route", signal: controller.signal })
-      : refreshPendingQuestions("inbox-direct-route", { deviceId, projectPath, signal: controller.signal });
+      : kind === "pi-approval"
+        ? refreshPiApprovals({ deviceId, sessionId: piSessionId || undefined, signal: controller.signal })
+        : refreshPendingQuestions("inbox-direct-route", { deviceId, projectPath, signal: controller.signal });
     void refresh.then((success) => {
       if (!controller.signal.aborted && refreshAttemptKeyRef.current === routeKey) setTargetedRefreshStatus(success ? "success" : "error");
     });
     return () => controller.abort();
-  }, [accessResourcesReady, deviceId, interaction, inboxPresentation.hydrated, kind, projectPath, refreshPendingPermissions, refreshPendingQuestions, routeKey]);
+  }, [accessResourcesReady, deviceId, interaction, inboxPresentation.hydrated, kind, piSessionId, projectPath, refreshPendingPermissions, refreshPendingQuestions, refreshPiApprovals, routeKey]);
 
-  const canOperate = accessResourcesReady && interaction ? resolveInboxOperability({ selectedDeviceId: deviceId, itemDeviceId: interaction.item.deviceId, sessionID: interaction.item.sessionID, projectPath: interaction.item.projectPath, devices, projectResources, sessionResources }).canOperate : false;
+  const canOperate = accessResourcesReady && interaction ? resolveInboxOperability({ selectedDeviceId: deviceId, itemDeviceId: interaction.item.deviceId, sessionID: interactionSessionId(interaction), projectPath: interactionProjectPath(interaction), devices, projectResources, sessionResources }).canOperate : false;
 
   const isStale = useMemo(() => {
-    if (!inboxPresentation.hydrated || (projectPath && !interaction && targetedRefreshStatus !== "success" && targetedRefreshStatus !== "error")) return false;
+    if (!inboxPresentation.hydrated || ((projectPath || kind === "pi-approval") && !interaction && targetedRefreshStatus !== "success" && targetedRefreshStatus !== "error")) return false;
     if (!kind || !interactionId || !deviceId) return true;
     if (kind === "permission" && !permission) return true;
+    if (kind === "pi-approval" && !piApproval) return true;
     if (kind === "question" && !question) return true;
     if (activeKey && deferredInboxKeys.includes(activeKey)) return true;
     return false;
-  }, [inboxPresentation.hydrated, projectPath, targetedRefreshStatus, interaction, kind, interactionId, deviceId, permission, question, activeKey, deferredInboxKeys]);
+  }, [inboxPresentation.hydrated, projectPath, targetedRefreshStatus, interaction, kind, interactionId, deviceId, permission, piApproval, question, activeKey, deferredInboxKeys]);
 
   const isDeferred = Boolean(activeKey && deferredInboxKeys.includes(activeKey));
   const busy = Boolean(
     (kind === "question" && inboxProps.answeringQuestionId === interactionId) ||
-    (kind === "permission" && inboxProps.approvingPermissionAction?.id === interactionId),
+    (kind === "permission" && inboxProps.approvingPermissionAction?.id === interactionId) ||
+    (kind === "pi-approval" && inboxProps.approvingPiApprovalAction?.id === interactionId),
   );
 
   function leaveAfterLater() {
@@ -121,7 +132,7 @@ export function InboxInteractionPage() {
     const next = inboxPresentation.next[0] || null;
     if (activeKey) later(activeKey);
     if (next) {
-      navigate(inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath), { state: returnTo ? { returnTo } : undefined, replace: true });
+      navigate(inboxInteractionPath(next.item.deviceId, next.kind, next.item.id, next.item.projectPath, interactionSessionId(next)), { state: returnTo ? { returnTo } : undefined, replace: true });
       return;
     }
     navigate(returnTo || inboxPath);
@@ -129,10 +140,10 @@ export function InboxInteractionPage() {
 
   useEffect(() => {
     if (!inboxPresentation.hydrated || isDeferred || !activeKey) return;
-    const stillPending = (kind === "permission" && permission) || (kind === "question" && question);
+    const stillPending = (kind === "permission" && permission) || (kind === "pi-approval" && piApproval) || (kind === "question" && question);
     if (stillPending || !hadInteractionRef.current) return;
     if (!inboxPresentation.active) gotoNextOrReturn(navigate, null, returnTo);
-  }, [inboxPresentation.hydrated, isDeferred, activeKey, kind, permission, question, inboxPresentation.active, returnTo, navigate]);
+  }, [inboxPresentation.hydrated, isDeferred, activeKey, kind, permission, piApproval, question, inboxPresentation.active, returnTo, navigate]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -144,7 +155,9 @@ export function InboxInteractionPage() {
       const state = useWebStore.getState();
       const stillPending = kind === "permission"
         ? state.pendingPermissions.some((item) => item.deviceId === deviceId && item.id === interactionId)
-        : state.pendingQuestions.some((item) => item.deviceId === deviceId && item.id === interactionId);
+        : kind === "pi-approval"
+          ? state.pendingPiApprovals.some((item) => item.deviceId === deviceId && item.id === interactionId)
+          : state.pendingQuestions.some((item) => item.deviceId === deviceId && item.id === interactionId);
       if (stillPending && !state.deferredInboxKeys.includes(activeKey)) later(activeKey);
     };
     window.addEventListener("beforeunload", onBeforeUnload);
@@ -159,11 +172,11 @@ export function InboxInteractionPage() {
     leaveAfterLater();
   }
 
-  if (!inboxPresentation.hydrated || !accessResourcesReady || (projectPath && !interaction && targetedRefreshStatus === "loading")) {
+  if (!inboxPresentation.hydrated || !accessResourcesReady || ((projectPath || kind === "pi-approval") && !interaction && targetedRefreshStatus === "loading")) {
     return <StandalonePage title="Inbox"><Text c="dimmed">Loading interaction...</Text></StandalonePage>;
   }
 
-  if (projectPath && !interaction && targetedRefreshStatus === "error") {
+  if ((projectPath || kind === "pi-approval") && !interaction && targetedRefreshStatus === "error") {
     return <StandalonePage title="Inbox"><Stack gap="md"><Text fw={700}>Unable to load this request.</Text><Text size="sm" c="dimmed">The device or project could not be refreshed.</Text><Button onClick={() => { refreshAttemptKeyRef.current = null; setTargetedRefreshStatus("idle"); }}>Retry</Button></Stack></StandalonePage>;
   }
 
@@ -187,20 +200,23 @@ export function InboxInteractionPage() {
   }
 
   return (
-    <StandalonePage title={kind === "permission" ? "Permission request" : "Input needed"} onBack={back} backDisabled={busy}>
+    <StandalonePage title={kind === "question" ? "Input needed" : "Permission request"} onBack={back} backDisabled={busy}>
       <Stack gap="md" className="inbox-interaction-page" data-testid="inbox-interaction-page">
         <InboxSingleInteraction
           question={question}
           permission={permission}
+          piApproval={piApproval}
           answeringQuestionId={inboxProps.answeringQuestionId}
           approvingPermissionAction={inboxProps.approvingPermissionAction}
+          approvingPiApprovalAction={inboxProps.approvingPiApprovalAction}
           projectResources={inboxProps.projectResources}
           opencodeProjects={inboxProps.opencodeProjects}
           sessionProjectIndex={inboxProps.sessionProjectIndex}
-           onRespondQuestion={inboxProps.onRespondQuestion}
-           onRejectQuestion={inboxProps.onRejectQuestion}
-           onRespondPermission={inboxProps.onRespondPermission}
-           readOnly={!canOperate}
+          onRespondQuestion={inboxProps.onRespondQuestion}
+          onRejectQuestion={inboxProps.onRejectQuestion}
+          onRespondPermission={inboxProps.onRespondPermission}
+          onRespondPiApproval={inboxProps.onRespondPiApproval}
+          readOnly={!canOperate}
         />
         <Group gap="xs" className="inbox-interaction-page-actions" justify="space-between">
           <Button

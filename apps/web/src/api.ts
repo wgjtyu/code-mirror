@@ -1,5 +1,6 @@
 import { decodeCompressedValues } from "./compressedValue";
 import { DirectTransportUnavailableError, closeAllDirectTransports, closeDirectTransport, isEligibleDirectRead, tryDirectOpencode } from "./directTransport";
+import { parsePiApprovalList } from "./piApproval";
 
 export type BackendKind = "opencode" | "pi" | "hybrid";
 
@@ -1327,7 +1328,10 @@ export type PiCodingAgentOperation =
   | 'chat.prompt'
   | 'chat.cancel'
   | 'model.list'
-  | 'model.set';
+  | 'model.set'
+  | 'approval.list'
+  | 'approval.respond'
+  | 'approval.clear';
 
 export type PiToolCall = {
   id: string;
@@ -1339,6 +1343,23 @@ export type PiToolCall = {
 export type PiChatMessage = { id: string; role: 'user' | 'assistant'; text?: string; tools?: PiToolCall[]; createdAt: string };
 export type PiChatCursor = { epoch: string; sequence: number };
 export type PiChatHistory = { messages: PiChatMessage[]; cursor: PiChatCursor; status: 'busy' | 'idle' };
+export type PiApproval = {
+  id: string;
+  sessionId: string;
+  tool: 'read' | 'write' | 'edit' | 'bash';
+  path?: string;
+  command?: string;
+  createdAt: string;
+  expiresAt: string;
+};
+export type PiApprovalCursor = PiChatCursor;
+export type PiApprovalList = { approvals: PiApproval[]; cursor: PiApprovalCursor };
+export type PiApprovalDecision = 'once' | 'session' | 'reject';
+export type PiApprovalEvent = PiApprovalCursor & {
+  type: 'approval.replaced' | 'approval.resync';
+  sessionId: string;
+  approvals: PiApproval[];
+};
 export type PiModel = {
   providerId: string;
   providerName?: string;
@@ -1364,7 +1385,10 @@ export type PiCodingAgentRequest =
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
   | { operation: 'chat.cancel'; sessionId: string }
   | { operation: 'model.list'; sessionId: string }
-  | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string };
+  | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string }
+  | { operation: 'approval.list'; sessionId: string }
+  | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision }
+  | { operation: 'approval.clear'; sessionId: string };
 
 async function piCodingAgentSend<T>(
   deviceId: string,
@@ -1476,6 +1500,27 @@ export async function cancelPiChat(deviceId: string, sessionId: string, options:
   await piCodingAgentSend<{ canceled: true }>(deviceId, { operation: 'chat.cancel', sessionId }, options);
 }
 
+export async function listPiApprovals(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiApprovalList> {
+  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.list', sessionId }, options);
+  const parsed = parsePiApprovalList(data, sessionId);
+  if (!parsed) throw new Error('coding-agent approval.list response is malformed');
+  return parsed;
+}
+
+export async function respondPiApproval(deviceId: string, sessionId: string, approvalId: string, decision: PiApprovalDecision, options: RequestSignalOptions = {}): Promise<void> {
+  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.respond', sessionId, approvalId, decision }, options);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 2 || (data as { ok?: unknown }).ok !== true || (data as { approvalId?: unknown }).approvalId !== approvalId) {
+    throw new Error('coding-agent approval.respond response is malformed');
+  }
+}
+
+export async function clearPiApprovals(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<void> {
+  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.clear', sessionId }, options);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length !== 1 || (data as { cleared?: unknown }).cleared !== true) {
+    throw new Error('coding-agent approval.clear response is malformed');
+  }
+}
+
 export async function listPiModels(
   deviceId: string,
   sessionId: string,
@@ -1526,6 +1571,9 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'chat.prompt' ||
     value === 'chat.cancel' ||
     value === 'model.list' ||
-    value === 'model.set'
+    value === 'model.set' ||
+    value === 'approval.list' ||
+    value === 'approval.respond' ||
+    value === 'approval.clear'
   );
 }

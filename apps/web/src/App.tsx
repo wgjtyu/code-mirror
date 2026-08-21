@@ -21,6 +21,7 @@ import { ConsoleProvider } from "./ConsoleContext";
 import {
   NotificationHistoryItem,
   NotificationTarget,
+  PendingPiApproval,
   PendingQuestion,
   SendShortcut,
 } from "./store";
@@ -73,6 +74,7 @@ import { useMessagePrinting } from "./useMessagePrinting";
 import { useAccountDeviceActions } from "./useAccountDeviceActions";
 import { useIdleSessionHandling } from "./useIdleSessionHandling";
 import { usePermissionResponses } from "./usePermissionResponses";
+import { usePiApprovalResponses } from "./usePiApprovalResponses";
 import { useSessionStatusState } from "./useSessionStatusState";
 import { useGlobalErrorLogging } from "./useGlobalErrorLogging";
 import { useUnauthorizedReset } from "./useUnauthorizedReset";
@@ -117,7 +119,7 @@ import { ConsoleLayout } from "./ConsoleLayout";
 import { useInboxPresentation } from "./useInboxPresentation";
 import { InboxInteractionModal } from "./InboxInteractionModal";
 import { effectiveAccessRole } from "./accessRoles";
-import { inboxInteractionKey } from "./inboxPresentation";
+import { inboxInteractionKey, resolveInboxOperability } from "./inboxPresentation";
 import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 import { useSessionDeletion } from "./useSessionDeletion";
@@ -248,6 +250,7 @@ export function App() {
     upsertPendingPermission,
     upsertPendingQuestion,
   } = useAppStoreBindings();
+  const pendingPiApprovals = useWebStore((state) => state.pendingPiApprovals);
   const [promptWithoutSession, setPromptWithoutSession] = useState("");
   const prompt = selectedSessionId
     ? promptDraftBySessionId[selectedSessionId] || ""
@@ -349,11 +352,12 @@ export function App() {
   pathnameRef.current = location.pathname;
   const onInboxInteractionDiscoveredRef = useRef<
     (
-      kind: "permission" | "question",
+      kind: "permission" | "pi-approval" | "question",
       item:
-        import("./store").PendingPermission | import("./store").PendingQuestion,
+        import("./store").PendingPermission | PendingPiApproval | import("./store").PendingQuestion,
     ) => void
   >(() => undefined);
+  const notifyPiApprovalRequestedRef = useRef<(approval: PendingPiApproval) => void>(() => undefined);
 
   useEffect(() => {
     const request = manualProjectOpenRef.current;
@@ -399,6 +403,16 @@ export function App() {
       selectedDeviceId,
       setError,
     });
+  const { approvingPiApprovalAction, refreshPiApprovals, respondToPiApproval } =
+    usePiApprovalResponses({
+      selectedDeviceId,
+      selectedSessionId,
+      setError,
+      onDiscovered: (approval) => {
+        notifyPiApprovalRequestedRef.current(approval);
+        onInboxInteractionDiscoveredRef.current("pi-approval", approval);
+      },
+    });
   const {
     markPinnedToCurrentPosition,
     messageViewport,
@@ -409,6 +423,7 @@ export function App() {
   const {
     notificationPermission,
     notifyPermissionRequested,
+    notifyPiApprovalRequested,
     notifyQuestionRequested,
     notifyTaskCompleted,
     playAlertSound,
@@ -425,6 +440,7 @@ export function App() {
     sessionsRef,
     isTaskPushActive: webPush.isSubscriptionActive,
   });
+  notifyPiApprovalRequestedRef.current = notifyPiApprovalRequested;
   presentNotificationRef.current = presentNotification;
 
   const {
@@ -462,8 +478,9 @@ export function App() {
     recordInboxQuestionResponse,
     errorMessage,
   });
+  const devicePendingPiApprovals = pendingPiApprovals.filter((approval) => approval.deviceId === selectedDeviceId);
   const pendingInteractionCount =
-    devicePendingPermissions.length + devicePendingQuestions.length;
+    devicePendingPermissions.length + devicePendingQuestions.length + devicePendingPiApprovals.length;
   const routeProjectId = projectIdForDeviceRoute(currentRoute, selectedDeviceId);
   const routeProjectResourceId = projectResourcesRef.current.find(
     (project) =>
@@ -1489,6 +1506,10 @@ export function App() {
       }
     },
     navigateHome: () => navigate("/", { replace: true }),
+    onPiApprovalDiscovered: (approval) => {
+      notifyPiApprovalRequested(approval);
+      onInboxInteractionDiscoveredRef.current("pi-approval", approval);
+    },
   });
   useSessionStatusEffects({
     auth,
@@ -1554,6 +1575,7 @@ export function App() {
         active.kind,
         active.item.id,
         active.item.projectPath,
+        active.kind === "pi-approval" ? active.item.sessionId : undefined,
       ),
       { state: { returnTo }, replace: Boolean(currentKey) },
     );
@@ -1922,6 +1944,7 @@ export function App() {
   const consoleHeaderProps = buildConsoleHeaderProps({
     answeringQuestionId,
     approvingPermissionAction,
+    approvingPiApprovalAction,
     currentUser,
     desktopPermission: notificationPermission,
     notificationHistory,
@@ -1940,6 +1963,7 @@ export function App() {
     onRejectQuestion: rejectQuestion,
     onRequestNotifications: requestNotifications,
     onRespondPermission: respondToPermission,
+    onRespondPiApproval: respondToPiApproval,
     onRespondQuestion: respondToQuestion,
     onSettings: () => setSettingsModalOpen(true),
     onMobileBack: onMobileBackHandler,
@@ -1948,6 +1972,16 @@ export function App() {
     mobileTitle,
     pendingInteractionCount,
     permissions: devicePendingPermissions,
+    piApprovals: devicePendingPiApprovals,
+    canRespondPiApproval: (approval) => resolveInboxOperability({
+      selectedDeviceId,
+      itemDeviceId: approval.deviceId,
+      sessionID: approval.sessionId,
+      projectPath: approval.projectPath,
+      devices,
+      projectResources,
+      sessionResources,
+    }).canOperate,
     inboxHistory: inboxHistory.filter(
       (entry) => entry.item.deviceId === selectedDeviceId,
     ),
@@ -1965,17 +1999,29 @@ export function App() {
     count: pendingInteractionCount,
     questions: devicePendingQuestions,
     permissions: devicePendingPermissions,
+    piApprovals: devicePendingPiApprovals,
     inboxHistory: inboxHistory.filter(
       (entry) => entry.item.deviceId === selectedDeviceId,
     ),
     projectResources,
     answeringQuestionId,
     approvingPermissionAction,
+    approvingPiApprovalAction,
     opencodeProjects: derived.visibleProjects,
     sessionProjectIndex,
     onRespondQuestion: respondToQuestion,
     onRejectQuestion: rejectQuestion,
     onRespondPermission: respondToPermission,
+    onRespondPiApproval: respondToPiApproval,
+    canRespondPiApproval: (approval: PendingPiApproval) => resolveInboxOperability({
+      selectedDeviceId,
+      itemDeviceId: approval.deviceId,
+      sessionID: approval.sessionId,
+      projectPath: approval.projectPath,
+      devices,
+      projectResources,
+      sessionResources,
+    }).canOperate,
   };
 
   const sharedProps = {
@@ -2009,6 +2055,7 @@ export function App() {
     registerSubAgentMessageListener,
     refreshPendingPermissions,
     refreshPendingQuestions,
+    refreshPiApprovals,
     selectedDeviceId,
     selectedProjectId: selectedProject?.id || canonicalProjectId,
     activeDirectory,
@@ -2059,6 +2106,7 @@ export function App() {
                   interaction={active}
                   answeringQuestionId={answeringQuestionId}
                   approvingPermissionAction={approvingPermissionAction}
+                  approvingPiApprovalAction={approvingPiApprovalAction}
                   projectResources={projectResources}
                   opencodeProjects={derived.visibleProjects}
                   sessionProjectIndex={sessionProjectIndex}
@@ -2066,6 +2114,7 @@ export function App() {
                   onRespondQuestion={respondToQuestion}
                   onRejectQuestion={rejectQuestion}
                   onRespondPermission={respondToPermission}
+                  onRespondPiApproval={respondToPiApproval}
                   onLater={() => {
                     if (inboxPresentation.active)
                       inboxPresentation.laterInteraction(
@@ -2078,6 +2127,9 @@ export function App() {
                         inboxPresentation.active.item.id) ||
                     (inboxPresentation.active?.kind === "permission" &&
                       approvingPermissionAction?.id ===
+                        inboxPresentation.active.item.id) ||
+                    (inboxPresentation.active?.kind === "pi-approval" &&
+                      approvingPiApprovalAction?.id ===
                         inboxPresentation.active.item.id),
                   )}
                 />
