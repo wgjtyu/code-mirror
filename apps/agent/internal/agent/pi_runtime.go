@@ -23,11 +23,12 @@ import (
 )
 
 const (
-	piProtocolVersion           = "pi-bridge.v6"
-	piModelProtocolVersion      = "pi-bridge.v5"
-	piLegacyChatProtocolVersion = "pi-bridge.v4"
-	piExpectedSDKVersion        = "0.84.1"
-	piSDKPackage                = "@earendil-works/pi-coding-agent"
+	piProtocolVersion              = "pi-bridge.v7"
+	piReadOnlyToolsProtocolVersion = "pi-bridge.v6"
+	piModelProtocolVersion         = "pi-bridge.v5"
+	piLegacyChatProtocolVersion    = "pi-bridge.v4"
+	piExpectedSDKVersion           = "0.84.1"
+	piSDKPackage                   = "@earendil-works/pi-coding-agent"
 	// piNodeVersionMajor/Minor is the minimum supported Node version for the
 	// sidecar. The ready handshake rejects bridges reporting an older
 	// process.version. Aligned with package.json engines (>=22.19).
@@ -104,19 +105,21 @@ type PiRuntimeStatus struct {
 }
 
 type piFrame struct {
-	Kind            string                 `json:"kind"`
-	ID              string                 `json:"id,omitempty"`
-	Version         string                 `json:"version,omitempty"`
-	ProtocolVersion string                 `json:"protocolVersion,omitempty"`
-	SDKVersion      string                 `json:"sdkVersion,omitempty"`
-	Capabilities    *PiRuntimeCapabilities `json:"capabilities,omitempty"`
-	Operation       string                 `json:"operation,omitempty"`
-	Params          json.RawMessage        `json:"params,omitempty"`
-	Ok              bool                   `json:"ok,omitempty"`
-	Status          int                    `json:"status,omitempty"`
-	Body            json.RawMessage        `json:"body,omitempty"`
-	Error           string                 `json:"error,omitempty"`
-	Event           string                 `json:"event,omitempty"`
+	Kind            string                             `json:"kind"`
+	ID              string                             `json:"id,omitempty"`
+	Version         string                             `json:"version,omitempty"`
+	ProtocolVersion string                             `json:"protocolVersion,omitempty"`
+	SDKVersion      string                             `json:"sdkVersion,omitempty"`
+	Capabilities    *PiRuntimeCapabilities             `json:"capabilities,omitempty"`
+	Operation       string                             `json:"operation,omitempty"`
+	Params          json.RawMessage                    `json:"params,omitempty"`
+	Ok              bool                               `json:"ok,omitempty"`
+	Status          int                                `json:"status,omitempty"`
+	Body            json.RawMessage                    `json:"body,omitempty"`
+	Error           string                             `json:"error,omitempty"`
+	Event           string                             `json:"event,omitempty"`
+	ReadyStage      protocol.AgentDiagnosticReadyStage `json:"readyStage,omitempty"`
+	Outcome         protocol.AgentDiagnosticOutcome    `json:"outcome,omitempty"`
 }
 
 // piReadyCapabilities mirrors PiRuntimeCapabilities but with pointer fields so
@@ -173,6 +176,13 @@ type piEventFrame struct {
 	Kind  string          `json:"kind"`
 	Event string          `json:"event"`
 	Body  json.RawMessage `json:"body"`
+}
+
+type piDiagnosticFrame struct {
+	Kind       string                             `json:"kind"`
+	Event      string                             `json:"event"`
+	ReadyStage protocol.AgentDiagnosticReadyStage `json:"readyStage"`
+	Outcome    protocol.AgentDiagnosticOutcome    `json:"outcome"`
 }
 
 // decodeFrameStrict decodes a frame line with strict per-kind rules (E12):
@@ -237,9 +247,36 @@ func decodeFrameStrict(data []byte) (piFrame, error) {
 			return piFrame{}, errors.New("invalid event frame")
 		}
 		return piFrame{Kind: f.Kind, Event: f.Event, Body: f.Body}, nil
+	case "diagnostic":
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil || expectSingleKey(fields, "kind", "event", "readyStage", "outcome") != nil {
+			return piFrame{}, errors.New("invalid diagnostic frame shape")
+		}
+		var f piDiagnosticFrame
+		if err := decodeJSONExact(&f, data); err != nil {
+			return piFrame{}, fmt.Errorf("diagnostic frame: %w", err)
+		}
+		if f.Event != "ready_stage" || !validPiReadyStage(f.ReadyStage) {
+			return piFrame{}, errors.New("invalid diagnostic frame")
+		}
+		switch f.Outcome {
+		case protocol.AgentDiagnosticOutcomeStarted:
+		case protocol.AgentDiagnosticOutcomeSucceeded, protocol.AgentDiagnosticOutcomeFailed:
+		default:
+			return piFrame{}, errors.New("invalid diagnostic frame outcome")
+		}
+		return piFrame{Kind: f.Kind, Event: f.Event, ReadyStage: f.ReadyStage, Outcome: f.Outcome}, nil
 	default:
 		return piFrame{}, fmt.Errorf("unknown frame kind %q", kindOnly.Kind)
 	}
+}
+
+func validPiReadyStage(stage protocol.AgentDiagnosticReadyStage) bool {
+	switch stage {
+	case protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticReadyStageSDKValidate, protocol.AgentDiagnosticReadyStageModelRuntimeCreate, protocol.AgentDiagnosticReadyStageReadyWrite:
+		return true
+	}
+	return false
 }
 
 type piPending struct {
@@ -556,22 +593,35 @@ func (r *PiRuntime) Start(ctx context.Context) error {
 // generation's result after its doneCh closes — never the global r.state/r.startErr
 // of a replacement generation.
 type genChannels struct {
-	reapedOnce       sync.Once
-	resultOnce       sync.Once
-	processStartOnce sync.Once
-	readyOnce        sync.Once
-	exitOnce         sync.Once
-	expectedExit     atomic.Bool
-	stderrLines      atomic.Int64
-	doneCh           chan struct{}
-	reapedCh         chan struct{}
-	stderrDone       chan struct{}
-	startedAt        time.Time
-	processStartedAt time.Time
-	readyStartedAt   time.Time
-	mu               sync.Mutex
-	state            PiRuntimeState
-	err              error
+	reapedOnce          sync.Once
+	resultOnce          sync.Once
+	processStartOnce    sync.Once
+	readyOnce           sync.Once
+	exitOnce            sync.Once
+	expectedExit        atomic.Bool
+	stderrLines         atomic.Int64
+	doneCh              chan struct{}
+	reapedCh            chan struct{}
+	stderrDone          chan struct{}
+	startedAt           time.Time
+	processStartedAt    time.Time
+	readyStartedAt      time.Time
+	mu                  sync.Mutex
+	state               PiRuntimeState
+	err                 error
+	readyStageIndex     int
+	readyStageActive    bool
+	readyStageFailed    bool
+	readyStageSeen      bool
+	readyStage          protocol.AgentDiagnosticReadyStage
+	readyStageStartedAt time.Time
+}
+
+var piReadyStageOrder = [...]protocol.AgentDiagnosticReadyStage{
+	protocol.AgentDiagnosticReadyStageSDKImport,
+	protocol.AgentDiagnosticReadyStageSDKValidate,
+	protocol.AgentDiagnosticReadyStageModelRuntimeCreate,
+	protocol.AgentDiagnosticReadyStageReadyWrite,
 }
 
 func (c *genChannels) closeReaped() {
@@ -584,6 +634,44 @@ func (c *genChannels) markProcessStarted() {
 	c.processStartedAt = startedAt
 	c.readyStartedAt = startedAt
 	c.mu.Unlock()
+}
+
+func (c *genChannels) acceptReadyStage(stage protocol.AgentDiagnosticReadyStage, outcome protocol.AgentDiagnosticOutcome, now time.Time) (*int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.readyStageFailed || c.readyStageIndex >= len(piReadyStageOrder) || stage != piReadyStageOrder[c.readyStageIndex] {
+		return nil, false
+	}
+	c.readyStageSeen = true
+	if outcome == protocol.AgentDiagnosticOutcomeStarted {
+		if c.readyStageActive {
+			return nil, false
+		}
+		c.readyStageActive = true
+		c.readyStage = stage
+		c.readyStageStartedAt = now
+		return nil, true
+	}
+	if !c.readyStageActive || c.readyStage != stage {
+		return nil, false
+	}
+	duration := diagnosticDurationValue(now.Sub(c.readyStageStartedAt))
+	c.readyStageActive = false
+	if outcome == protocol.AgentDiagnosticOutcomeFailed {
+		c.readyStageFailed = true
+	} else {
+		c.readyStageIndex++
+	}
+	return duration, true
+}
+
+func (c *genChannels) readyFrameAllowed(protocolVersion string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.readyStageSeen {
+		return true
+	}
+	return protocolVersion == piProtocolVersion && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
 }
 
 // finish sets the generation's terminal result exactly once and closes doneCh.
@@ -858,6 +946,7 @@ func (r *PiRuntime) runStartupTimer(gen int64, ch *genChannels) {
 				r.startErr = timeoutErr
 				r.setStateLocked(PiStateUnhealthy, PiErrReadyTimeout)
 				proc := r.proc
+				ch.expectedExit.Store(true)
 				r.mu.Unlock()
 				ch.finish(PiStateUnhealthy, timeoutErr)
 				r.emitReadyTerminal(ch, protocol.AgentDiagnosticOutcomeTimedOut, protocol.AgentDiagnosticErrorReadyTimeout, nil)
@@ -956,7 +1045,7 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 		// Scanner error (e.g. a line exceeded piMaxLineBytes) means the child's
 		// output is unusable. Fail all pending, mark unhealthy, and kill/reap the
 		// child so the process does not wedge (E11).
-		r.logger.Warn("pi stdout read error", zap.Error(err))
+		r.logger.Warn("pi stdout read error")
 		r.mu.Lock()
 		startupFailure := false
 		if r.procGen == pgen.gen {
@@ -984,6 +1073,7 @@ func (r *PiRuntime) readLoop(stdout io.ReadCloser, pgen piGen) {
 		// generation gets a fresh *exec.Cmd), so killing pgen.proc never touches
 		// the successor generation. Removing the r.procGen == pgen.gen check
 		// eliminates the unsynchronized read of r.procGen after unlock.
+		pgen.ch.expectedExit.Store(true)
 		r.killProcess(pgen.proc)
 		return
 	}
@@ -1030,37 +1120,7 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 	// fields, and per-kind missing required fields.
 	frame, err := decodeFrameStrict(data)
 	if err != nil {
-		// A malformed frame means the child's output stream is corrupt. During
-		// startup this fails the handshake; while ready it fails all pending
-		// work, marks unhealthy, and kills the child so we do not wait on a
-		// stream that can no longer be decoded. Generation-scoped: an old
-		// generation's malformed frame must never mutate the new generation.
-		r.logger.Warn("pi malformed frame", zap.Error(err))
-		r.mu.Lock()
-		if r.procGen != pgen.gen {
-			r.mu.Unlock()
-			return
-		}
-		if r.state == PiStateStarting {
-			r.terminateStartupLocked(pgen.ch, errors.New("pi malformed frame during startup"), PiErrReadyInvalid)
-			r.mu.Unlock()
-			r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorReadyInvalid, nil)
-			return
-		}
-		if r.state == PiStateReady {
-			r.failPendingLocked("pi malformed frame")
-			r.setStateLocked(PiStateUnhealthy, PiErrUnavailable)
-			r.mu.Unlock()
-			// pgen.proc is the captured process for this generation; a malformed
-			// frame means its output stream is corrupt, so kill it unconditionally.
-			// It is never the replacement generation's process (a new generation
-			// gets a fresh *exec.Cmd), so killing pgen.proc never touches the
-			// successor generation. Removing the r.procGen == pgen.gen check
-			// eliminates the unsynchronized read of r.procGen after unlock.
-			r.killProcess(pgen.proc)
-			return
-		}
-		r.mu.Unlock()
+		r.handleMalformedFrame(pgen)
 		return
 	}
 	switch frame.Kind {
@@ -1070,9 +1130,79 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 		r.deliverPending(frame.ID, frame, pgen.gen)
 	case "event":
 		r.broadcastEvent(frame, pgen.gen)
+	case "diagnostic":
+		r.handleReadyStageDiagnostic(frame, pgen)
 	default:
 		r.logger.Warn("pi unknown frame kind", zap.String("kind", frame.Kind))
 	}
+}
+
+func (r *PiRuntime) handleMalformedFrame(pgen piGen) {
+	// Decoder errors may contain attacker-controlled field names. Keep the local
+	// log stable and never include the error or raw frame.
+	r.logger.Warn("pi malformed frame")
+	r.mu.Lock()
+	if r.procGen != pgen.gen {
+		r.mu.Unlock()
+		return
+	}
+	if r.state == PiStateStarting {
+		r.terminateStartupLocked(pgen.ch, errors.New("pi malformed frame during startup"), PiErrReadyInvalid)
+		r.mu.Unlock()
+		r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorReadyInvalid, nil)
+		return
+	}
+	if r.state == PiStateReady {
+		r.failPendingLocked("pi malformed frame")
+		r.setStateLocked(PiStateUnhealthy, PiErrUnavailable)
+		pgen.ch.expectedExit.Store(true)
+		r.mu.Unlock()
+		r.killProcess(pgen.proc)
+		return
+	}
+	r.mu.Unlock()
+}
+
+func (r *PiRuntime) handleReadyStageDiagnostic(frame piFrame, pgen piGen) {
+	r.mu.Lock()
+	state := r.state
+	current := r.procGen == pgen.gen && (state == PiStateStarting || state == PiStateReady)
+	r.mu.Unlock()
+	if !current {
+		return
+	}
+	if state == PiStateReady && (frame.ReadyStage != protocol.AgentDiagnosticReadyStageReadyWrite || frame.Outcome != protocol.AgentDiagnosticOutcomeSucceeded) {
+		r.handleMalformedFrame(pgen)
+		return
+	}
+	if state == PiStateStarting && frame.ReadyStage == protocol.AgentDiagnosticReadyStageReadyWrite && frame.Outcome == protocol.AgentDiagnosticOutcomeSucceeded {
+		r.handleMalformedFrame(pgen)
+		return
+	}
+	duration, accepted := pgen.ch.acceptReadyStage(frame.ReadyStage, frame.Outcome, time.Now())
+	if !accepted {
+		r.handleMalformedFrame(pgen)
+		return
+	}
+	r.mu.Lock()
+	current = r.procGen == pgen.gen && (r.state == PiStateStarting || r.state == PiStateReady)
+	r.mu.Unlock()
+	if !current {
+		return
+	}
+	var category *protocol.AgentDiagnosticErrorCategory
+	if frame.Outcome == protocol.AgentDiagnosticOutcomeFailed {
+		failed := protocol.AgentDiagnosticErrorFailed
+		category = &failed
+	}
+	stage := frame.ReadyStage
+	r.diagnostics.Emit(protocol.AgentDiagnostic{
+		Event:         protocol.AgentDiagnosticEventPiReadyStage,
+		Outcome:       frame.Outcome,
+		ReadyStage:    &stage,
+		DurationMS:    duration,
+		ErrorCategory: category,
+	})
 }
 
 func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
@@ -1087,7 +1217,7 @@ func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 		r.mu.Unlock()
 		return
 	}
-	if !r.validateReadyLocked(frame) {
+	if !pgen.ch.readyFrameAllowed(frame.ProtocolVersion) || !r.validateReadyLocked(frame) {
 		r.terminateStartupLocked(pgen.ch, errors.New("pi ready frame invalid"), PiErrReadyInvalid)
 		r.mu.Unlock()
 		r.emitReadyTerminal(pgen.ch, protocol.AgentDiagnosticOutcomeFailed, protocol.AgentDiagnosticErrorReadyInvalid, nil)
@@ -1190,7 +1320,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	modelCatalog := false
 	modelSelection := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piModelProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
 		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
 		if err != nil {
 			return nil, err
@@ -1214,7 +1344,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		return nil, err
 	}
 	readOnlyTools := false
-	if protocolVersion == piProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
 		readOnlyTools, err = b("readOnlyTools", rc.ReadOnlyTools)
 		if err != nil {
 			return nil, err
@@ -1282,13 +1412,13 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
 	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
 		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
 	}
 	toolCapsOK := !caps.ReadOnlyTools
-	if frame.ProtocolVersion == piProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
 		toolCapsOK = caps.ReadOnlyTools
 	}
 	return protocolOK &&
@@ -1339,6 +1469,7 @@ func (r *PiRuntime) terminateStartupLocked(ch *genChannels, err error, cat PiErr
 	// Mirror to global state for the current generation so Status() reflects it.
 	r.startErr = err
 	r.setStateLocked(PiStateUnhealthy, cat)
+	ch.expectedExit.Store(true)
 	r.killProcess(r.proc)
 }
 

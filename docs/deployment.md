@@ -24,7 +24,7 @@ Production Agent packages include the Code Mirror bridge, but not Node.js or
 the Pi SDK dependencies. Users selecting the Pi backend only need Node.js 22.19
 or newer. On first use, the Agent installs the pinned Pi SDK with npm in its
 versioned cache directory. No path settings are required. The Agent uses the
-Code Mirror `pi-bridge.v6` protocol and does not invoke Pi's CLI or RPC mode.
+Code Mirror `pi-bridge.v7` protocol and does not invoke Pi's CLI or RPC mode.
 Pi chat credentials stay on the Agent device in the local Pi `auth.json`; only
 literal API keys and OAuth records are accepted. Command-backed credentials are
 rejected, and Cloud never stores chat messages, credentials, or model provider
@@ -94,6 +94,10 @@ prompts or messages, request or session IDs,
 provider or model data, credentials, environment variables, PIDs, or raw npm and
 sidecar output. Sending diagnostics does not add a Pi fallback, retry a failed
 runtime, or change a coding-agent response.
+
+With `pi-bridge.v7`, `pi.ready_stage` records identify the last bounded pre-ready
+stage as `sdk_import`, `sdk_validate`, `model_runtime_create`, or `ready_write`.
+See ADR-0060. Stage records contain no exception text or process output.
 
 ## Security Boundary
 

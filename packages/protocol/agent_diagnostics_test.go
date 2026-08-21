@@ -15,6 +15,9 @@ func TestAgentDiagnosticStrictDecodeAndValidate(t *testing.T) {
 		`{"schemaVersion":1,"sequence":3,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready","outcome":"succeeded","bridgeVersion":"0123456789abcdef","nodeVersion":"v22.1.0","sdkVersion":"0.5.0","protocolVersion":"pi-bridge.v6","durationMs":10}`,
 		`{"schemaVersion":1,"sequence":4,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.process_exit","outcome":"expected","exitCode":0,"stderrLines":2,"durationMs":12}`,
 		`{"schemaVersion":1,"sequence":5,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.operation","outcome":"succeeded","operation":"chat.prompt","httpStatus":200,"durationMs":20}`,
+		`{"schemaVersion":2,"sequence":6,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"started","readyStage":"sdk_import"}`,
+		`{"schemaVersion":2,"sequence":7,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"succeeded","readyStage":"model_runtime_create","durationMs":9}`,
+		`{"schemaVersion":2,"sequence":8,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"failed","readyStage":"sdk_validate","durationMs":1,"errorCategory":"failed"}`,
 	}
 	for _, body := range valid {
 		var diagnostic AgentDiagnostic
@@ -55,7 +58,7 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 	status := 200
 	operation := PiOpProjectList
 	valid := AgentDiagnostic{
-		SchemaVersion: AgentDiagnosticSchemaVersion,
+		SchemaVersion: AgentDiagnosticLegacySchemaVersion,
 		Sequence:      1,
 		OccurredAt:    testDiagnosticOccurredAt,
 		Event:         AgentDiagnosticEventPiOperation,
@@ -69,13 +72,14 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 	}
 
 	for name, mutate := range map[string]func(*AgentDiagnostic){
-		"schema":          func(d *AgentDiagnostic) { d.SchemaVersion = 2 },
+		"schema":          func(d *AgentDiagnostic) { d.SchemaVersion = 3 },
 		"sequence":        func(d *AgentDiagnostic) { d.Sequence = 0 },
 		"occurred at":     func(d *AgentDiagnostic) { d.OccurredAt = "2026-08-20\nsecret" },
 		"event":           func(d *AgentDiagnostic) { d.Event = "PI.operation" },
 		"outcome":         func(d *AgentDiagnostic) { d.Outcome = "ok" },
 		"duration":        func(d *AgentDiagnostic) { value := int64(MaxAgentDiagnosticDurationMS + 1); d.DurationMS = &value },
 		"operation":       func(d *AgentDiagnostic) { value := PiOpDiagnosticsHealth; d.Operation = &value },
+		"ready stage":     func(d *AgentDiagnostic) { value := AgentDiagnosticReadyStage("private_path"); d.ReadyStage = &value },
 		"error category":  func(d *AgentDiagnostic) { value := AgentDiagnosticErrorCategory("other"); d.ErrorCategory = &value },
 		"http status":     func(d *AgentDiagnostic) { value := 99; d.HTTPStatus = &value },
 		"version control": func(d *AgentDiagnostic) { value := "v1\nsecret"; d.BridgeVersion = &value },
@@ -99,6 +103,34 @@ func TestAgentDiagnosticValidationBoundsAndEnums(t *testing.T) {
 	}
 }
 
+func TestAgentDiagnosticReadyStageRequiresSchemaVersion2(t *testing.T) {
+	stage := AgentDiagnosticReadyStageSDKImport
+	diagnostic := AgentDiagnostic{
+		SchemaVersion: AgentDiagnosticLegacySchemaVersion,
+		Sequence:      1,
+		OccurredAt:    testDiagnosticOccurredAt,
+		Event:         AgentDiagnosticEventPiReadyStage,
+		Outcome:       AgentDiagnosticOutcomeStarted,
+		ReadyStage:    &stage,
+	}
+	if err := diagnostic.Validate(); err == nil {
+		t.Fatal("schema version 1 accepted a ready stage")
+	}
+}
+
+func TestAgentDiagnosticSchemaVersion2RejectsLegacyEvents(t *testing.T) {
+	diagnostic := AgentDiagnostic{
+		SchemaVersion: AgentDiagnosticSchemaVersion,
+		Sequence:      1,
+		OccurredAt:    testDiagnosticOccurredAt,
+		Event:         AgentDiagnosticEventPiProcessStart,
+		Outcome:       AgentDiagnosticOutcomeStarted,
+	}
+	if err := diagnostic.Validate(); err == nil {
+		t.Fatal("schema version 2 accepted a legacy event")
+	}
+}
+
 func TestAgentDiagnosticStableErrorCategories(t *testing.T) {
 	for _, category := range []AgentDiagnosticErrorCategory{
 		AgentDiagnosticErrorNodeNotFound,
@@ -118,7 +150,7 @@ func TestAgentDiagnosticStableErrorCategories(t *testing.T) {
 		AgentDiagnosticErrorFailed,
 	} {
 		diagnostic := AgentDiagnostic{
-			SchemaVersion: AgentDiagnosticSchemaVersion,
+			SchemaVersion: AgentDiagnosticLegacySchemaVersion,
 			Sequence:      1,
 			OccurredAt:    testDiagnosticOccurredAt,
 			Event:         AgentDiagnosticEventPiProcessStart,
@@ -137,6 +169,7 @@ func TestAgentDiagnosticEventShapes(t *testing.T) {
 	operation := PiOpSessionList
 	version := "1.0.0"
 	category := AgentDiagnosticErrorFailed
+	stage := AgentDiagnosticReadyStageSDKImport
 	exitCode := 0
 	cacheHit := true
 
@@ -149,6 +182,9 @@ func TestAgentDiagnosticEventShapes(t *testing.T) {
 		"operation version":          {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiOperation, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation, HTTPStatus: &status, DurationMS: &duration, SDKVersion: &version},
 		"process exit started":       {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessExit, Outcome: AgentDiagnosticOutcomeStarted, ExitCode: &exitCode},
 		"success category":           {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessStart, Outcome: AgentDiagnosticOutcomeSucceeded, ErrorCategory: &category},
+		"ready stage on old schema":  {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeStarted, ReadyStage: &stage},
+		"ready stage no duration":    {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeSucceeded, ReadyStage: &stage},
+		"ready stage start duration": {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeStarted, ReadyStage: &stage, DurationMS: &duration},
 	}
 	for name, diagnostic := range cases {
 		t.Run(name, func(t *testing.T) {

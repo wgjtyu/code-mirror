@@ -37,8 +37,8 @@ func TestDiagnosticEmitterSequenceAndOverflowAreNonblocking(t *testing.T) {
 			t.Fatal("diagnostic queue closed")
 		}
 		emitter.processed()
-		if diagnostic.SchemaVersion != protocol.AgentDiagnosticSchemaVersion || diagnostic.Sequence != sequence {
-			t.Fatalf("diagnostic stamp = schema %d sequence %d, want schema %d sequence %d", diagnostic.SchemaVersion, diagnostic.Sequence, protocol.AgentDiagnosticSchemaVersion, sequence)
+		if diagnostic.SchemaVersion != protocol.AgentDiagnosticLegacySchemaVersion || diagnostic.Sequence != sequence {
+			t.Fatalf("diagnostic stamp = schema %d sequence %d, want schema %d sequence %d", diagnostic.SchemaVersion, diagnostic.Sequence, protocol.AgentDiagnosticLegacySchemaVersion, sequence)
 		}
 		if _, err := time.Parse(time.RFC3339Nano, diagnostic.OccurredAt); err != nil {
 			t.Fatalf("diagnostic occurredAt = %q: %v", diagnostic.OccurredAt, err)
@@ -74,6 +74,20 @@ func TestDiagnosticEmitterRejectsInvalidWithoutLoggingBody(t *testing.T) {
 		if strings.Contains(entry.Message+fmt.Sprint(entry.ContextMap()), sensitive) {
 			t.Fatal("invalid diagnostic body appeared in logs")
 		}
+	}
+}
+
+func TestDiagnosticEmitterUsesSchemaVersion2OnlyForReadyStages(t *testing.T) {
+	emitter := NewDiagnosticEmitter(zap.NewNop())
+	stage := protocol.AgentDiagnosticReadyStageSDKImport
+	emitter.Emit(protocol.AgentDiagnostic{Event: protocol.AgentDiagnosticEventPiReadyStage, Outcome: protocol.AgentDiagnosticOutcomeStarted, ReadyStage: &stage})
+	diagnostic, ok := emitter.next(t.Context())
+	if !ok {
+		t.Fatal("diagnostic queue closed")
+	}
+	emitter.processed()
+	if diagnostic.SchemaVersion != protocol.AgentDiagnosticSchemaVersion {
+		t.Fatalf("ready-stage schema = %d, want %d", diagnostic.SchemaVersion, protocol.AgentDiagnosticSchemaVersion)
 	}
 }
 

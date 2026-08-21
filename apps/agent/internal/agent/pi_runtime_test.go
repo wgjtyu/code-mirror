@@ -19,6 +19,8 @@ import (
 
 	"code-mirror/packages/protocol"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type fakeBridge struct {
@@ -151,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v6","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v6"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v7","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v7"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -652,6 +654,127 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 	}
 	if !frame.Capabilities.ModelCatalog || !frame.Capabilities.ModelSelection || frame.Capabilities.ReadOnlyTools {
 		t.Fatalf("v5 capabilities = %+v", frame.Capabilities)
+	}
+}
+
+func TestPiRuntimeAcceptsV6WithoutStartupStageFrames(t *testing.T) {
+	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v7", "pi-bridge.v6")
+	frame, err := decodeFrameStrict([]byte(legacy))
+	if err != nil {
+		t.Fatalf("decode v6 ready: %v", err)
+	}
+	rt := newTestRuntime(t, Config{})
+	if !rt.validateReadyLocked(frame) || !frame.Capabilities.ReadOnlyTools {
+		t.Fatalf("v6 read-only sidecar should remain compatible: %+v", frame.Capabilities)
+	}
+}
+
+func TestPiRuntimeDiagnosticFrameStrictness(t *testing.T) {
+	valid := []string{
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started"}`,
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"model_runtime_create","outcome":"succeeded"}`,
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_validate","outcome":"failed"}`,
+	}
+	for _, raw := range valid {
+		if _, err := decodeFrameStrict([]byte(raw)); err != nil {
+			t.Fatalf("valid diagnostic frame %s: %v", raw, err)
+		}
+	}
+	invalid := []string{
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"private_path","outcome":"started"}`,
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"timed_out"}`,
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started","durationMs":1}`,
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started","durationMs":null}`,
+		`{"kind":"diagnostic","event":"ready_stage","ReadyStage":"sdk_import","outcome":"started"}`,
+		`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started","message":"SENSITIVE_PATH"}`,
+	}
+	for _, raw := range invalid {
+		if _, err := decodeFrameStrict([]byte(raw)); err == nil {
+			t.Fatalf("invalid diagnostic frame accepted: %s", raw)
+		}
+	}
+}
+
+func TestPiReadyStageStateMachine(t *testing.T) {
+	ch := &genChannels{}
+	now := time.Now()
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeStarted, now); !ok {
+		t.Fatal("sdk_import start rejected")
+	}
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeStarted, now); ok {
+		t.Fatal("duplicate sdk_import start accepted")
+	}
+	duration, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeSucceeded, now.Add(5*time.Millisecond))
+	if !ok || duration == nil || *duration != 5 {
+		t.Fatalf("sdk_import terminal = %v, %v", duration, ok)
+	}
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageModelRuntimeCreate, protocol.AgentDiagnosticOutcomeStarted, now); ok {
+		t.Fatal("out-of-order model runtime stage accepted")
+	}
+	if ch.readyFrameAllowed(piProtocolVersion) {
+		t.Fatal("ready frame accepted before ready_write")
+	}
+	for _, stage := range []protocol.AgentDiagnosticReadyStage{
+		protocol.AgentDiagnosticReadyStageSDKValidate,
+		protocol.AgentDiagnosticReadyStageModelRuntimeCreate,
+	} {
+		if _, ok := ch.acceptReadyStage(stage, protocol.AgentDiagnosticOutcomeStarted, now); !ok {
+			t.Fatalf("%s start rejected", stage)
+		}
+		if _, ok := ch.acceptReadyStage(stage, protocol.AgentDiagnosticOutcomeSucceeded, now); !ok {
+			t.Fatalf("%s terminal rejected", stage)
+		}
+	}
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageReadyWrite, protocol.AgentDiagnosticOutcomeStarted, now); !ok {
+		t.Fatal("ready_write start rejected")
+	}
+	if !ch.readyFrameAllowed(piProtocolVersion) || ch.readyFrameAllowed(piReadOnlyToolsProtocolVersion) {
+		t.Fatal("ready frame protocol ownership was not enforced")
+	}
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageReadyWrite, protocol.AgentDiagnosticOutcomeSucceeded, now); !ok {
+		t.Fatal("ready_write terminal rejected")
+	}
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageReadyWrite, protocol.AgentDiagnosticOutcomeSucceeded, now); ok {
+		t.Fatal("duplicate ready_write terminal accepted")
+	}
+}
+
+func TestPiMalformedReadyFrameMarksAgentInitiatedExitExpected(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	core, logs := observer.New(zapcore.WarnLevel)
+	rt.logger = zap.New(core)
+	ch := &genChannels{}
+	rt.mu.Lock()
+	rt.procGen = 1
+	rt.gen = ch
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	rt.mu.Unlock()
+	rt.handleFrame([]byte(`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started","SENSITIVE_CREDENTIAL_FIELD":"SENSITIVE_VALUE"}`), piGen{gen: 1, ch: ch})
+	if !ch.expectedExit.Load() {
+		t.Fatal("Agent-initiated malformed-frame termination was marked unexpected")
+	}
+	if status := rt.Status(); status.State != PiStateUnhealthy || status.ErrorCategory != PiErrUnavailable {
+		t.Fatalf("status after malformed frame = %#v", status)
+	}
+	if entries := logs.FilterMessage("pi malformed frame").All(); len(entries) != 1 || strings.Contains(fmt.Sprintf("%#v", entries[0]), "SENSITIVE") {
+		t.Fatalf("malformed-frame logs exposed sidecar data: %#v", entries)
+	}
+}
+
+func TestPiPostReadyStartupStageIsRejected(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	ch := &genChannels{}
+	rt.mu.Lock()
+	rt.procGen = 1
+	rt.gen = ch
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	rt.mu.Unlock()
+	rt.handleFrame([]byte(`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started"}`), piGen{gen: 1, ch: ch})
+	if !ch.expectedExit.Load() {
+		t.Fatal("post-ready startup stage did not terminate the sidecar")
+	}
+	if status := rt.Status(); status.State != PiStateUnhealthy || status.ErrorCategory != PiErrUnavailable {
+		t.Fatalf("status after post-ready startup stage = %#v", status)
 	}
 }
 

@@ -56,6 +56,7 @@ func TestPiDiagnosticsReadyFailures(t *testing.T) {
 		timeout     time.Duration
 		outcome     protocol.AgentDiagnosticOutcome
 		category    protocol.AgentDiagnosticErrorCategory
+		exitOutcome protocol.AgentDiagnosticOutcome
 		stderrLines int
 	}{
 		{
@@ -63,17 +64,19 @@ func TestPiDiagnosticsReadyFailures(t *testing.T) {
 			script: func(t *testing.T) string {
 				return writeScript(t, "process.stdout.write('{}\\n'); setInterval(()=>{}, 1000);\n")
 			},
-			outcome:  protocol.AgentDiagnosticOutcomeFailed,
-			category: protocol.AgentDiagnosticErrorReadyInvalid,
+			outcome:     protocol.AgentDiagnosticOutcomeFailed,
+			category:    protocol.AgentDiagnosticErrorReadyInvalid,
+			exitOutcome: protocol.AgentDiagnosticOutcomeExpected,
 		},
 		{
 			name: "timeout",
 			script: func(t *testing.T) string {
 				return writeScript(t, "setInterval(()=>{}, 1000);\n")
 			},
-			timeout:  20 * time.Millisecond,
-			outcome:  protocol.AgentDiagnosticOutcomeTimedOut,
-			category: protocol.AgentDiagnosticErrorReadyTimeout,
+			timeout:     20 * time.Millisecond,
+			outcome:     protocol.AgentDiagnosticOutcomeTimedOut,
+			category:    protocol.AgentDiagnosticErrorReadyTimeout,
+			exitOutcome: protocol.AgentDiagnosticOutcomeExpected,
 		},
 		{
 			name: "early exit",
@@ -82,6 +85,7 @@ func TestPiDiagnosticsReadyFailures(t *testing.T) {
 			},
 			outcome:     protocol.AgentDiagnosticOutcomeFailed,
 			category:    protocol.AgentDiagnosticErrorStartExpired,
+			exitOutcome: protocol.AgentDiagnosticOutcomeUnexpected,
 			stderrLines: 2,
 		},
 	}
@@ -95,7 +99,7 @@ func TestPiDiagnosticsReadyFailures(t *testing.T) {
 			if err := runtime.Start(context.Background()); err == nil {
 				t.Fatal("expected startup failure")
 			}
-			diagnostic, exit := waitForReadyFailureAndExit(t, emitter, test.outcome)
+			diagnostic, exit := waitForReadyFailureAndExit(t, emitter, test.outcome, test.exitOutcome)
 			if diagnostic.ErrorCategory == nil || *diagnostic.ErrorCategory != test.category {
 				t.Fatalf("ready diagnostic = %#v", diagnostic)
 			}
@@ -104,6 +108,88 @@ func TestPiDiagnosticsReadyFailures(t *testing.T) {
 			}
 			runtime.Stop()
 		})
+	}
+}
+
+func TestPiDiagnosticsReadyStagesLocateTimeout(t *testing.T) {
+	script := writeScript(t, `
+const frames = [
+  {kind:"diagnostic",event:"ready_stage",readyStage:"sdk_import",outcome:"started"},
+  {kind:"diagnostic",event:"ready_stage",readyStage:"sdk_import",outcome:"succeeded"},
+  {kind:"diagnostic",event:"ready_stage",readyStage:"sdk_validate",outcome:"started"},
+  {kind:"diagnostic",event:"ready_stage",readyStage:"sdk_validate",outcome:"succeeded"},
+  {kind:"diagnostic",event:"ready_stage",readyStage:"model_runtime_create",outcome:"started"},
+];
+for (const frame of frames) process.stdout.write(JSON.stringify(frame) + "\n");
+setInterval(()=>{}, 1000);
+`)
+	emitter := NewDiagnosticEmitter(zap.NewNop())
+	runtime := NewPiRuntimeWithDiagnostics(Config{PiBridgePath: script, PiNodePath: "node"}, zap.NewNop(), emitter)
+	runtime.readyTimeout = 500 * time.Millisecond
+	if err := runtime.Start(context.Background()); err == nil {
+		t.Fatal("expected startup timeout")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var stages []protocol.AgentDiagnostic
+	readyTimedOut := false
+	exitSeen := false
+	for !readyTimedOut || !exitSeen {
+		diagnostic, ok := emitter.next(ctx)
+		if !ok {
+			t.Fatal("timed out waiting for ready-stage diagnostics")
+		}
+		emitter.processed()
+		switch diagnostic.Event {
+		case protocol.AgentDiagnosticEventPiReadyStage:
+			stages = append(stages, diagnostic)
+		case protocol.AgentDiagnosticEventPiReady:
+			readyTimedOut = diagnostic.Outcome == protocol.AgentDiagnosticOutcomeTimedOut
+		case protocol.AgentDiagnosticEventPiProcessExit:
+			exitSeen = diagnostic.Outcome == protocol.AgentDiagnosticOutcomeExpected
+		}
+	}
+	if len(stages) != 5 {
+		t.Fatalf("ready stages = %#v", stages)
+	}
+	wantStages := []struct {
+		stage   protocol.AgentDiagnosticReadyStage
+		outcome protocol.AgentDiagnosticOutcome
+	}{
+		{protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeStarted},
+		{protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeSucceeded},
+		{protocol.AgentDiagnosticReadyStageSDKValidate, protocol.AgentDiagnosticOutcomeStarted},
+		{protocol.AgentDiagnosticReadyStageSDKValidate, protocol.AgentDiagnosticOutcomeSucceeded},
+		{protocol.AgentDiagnosticReadyStageModelRuntimeCreate, protocol.AgentDiagnosticOutcomeStarted},
+	}
+	for i, want := range wantStages {
+		if stages[i].ReadyStage == nil || *stages[i].ReadyStage != want.stage || stages[i].Outcome != want.outcome {
+			t.Fatalf("stage %d = %#v, want %s/%s", i, stages[i], want.stage, want.outcome)
+		}
+	}
+	if stages[0].DurationMS != nil || stages[1].DurationMS == nil || stages[2].DurationMS != nil || stages[3].DurationMS == nil || stages[4].DurationMS != nil {
+		t.Fatalf("ready-stage durations = %#v", stages)
+	}
+	runtime.Stop()
+}
+
+func TestPiDiagnosticsReadyStageFailureUsesGenericCategory(t *testing.T) {
+	emitter := NewDiagnosticEmitter(zap.NewNop())
+	runtime := NewPiRuntimeWithDiagnostics(Config{}, zap.NewNop(), emitter)
+	ch := &genChannels{}
+	runtime.mu.Lock()
+	runtime.procGen = 1
+	runtime.gen = ch
+	runtime.setStateLocked(PiStateStarting, PiErrNone)
+	runtime.mu.Unlock()
+	pgen := piGen{gen: 1, ch: ch}
+	runtime.handleFrame([]byte(`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started"}`), pgen)
+	runtime.handleFrame([]byte(`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"failed"}`), pgen)
+	waitForDiagnostic(t, emitter, protocol.AgentDiagnosticEventPiReadyStage, protocol.AgentDiagnosticOutcomeStarted)
+	failed := waitForDiagnostic(t, emitter, protocol.AgentDiagnosticEventPiReadyStage, protocol.AgentDiagnosticOutcomeFailed)
+	if failed.ReadyStage == nil || *failed.ReadyStage != protocol.AgentDiagnosticReadyStageSDKImport || failed.DurationMS == nil || failed.ErrorCategory == nil || *failed.ErrorCategory != protocol.AgentDiagnosticErrorFailed {
+		t.Fatalf("failed ready-stage diagnostic = %#v", failed)
 	}
 }
 
@@ -177,7 +263,7 @@ func waitForDiagnostic(t *testing.T, emitter *DiagnosticEmitter, event protocol.
 	}
 }
 
-func waitForReadyFailureAndExit(t *testing.T, emitter *DiagnosticEmitter, readyOutcome protocol.AgentDiagnosticOutcome) (protocol.AgentDiagnostic, protocol.AgentDiagnostic) {
+func waitForReadyFailureAndExit(t *testing.T, emitter *DiagnosticEmitter, readyOutcome, exitOutcome protocol.AgentDiagnosticOutcome) (protocol.AgentDiagnostic, protocol.AgentDiagnostic) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -189,7 +275,7 @@ func waitForReadyFailureAndExit(t *testing.T, emitter *DiagnosticEmitter, readyO
 	for !readySeen || !exitSeen {
 		diagnostic, ok := emitter.next(ctx)
 		if !ok {
-			t.Fatalf("timed out waiting for ready %s and unexpected process exit; saw %v", readyOutcome, seen)
+			t.Fatalf("timed out waiting for ready %s and process exit %s; saw %v", readyOutcome, exitOutcome, seen)
 		}
 		emitter.processed()
 		seen = append(seen, string(diagnostic.Event)+"/"+string(diagnostic.Outcome))
@@ -197,7 +283,7 @@ func waitForReadyFailureAndExit(t *testing.T, emitter *DiagnosticEmitter, readyO
 			ready = diagnostic
 			readySeen = true
 		}
-		if diagnostic.Event == protocol.AgentDiagnosticEventPiProcessExit && diagnostic.Outcome == protocol.AgentDiagnosticOutcomeUnexpected {
+		if diagnostic.Event == protocol.AgentDiagnosticEventPiProcessExit && diagnostic.Outcome == exitOutcome {
 			exit = diagnostic
 			exitSeen = true
 		}

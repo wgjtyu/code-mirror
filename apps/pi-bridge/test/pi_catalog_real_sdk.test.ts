@@ -50,7 +50,7 @@ function readLines(child: import('node:child_process').ChildProcess) {
     waiters.length = 0
     rl.close()
   })
-  const next = () => new Promise<string>((resolve, reject) => {
+  const nextRaw = () => new Promise<string>((resolve, reject) => {
     if (pending.length > 0) {
       resolve(pending.shift()!)
     } else if (exited) {
@@ -59,6 +59,17 @@ function readLines(child: import('node:child_process').ChildProcess) {
       waiters.push({ resolve, reject })
     }
   })
+  const next = async () => {
+    for (;;) {
+      const line = await nextRaw()
+      try {
+        if (JSON.parse(line).kind === 'diagnostic') continue
+      } catch {
+        // Return malformed output to the caller so its normal assertions fail.
+      }
+      return line
+    }
+  }
   return { rl, next }
 }
 
@@ -81,7 +92,7 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v6')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v7')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.chat, true)

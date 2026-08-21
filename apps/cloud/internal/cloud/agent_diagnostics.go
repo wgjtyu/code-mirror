@@ -140,6 +140,9 @@ func logAgentDiagnostic(deviceID string, backendKind protocol.BackendKind, agent
 	if diagnostic.DurationMS != nil {
 		fields = append(fields, zap.Int64("durationMs", *diagnostic.DurationMS))
 	}
+	if diagnostic.ReadyStage != nil {
+		fields = append(fields, zap.String("readyStage", string(*diagnostic.ReadyStage)))
+	}
 	if diagnostic.Operation != nil {
 		fields = append(fields, zap.String("operation", *diagnostic.Operation))
 	}

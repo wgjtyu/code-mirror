@@ -44,7 +44,10 @@ func (e *DiagnosticEmitter) Emit(diagnostic protocol.AgentDiagnostic) {
 	if e == nil {
 		return
 	}
-	diagnostic.SchemaVersion = protocol.AgentDiagnosticSchemaVersion
+	diagnostic.SchemaVersion = protocol.AgentDiagnosticLegacySchemaVersion
+	if diagnostic.Event == protocol.AgentDiagnosticEventPiReadyStage {
+		diagnostic.SchemaVersion = protocol.AgentDiagnosticSchemaVersion
+	}
 	diagnostic.Sequence = e.sequence.Add(1)
 	diagnostic.OccurredAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := diagnostic.Validate(); err != nil {

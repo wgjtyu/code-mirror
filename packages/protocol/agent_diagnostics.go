@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	AgentDiagnosticSchemaVersion    = 1
-	MaxAgentDiagnosticBodyBytes     = 2048
-	MaxAgentDiagnosticEnvelopeBytes = 4096
-	MaxAgentDiagnosticDurationMS    = 86_400_000
+	AgentDiagnosticLegacySchemaVersion = 1
+	AgentDiagnosticSchemaVersion       = 2
+	MaxAgentDiagnosticBodyBytes        = 2048
+	MaxAgentDiagnosticEnvelopeBytes    = 4096
+	MaxAgentDiagnosticDurationMS       = 86_400_000
 )
 
 type AgentDiagnosticEvent string
@@ -22,8 +23,18 @@ const (
 	AgentDiagnosticEventPiMaterialize  AgentDiagnosticEvent = "pi.materialize"
 	AgentDiagnosticEventPiProcessStart AgentDiagnosticEvent = "pi.process_start"
 	AgentDiagnosticEventPiReady        AgentDiagnosticEvent = "pi.ready"
+	AgentDiagnosticEventPiReadyStage   AgentDiagnosticEvent = "pi.ready_stage"
 	AgentDiagnosticEventPiProcessExit  AgentDiagnosticEvent = "pi.process_exit"
 	AgentDiagnosticEventPiOperation    AgentDiagnosticEvent = "pi.operation"
+)
+
+type AgentDiagnosticReadyStage string
+
+const (
+	AgentDiagnosticReadyStageSDKImport          AgentDiagnosticReadyStage = "sdk_import"
+	AgentDiagnosticReadyStageSDKValidate        AgentDiagnosticReadyStage = "sdk_validate"
+	AgentDiagnosticReadyStageModelRuntimeCreate AgentDiagnosticReadyStage = "model_runtime_create"
+	AgentDiagnosticReadyStageReadyWrite         AgentDiagnosticReadyStage = "ready_write"
 )
 
 type AgentDiagnosticOutcome string
@@ -75,6 +86,7 @@ type AgentDiagnostic struct {
 	OccurredAt      string                        `json:"occurredAt"`
 	Event           AgentDiagnosticEvent          `json:"event"`
 	Outcome         AgentDiagnosticOutcome        `json:"outcome"`
+	ReadyStage      *AgentDiagnosticReadyStage    `json:"readyStage,omitempty"`
 	DurationMS      *int64                        `json:"durationMs,omitempty"`
 	Operation       *string                       `json:"operation,omitempty"`
 	ErrorCategory   *AgentDiagnosticErrorCategory `json:"errorCategory,omitempty"`
@@ -94,6 +106,7 @@ var agentDiagnosticFieldNames = map[string]bool{
 	"occurredAt":      true,
 	"event":           true,
 	"outcome":         true,
+	"readyStage":      true,
 	"durationMs":      true,
 	"operation":       true,
 	"errorCategory":   true,
@@ -142,8 +155,14 @@ func (d *AgentDiagnostic) UnmarshalJSON(data []byte) error {
 }
 
 func (d AgentDiagnostic) Validate() error {
-	if d.SchemaVersion != AgentDiagnosticSchemaVersion {
-		return fmt.Errorf("schemaVersion must be %d", AgentDiagnosticSchemaVersion)
+	if d.SchemaVersion != AgentDiagnosticLegacySchemaVersion && d.SchemaVersion != AgentDiagnosticSchemaVersion {
+		return fmt.Errorf("unsupported schemaVersion")
+	}
+	if d.SchemaVersion == AgentDiagnosticLegacySchemaVersion && (d.Event == AgentDiagnosticEventPiReadyStage || d.ReadyStage != nil) {
+		return fmt.Errorf("schemaVersion 1 does not support ready stages")
+	}
+	if d.SchemaVersion == AgentDiagnosticSchemaVersion && d.Event != AgentDiagnosticEventPiReadyStage {
+		return fmt.Errorf("schemaVersion 2 is reserved for ready stages")
 	}
 	if d.Sequence == 0 {
 		return fmt.Errorf("sequence must be positive")
@@ -165,6 +184,9 @@ func (d AgentDiagnostic) Validate() error {
 	}
 	if d.Operation != nil && !isPiCodingAgentOperation(*d.Operation) {
 		return fmt.Errorf("invalid operation")
+	}
+	if d.ReadyStage != nil && !validAgentDiagnosticReadyStage(*d.ReadyStage) {
+		return fmt.Errorf("invalid readyStage")
 	}
 	if d.ErrorCategory != nil && !validAgentDiagnosticErrorCategory(*d.ErrorCategory) {
 		return fmt.Errorf("invalid errorCategory")
@@ -210,31 +232,50 @@ func (d AgentDiagnostic) validateEventShape() error {
 		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeStarted, AgentDiagnosticOutcomeCacheHit, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed, AgentDiagnosticOutcomeCanceled) {
 			return fmt.Errorf("invalid pi.materialize outcome")
 		}
-		if unexpected(d.Operation != nil, d.HTTPStatus != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.StderrLines != nil) {
+		if unexpected(d.ReadyStage != nil, d.Operation != nil, d.HTTPStatus != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.StderrLines != nil) {
 			return fmt.Errorf("pi.materialize contains irrelevant fields")
 		}
 	case AgentDiagnosticEventPiProcessStart:
 		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeStarted, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed, AgentDiagnosticOutcomeCanceled) {
 			return fmt.Errorf("invalid pi.process_start outcome")
 		}
-		if unexpected(d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
+		if unexpected(d.ReadyStage != nil, d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
 			return fmt.Errorf("pi.process_start contains irrelevant fields")
 		}
 	case AgentDiagnosticEventPiReady:
 		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeStarted, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed, AgentDiagnosticOutcomeTimedOut, AgentDiagnosticOutcomeCanceled) {
 			return fmt.Errorf("invalid pi.ready outcome")
 		}
-		if unexpected(d.Operation != nil, d.HTTPStatus != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
+		if unexpected(d.ReadyStage != nil, d.Operation != nil, d.HTTPStatus != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
 			return fmt.Errorf("pi.ready contains irrelevant fields")
 		}
 		if d.Outcome == AgentDiagnosticOutcomeSucceeded && (d.NodeVersion == nil || d.SDKVersion == nil || d.ProtocolVersion == nil) {
 			return fmt.Errorf("successful pi.ready requires nodeVersion, sdkVersion, and protocolVersion")
 		}
+	case AgentDiagnosticEventPiReadyStage:
+		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeStarted, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed) {
+			return fmt.Errorf("invalid pi.ready_stage outcome")
+		}
+		if d.ReadyStage == nil {
+			return fmt.Errorf("pi.ready_stage requires readyStage")
+		}
+		if d.Outcome == AgentDiagnosticOutcomeStarted && d.DurationMS != nil {
+			return fmt.Errorf("started pi.ready_stage must not contain durationMs")
+		}
+		if d.Outcome != AgentDiagnosticOutcomeStarted && d.DurationMS == nil {
+			return fmt.Errorf("terminal pi.ready_stage requires durationMs")
+		}
+		if d.Outcome == AgentDiagnosticOutcomeFailed && (d.ErrorCategory == nil || *d.ErrorCategory != AgentDiagnosticErrorFailed) {
+			return fmt.Errorf("failed pi.ready_stage requires failed category")
+		}
+		if unexpected(d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
+			return fmt.Errorf("pi.ready_stage contains irrelevant fields")
+		}
 	case AgentDiagnosticEventPiProcessExit:
 		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeExpected, AgentDiagnosticOutcomeUnexpected) {
 			return fmt.Errorf("invalid pi.process_exit outcome")
 		}
-		if unexpected(d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.CacheHit != nil) {
+		if unexpected(d.ReadyStage != nil, d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.CacheHit != nil) {
 			return fmt.Errorf("pi.process_exit contains irrelevant fields")
 		}
 	case AgentDiagnosticEventPiOperation:
@@ -244,7 +285,7 @@ func (d AgentDiagnostic) validateEventShape() error {
 		if d.Operation == nil || d.HTTPStatus == nil || d.DurationMS == nil {
 			return fmt.Errorf("pi.operation requires operation, httpStatus, and durationMs")
 		}
-		if unexpected(d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
+		if unexpected(d.ReadyStage != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
 			return fmt.Errorf("pi.operation contains irrelevant fields")
 		}
 	}
@@ -266,7 +307,15 @@ func oneOfDiagnosticOutcomes(got AgentDiagnosticOutcome, allowed ...AgentDiagnos
 
 func validAgentDiagnosticEvent(event AgentDiagnosticEvent) bool {
 	switch event {
-	case AgentDiagnosticEventPiMaterialize, AgentDiagnosticEventPiProcessStart, AgentDiagnosticEventPiReady, AgentDiagnosticEventPiProcessExit, AgentDiagnosticEventPiOperation:
+	case AgentDiagnosticEventPiMaterialize, AgentDiagnosticEventPiProcessStart, AgentDiagnosticEventPiReady, AgentDiagnosticEventPiReadyStage, AgentDiagnosticEventPiProcessExit, AgentDiagnosticEventPiOperation:
+		return true
+	}
+	return false
+}
+
+func validAgentDiagnosticReadyStage(stage AgentDiagnosticReadyStage) bool {
+	switch stage {
+	case AgentDiagnosticReadyStageSDKImport, AgentDiagnosticReadyStageSDKValidate, AgentDiagnosticReadyStageModelRuntimeCreate, AgentDiagnosticReadyStageReadyWrite:
 		return true
 	}
 	return false

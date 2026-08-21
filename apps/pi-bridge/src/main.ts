@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v6'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v7'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -88,9 +88,13 @@ export interface PiSessionResult {
 
 export type Frame =
   | { kind: 'ready'; version: string; sdkVersion: string; capabilities: SidecarCapabilities; protocolVersion: string }
+  | { kind: 'diagnostic'; event: 'ready_stage'; readyStage: ReadyStage; outcome: ReadyStageOutcome }
   | { kind: 'result'; id: string; ok: boolean; status: number; body?: unknown; error?: string }
   | { kind: 'event'; event: string; body?: unknown }
   | { kind: 'error'; id?: string; error: string }
+
+type ReadyStage = 'sdk_import' | 'sdk_validate' | 'model_runtime_create' | 'ready_write'
+type ReadyStageOutcome = 'started' | 'succeeded' | 'failed'
 
 interface AgentSessionRuntimeLike {
   session: {
@@ -1462,28 +1466,37 @@ function pathContained(root: string, candidate: string): boolean {
 }
 
 async function verifySdk(): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
+  startReadyStage('sdk_import')
   let mod: unknown
   try {
     mod = await import(EXPECTED_SDK_PACKAGE)
   } catch (err) {
+    finishReadyStage('sdk_import', 'failed')
     fatal(`failed to import SDK: ${(err as Error).message}`)
   }
+  finishReadyStage('sdk_import', 'succeeded')
+
+  startReadyStage('sdk_validate')
   const sdk = mod as SdkModule
   const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'createReadTool', 'createGrepTool', 'createFindTool', 'createLsTool', 'ModelRuntime', 'SessionManager', 'getAgentDir']
   for (const name of required) {
     const value = (mod as Record<string, unknown>)[name]
     if (typeof value !== 'function') {
+      finishReadyStage('sdk_validate', 'failed')
       fatal(`SDK export missing or not a function: ${name}`)
     }
   }
   const rawVersion = (mod as Record<string, unknown>).VERSION
   if (typeof rawVersion !== 'string') {
+    finishReadyStage('sdk_validate', 'failed')
     fatal('SDK VERSION is not a string')
   }
   const version: string = rawVersion
   if (version !== EXPECTED_SDK_VERSION) {
+    finishReadyStage('sdk_validate', 'failed')
     fatal(`SDK version mismatch: expected ${EXPECTED_SDK_VERSION}, got ${version}`)
   }
+  finishReadyStage('sdk_validate', 'succeeded')
   const SessionManager = sdk.SessionManager
   // buildCredentialStore returns a minimal in-memory CredentialStore that never
   // reads auth.json and never executes command-backed API keys. Catalog-only
@@ -1506,18 +1519,25 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
   // initial catalog/availability refresh, then reused for every session. Because
   // it never opens auth.json, command-backed keys cannot be executed by
   // catalog-only request paths.
-  const sharedModelRuntime = await (sdk.ModelRuntime as {
-    create(opts?: Record<string, unknown>): Promise<unknown>
-  }).create({
-    credentials: buildCredentialStore(),
-    refreshOnCreate: false,
-    allowModelNetwork: false,
-    // Hermeticity (item 7): suppress ambient provider auth/model discovery. An
-    // empty credential store plus modelsPath:null ensures ModelRuntime.create
-    // never reads auth.json/models.json and never executes command-backed API
-    // keys, even when PI_CODING_AGENT_DIR or provider env vars are set.
-    modelsPath: null,
-  })
+  startReadyStage('model_runtime_create')
+  let sharedModelRuntime: unknown
+  try {
+    sharedModelRuntime = await (sdk.ModelRuntime as {
+      create(opts?: Record<string, unknown>): Promise<unknown>
+    }).create({
+      credentials: buildCredentialStore(),
+      refreshOnCreate: false,
+      allowModelNetwork: false,
+      // Hermeticity (item 7): suppress ambient provider auth/model discovery. An
+      // empty credential store plus modelsPath:null ensures ModelRuntime.create
+      // never reads auth.json/models.json and never executes command-backed API
+      // keys, even when PI_CODING_AGENT_DIR or provider env vars are set.
+      modelsPath: null,
+    })
+  } catch (err) {
+    finishReadyStage('model_runtime_create', 'failed')
+    throw err
+  }
 
   const createRuntimeFactoryFor = (modelRuntime: unknown, readOnlyTools: boolean) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
     const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
@@ -1558,14 +1578,21 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
   // Chat uses local model definitions plus literal API keys or OAuth records.
   // Reject models.json when it contains command-backed auth/header values
   // before the SDK can resolve them via a shell.
-  const chatModelRuntime = await (sdk.ModelRuntime as {
-    create(opts?: Record<string, unknown>): Promise<unknown>
-  }).create({
-    credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
-    refreshOnCreate: false,
-    allowModelNetwork: false,
-    modelsPath: staticChatModelsPath(join(sdk.getAgentDir(), 'models.json')),
-  })
+  let chatModelRuntime: unknown
+  try {
+    chatModelRuntime = await (sdk.ModelRuntime as {
+      create(opts?: Record<string, unknown>): Promise<unknown>
+    }).create({
+      credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
+      refreshOnCreate: false,
+      allowModelNetwork: false,
+      modelsPath: staticChatModelsPath(join(sdk.getAgentDir(), 'models.json')),
+    })
+  } catch (err) {
+    finishReadyStage('model_runtime_create', 'failed')
+    throw err
+  }
+  finishReadyStage('model_runtime_create', 'succeeded')
   return {
     version,
     pkg: EXPECTED_SDK_PACKAGE,
@@ -1656,6 +1683,14 @@ export function createStaticCredentialStore(authPath: string): {
 
 function writeFrame(frame: Frame): void {
   stdout.write(JSON.stringify(frame) + '\n')
+}
+
+function startReadyStage(readyStage: ReadyStage): void {
+  writeFrame({ kind: 'diagnostic', event: 'ready_stage', readyStage, outcome: 'started' })
+}
+
+function finishReadyStage(readyStage: ReadyStage, outcome: Exclude<ReadyStageOutcome, 'started'>): void {
+  writeFrame({ kind: 'diagnostic', event: 'ready_stage', readyStage, outcome })
 }
 
 // writeResultFrame writes a result frame, bounding the serialized line. If the
@@ -1822,13 +1857,20 @@ async function main(): Promise<void> {
   catalog.setChatRuntimeFactory(createChatRuntimeFactory)
   const bridge = new PiBridge(version, pkg, catalog, true)
 
-  writeFrame({
-    kind: 'ready',
-    version: process.version,
-    sdkVersion: version,
-    capabilities: bridge.capabilities,
-    protocolVersion: SIDE_PROTOCOL_VERSION,
-  })
+  startReadyStage('ready_write')
+  try {
+    writeFrame({
+      kind: 'ready',
+      version: process.version,
+      sdkVersion: version,
+      capabilities: bridge.capabilities,
+      protocolVersion: SIDE_PROTOCOL_VERSION,
+    })
+    finishReadyStage('ready_write', 'succeeded')
+  } catch (err) {
+    finishReadyStage('ready_write', 'failed')
+    throw err
+  }
 
   try {
     await readLines(bridge)

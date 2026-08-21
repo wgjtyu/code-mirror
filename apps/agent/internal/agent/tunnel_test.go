@@ -227,7 +227,7 @@ func TestTunnelDiagnosticHeadersConcurrentSendAndSingleAttempt(t *testing.T) {
 
 	diagnostics := make(chan protocol.AgentDiagnostic, diagnosticCount+1)
 	diagnostics <- protocol.AgentDiagnostic{
-		SchemaVersion: protocol.AgentDiagnosticSchemaVersion,
+		SchemaVersion: protocol.AgentDiagnosticLegacySchemaVersion,
 		Sequence:      999,
 		OccurredAt:    time.Now().Add(-diagnosticQueueMaxAge - time.Minute).UTC().Format(time.RFC3339Nano),
 		Event:         protocol.AgentDiagnosticEventPiProcessStart,
@@ -235,7 +235,7 @@ func TestTunnelDiagnosticHeadersConcurrentSendAndSingleAttempt(t *testing.T) {
 	}
 	for sequence := 1; sequence <= diagnosticCount; sequence++ {
 		diagnostics <- protocol.AgentDiagnostic{
-			SchemaVersion: protocol.AgentDiagnosticSchemaVersion,
+			SchemaVersion: protocol.AgentDiagnosticLegacySchemaVersion,
 			Sequence:      uint64(sequence),
 			OccurredAt:    time.Now().UTC().Format(time.RFC3339Nano),
 			Event:         protocol.AgentDiagnosticEventPiProcessStart,
@@ -302,7 +302,7 @@ func TestTunnelDiagnosticWriteFailureConsumesRecordWithoutRetry(t *testing.T) {
 	conn.CloseNow()
 	diagnostics := make(chan protocol.AgentDiagnostic, 1)
 	diagnostics <- protocol.AgentDiagnostic{
-		SchemaVersion: protocol.AgentDiagnosticSchemaVersion,
+		SchemaVersion: protocol.AgentDiagnosticLegacySchemaVersion,
 		Sequence:      1,
 		OccurredAt:    time.Now().UTC().Format(time.RFC3339Nano),
 		Event:         protocol.AgentDiagnosticEventPiProcessStart,

@@ -46,7 +46,7 @@ function readLines(child: import('node:child_process').ChildProcess) {
     waiters.length = 0
     rl.close()
   })
-  const next = () => new Promise<string>((resolve, reject) => {
+  const nextRaw = () => new Promise<string>((resolve, reject) => {
     if (pending.length > 0) {
       resolve(pending.shift()!)
     } else if (exited) {
@@ -55,7 +55,18 @@ function readLines(child: import('node:child_process').ChildProcess) {
       waiters.push({ resolve, reject })
     }
   })
-  return { rl, next }
+  const next = async () => {
+    for (;;) {
+      const line = await nextRaw()
+      try {
+        if (JSON.parse(line).kind === 'diagnostic') continue
+      } catch {
+        // Return malformed output to the caller so its normal assertions fail.
+      }
+      return line
+    }
+  }
+  return { rl, next, nextRaw }
 }
 
 function waitForExit(child: import('node:child_process').ChildProcess, timeout = 10000) {
@@ -72,15 +83,32 @@ function failAfter(ms: number) {
   return new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
 }
 
-test('real SDK bridge: ready handshake under PI_OFFLINE (v6)', async () => {
+test('real SDK bridge: startup diagnostics and ready handshake under PI_OFFLINE (v7)', async () => {
   const child = startRealBridge()
   try {
-    const { next } = readLines(child)
-    const line = await Promise.race([next(), failAfter(15000)])
-    const frame = JSON.parse(line)
+    const { nextRaw } = readLines(child)
+    const diagnostics = []
+    let frame: Record<string, any>
+    for (;;) {
+      frame = JSON.parse(await Promise.race([nextRaw(), failAfter(15000)]))
+      if (frame.kind === 'ready') break
+      diagnostics.push(frame)
+    }
+    assert.deepEqual(diagnostics.map(({ readyStage, outcome }) => [readyStage, outcome]), [
+      ['sdk_import', 'started'],
+      ['sdk_import', 'succeeded'],
+      ['sdk_validate', 'started'],
+      ['sdk_validate', 'succeeded'],
+      ['model_runtime_create', 'started'],
+      ['model_runtime_create', 'succeeded'],
+      ['ready_write', 'started'],
+    ])
+    for (const diagnostic of diagnostics) {
+      assert.deepEqual(Object.keys(diagnostic).sort(), ['event', 'kind', 'outcome', 'readyStage'])
+    }
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v6')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v7')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.modelCatalog, true)
@@ -88,6 +116,11 @@ test('real SDK bridge: ready handshake under PI_OFFLINE (v6)', async () => {
     assert.equal(frame.capabilities.readOnlyTools, true)
     assert.equal(frame.capabilities.projects, true)
     assert.equal(frame.capabilities.sessionCatalog, true)
+    const readyWriteDone = JSON.parse(await Promise.race([nextRaw(), failAfter(15000)]))
+    assert.deepEqual(
+      { kind: readyWriteDone.kind, event: readyWriteDone.event, readyStage: readyWriteDone.readyStage, outcome: readyWriteDone.outcome },
+      { kind: 'diagnostic', event: 'ready_stage', readyStage: 'ready_write', outcome: 'succeeded' },
+    )
   } finally {
     child.kill()
     await waitForExit(child)

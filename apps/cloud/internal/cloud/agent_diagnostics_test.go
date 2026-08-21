@@ -53,6 +53,37 @@ func TestAgentDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	}
 }
 
+func TestAgentReadyStageDiagnosticAcceptedWithFixedFields(t *testing.T) {
+	logs, restoreLogger := captureAgentDiagnosticLogs(t)
+	defer restoreLogger()
+
+	server, testServer, device, token := newAgentDiagnosticTestServer(t, protocol.BackendKindPi)
+	conn := dialAgentDiagnosticTunnel(t, testServer.URL, device.ID, token, protocol.BackendKindPi, "2.0.0", "windows")
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+
+	occurredAt := time.Now().UTC().Format(time.RFC3339Nano)
+	body := fmt.Sprintf(`{"type":"agent.diagnostic","body":{"schemaVersion":2,"sequence":9,"occurredAt":%q,"event":"pi.ready_stage","outcome":"succeeded","readyStage":"sdk_import","durationMs":7}}`, occurredAt)
+	writeAgentDiagnosticRaw(t, conn, body)
+	fields := waitForObservedMessage(t, logs, "agent diagnostic", 1)[0].ContextMap()
+	want := map[string]any{
+		"deviceID":        device.ID,
+		"backendKind":     "pi",
+		"agentVersion":    "2.0.0",
+		"agentPlatform":   "windows",
+		"schemaVersion":   int64(2),
+		"sequence":        uint64(9),
+		"agentOccurredAt": occurredAt,
+		"event":           "pi.ready_stage",
+		"outcome":         "succeeded",
+		"readyStage":      "sdk_import",
+		"durationMs":      int64(7),
+	}
+	if !reflect.DeepEqual(fields, want) {
+		t.Fatalf("ready-stage fields = %#v, want %#v", fields, want)
+	}
+}
+
 func TestAgentDiagnosticEnvelopeSizeBound(t *testing.T) {
 	if _, err := decodeAgentDiagnosticEnvelope([]byte(strings.Repeat(" ", protocol.MaxAgentDiagnosticEnvelopeBytes+1))); err == nil {
 		t.Fatal("oversized diagnostic envelope was accepted")

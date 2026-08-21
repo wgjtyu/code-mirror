@@ -1,5 +1,5 @@
 const EXPECTED_SDK_VERSION = '0.84.1'
-const PROTOCOL_VERSION = 'pi-bridge.v6'
+const PROTOCOL_VERSION = 'pi-bridge.v7'
 const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 
 const capabilities = {
