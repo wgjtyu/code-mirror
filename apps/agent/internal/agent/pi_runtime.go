@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	piProtocolVersion              = "pi-bridge.v7"
+	piProtocolVersion              = "pi-bridge.v8"
+	piDiagnosticsProtocolVersion   = "pi-bridge.v7"
 	piReadOnlyToolsProtocolVersion = "pi-bridge.v6"
 	piModelProtocolVersion         = "pi-bridge.v5"
 	piLegacyChatProtocolVersion    = "pi-bridge.v4"
@@ -76,22 +77,24 @@ const (
 )
 
 type PiRuntimeCapabilities struct {
-	Health          bool   `json:"health"`
-	Chat            bool   `json:"chat"`
-	Events          bool   `json:"events"`
-	Direct          bool   `json:"direct"`
-	ModelCatalog    bool   `json:"modelCatalog"`
-	ModelSelection  bool   `json:"modelSelection"`
-	ModelInvocation bool   `json:"modelInvocation"`
-	ReadOnlyTools   bool   `json:"readOnlyTools"`
-	Projects        bool   `json:"projects"`
-	SessionCatalog  bool   `json:"sessionCatalog"`
-	SessionCreate   bool   `json:"sessionCreate"`
-	SessionClose    bool   `json:"sessionClose"`
-	MultiProject    bool   `json:"multiProject"`
-	SDKPackage      string `json:"sdkPackage"`
-	SDKVersion      string `json:"sdkVersion"`
-	ProtocolVersion string `json:"protocolVersion"`
+	Health                 bool   `json:"health"`
+	Chat                   bool   `json:"chat"`
+	Events                 bool   `json:"events"`
+	Direct                 bool   `json:"direct"`
+	ModelCatalog           bool   `json:"modelCatalog"`
+	ModelSelection         bool   `json:"modelSelection"`
+	ModelInvocation        bool   `json:"modelInvocation"`
+	ReadOnlyTools          bool   `json:"readOnlyTools"`
+	WorkspaceMutationTools bool   `json:"workspaceMutationTools"`
+	ToolApprovals          bool   `json:"toolApprovals"`
+	Projects               bool   `json:"projects"`
+	SessionCatalog         bool   `json:"sessionCatalog"`
+	SessionCreate          bool   `json:"sessionCreate"`
+	SessionClose           bool   `json:"sessionClose"`
+	MultiProject           bool   `json:"multiProject"`
+	SDKPackage             string `json:"sdkPackage"`
+	SDKVersion             string `json:"sdkVersion"`
+	ProtocolVersion        string `json:"protocolVersion"`
 }
 
 type PiRuntimeStatus struct {
@@ -120,6 +123,7 @@ type piFrame struct {
 	Event           string                             `json:"event,omitempty"`
 	ReadyStage      protocol.AgentDiagnosticReadyStage `json:"readyStage,omitempty"`
 	Outcome         protocol.AgentDiagnosticOutcome    `json:"outcome,omitempty"`
+	ToolRequest     *piToolRequest                     `json:"-"`
 }
 
 // piReadyCapabilities mirrors PiRuntimeCapabilities but with pointer fields so
@@ -127,22 +131,24 @@ type piFrame struct {
 // advertised capability: an omitted boolean (e.g. "chat") decodes to nil rather
 // than silently to false, and is rejected. Strings are also pointer-checked.
 type piReadyCapabilities struct {
-	Health          *bool   `json:"health"`
-	Chat            *bool   `json:"chat"`
-	Events          *bool   `json:"events"`
-	Direct          *bool   `json:"direct"`
-	ModelCatalog    *bool   `json:"modelCatalog"`
-	ModelSelection  *bool   `json:"modelSelection"`
-	ModelInvocation *bool   `json:"modelInvocation"`
-	ReadOnlyTools   *bool   `json:"readOnlyTools"`
-	Projects        *bool   `json:"projects"`
-	SessionCatalog  *bool   `json:"sessionCatalog"`
-	SessionCreate   *bool   `json:"sessionCreate"`
-	SessionClose    *bool   `json:"sessionClose"`
-	MultiProject    *bool   `json:"multiProject"`
-	SDKPackage      *string `json:"sdkPackage"`
-	SDKVersion      *string `json:"sdkVersion"`
-	ProtocolVersion *string `json:"protocolVersion"`
+	Health                 *bool   `json:"health"`
+	Chat                   *bool   `json:"chat"`
+	Events                 *bool   `json:"events"`
+	Direct                 *bool   `json:"direct"`
+	ModelCatalog           *bool   `json:"modelCatalog"`
+	ModelSelection         *bool   `json:"modelSelection"`
+	ModelInvocation        *bool   `json:"modelInvocation"`
+	ReadOnlyTools          *bool   `json:"readOnlyTools"`
+	WorkspaceMutationTools *bool   `json:"workspaceMutationTools"`
+	ToolApprovals          *bool   `json:"toolApprovals"`
+	Projects               *bool   `json:"projects"`
+	SessionCatalog         *bool   `json:"sessionCatalog"`
+	SessionCreate          *bool   `json:"sessionCreate"`
+	SessionClose           *bool   `json:"sessionClose"`
+	MultiProject           *bool   `json:"multiProject"`
+	SDKPackage             *string `json:"sdkPackage"`
+	SDKVersion             *string `json:"sdkVersion"`
+	ProtocolVersion        *string `json:"protocolVersion"`
 }
 
 // Strict per-kind frame shapes used by decodeFrameStrict. Each is decoded with
@@ -192,6 +198,9 @@ type piDiagnosticFrame struct {
 func decodeFrameStrict(data []byte) (piFrame, error) {
 	if hasDuplicateJSONKeys(data) {
 		return piFrame{}, errors.New("duplicate JSON keys in frame")
+	}
+	if frame, handled, err := decodeReverseToolFrame(data); handled {
+		return frame, err
 	}
 	var kindOnly struct {
 		Kind string `json:"kind"`
@@ -316,8 +325,9 @@ type PiRuntime struct {
 	// the runtime lifetime. A configured symlink retargeted after construction
 	// cannot expand authority. workspaceErr records a resolution failure so
 	// requests fail closed with a stable error.
-	workspaceRoots []string
-	workspaceErr   error
+	workspaceRoots     []string
+	workspaceRootInfos map[string]os.FileInfo
+	workspaceErr       error
 
 	mu sync.Mutex
 	// launchMu is the launch barrier: it serializes the critical section in
@@ -358,6 +368,19 @@ type PiRuntime struct {
 	nextEventSubscriber uint64
 	nextEventRequest    uint64
 
+	// Reverse tool requests and approval state are generation-scoped and guarded
+	// by mu. Durable session rules are intentionally not generation-scoped.
+	toolRequests          map[string]*piToolExecution
+	sessionScopes         map[string]piToolSessionScope
+	approvals             map[string]*piPendingApproval
+	approvalCursors       map[string]*piApprovalCursorState
+	approvalDecisions     map[string]piApprovalDecisionTombstone
+	approvalDecisionOrder []string
+	approvalStoreMu       sync.Mutex
+	approvalStore         *PiApprovalStore
+	approvalStoreOpened   bool
+	approvalStoreErr      error
+
 	// launchFn starts the sidecar child with explicit paths. Per-instance and
 	// overridable so tests inject a controllable fake (e.g. a blocking launch)
 	// without global mutation.
@@ -395,16 +418,22 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		logger = zap.L()
 	}
 	rt := &PiRuntime{
-		config:           config,
-		logger:           logger,
-		diagnostics:      diagnostics,
-		readyTimeout:     piReadyTimeout,
-		state:            PiStateStopped,
-		pending:          make(map[string]*piPending),
-		canceled:         make(map[string]struct{}),
-		eventSubscribers: make(map[string]piEventSubscriber),
-		eventRestoring:   make(map[string]uint64),
-		hungGrace:        piHungGrace,
+		config:             config,
+		logger:             logger,
+		diagnostics:        diagnostics,
+		readyTimeout:       piReadyTimeout,
+		state:              PiStateStopped,
+		pending:            make(map[string]*piPending),
+		canceled:           make(map[string]struct{}),
+		eventSubscribers:   make(map[string]piEventSubscriber),
+		eventRestoring:     make(map[string]uint64),
+		toolRequests:       make(map[string]*piToolExecution),
+		sessionScopes:      make(map[string]piToolSessionScope),
+		approvals:          make(map[string]*piPendingApproval),
+		approvalCursors:    make(map[string]*piApprovalCursorState),
+		approvalDecisions:  make(map[string]piApprovalDecisionTombstone),
+		workspaceRootInfos: make(map[string]os.FileInfo),
+		hungGrace:          piHungGrace,
 	}
 	// Launch hook. Per-instance and overridable for tests.
 	rt.launchFn = realLaunchProcessPaths
@@ -415,9 +444,17 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		resolved, err := PiWorkspaceRoots(rootConfig)
 		if err != nil {
 			rt.workspaceErr = err
-			rt.logger.Warn("pi workspace roots invalid; coding-agent requests will fail closed", zap.Error(err))
+			rt.logger.Warn("pi workspace roots invalid; coding-agent requests will fail closed")
 		} else {
 			rt.workspaceRoots = resolved
+			for _, root := range resolved {
+				info, statErr := os.Stat(root)
+				if statErr != nil {
+					rt.workspaceErr = statErr
+					break
+				}
+				rt.workspaceRootInfos[root] = info
+			}
 		}
 	}
 	logger.Info("pi runtime configured",
@@ -671,7 +708,7 @@ func (c *genChannels) readyFrameAllowed(protocolVersion string) bool {
 	if !c.readyStageSeen {
 		return true
 	}
-	return protocolVersion == piProtocolVersion && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
+	return (protocolVersion == piProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
 }
 
 // finish sets the generation's terminal result exactly once and closes doneCh.
@@ -1132,6 +1169,10 @@ func (r *PiRuntime) handleFrame(data []byte, pgen piGen) {
 		r.broadcastEvent(frame, pgen.gen)
 	case "diagnostic":
 		r.handleReadyStageDiagnostic(frame, pgen)
+	case "tool_request":
+		r.handleToolRequest(*frame.ToolRequest, pgen)
+	case "tool_cancel":
+		r.handleToolCancel(frame.ID, pgen.gen)
 	default:
 		r.logger.Warn("pi unknown frame kind", zap.String("kind", frame.Kind))
 	}
@@ -1320,7 +1361,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	modelCatalog := false
 	modelSelection := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
 		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
 		if err != nil {
 			return nil, err
@@ -1344,13 +1385,25 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		return nil, err
 	}
 	readOnlyTools := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
 		readOnlyTools, err = b("readOnlyTools", rc.ReadOnlyTools)
 		if err != nil {
 			return nil, err
 		}
 	} else if rc.ReadOnlyTools != nil {
 		readOnlyTools = *rc.ReadOnlyTools
+	}
+	workspaceMutationTools := false
+	toolApprovals := false
+	if protocolVersion == piProtocolVersion {
+		workspaceMutationTools, err = b("workspaceMutationTools", rc.WorkspaceMutationTools)
+		if err != nil {
+			return nil, err
+		}
+		toolApprovals, err = b("toolApprovals", rc.ToolApprovals)
+		if err != nil {
+			return nil, err
+		}
 	}
 	projects, err := b("projects", rc.Projects)
 	if err != nil {
@@ -1385,22 +1438,24 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		return nil, err
 	}
 	return &PiRuntimeCapabilities{
-		Health:          health,
-		Chat:            chat,
-		Events:          events,
-		Direct:          direct,
-		ModelCatalog:    modelCatalog,
-		ModelSelection:  modelSelection,
-		ModelInvocation: modelInvocation,
-		ReadOnlyTools:   readOnlyTools,
-		Projects:        projects,
-		SessionCatalog:  sessionCatalog,
-		SessionCreate:   sessionCreate,
-		SessionClose:    sessionClose,
-		MultiProject:    multiProject,
-		SDKPackage:      sdkPackage,
-		SDKVersion:      sdkVersion,
-		ProtocolVersion: capProtocolVersion,
+		Health:                 health,
+		Chat:                   chat,
+		Events:                 events,
+		Direct:                 direct,
+		ModelCatalog:           modelCatalog,
+		ModelSelection:         modelSelection,
+		ModelInvocation:        modelInvocation,
+		ReadOnlyTools:          readOnlyTools,
+		WorkspaceMutationTools: workspaceMutationTools,
+		ToolApprovals:          toolApprovals,
+		Projects:               projects,
+		SessionCatalog:         sessionCatalog,
+		SessionCreate:          sessionCreate,
+		SessionClose:           sessionClose,
+		MultiProject:           multiProject,
+		SDKPackage:             sdkPackage,
+		SDKVersion:             sdkVersion,
+		ProtocolVersion:        capProtocolVersion,
 	}, nil
 }
 
@@ -1412,19 +1467,23 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
 	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
 		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
 	}
 	toolCapsOK := !caps.ReadOnlyTools
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
 		toolCapsOK = caps.ReadOnlyTools
+	}
+	brokerCapsOK := !caps.WorkspaceMutationTools && !caps.ToolApprovals
+	if frame.ProtocolVersion == piProtocolVersion {
+		brokerCapsOK = caps.WorkspaceMutationTools && caps.ToolApprovals
 	}
 	return protocolOK &&
 		frame.SDKVersion == piExpectedSDKVersion &&
 		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&
-		modelCapsOK && caps.ModelInvocation == false && toolCapsOK &&
+		modelCapsOK && caps.ModelInvocation == false && toolCapsOK && brokerCapsOK &&
 		caps.Projects == true && caps.SessionCatalog == true && caps.SessionCreate == true && caps.SessionClose == true && caps.MultiProject == true &&
 		caps.SDKPackage == piSDKPackage &&
 		caps.SDKVersion == piExpectedSDKVersion &&
@@ -1932,6 +1991,7 @@ func (r *PiRuntime) failPendingLocked(reason string) {
 		}
 		delete(r.pending, id)
 	}
+	r.abortToolRequestsLocked()
 }
 
 // genReapedCh returns the current generation's reaped channel, or nil if no
@@ -2290,6 +2350,9 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if cmd.Operation == protocol.PiOpModelSet && !r.supportsModelSelection() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi model selection is not supported by this sidecar"}, nil
 	}
+	if (cmd.Operation == protocol.PiOpApprovalList || cmd.Operation == protocol.PiOpApprovalRespond || cmd.Operation == protocol.PiOpApprovalClear) && !r.supportsToolApprovals() {
+		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi tool approvals are not supported by this sidecar"}, nil
+	}
 	if cmd.Operation == protocol.PiOpChatPrompt || cmd.Operation == protocol.PiOpChatCancel {
 		r.mu.Lock()
 		restoringEvents := len(r.eventRestoring) > 0
@@ -2321,6 +2384,14 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if err := validateCodingAgentEnvelopeScope(request, cmd); err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: err.Error()}, nil
 	}
+	if cmd.NativeID != "" {
+		if err := r.registerToolSession(cmd.NativeID, cmd.Cwd); err != nil {
+			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: "pi session workspace invalid"}, nil
+		}
+	}
+	if response, handled := r.handleApprovalCommand(request, cmd); handled {
+		return response, nil
+	}
 	sidecarParams, err := r.buildSidecarParams(cmd)
 	if err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusBadRequest, OK: false, Error: err.Error()}, nil
@@ -2329,7 +2400,16 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if err != nil {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "pi operation unavailable"}, nil
 	}
-	return r.validateAndBuildEnvelope(request.ID, request.ProjectPath, request.ProjectID, cmd, frame)
+	response, err := r.validateAndBuildEnvelope(request.ID, request.ProjectPath, request.ProjectID, cmd, frame)
+	if err != nil {
+		return response, err
+	}
+	if cmd.Operation == protocol.PiOpSessionClose && response.OK {
+		if err := r.cleanupToolSession(cmd.NativeID, cmd.Cwd); err != nil {
+			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "pi approval cleanup unavailable"}, nil
+		}
+	}
+	return response, nil
 }
 
 func isPiChatOperation(operation string) bool {
@@ -2360,6 +2440,12 @@ func (r *PiRuntime) supportsModelSelection() bool {
 	return r.caps != nil && r.caps.ModelSelection
 }
 
+func (r *PiRuntime) supportsToolApprovals() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caps != nil && r.caps.WorkspaceMutationTools && r.caps.ToolApprovals
+}
+
 // validateCodingAgentEnvelopeScope enforces operation-specific project path/ID
 // requirements BEFORE the sidecar is invoked, so a malformed scope never reaches
 // the sidecar. project.list must carry no project path/ID; all session operations
@@ -2370,7 +2456,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}

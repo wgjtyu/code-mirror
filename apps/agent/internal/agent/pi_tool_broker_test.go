@@ -1,0 +1,390 @@
+package agent
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
+)
+
+type piToolResultSink struct {
+	mu    sync.Mutex
+	lines chan []byte
+}
+
+func newPiToolResultSink() *piToolResultSink {
+	return &piToolResultSink{lines: make(chan []byte, 32)}
+}
+
+func (s *piToolResultSink) Write(data []byte) (int, error) {
+	copyData := append([]byte(nil), data...)
+	s.mu.Lock()
+	s.lines <- copyData
+	s.mu.Unlock()
+	return len(data), nil
+}
+
+func (s *piToolResultSink) Close() error { return nil }
+
+type testPiToolResult struct {
+	Type   string `json:"type"`
+	ID     string `json:"id"`
+	OK     bool   `json:"ok"`
+	Output string `json:"output"`
+	Error  string `json:"error"`
+}
+
+func newPiToolTestRuntime(t *testing.T, root, dbPath string) (*PiRuntime, *piToolResultSink, string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := NewPiRuntime(Config{WorkspaceRoots: []string{root}, DeviceID: "device-test", PiApprovalDBPath: dbPath}, zap.NewNop())
+	sink := newPiToolResultSink()
+	rt.mu.Lock()
+	rt.procGen = 1
+	rt.state = PiStateReady
+	rt.caps = &PiRuntimeCapabilities{WorkspaceMutationTools: true, ToolApprovals: true}
+	rt.stdin = sink
+	rt.mu.Unlock()
+	if err := rt.registerToolSession("session-test", root); err != nil {
+		t.Fatalf("register session: %v", err)
+	}
+	t.Cleanup(func() {
+		rt.mu.Lock()
+		rt.abortToolRequestsLocked()
+		rt.mu.Unlock()
+		rt.approvalStoreMu.Lock()
+		if rt.approvalStore != nil {
+			_ = rt.approvalStore.Close()
+		}
+		rt.approvalStoreMu.Unlock()
+	})
+	return rt, sink, root
+}
+
+func dispatchPiTool(t *testing.T, rt *PiRuntime, req piToolRequest) {
+	t.Helper()
+	rt.handleToolRequest(req, piGen{gen: 1, ch: &genChannels{}})
+}
+
+func nextPiToolResult(t *testing.T, sink *piToolResultSink) testPiToolResult {
+	t.Helper()
+	select {
+	case line := <-sink.lines:
+		var result testPiToolResult
+		if err := json.Unmarshal(line, &result); err != nil {
+			t.Fatalf("decode tool result: %v", err)
+		}
+		return result
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for tool result")
+		return testPiToolResult{}
+	}
+}
+
+func waitPiApproval(t *testing.T, rt *PiRuntime) protocol.PiApproval {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rt.mu.Lock()
+		for _, pending := range rt.approvals {
+			approval := pending.approval
+			rt.mu.Unlock()
+			return approval
+		}
+		rt.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	rt.approvalStoreMu.Lock()
+	storeErr := rt.approvalStoreErr
+	rt.approvalStoreMu.Unlock()
+	t.Fatalf("timed out waiting for approval (store error: %v)", storeErr)
+	return protocol.PiApproval{}
+}
+
+func TestPiToolBrokerInsideWriteBypassesApproval(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_inside", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: "nested/file.txt", Content: "inside"}})
+	result := nextPiToolResult(t, sink)
+	if !result.OK || result.Output != "ok" {
+		t.Fatalf("result = %#v", result)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "nested", "file.txt"))
+	if err != nil || string(data) != "inside" {
+		t.Fatalf("written file = %q, %v", data, err)
+	}
+	rt.mu.Lock()
+	pending := len(rt.approvals)
+	rt.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("inside write created %d approvals", pending)
+	}
+}
+
+func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	rt, sink, root := newPiToolTestRuntime(t, root, dbPath)
+	external := filepath.Join(t.TempDir(), "external.txt")
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_once", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "once"}})
+	once := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, once.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+		t.Fatalf("respond once = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("once result = %#v", result)
+	}
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_session", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "session"}})
+	session := waitPiApproval(t, rt)
+	if session.ID == once.ID {
+		t.Fatal("once approval was reused")
+	}
+	if status, err := rt.respondApproval("session-test", root, session.ID, protocol.PiApprovalDecisionSession); err != nil || status != 200 {
+		t.Fatalf("respond session = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("session result = %#v", result)
+	}
+
+	rejectPath := filepath.Join(t.TempDir(), "rejected.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_reject", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: rejectPath, Content: "no"}})
+	reject := waitPiApproval(t, rt)
+	if status, err := rt.respondApproval("session-test", root, reject.ID, protocol.PiApprovalDecisionReject); err != nil || status != 200 {
+		t.Fatalf("respond reject = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
+		t.Fatalf("reject result = %#v", result)
+	}
+	if _, err := os.Stat(rejectPath); !os.IsNotExist(err) {
+		t.Fatalf("rejected target exists: %v", err)
+	}
+
+	rt2, sink2, root2 := newPiToolTestRuntime(t, root, dbPath)
+	dispatchPiTool(t, rt2, piToolRequest{ID: "pitr_persisted", SessionID: "session-test", CWD: root2, Tool: "write", Input: piToolInput{Path: external, Content: "persisted"}})
+	if result := nextPiToolResult(t, sink2); !result.OK {
+		t.Fatalf("persisted result = %#v", result)
+	}
+}
+
+func TestPiToolBrokerBashPendingAndCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_bash", SessionID: "session-test", CWD: root, Tool: "bash", Input: piToolInput{Command: "pwd"}})
+	approval := waitPiApproval(t, rt)
+	if approval.Tool != protocol.PiApprovalToolBash || approval.Command != "pwd" {
+		t.Fatalf("bash approval = %#v", approval)
+	}
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	result := nextPiToolResult(t, sink)
+	if !result.OK || strings.TrimSpace(result.Output) != root {
+		t.Fatalf("bash result = %#v, cwd = %q", result, root)
+	}
+
+	external := filepath.Join(t.TempDir(), "cancel.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_cancel", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: external, Content: "no"}})
+	_ = waitPiApproval(t, rt)
+	rt.handleToolCancel("pitr_cancel", 1)
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "tool_canceled" {
+		t.Fatalf("cancel result = %#v", result)
+	}
+}
+
+func TestPiBoundToolPathRejectsRetargeting(t *testing.T) {
+	root := t.TempDir()
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalDir := t.TempDir()
+	target := filepath.Join(externalDir, "target.txt")
+	secret := filepath.Join(externalDir, "secret.txt")
+	if err := os.WriteFile(target, []byte("approved"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolvePiToolPath(root, target, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := bindPiToolPath(piToolSessionScope{cwd: root, info: info}, resolved, protocol.PiApprovalToolRead, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, target); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	rechecked, err := resolvePiToolPath(root, target, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bound.revalidate(rechecked); err == nil {
+		t.Fatal("retargeted read remained valid")
+	}
+	output, err := executePiRead(bound.file, nil, nil)
+	if err != nil || output != "approved" {
+		t.Fatalf("bound read = %q, %v", output, err)
+	}
+}
+
+func TestPiRootedWriteDoesNotFollowInsertedSymlinks(t *testing.T) {
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := t.TempDir()
+	secret := filepath.Join(external, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "target.txt")
+	if err := os.WriteFile(target, []byte("inside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolvePiToolPath(root, target, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := bindPiToolPath(piToolSessionScope{cwd: root, info: info}, resolved, protocol.PiApprovalToolWrite, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bound.Close()
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, target); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := atomicPiWrite(bound.root, bound.name, []byte("changed"), 0, true); err == nil {
+		t.Fatal("rooted write followed a replacement symlink")
+	}
+	data, err := os.ReadFile(secret)
+	if err != nil || string(data) != "secret" {
+		t.Fatalf("external target changed: %q, %v", data, err)
+	}
+
+	nested, err := resolvePiToolPath(root, "nested/file.txt", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nestedBound, err := bindPiToolPath(piToolSessionScope{cwd: root, info: info}, nested, protocol.PiApprovalToolWrite, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nestedBound.Close()
+	if err := os.Symlink(external, filepath.Join(root, "nested")); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	if err := atomicPiWrite(nestedBound.root, nestedBound.name, []byte("escape"), 0, false); err == nil {
+		t.Fatal("rooted nested write escaped through a symlink")
+	}
+	if _, err := os.Stat(filepath.Join(external, "file.txt")); !os.IsNotExist(err) {
+		t.Fatalf("escaped file exists: %v", err)
+	}
+}
+
+func TestRegisterToolSessionClearsRulesWhenWorkspaceIdentityChanges(t *testing.T) {
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := filepath.Join(root, "project")
+	if err := os.Mkdir(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	rt := NewPiRuntime(Config{WorkspaceRoots: []string{root}, DeviceID: "device-test", PiApprovalDBPath: dbPath}, zap.NewNop())
+	if err := rt.registerToolSession("session-test", cwd); err != nil {
+		t.Fatal(err)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AllowSession("device-test", "session-test", cwd, protocol.PiApprovalToolBash, "pwd"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cwd, cwd+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.registerToolSession("session-test", cwd); err == nil {
+		t.Fatal("replacement workspace retained the session scope")
+	}
+	allowed, err := store.IsAllowed("device-test", "session-test", cwd, protocol.PiApprovalToolBash, "pwd")
+	if err != nil || allowed {
+		t.Fatalf("replacement workspace retained approval: allowed=%t err=%v", allowed, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPiToolReverseFrameStrictness(t *testing.T) {
+	valid := `{"kind":"tool_request","id":"pitr_abc","sessionId":"session-test","cwd":"/tmp/work","tool":"write","input":{"path":"file.txt","content":"x"}}`
+	frame, err := decodeFrameStrict([]byte(valid))
+	if err != nil || frame.Kind != "tool_request" || frame.ToolRequest == nil {
+		t.Fatalf("valid reverse frame = %#v, %v", frame, err)
+	}
+	for _, malformed := range []string{
+		`{"kind":"tool_request","id":"pitr_a","id":"pitr_b","sessionId":"s","cwd":"/tmp/work","tool":"read","input":{"path":"x"}}`,
+		`{"kind":"tool_request","id":"pitr_a","sessionId":"s","cwd":"/tmp/work","tool":"read","input":null}`,
+		`{"kind":"tool_request","id":"pitr_a","sessionId":"s","cwd":"/tmp/work","tool":"read","input":{"path":"x","unknown":true}}`,
+		`{"Kind":"tool_request","id":"pitr_a","sessionId":"s","cwd":"/tmp/work","tool":"read","input":{"path":"x"}}`,
+		`{"type":"tool_cancel","id":"pitr_a","extra":true}`,
+	} {
+		if _, err := decodeFrameStrict([]byte(malformed)); err == nil {
+			t.Fatalf("accepted malformed reverse frame: %s", malformed)
+		}
+	}
+}
+
+func TestPiRuntimeV8AndV7BrokerCapabilities(t *testing.T) {
+	v8, err := decodeFrameStrict([]byte(readyFrame()))
+	if err != nil || !v8.Capabilities.WorkspaceMutationTools || !v8.Capabilities.ToolApprovals {
+		t.Fatalf("v8 capabilities = %#v, %v", v8.Capabilities, err)
+	}
+	v7Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v8", "pi-bridge.v7")
+	v7Raw = strings.ReplaceAll(v7Raw, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
+	v7, err := decodeFrameStrict([]byte(v7Raw))
+	if err != nil || v7.Capabilities.WorkspaceMutationTools || v7.Capabilities.ToolApprovals {
+		t.Fatalf("v7 capabilities = %#v, %v", v7.Capabilities, err)
+	}
+	if !newTestRuntime(t, Config{}).validateReadyLocked(v7) {
+		t.Fatal("v7 ready frame was not accepted")
+	}
+}
+
+var _ io.WriteCloser = (*piToolResultSink)(nil)

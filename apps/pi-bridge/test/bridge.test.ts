@@ -37,14 +37,14 @@ function writeReq(child: import('node:child_process').ChildProcess, id: string, 
   child.stdin.write(JSON.stringify({ type: 'request', id, operation, params }) + '\n')
 }
 
-test('fixture bridge emits ready frame with v7 read-only tool capabilities', async () => {
+test('fixture bridge emits exact ready frame with v8 tool capabilities', async () => {
   const bridge = await startBridge()
   try {
     const line = await bridge.readLine()
     const frame = JSON.parse(line)
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v7')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v8')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.events, true)
@@ -53,12 +53,20 @@ test('fixture bridge emits ready frame with v7 read-only tool capabilities', asy
     assert.equal(frame.capabilities.modelSelection, true)
     assert.equal(frame.capabilities.modelInvocation, false)
     assert.equal(frame.capabilities.readOnlyTools, true)
+    assert.equal(frame.capabilities.workspaceMutationTools, true)
+    assert.equal(frame.capabilities.toolApprovals, true)
     assert.equal(frame.capabilities.projects, true)
     assert.equal(frame.capabilities.sessionCatalog, true)
     assert.equal(frame.capabilities.sessionCreate, true)
     assert.equal(frame.capabilities.sessionClose, true)
     assert.equal(frame.capabilities.multiProject, true)
     assert.equal(frame.capabilities.sdkPackage, '@earendil-works/pi-coding-agent')
+    assert.deepEqual(Object.keys(frame).sort(), ['capabilities', 'kind', 'protocolVersion', 'sdkVersion', 'version'])
+    assert.deepEqual(Object.keys(frame.capabilities).sort(), [
+      'chat', 'direct', 'events', 'health', 'modelCatalog', 'modelInvocation', 'modelSelection', 'multiProject',
+      'projects', 'protocolVersion', 'readOnlyTools', 'sdkPackage', 'sdkVersion', 'sessionCatalog', 'sessionClose',
+      'sessionCreate', 'toolApprovals', 'workspaceMutationTools',
+    ])
   } finally {
     await bridge.stop()
   }

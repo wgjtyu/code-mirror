@@ -1,5 +1,5 @@
 const EXPECTED_SDK_VERSION = '0.84.1'
-const PROTOCOL_VERSION = 'pi-bridge.v7'
+const PROTOCOL_VERSION = 'pi-bridge.v8'
 const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 
 const capabilities = {
@@ -11,6 +11,8 @@ const capabilities = {
   modelSelection: true,
   modelInvocation: false,
   readOnlyTools: true,
+  workspaceMutationTools: true,
+  toolApprovals: true,
   projects: true,
   sessionCatalog: true,
   sessionCreate: true,

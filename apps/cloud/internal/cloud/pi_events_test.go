@@ -49,6 +49,52 @@ func TestDevicePiEventsRequiresAuthAndCanonicalSession(t *testing.T) {
 	}
 }
 
+func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
+
+	validEnvelope := piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_valid", "/outside/file.txt"))
+	canonical, ok := server.canonicalPiApprovalEvent(meta, validEnvelope)
+	if !ok || canonical.SessionID != meta.ID || len(canonical.Approvals) != 1 || canonical.Approvals[0].SessionID != meta.ID {
+		t.Fatalf("canonical approval event = %#v, ok=%t", canonical, ok)
+	}
+	encodedCanonical, err := json.Marshal(canonical)
+	if err != nil || strings.Contains(string(encodedCanonical), meta.NativeID) {
+		t.Fatalf("canonical approval event leaks native ID: %s err=%v", encodedCanonical, err)
+	}
+
+	wrongSession := piEventEnvelope("pi-approval", piApprovalReplacementEvent("wrong_native", "pia_wrong", "/outside/file.txt"))
+	duplicateApprovals := piApprovalReplacementEvent(meta.NativeID, "pia_duplicate", "/outside/a")
+	duplicateApprovals.Approvals = append(duplicateApprovals.Approvals, protocol.PiApproval{
+		ID: "pia_duplicate", SessionID: meta.NativeID, Tool: protocol.PiApprovalToolRead, Path: "/outside/b",
+		CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-01T00:05:00Z",
+	})
+	invalid := []protocol.Envelope{
+		{Type: protocol.MessageTypeEvent, Event: "pi", Body: validEnvelope.Body},
+		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: nil},
+		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: json.RawMessage(`{"type":"approval.replaced","sessionId":"native_session","epoch":"abcdefghijklmnop","sequence":1,"approvals":null}`)},
+		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: json.RawMessage(`{"type":"approval.replaced","sessionId":"native_session","epoch":"abcdefghijklmnop","sequence":1,"approvals":[],"unknown":true}`)},
+		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: json.RawMessage(`{"type":"approval.replaced","sessionId":"native_session","epoch":"abcdefghijklmnop","sequence":1,"sequence":2,"approvals":[]}`)},
+		wrongSession,
+		piEventEnvelope("pi-approval", duplicateApprovals),
+		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: json.RawMessage(`{"type":"approval.replaced","sessionId":"native_session","epoch":"abcdefghijklmnop","sequence":1,"approvals":[{"id":"pia_nested","sessionId":"native_session","tool":"read","path":"/outside/file","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z","unknown":true}]}`)},
+		{Type: protocol.MessageTypeEvent, Event: "pi-approval", Body: json.RawMessage(strings.Repeat("x", protocol.MaxPiEventBytes+1))},
+	}
+	for i, envelope := range invalid {
+		if event, ok := server.canonicalPiApprovalEvent(meta, envelope); ok {
+			t.Errorf("invalid approval event %d accepted: %#v", i, event)
+		}
+	}
+
+	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
+	if event, ok := server.canonicalPiApprovalEvent(meta, validEnvelope); ok {
+		t.Fatalf("ambiguous native session accepted: %#v", event)
+	}
+}
+
 func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	previousLogger := zap.L()
@@ -77,7 +123,7 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	agentCtx, cancelAgent := context.WithCancel(context.Background())
 	defer cancelAgent()
 	requests := make(chan protocol.Envelope, 8)
-	upstreamEvents := make(chan protocol.PiChatEvent, 4)
+	upstreamEvents := make(chan protocol.Envelope, 8)
 	go runPiEventAgent(agentCtx, testServer.URL, created.Device.ID, created.Token, requests, upstreamEvents)
 	waitForTunnel(t, server, created.Device.ID)
 
@@ -120,8 +166,8 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 		t.Fatal("Pi stream reused the OpenCode event bridge")
 	}
 
-	upstreamEvents <- piReplacementEvent("other_native", "do-not-forward")
-	upstreamEvents <- piReplacementEvent(meta.NativeID, "ephemeral-secret-transcript")
+	upstreamEvents <- piEventEnvelope("pi", piReplacementEvent("other_native", "do-not-forward"))
+	upstreamEvents <- piEventEnvelope("pi", piReplacementEvent(meta.NativeID, "ephemeral-secret-transcript"))
 	data := readNamedSSEData(t, reader, "pi")
 	var payload struct {
 		Body protocol.PiChatEvent `json:"body"`
@@ -139,10 +185,31 @@ func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {
 	if messageCount != 0 {
 		t.Fatalf("event transcript was persisted: message_count = %d", messageCount)
 	}
+
+	upstreamEvents <- piEventEnvelope("pi-approval", piApprovalReplacementEvent("other_native", "pia_other", "/outside/do-not-forward"))
+	upstreamEvents <- piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_secret", "/outside/ephemeral-secret-path"))
+	approvalData := readNamedSSEData(t, reader, "pi-approval")
+	if strings.Contains(approvalData, meta.NativeID) {
+		t.Fatalf("Pi approval SSE exposed native session ID: %s", approvalData)
+	}
+	var approvalPayload struct {
+		Body protocol.PiApprovalEvent `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(approvalData), &approvalPayload); err != nil {
+		t.Fatalf("decode Pi approval SSE: %v: %s", err, approvalData)
+	}
+	if approvalPayload.Body.SessionID != meta.ID || len(approvalPayload.Body.Approvals) != 1 || approvalPayload.Body.Approvals[0].SessionID != meta.ID || approvalPayload.Body.Approvals[0].Path != "/outside/ephemeral-secret-path" {
+		t.Fatalf("unexpected canonical Pi approval event: %#v", approvalPayload.Body)
+	}
+	var unchangedMessageCount int
+	if err := server.resources.db.QueryRow("SELECT message_count FROM pi_sessions WHERE id = ?", meta.ID).Scan(&unchangedMessageCount); err != nil || unchangedMessageCount != 0 {
+		t.Fatalf("approval event changed Cloud persistence: message_count=%d err=%v", unchangedMessageCount, err)
+	}
 	for _, entry := range logs.All() {
 		encodedContext, _ := json.Marshal(entry.ContextMap())
-		if strings.Contains(entry.Message, "ephemeral-secret-transcript") || strings.Contains(string(encodedContext), "ephemeral-secret-transcript") {
-			t.Fatal("event transcript was logged")
+		logged := entry.Message + string(encodedContext)
+		if strings.Contains(logged, "ephemeral-secret-transcript") || strings.Contains(logged, "ephemeral-secret-path") {
+			t.Fatal("Pi event details were logged")
 		}
 	}
 
@@ -184,7 +251,22 @@ func piReplacementEvent(nativeID, text string) protocol.PiChatEvent {
 	}
 }
 
-func runPiEventAgent(ctx context.Context, serverURL, deviceID, token string, requests chan<- protocol.Envelope, events <-chan protocol.PiChatEvent) {
+func piApprovalReplacementEvent(nativeID, approvalID, path string) protocol.PiApprovalEvent {
+	return protocol.PiApprovalEvent{
+		Type: protocol.PiApprovalEventReplaced, SessionID: nativeID, Epoch: "abcdefghijklmnop", Sequence: 1,
+		Approvals: []protocol.PiApproval{{
+			ID: approvalID, SessionID: nativeID, Tool: protocol.PiApprovalToolRead, Path: path,
+			CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-01T00:05:00Z",
+		}},
+	}
+}
+
+func piEventEnvelope(name string, event any) protocol.Envelope {
+	body, _ := json.Marshal(event)
+	return protocol.Envelope{Type: protocol.MessageTypeEvent, Event: name, Body: body}
+}
+
+func runPiEventAgent(ctx context.Context, serverURL, deviceID, token string, requests chan<- protocol.Envelope, events <-chan protocol.Envelope) {
 	connectURL := "ws" + strings.TrimPrefix(serverURL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(deviceID) + "&backendKind=pi"
 	conn, _, err := websocket.Dial(ctx, connectURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}}})
 	if err != nil {
@@ -199,9 +281,9 @@ func runPiEventAgent(ctx context.Context, serverURL, deviceID, token string, req
 			case <-ctx.Done():
 				return
 			case event := <-events:
-				body, _ := json.Marshal(event)
+				event.SubscriptionID = subscriptionID
 				writeMu.Lock()
-				_ = wsjson.Write(ctx, conn, protocol.Envelope{Type: protocol.MessageTypeEvent, SubscriptionID: subscriptionID, Event: "pi", Body: body})
+				_ = wsjson.Write(ctx, conn, event)
 				writeMu.Unlock()
 			}
 		}

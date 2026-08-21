@@ -147,6 +147,21 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"model.set empty providerId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"","modelId":"model-1"}`, http.StatusBadRequest},
 		{"model.set invalid providerId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local provider","modelId":"model-1"}`, http.StatusBadRequest},
 		{"model.set invalid modelId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":" model-one"}`, http.StatusBadRequest},
+		{"approval.list missing sessionId", `{"operation":"approval.list"}`, http.StatusBadRequest},
+		{"approval.list null sessionId", `{"operation":"approval.list","sessionId":null}`, http.StatusBadRequest},
+		{"approval.list native sessionId", `{"operation":"approval.list","sessionId":"native_1"}`, http.StatusBadRequest},
+		{"approval.list with cwd", `{"operation":"approval.list","sessionId":"pis_abc","cwd":"/x"}`, http.StatusBadRequest},
+		{"approval.respond missing approvalId", `{"operation":"approval.respond","sessionId":"pis_abc","decision":"once"}`, http.StatusBadRequest},
+		{"approval.respond missing decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
+		{"approval.respond null approvalId", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":null,"decision":"once"}`, http.StatusBadRequest},
+		{"approval.respond null decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":null}`, http.StatusBadRequest},
+		{"approval.respond invalid approvalId", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"native_1","decision":"once"}`, http.StatusBadRequest},
+		{"approval.respond invalid decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":"always"}`, http.StatusBadRequest},
+		{"approval.respond with command", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":"once","command":"rm -rf /"}`, http.StatusBadRequest},
+		{"approval.respond duplicate decision", `{"operation":"approval.respond","sessionId":"pis_abc","approvalId":"pia_1","decision":"once","decision":"reject"}`, http.StatusBadRequest},
+		{"approval.clear missing sessionId", `{"operation":"approval.clear"}`, http.StatusBadRequest},
+		{"approval.clear native sessionId", `{"operation":"approval.clear","sessionId":"native_1"}`, http.StatusBadRequest},
+		{"approval.clear with approvalId", `{"operation":"approval.clear","sessionId":"pis_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
 		{"trailing json", `{"operation":"project.list"}{}`, http.StatusBadRequest},
 		{"trailing garbage", `{"operation":"project.list"}garbage`, http.StatusBadRequest},
 		{"duplicate keys", `{"operation":"project.list","operation":"session.list"}`, http.StatusBadRequest},
@@ -179,6 +194,26 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 	}
 }
 
+func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
+	cases := []struct {
+		operation string
+		body      string
+	}{
+		{protocol.PiOpApprovalList, `{"operation":"approval.list","sessionId":"pis_session"}`},
+		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"pis_session"}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"once"}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"session"}`},
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"reject"}`},
+	}
+	for _, test := range cases {
+		request := httptest.NewRequest(http.MethodPost, "/coding-agent", strings.NewReader(test.body))
+		operation, _, err := decodePiPublicRequest(request)
+		if err != nil || operation != test.operation {
+			t.Errorf("decode %s: operation=%q err=%v", test.body, operation, err)
+		}
+	}
+}
+
 func TestCodingAgentCreateRequiresProject(t *testing.T) {
 	server := newTestServerWithDB(t)
 	dev := createTestPiDevice(t, server)
@@ -207,6 +242,51 @@ func TestCodingAgentCrossDeviceProjectRejected(t *testing.T) {
 	server.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCodingAgentApprovalWrongDeviceSessionIsNotFound(t *testing.T) {
+	server := newTestServerWithDB(t)
+	dev := createTestPiDevice(t, server)
+	otherDev, _, err := server.devices.createWithBackendKind("usr_owner", "other", string(protocol.BackendKindPi))
+	if err != nil {
+		t.Fatalf("create other device: %v", err)
+	}
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	otherSession := insertPiEventSession(t, server, *otherDev, admin.ID, "/other/cwd", "native_other")
+
+	for _, operation := range []string{protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear} {
+		body := `{"operation":"` + operation + `","sessionId":"` + otherSession.ID + `"}`
+		if operation == protocol.PiOpApprovalRespond {
+			body = `{"operation":"approval.respond","sessionId":"` + otherSession.ID + `","approvalId":"pia_1","decision":"once"}`
+		}
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(body))
+		request.AddCookie(cookie)
+		server.Handler().ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s wrong-device status = %d, want 404: %s", operation, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestCodingAgentApprovalInaccessibleSessionIsNotFound(t *testing.T) {
+	server := newTestServerWithDB(t)
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	dev := createTestPiDevice(t, server)
+	meta := insertPiEventSession(t, server, *dev, admin.ID, "/private/cwd", "native_private")
+	if _, err := server.auth.createUser(createUserRequest{Username: "approval_viewer", Password: "member_pass", Role: "member"}); err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	memberCookie := loginWithCredentials(t, server, "approval_viewer", "member_pass", http.StatusOK)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"approval.list","sessionId":"`+meta.ID+`"}`))
+	request.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("inaccessible approval.list status = %d, want 404: %s", recorder.Code, recorder.Body.String())
 	}
 }
 
@@ -737,6 +817,77 @@ func (a *nullArrayFakeAgent) serve(ws *websocket.Conn) {
 	}
 	resp := protocol.Envelope{ID: env.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: json.RawMessage(a.replyBody)}
 	_ = wsjson.Write(context.Background(), ws, resp)
+}
+
+func TestPiApprovalAgentResponsesAreStrictAndCanonical(t *testing.T) {
+	nativeID := "native_approval"
+	canonicalID := "pis_canonical"
+	validList := `{"approvals":[{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/secret.txt","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`
+	recorder := httptest.NewRecorder()
+	if err := respondPiApprovalList(recorder, json.RawMessage(validList), nativeID, canonicalID); err != nil {
+		t.Fatalf("respond approval.list: %v", err)
+	}
+	if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), nativeID) {
+		t.Fatalf("approval.list status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var list protocol.PiApprovalListResult
+	if err := json.NewDecoder(recorder.Body).Decode(&list); err != nil || len(list.Approvals) != 1 || list.Approvals[0].SessionID != canonicalID || list.Cursor.Sequence != 1 {
+		t.Fatalf("canonical approval.list = %+v, err=%v", list, err)
+	}
+
+	invalidLists := []string{
+		`{"approvals":null,"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`,
+		`{"approvals":[],"cursor":null}`,
+		`{"approvals":[],"cursor":{"epoch":"abcdefghijklmnop","sequence":1},"unknown":true}`,
+		`{"approvals":[],"approvals":[],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`,
+		`{"approvals":[{"id":"pia_read","sessionId":"wrong_native","tool":"read","path":"/outside/secret.txt","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`,
+		`{"approvals":[{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/a","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z"},{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/b","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`,
+		`{"approvals":[{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/secret.txt","path":"/outside/other","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`,
+	}
+	for i, body := range invalidLists {
+		recorder := httptest.NewRecorder()
+		if err := respondPiApprovalList(recorder, json.RawMessage(body), nativeID, canonicalID); err != nil {
+			t.Fatalf("invalid approval.list %d: %v", i, err)
+		}
+		if recorder.Code != http.StatusBadGateway {
+			t.Errorf("invalid approval.list %d status=%d body=%s", i, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	validRespond := json.RawMessage(`{"ok":true,"approvalId":"pia_read"}`)
+	recorder = httptest.NewRecorder()
+	if err := respondPiApprovalRespond(recorder, validRespond, "pia_read"); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("approval.respond status=%d err=%v body=%s", recorder.Code, err, recorder.Body.String())
+	}
+	for i, body := range []string{
+		`{"ok":null,"approvalId":"pia_read"}`,
+		`{"ok":true,"approvalId":null}`,
+		`{"ok":true,"approvalId":"pia_other"}`,
+		`{"ok":true,"approvalId":"pia_read","unknown":true}`,
+		`{"ok":true,"ok":true,"approvalId":"pia_read"}`,
+	} {
+		recorder := httptest.NewRecorder()
+		if err := respondPiApprovalRespond(recorder, json.RawMessage(body), "pia_read"); err != nil {
+			t.Fatalf("invalid approval.respond %d: %v", i, err)
+		}
+		if recorder.Code != http.StatusBadGateway {
+			t.Errorf("invalid approval.respond %d status=%d body=%s", i, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	recorder = httptest.NewRecorder()
+	if err := respondPiApprovalClear(recorder, json.RawMessage(`{"cleared":true}`)); err != nil || recorder.Code != http.StatusOK {
+		t.Fatalf("approval.clear status=%d err=%v body=%s", recorder.Code, err, recorder.Body.String())
+	}
+	for i, body := range []string{`{"cleared":null}`, `{"cleared":false}`, `{"cleared":true,"unknown":true}`, `{"cleared":true,"cleared":true}`} {
+		recorder := httptest.NewRecorder()
+		if err := respondPiApprovalClear(recorder, json.RawMessage(body)); err != nil {
+			t.Fatalf("invalid approval.clear %d: %v", i, err)
+		}
+		if recorder.Code != http.StatusBadGateway {
+			t.Errorf("invalid approval.clear %d status=%d body=%s", i, recorder.Code, recorder.Body.String())
+		}
+	}
 }
 
 // TestPiSessionIDNamespaceNoPrivilegeEscalation verifies that a reserved Pi

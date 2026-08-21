@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
 
 function makeManager() {
   return {
@@ -76,6 +76,136 @@ test('chat history truncates individual content before exposing it', () => {
   ], '/work/proj')
   assert.equal(Buffer.byteLength(messages[0].text ?? '', 'utf8'), 32 << 10)
   assert.equal(Buffer.byteLength(messages[0].tools?.[0].output ?? '', 'utf8'), 32 << 10)
+})
+
+test('chat history redacts mutation content, commands, external paths, outputs, and native ids', () => {
+  const messages = normalizeTextMessages([
+    { role: 'assistant', content: [
+      { type: 'toolCall', id: 'pitr_native_write', name: 'write', arguments: { path: 'src/new.ts', content: 'WRITE SECRET' } },
+      { type: 'toolCall', id: 'pitr_native_edit', name: 'edit', arguments: { path: '/private/outside.ts', edits: [{ oldText: 'OLD SECRET', newText: 'NEW SECRET' }] } },
+      { type: 'toolCall', id: 'pitr_native_bash', name: 'bash', arguments: { command: 'echo COMMAND SECRET', timeout: 1000 } },
+    ], timestamp: 1 },
+    { role: 'toolResult', toolCallId: 'pitr_native_write', content: [{ type: 'text', text: 'WRITE OUTPUT SECRET' }], timestamp: 2 },
+    { role: 'toolResult', toolCallId: 'pitr_native_edit', content: [{ type: 'text', text: 'EDIT OUTPUT SECRET' }], timestamp: 3 },
+    { role: 'toolResult', toolCallId: 'pitr_native_bash', content: [{ type: 'text', text: 'shell output' }], timestamp: 4 },
+  ], '/work/proj')
+
+  assert.deepEqual(messages[0].tools?.map(({ id: _id, ...tool }) => tool), [
+    { name: 'write', input: { path: 'src/new.ts' }, status: 'completed' },
+    { name: 'edit', input: { external: true }, status: 'completed' },
+    { name: 'bash', input: {}, status: 'completed', output: 'shell output' },
+  ])
+  assert.doesNotMatch(JSON.stringify(messages), /SECRET|private|pitr_native/)
+  assert.ok(messages[0].tools?.every((tool) => /^pit_[A-Za-z0-9_-]{32}$/.test(tool.id)))
+})
+
+test('chat tools register in v8 order and broker read, write, edit, and bash without local effects', async () => {
+  const sdk = await import('@earendil-works/pi-coding-agent')
+  const root = mkdtempSync(join(tmpdir(), 'cm-pi-broker-tools-'))
+  const marker = join(root, 'must-not-exist.txt')
+  const frames: Array<Record<string, unknown>> = []
+  const broker = new ToolBroker((frame) => { frames.push(frame) })
+  try {
+    const tools = createChatTools(sdk as never, root, broker, { sessionId: 'pi_session' }) as Array<{
+      name: string
+      execute(id: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ content: Array<{ type: string; text: string }> }>
+    }>
+    assert.deepEqual(tools.map((tool) => tool.name), ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'])
+
+    const cases = [
+      { name: 'read', input: { path: marker, offset: 2, limit: 3 }, expected: { path: marker, offset: 2, limit: 3 } },
+      { name: 'write', input: { path: marker, content: 'not written' }, expected: { path: marker, content: 'not written' } },
+      { name: 'edit', input: { path: marker, edits: [{ oldText: 'a', newText: 'b' }] }, expected: { path: marker, edits: [{ oldText: 'a', newText: 'b' }] } },
+      { name: 'bash', input: { command: `touch ${marker}`, timeout: 1000 }, expected: { command: `touch ${marker}`, timeout: 1000 } },
+    ]
+    for (const item of cases) {
+      const tool = tools.find((candidate) => candidate.name === item.name)!
+      const resultPromise = tool.execute('native-call-id', item.input)
+      const frame = frames.at(-1)!
+      assert.deepEqual(Object.keys(frame).sort(), ['cwd', 'id', 'input', 'kind', 'sessionId', 'tool'])
+      assert.deepEqual({ ...frame, id: '<opaque>' }, {
+        kind: 'tool_request', id: '<opaque>', sessionId: 'pi_session', cwd: root, tool: item.name, input: item.expected,
+      })
+      assert.match(String(frame.id), /^pitr_[A-Za-z0-9_-]+$/)
+      assert.ok(Buffer.byteLength(String(frame.id), 'utf8') <= 128)
+      assert.equal(broker.handleResult({ type: 'tool_result', id: frame.id, ok: true, output: `${item.name} output` }), 'settled')
+      assert.deepEqual(await resultPromise, { content: [{ type: 'text', text: `${item.name} output` }], details: undefined })
+      assert.equal(broker.pendingCount, 0)
+      assert.equal(existsSync(marker), false)
+    }
+  } finally {
+    broker.shutdown()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('broker abort emits one exact cancel frame and releases pending state', async () => {
+  const sdk = await import('@earendil-works/pi-coding-agent')
+  const frames: Array<Record<string, unknown>> = []
+  const broker = new ToolBroker((frame) => { frames.push(frame) })
+  const tools = createBrokerBackedTools(sdk as never, '/work/proj', broker, { sessionId: 'pi_session' }) as Array<{
+    name: string
+    execute(id: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>
+  }>
+  const controller = new AbortController()
+  const pending = tools.find((tool) => tool.name === 'bash')!.execute('native', { command: 'sleep 10' }, controller.signal)
+  const requestID = frames[0].id
+
+  controller.abort()
+
+  await assert.rejects(pending, /^Error: tool_canceled$/)
+  assert.deepEqual(frames[1], { type: 'tool_cancel', id: requestID })
+  assert.equal(frames.length, 2)
+  assert.equal(broker.pendingCount, 0)
+  assert.equal(broker.handleResult({ type: 'tool_result', id: requestID, ok: true, output: 'late' }), 'unknown')
+  broker.shutdown()
+})
+
+test('broker rejects invalid bounds before writing a reverse frame', async () => {
+  const sdk = await import('@earendil-works/pi-coding-agent')
+  const frames: unknown[] = []
+  const broker = new ToolBroker((frame) => { frames.push(frame) })
+  const tools = createBrokerBackedTools(sdk as never, '/work/proj', broker, { sessionId: 'pi_session' }) as Array<{
+    name: string
+    execute(id: string, input: Record<string, unknown>): Promise<unknown>
+  }>
+  const execute = (name: string, input: Record<string, unknown>) => tools.find((tool) => tool.name === name)!.execute('native', input)
+
+  await assert.rejects(execute('read', { path: `x${'a'.repeat(4096)}` }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('write', { path: 'x', content: 'x'.repeat((1 << 20) + 1) }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('edit', { path: 'x', edits: Array.from({ length: 129 }, () => ({ oldText: 'a', newText: 'b' })) }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('edit', { path: 'x', edits: [{ oldText: 'x'.repeat(1 << 20), newText: 'y' }] }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('bash', { command: `x${'a'.repeat(8192)}` }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('bash', { command: 'pwd', timeout: 120001 }), /^Error: invalid_tool_input$/)
+  assert.throws(() => broker.request('read', { path: 'x' }, {}, '/work/proj'), /^Error: tool_broker_unavailable$/)
+  assert.deepEqual(frames, [])
+  assert.equal(broker.pendingCount, 0)
+  broker.shutdown()
+})
+
+test('broker bounds pending requests and clears malformed results and shutdown', async () => {
+  const frames: Array<Record<string, unknown>> = []
+  const broker = new ToolBroker((frame) => { frames.push(frame) })
+  const runtime = { sessionId: 'pi_session' }
+  const pending = Array.from({ length: 32 }, (_, index) => broker.request('read', { path: `file-${index}` }, runtime, '/work/proj'))
+  assert.throws(() => broker.request('read', { path: 'overflow' }, runtime, '/work/proj'), /^Error: tool_broker_busy$/)
+  assert.equal(frames.length, 32)
+  assert.equal(broker.pendingCount, 32)
+
+  assert.equal(broker.handleResult({ type: 'tool_result', id: frames[31].id, ok: false, error: 'approval_rejected' }), 'settled')
+  await assert.rejects(pending[31], /^Error: tool_failed$/)
+  assert.equal(broker.pendingCount, 31)
+
+  const malformed = pending[0]
+  assert.equal(broker.handleResult({ type: 'tool_result', id: frames[0].id, ok: true, output: 'ok', extra: true }), 'malformed')
+  await assert.rejects(malformed, /^Error: tool_failed$/)
+  assert.equal(broker.pendingCount, 30)
+  assert.equal(broker.handleResult({ type: 'tool_result', id: 'pitr_unknown', ok: true, output: '' }), 'unknown')
+
+  broker.shutdown()
+  const settled = await Promise.allSettled(pending.slice(1, 31))
+  assert.ok(settled.every((result) => result.status === 'rejected' && result.reason.message === 'tool_broker_shutdown'))
+  assert.equal(broker.pendingCount, 0)
 })
 
 test('confined read tool rejects parent traversal and reads inside the workspace', async () => {
@@ -390,6 +520,7 @@ test('model list and set use exact SDK snapshot objects and report current selec
   catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
   catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
   catalog.setChatRuntimeFactory(async () => ({ session, dispose: async () => {} }))
+  catalog.setModelRuntimeFactory(async () => ({ session, dispose: async () => {} }))
   await catalog.createSession({ cwd: '/work/proj' })
   const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
 
@@ -450,7 +581,7 @@ test('model list uses a temporary read-only session runtime', async () => {
   const model = { provider: 'local', id: 'model-1', reasoning: false }
   catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
   catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
-  catalog.setChatRuntimeFactory(async (readOnlyManager) => {
+  catalog.setModelRuntimeFactory(async (readOnlyManager) => {
     ;(readOnlyManager as typeof manager).appendModelChange()
     ;(readOnlyManager as typeof manager).appendThinkingLevelChange()
     return {

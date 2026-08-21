@@ -134,13 +134,13 @@ func (s *Server) handleDevicePiEvents(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				return
 			}
-			event, ok := s.canonicalPiEvent(meta, envelope)
+			name, event, ok := s.canonicalPiEnvelopeEvent(meta, envelope)
 			if !ok {
 				continue
 			}
-			// Pi event bodies are ephemeral transcript replacements. They are sent
-			// directly and are intentionally neither persisted nor logged.
-			writePiSSE(w, "pi", event)
+			// Pi event bodies are ephemeral replacements. They are sent directly
+			// and are intentionally neither persisted nor logged.
+			writePiSSE(w, name, event)
 			flusher.Flush()
 		}
 	}
@@ -164,16 +164,50 @@ func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope
 	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID {
 		return protocol.PiChatEvent{}, false
 	}
-	// The v4 Agent event carries only a native session ID. If persisted metadata
-	// makes that ID ambiguous on this device, fail closed rather than risk
-	// crossing project/session authorization boundaries.
-	var matches int
-	err := s.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ? AND native_id = ?", meta.DeviceID, meta.NativeID).Scan(&matches)
-	if err != nil || matches != 1 {
+	if !s.uniquePiNativeSession(meta) {
 		return protocol.PiChatEvent{}, false
 	}
 	event.SessionID = meta.ID
 	return event, true
+}
+
+func (s *Server) canonicalPiEnvelopeEvent(meta *piSessionRow, envelope protocol.Envelope) (string, any, bool) {
+	switch envelope.Event {
+	case "pi":
+		event, ok := s.canonicalPiEvent(meta, envelope)
+		return "pi", event, ok
+	case "pi-approval":
+		event, ok := s.canonicalPiApprovalEvent(meta, envelope)
+		return "pi-approval", event, ok
+	default:
+		return "", nil, false
+	}
+}
+
+func (s *Server) canonicalPiApprovalEvent(meta *piSessionRow, envelope protocol.Envelope) (protocol.PiApprovalEvent, bool) {
+	if meta == nil || envelope.Event != "pi-approval" || len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiApprovalSnapshotBytes || hasDuplicateJSONKeys(envelope.Body) {
+		return protocol.PiApprovalEvent{}, false
+	}
+	var event protocol.PiApprovalEvent
+	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID || !s.uniquePiNativeSession(meta) {
+		return protocol.PiApprovalEvent{}, false
+	}
+	event.SessionID = meta.ID
+	for i := range event.Approvals {
+		event.Approvals[i].SessionID = meta.ID
+	}
+	return event, true
+}
+
+// Agent Pi events carry only a native session ID. If persisted metadata makes
+// that ID ambiguous on the device, fail closed rather than cross session scope.
+func (s *Server) uniquePiNativeSession(meta *piSessionRow) bool {
+	if meta == nil || s.resources == nil || s.resources.db == nil {
+		return false
+	}
+	var matches int
+	err := s.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ? AND native_id = ?", meta.DeviceID, meta.NativeID).Scan(&matches)
+	return err == nil && matches == 1
 }
 
 func writePiSSE(w http.ResponseWriter, name string, body any) {

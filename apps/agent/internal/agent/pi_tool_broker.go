@@ -1,0 +1,1226 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"code-mirror/packages/protocol"
+)
+
+const (
+	piMaxActiveToolRequests   = 32
+	piToolFileLimit           = 4 << 20
+	piToolContentLimit        = 1 << 20
+	piToolOutputLimit         = 32 << 10
+	piApprovalTTL             = 5 * time.Minute
+	piDecisionTombstoneMax    = 256
+	piApprovalDecisionExpired = "expired"
+)
+
+type piToolEdit struct {
+	OldText string `json:"oldText"`
+	NewText string `json:"newText"`
+}
+
+type piToolInput struct {
+	Path    string
+	Content string
+	Edits   []piToolEdit
+	Command string
+	Offset  *int
+	Limit   *int
+	Timeout *int
+}
+
+type piToolRequest struct {
+	ID        string
+	SessionID string
+	CWD       string
+	Tool      string
+	Input     piToolInput
+}
+
+type piToolExecution struct {
+	gen       int64
+	sessionID string
+	cwd       string
+	cancel    context.CancelFunc
+}
+
+type piToolSessionScope struct {
+	cwd  string
+	info os.FileInfo
+}
+
+type piPendingApproval struct {
+	approval     protocol.PiApproval
+	cwd          string
+	toolID       string
+	scope        string
+	decision     chan string
+	responseDone chan struct{}
+}
+
+type piApprovalCursorState struct {
+	epoch    string
+	sequence uint64
+}
+
+type piApprovalDecisionTombstone struct {
+	sessionID string
+	cwd       string
+	decision  string
+}
+
+type piResolvedToolPath struct {
+	target string
+	info   os.FileInfo
+}
+
+type piBoundToolPath struct {
+	resolved piResolvedToolPath
+	root     *os.Root
+	rootPath string
+	rootInfo os.FileInfo
+	name     string
+	file     *os.File
+}
+
+func decodeReverseToolFrame(data []byte) (piFrame, bool, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return piFrame{}, false, nil
+	}
+	var kind, typ string
+	_ = json.Unmarshal(fields["kind"], &kind)
+	_ = json.Unmarshal(fields["type"], &typ)
+	if kind != "tool_request" && typ != "tool_cancel" {
+		if _, hasType := fields["type"]; hasType {
+			return piFrame{}, true, errors.New("invalid reverse frame")
+		}
+		return piFrame{}, false, nil
+	}
+	if kind == "tool_request" {
+		if err := expectSingleKey(fields, "kind", "id", "sessionId", "cwd", "tool", "input"); err != nil {
+			return piFrame{}, true, errors.New("invalid tool request")
+		}
+		var outer struct {
+			Kind      string          `json:"kind"`
+			ID        string          `json:"id"`
+			SessionID string          `json:"sessionId"`
+			CWD       string          `json:"cwd"`
+			Tool      string          `json:"tool"`
+			Input     json.RawMessage `json:"input"`
+		}
+		if err := decodeJSONExact(&outer, data); err != nil || outer.Kind != "tool_request" || !validPiToolRequestID(outer.ID) || !validPiToolSessionID(outer.SessionID) || !validPiToolCWD(outer.CWD) {
+			return piFrame{}, true, errors.New("invalid tool request")
+		}
+		input, err := decodePiToolInput(outer.Tool, outer.Input)
+		if err != nil {
+			return piFrame{}, true, errors.New("invalid tool request")
+		}
+		req := &piToolRequest{ID: outer.ID, SessionID: outer.SessionID, CWD: outer.CWD, Tool: outer.Tool, Input: input}
+		return piFrame{Kind: "tool_request", ID: outer.ID, ToolRequest: req}, true, nil
+	}
+	if err := expectSingleKey(fields, "type", "id"); err != nil {
+		return piFrame{}, true, errors.New("invalid tool cancel")
+	}
+	var cancel struct {
+		Type string `json:"type"`
+		ID   string `json:"id"`
+	}
+	if err := decodeJSONExact(&cancel, data); err != nil || cancel.Type != "tool_cancel" || !validPiToolRequestID(cancel.ID) {
+		return piFrame{}, true, errors.New("invalid tool cancel")
+	}
+	return piFrame{Kind: "tool_cancel", ID: cancel.ID}, true, nil
+}
+
+func decodePiToolInput(tool string, raw json.RawMessage) (piToolInput, error) {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) || hasDuplicateJSONKeys(raw) {
+		return piToolInput{}, errors.New("invalid input")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return piToolInput{}, errors.New("invalid input")
+	}
+	requiredString := func(name string, max int, allowEmpty bool) (string, error) {
+		value, ok := fields[name]
+		if !ok || bytes.Equal(value, []byte("null")) {
+			return "", errors.New("missing input")
+		}
+		var text string
+		if err := json.Unmarshal(value, &text); err != nil || (!allowEmpty && text == "") || len(text) > max || strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
+			return "", errors.New("invalid input")
+		}
+		return text, nil
+	}
+	decodeOptionalInt := func(name string, minimum, maximum int) (*int, error) {
+		value, ok := fields[name]
+		if !ok {
+			return nil, nil
+		}
+		if bytes.Equal(value, []byte("null")) {
+			return nil, errors.New("invalid input")
+		}
+		var number int
+		if err := json.Unmarshal(value, &number); err != nil || number < minimum || number > maximum {
+			return nil, errors.New("invalid input")
+		}
+		return &number, nil
+	}
+	var input piToolInput
+	var err error
+	switch tool {
+	case protocol.PiApprovalToolRead:
+		if _, ok := fields["path"]; !ok || !onlyRawKeys(fields, "path", "offset", "limit") {
+			return input, errors.New("invalid input")
+		}
+		input.Path, err = requiredString("path", protocol.MaxPiApprovalPathBytes, false)
+		if err == nil {
+			input.Offset, err = decodeOptionalInt("offset", 0, 1_000_000)
+		}
+		if err == nil {
+			input.Limit, err = decodeOptionalInt("limit", 0, 10_000)
+		}
+	case protocol.PiApprovalToolWrite:
+		if err = expectSingleKey(fields, "path", "content"); err == nil {
+			input.Path, err = requiredString("path", protocol.MaxPiApprovalPathBytes, false)
+		}
+		if err == nil {
+			input.Content, err = requiredString("content", piToolContentLimit, true)
+		}
+	case protocol.PiApprovalToolEdit:
+		if err = expectSingleKey(fields, "path", "edits"); err == nil {
+			input.Path, err = requiredString("path", protocol.MaxPiApprovalPathBytes, false)
+		}
+		if err == nil {
+			if bytes.Equal(fields["edits"], []byte("null")) || hasDuplicateJSONKeys(fields["edits"]) || json.Unmarshal(fields["edits"], &input.Edits) != nil || len(input.Edits) == 0 || len(input.Edits) > 128 {
+				err = errors.New("invalid input")
+			}
+		}
+		if err == nil {
+			total := 0
+			var rawEdits []json.RawMessage
+			if json.Unmarshal(fields["edits"], &rawEdits) != nil || len(rawEdits) != len(input.Edits) {
+				err = errors.New("invalid input")
+			} else {
+				for i, edit := range input.Edits {
+					var editFields map[string]json.RawMessage
+					if json.Unmarshal(rawEdits[i], &editFields) != nil || expectSingleKey(editFields, "oldText", "newText") != nil || edit.OldText == "" || strings.ContainsRune(edit.OldText, 0) || strings.ContainsRune(edit.NewText, 0) || !utf8.ValidString(edit.OldText) || !utf8.ValidString(edit.NewText) {
+						err = errors.New("invalid input")
+						break
+					}
+					total += len(edit.OldText) + len(edit.NewText)
+					if total > piToolContentLimit {
+						err = errors.New("invalid input")
+						break
+					}
+				}
+			}
+		}
+	case protocol.PiApprovalToolBash:
+		if !onlyRawKeys(fields, "command", "timeout") {
+			return input, errors.New("invalid input")
+		}
+		input.Command, err = requiredString("command", protocol.MaxPiApprovalCommandBytes, false)
+		if err == nil {
+			input.Timeout, err = decodeOptionalInt("timeout", 1, 120_000)
+		}
+	default:
+		return input, errors.New("invalid tool")
+	}
+	return input, err
+}
+
+func onlyRawKeys(fields map[string]json.RawMessage, allowed ...string) bool {
+	set := make(map[string]struct{}, len(allowed))
+	for _, key := range allowed {
+		set[key] = struct{}{}
+	}
+	for key := range fields {
+		if _, ok := set[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validPiToolRequestID(id string) bool {
+	if len(id) <= len("pitr_") || len(id) > 128 || !strings.HasPrefix(id, "pitr_") {
+		return false
+	}
+	for _, char := range id[len("pitr_"):] {
+		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') && char != '_' && char != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validPiToolSessionID(id string) bool {
+	return id != "" && len(id) <= protocol.MaxPiNativeIDBytes && !strings.ContainsAny(id, "\x00\n\r\t /\\")
+}
+
+func validPiToolPath(path string) bool {
+	return path != "" && len(path) <= protocol.MaxPiApprovalPathBytes && utf8.ValidString(path) && !strings.ContainsRune(path, 0)
+}
+
+func validPiToolCWD(path string) bool {
+	return validPiToolPath(path) && filepath.IsAbs(path) && filepath.Clean(path) == path
+}
+
+func (r *PiRuntime) handleToolRequest(req piToolRequest, pgen piGen) {
+	r.mu.Lock()
+	if r.procGen != pgen.gen || r.state != PiStateReady || r.caps == nil || !r.caps.WorkspaceMutationTools || !r.caps.ToolApprovals {
+		r.mu.Unlock()
+		return
+	}
+	if _, duplicate := r.toolRequests[req.ID]; duplicate {
+		r.mu.Unlock()
+		r.handleMalformedFrame(pgen)
+		return
+	}
+	if len(r.toolRequests) >= piMaxActiveToolRequests {
+		r.mu.Unlock()
+		go r.writeToolResult(pgen.gen, req.ID, "", "tool_broker_busy")
+		return
+	}
+	scope, ok := r.sessionScopes[req.SessionID]
+	if !ok || scope.cwd != req.CWD {
+		r.mu.Unlock()
+		go r.writeToolResult(pgen.gen, req.ID, "", "tool_broker_unavailable")
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.toolRequests[req.ID] = &piToolExecution{gen: pgen.gen, sessionID: req.SessionID, cwd: req.CWD, cancel: cancel}
+	r.mu.Unlock()
+	go r.runToolRequest(ctx, req, pgen.gen)
+}
+
+func (r *PiRuntime) handleToolCancel(id string, gen int64) {
+	r.mu.Lock()
+	request := r.toolRequests[id]
+	if request != nil && request.gen == gen {
+		request.cancel()
+	}
+	r.mu.Unlock()
+}
+
+func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen int64) {
+	output, code := r.authorizeAndExecuteTool(ctx, req)
+	if ctx.Err() != nil {
+		output, code = "", "tool_canceled"
+	}
+	r.mu.Lock()
+	active := r.toolRequests[req.ID]
+	if active == nil || active.gen != gen {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.toolRequests, req.ID)
+	current := r.procGen == gen && r.state == PiStateReady
+	r.mu.Unlock()
+	if current {
+		r.writeToolResult(gen, req.ID, output, code)
+	}
+}
+
+func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (string, string) {
+	r.mu.Lock()
+	scope, ok := r.sessionScopes[req.SessionID]
+	stable := ok && scope.cwd == req.CWD && r.toolSessionStableLocked(scope)
+	r.mu.Unlock()
+	if !stable {
+		return "", "tool_broker_unavailable"
+	}
+
+	var target piResolvedToolPath
+	var bound *piBoundToolPath
+	var err error
+	external := req.Tool == protocol.PiApprovalToolBash
+	approvalScope := req.Input.Command
+	if req.Tool != protocol.PiApprovalToolBash {
+		target, err = resolvePiToolPath(req.CWD, req.Input.Path, req.Tool == protocol.PiApprovalToolWrite)
+		if err != nil {
+			return "", "tool_failed"
+		}
+		external = !pathContainedNative(req.CWD, target.target)
+		approvalScope = target.target
+		bound, err = bindPiToolPath(scope, target, req.Tool, external)
+		if err != nil {
+			return "", "tool_failed"
+		}
+		defer bound.Close()
+	}
+	if external {
+		allowed, storeErr := r.piApprovalAllowed(req, approvalScope)
+		if storeErr != nil {
+			return "", "tool_broker_unavailable"
+		}
+		if !allowed {
+			decision, waitErr := r.waitForToolApproval(ctx, req, approvalScope, target.target)
+			if waitErr != nil {
+				if errors.Is(waitErr, context.Canceled) {
+					return "", "tool_canceled"
+				}
+				if errors.Is(waitErr, errPiApprovalExpired) {
+					return "", "approval_expired"
+				}
+				return "", "tool_broker_busy"
+			}
+			if decision == protocol.PiApprovalDecisionReject {
+				return "", "approval_rejected"
+			}
+			if decision == piApprovalDecisionExpired {
+				return "", "approval_expired"
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return "", "tool_canceled"
+	}
+	r.mu.Lock()
+	scope, ok = r.sessionScopes[req.SessionID]
+	stable = ok && scope.cwd == req.CWD && r.toolSessionStableLocked(scope)
+	r.mu.Unlock()
+	if !stable {
+		return "", "tool_broker_unavailable"
+	}
+	if req.Tool != protocol.PiApprovalToolBash {
+		rechecked, recheckErr := resolvePiToolPath(req.CWD, req.Input.Path, req.Tool == protocol.PiApprovalToolWrite)
+		if recheckErr != nil || rechecked.target != target.target || bound.revalidate(rechecked) != nil {
+			return "", "tool_failed"
+		}
+	}
+	var output string
+	switch req.Tool {
+	case protocol.PiApprovalToolRead:
+		output, err = executePiRead(bound.file, req.Input.Offset, req.Input.Limit)
+	case protocol.PiApprovalToolWrite:
+		err = atomicPiWrite(bound.root, bound.name, []byte(req.Input.Content), 0, target.info != nil)
+		output = "ok"
+	case protocol.PiApprovalToolEdit:
+		err = executePiEdit(bound, req.Input.Edits)
+		output = "ok"
+	case protocol.PiApprovalToolBash:
+		output, err = executePiShell(ctx, req.CWD, req.Input.Command, req.Input.Timeout)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", "tool_canceled"
+		}
+		return "", "tool_failed"
+	}
+	return output, ""
+}
+
+var errPiApprovalExpired = errors.New("pi approval expired")
+
+func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, scope, target string) (string, error) {
+	now := time.Now().UTC()
+	id, err := randomPiID(protocol.PiApprovalIDPrefix)
+	if err != nil {
+		return "", err
+	}
+	approval := protocol.PiApproval{ID: id, SessionID: req.SessionID, Tool: req.Tool, CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(piApprovalTTL).Format(time.RFC3339Nano)}
+	if req.Tool == protocol.PiApprovalToolBash {
+		approval.Command = req.Input.Command
+	} else {
+		approval.Path = target
+	}
+	pending := &piPendingApproval{approval: approval, cwd: req.CWD, toolID: req.ID, scope: scope, decision: make(chan string, 1), responseDone: make(chan struct{})}
+	r.mu.Lock()
+	if len(r.approvals) >= piMaxActiveToolRequests {
+		r.mu.Unlock()
+		return "", errors.New("too many approvals")
+	}
+	r.approvals[id] = pending
+	r.emitApprovalSnapshotLocked(req.SessionID)
+	r.mu.Unlock()
+	timer := time.NewTimer(piApprovalTTL)
+	defer timer.Stop()
+	select {
+	case decision := <-pending.decision:
+		return decision, nil
+	case <-ctx.Done():
+		r.removePendingApproval(id, pending)
+		return "", context.Canceled
+	case <-timer.C:
+		r.removePendingApproval(id, pending)
+		return "", errPiApprovalExpired
+	}
+}
+
+func (r *PiRuntime) removePendingApproval(id string, pending *piPendingApproval) {
+	r.mu.Lock()
+	if r.approvals[id] == pending {
+		delete(r.approvals, id)
+		close(pending.responseDone)
+		r.emitApprovalSnapshotLocked(pending.approval.SessionID)
+	}
+	r.mu.Unlock()
+}
+
+func (r *PiRuntime) piApprovalAllowed(req piToolRequest, scope string) (bool, error) {
+	store, err := r.ensurePiApprovalStore()
+	if err != nil {
+		return false, err
+	}
+	return store.IsAllowed(r.config.DeviceID, req.SessionID, req.CWD, req.Tool, scope)
+}
+
+func (r *PiRuntime) ensurePiApprovalStore() (*PiApprovalStore, error) {
+	r.approvalStoreMu.Lock()
+	defer r.approvalStoreMu.Unlock()
+	if r.config.DeviceID == "" {
+		return nil, errors.New("device identity unavailable")
+	}
+	if r.approvalStoreOpened {
+		return r.approvalStore, r.approvalStoreErr
+	}
+	r.approvalStoreOpened = true
+	var store *PiApprovalStore
+	var err error
+	if r.config.PiApprovalDBPath != "" {
+		store, err = openPiApprovalStore(r.config.PiApprovalDBPath)
+	} else {
+		store, err = OpenPiApprovalStore()
+	}
+	if err == nil {
+		_, err = store.PruneOtherDevices(r.config.DeviceID)
+	}
+	if err != nil {
+		if store != nil {
+			_ = store.Close()
+		}
+		r.approvalStoreErr = err
+		return nil, err
+	}
+	r.approvalStore = store
+	return store, nil
+}
+
+func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protocol.PiAgentCommand) (protocol.Envelope, bool) {
+	if cmd.Operation != protocol.PiOpApprovalList && cmd.Operation != protocol.PiOpApprovalRespond && cmd.Operation != protocol.PiOpApprovalClear {
+		return protocol.Envelope{}, false
+	}
+	response := protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse}
+	switch cmd.Operation {
+	case protocol.PiOpApprovalList:
+		r.mu.Lock()
+		result := r.approvalListLocked(cmd.NativeID, cmd.Cwd)
+		r.mu.Unlock()
+		response.Status, response.OK = http.StatusOK, true
+		response.Body, _ = json.Marshal(result)
+	case protocol.PiOpApprovalRespond:
+		status, err := r.respondApproval(cmd.NativeID, cmd.Cwd, cmd.ApprovalID, cmd.Decision)
+		response.Status = status
+		response.OK = err == nil
+		if err != nil {
+			response.Error = err.Error()
+		} else {
+			response.Body, _ = json.Marshal(protocol.PiApprovalRespondResult{Ok: true, ApprovalID: cmd.ApprovalID})
+		}
+	case protocol.PiOpApprovalClear:
+		r.mu.Lock()
+		store, err := r.ensurePiApprovalStore()
+		if err == nil {
+			_, err = store.ClearSession(r.config.DeviceID, cmd.NativeID, cmd.Cwd)
+		}
+		r.mu.Unlock()
+		if err != nil {
+			response.Status, response.OK, response.Error = http.StatusServiceUnavailable, false, "pi approval store unavailable"
+		} else {
+			response.Status, response.OK = http.StatusOK, true
+			response.Body, _ = json.Marshal(protocol.PiApprovalClearResult{Cleared: true})
+		}
+	}
+	return response, true
+}
+
+func (r *PiRuntime) approvalListLocked(sessionID, cwd string) protocol.PiApprovalListResult {
+	r.pruneExpiredApprovalsLocked(time.Now().UTC())
+	cursor := r.approvalCursorLocked(sessionID)
+	approvals := make([]protocol.PiApproval, 0)
+	for _, pending := range r.approvals {
+		if pending.approval.SessionID == sessionID && pending.cwd == cwd {
+			approvals = append(approvals, pending.approval)
+		}
+	}
+	sort.Slice(approvals, func(i, j int) bool { return approvals[i].CreatedAt < approvals[j].CreatedAt })
+	return protocol.PiApprovalListResult{Approvals: approvals, Cursor: protocol.PiApprovalCursor{Epoch: cursor.epoch, Sequence: cursor.sequence}}
+}
+
+func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, error) {
+	r.mu.Lock()
+	if tombstone, ok := r.approvalDecisions[id]; ok {
+		r.mu.Unlock()
+		if tombstone.sessionID != sessionID || tombstone.cwd != cwd {
+			return http.StatusNotFound, errors.New("approval not found")
+		}
+		if tombstone.decision != decision {
+			return http.StatusConflict, errors.New("approval decision conflict")
+		}
+		return http.StatusOK, nil
+	}
+	pending := r.approvals[id]
+	if pending == nil || pending.approval.SessionID != sessionID || pending.cwd != cwd {
+		r.mu.Unlock()
+		return http.StatusNotFound, errors.New("approval not found")
+	}
+	if expires, _ := time.Parse(time.RFC3339Nano, pending.approval.ExpiresAt); !expires.After(time.Now().UTC()) {
+		delete(r.approvals, id)
+		close(pending.responseDone)
+		r.emitApprovalSnapshotLocked(sessionID)
+		r.mu.Unlock()
+		return http.StatusNotFound, errors.New("approval not found")
+	}
+	if decision == protocol.PiApprovalDecisionSession {
+		store, err := r.ensurePiApprovalStore()
+		if err == nil {
+			err = store.AllowSession(r.config.DeviceID, sessionID, cwd, pending.approval.Tool, pending.scope)
+		}
+		if err != nil {
+			r.mu.Unlock()
+			return http.StatusServiceUnavailable, errors.New("pi approval store unavailable")
+		}
+	}
+	delete(r.approvals, id)
+	r.addApprovalTombstoneLocked(id, piApprovalDecisionTombstone{sessionID: sessionID, cwd: cwd, decision: decision})
+	pending.decision <- decision
+	close(pending.responseDone)
+	r.emitApprovalSnapshotLocked(sessionID)
+	r.mu.Unlock()
+	return http.StatusOK, nil
+}
+
+func (r *PiRuntime) addApprovalTombstoneLocked(id string, tombstone piApprovalDecisionTombstone) {
+	if _, exists := r.approvalDecisions[id]; !exists {
+		r.approvalDecisionOrder = append(r.approvalDecisionOrder, id)
+	}
+	r.approvalDecisions[id] = tombstone
+	for len(r.approvalDecisionOrder) > piDecisionTombstoneMax {
+		oldest := r.approvalDecisionOrder[0]
+		r.approvalDecisionOrder = r.approvalDecisionOrder[1:]
+		delete(r.approvalDecisions, oldest)
+	}
+}
+
+func (r *PiRuntime) pruneExpiredApprovalsLocked(now time.Time) {
+	changed := make(map[string]struct{})
+	for id, pending := range r.approvals {
+		expires, err := time.Parse(time.RFC3339Nano, pending.approval.ExpiresAt)
+		if err == nil && !expires.After(now) {
+			delete(r.approvals, id)
+			pending.decision <- piApprovalDecisionExpired
+			close(pending.responseDone)
+			changed[pending.approval.SessionID] = struct{}{}
+		}
+	}
+	for sessionID := range changed {
+		r.emitApprovalSnapshotLocked(sessionID)
+	}
+}
+
+func (r *PiRuntime) approvalCursorLocked(sessionID string) *piApprovalCursorState {
+	cursor := r.approvalCursors[sessionID]
+	if cursor == nil {
+		epoch, err := randomPiID("")
+		if err != nil {
+			epoch = strings.Repeat("0", 32)
+		}
+		cursor = &piApprovalCursorState{epoch: epoch, sequence: 1}
+		r.approvalCursors[sessionID] = cursor
+	}
+	return cursor
+}
+
+func (r *PiRuntime) emitApprovalSnapshotLocked(sessionID string) {
+	cursor := r.approvalCursorLocked(sessionID)
+	if cursor.sequence < ^uint64(0) {
+		cursor.sequence++
+	}
+	approvals := make([]protocol.PiApproval, 0)
+	for _, pending := range r.approvals {
+		if pending.approval.SessionID == sessionID {
+			approvals = append(approvals, pending.approval)
+		}
+	}
+	sort.Slice(approvals, func(i, j int) bool { return approvals[i].CreatedAt < approvals[j].CreatedAt })
+	event := protocol.PiApprovalEvent{Type: protocol.PiApprovalEventReplaced, SessionID: sessionID, Epoch: cursor.epoch, Sequence: cursor.sequence, Approvals: approvals}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	envelope := protocol.Envelope{Event: "pi-approval", Body: body}
+	for _, subscriber := range r.eventSubscribers {
+		select {
+		case subscriber.events <- envelope:
+		default:
+			select {
+			case <-subscriber.events:
+			default:
+			}
+			select {
+			case subscriber.events <- envelope:
+			default:
+			}
+		}
+	}
+}
+
+func randomPiID(prefix string) (string, error) {
+	buffer := make([]byte, 24)
+	if _, err := rand.Read(buffer); err != nil {
+		return "", err
+	}
+	return prefix + base64.RawURLEncoding.EncodeToString(buffer), nil
+}
+
+func (r *PiRuntime) registerToolSession(sessionID, cwd string) error {
+	resolved, ok := canonicalizeContained(cwd, r.workspaceRoots)
+	if !ok || resolved != cwd {
+		return errors.New("invalid pi tool workspace")
+	}
+	info, err := os.Stat(cwd)
+	if err != nil || !info.IsDir() {
+		return errors.New("invalid pi tool workspace")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for root, rootInfo := range r.workspaceRootInfos {
+		current, statErr := os.Stat(root)
+		if statErr != nil || !os.SameFile(rootInfo, current) {
+			return errors.New("configured workspace changed")
+		}
+	}
+	if existing, exists := r.sessionScopes[sessionID]; exists {
+		if existing.cwd != cwd {
+			return errors.New("pi session workspace changed")
+		}
+		if !os.SameFile(existing.info, info) {
+			store, storeErr := r.ensurePiApprovalStore()
+			if storeErr == nil {
+				_, storeErr = store.DeleteSession(r.config.DeviceID, sessionID, cwd)
+			}
+			delete(r.sessionScopes, sessionID)
+			if storeErr != nil {
+				return errors.New("pi approval cleanup unavailable")
+			}
+			return errors.New("pi session workspace changed")
+		}
+		return nil
+	}
+	r.sessionScopes[sessionID] = piToolSessionScope{cwd: cwd, info: info}
+	return nil
+}
+
+func (r *PiRuntime) toolSessionStableLocked(scope piToolSessionScope) bool {
+	resolved, err := filepath.EvalSymlinks(scope.cwd)
+	if err != nil || filepath.Clean(resolved) != scope.cwd {
+		return false
+	}
+	current, err := os.Stat(scope.cwd)
+	if err != nil || !current.IsDir() || !os.SameFile(scope.info, current) {
+		return false
+	}
+	for root, pinned := range r.workspaceRootInfos {
+		currentRoot, statErr := os.Stat(root)
+		if statErr != nil || !os.SameFile(pinned, currentRoot) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *PiRuntime) cleanupToolSession(sessionID, cwd string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.config.DeviceID != "" {
+		store, err := r.ensurePiApprovalStore()
+		if err != nil {
+			return err
+		}
+		if _, err := store.DeleteSession(r.config.DeviceID, sessionID, cwd); err != nil {
+			return err
+		}
+	}
+	if scope, ok := r.sessionScopes[sessionID]; ok && scope.cwd == cwd {
+		delete(r.sessionScopes, sessionID)
+	}
+	for _, request := range r.toolRequests {
+		if request.sessionID == sessionID && request.cwd == cwd {
+			request.cancel()
+		}
+	}
+	return nil
+}
+
+func (r *PiRuntime) abortToolRequestsLocked() {
+	changed := make(map[string]struct{})
+	for _, request := range r.toolRequests {
+		request.cancel()
+	}
+	clear(r.toolRequests)
+	for id, pending := range r.approvals {
+		delete(r.approvals, id)
+		pending.decision <- protocol.PiApprovalDecisionReject
+		close(pending.responseDone)
+		changed[pending.approval.SessionID] = struct{}{}
+	}
+	for sessionID := range changed {
+		r.emitApprovalSnapshotLocked(sessionID)
+	}
+}
+
+func (r *PiRuntime) writeToolResult(gen int64, id, output, code string) {
+	result := struct {
+		Type   string `json:"type"`
+		ID     string `json:"id"`
+		OK     bool   `json:"ok"`
+		Output string `json:"output,omitempty"`
+		Error  string `json:"error,omitempty"`
+	}{Type: "tool_result", ID: id, OK: code == "", Output: output, Error: code}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	r.mu.Lock()
+	current := r.procGen == gen && r.state == PiStateReady
+	r.mu.Unlock()
+	if !current {
+		return
+	}
+	r.writeMu.Lock()
+	_ = r.writePipeLocked(data)
+	r.writeMu.Unlock()
+}
+
+func resolvePiToolPath(cwd, requested string, write bool) (piResolvedToolPath, error) {
+	if !validPiToolPath(requested) {
+		return piResolvedToolPath{}, errors.New("invalid path")
+	}
+	lexical := requested
+	if !filepath.IsAbs(lexical) {
+		lexical = filepath.Join(cwd, lexical)
+		clean := filepath.Clean(lexical)
+		if !pathContainedNative(cwd, clean) {
+			return piResolvedToolPath{}, errors.New("relative path traversal")
+		}
+		lexical = clean
+	} else {
+		lexical = filepath.Clean(lexical)
+	}
+	if info, err := os.Lstat(lexical); err == nil {
+		resolved, err := filepath.EvalSymlinks(lexical)
+		if err != nil {
+			return piResolvedToolPath{}, err
+		}
+		resolved = filepath.Clean(resolved)
+		info, err = os.Stat(resolved)
+		if err != nil || !info.Mode().IsRegular() {
+			return piResolvedToolPath{}, errors.New("target is not regular")
+		}
+		if !write && info.Size() > piToolFileLimit {
+			return piResolvedToolPath{}, errors.New("target too large")
+		}
+		return piResolvedToolPath{target: resolved, info: info}, nil
+	} else if !os.IsNotExist(err) || !write {
+		return piResolvedToolPath{}, errors.New("target unavailable")
+	}
+	ancestor := lexical
+	var suffix []string
+	for {
+		parent := filepath.Dir(ancestor)
+		if parent == ancestor {
+			return piResolvedToolPath{}, errors.New("no existing ancestor")
+		}
+		suffix = append([]string{filepath.Base(ancestor)}, suffix...)
+		ancestor = parent
+		info, err := os.Lstat(ancestor)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return piResolvedToolPath{}, errors.New("unsafe ancestor")
+			}
+			resolved, resolveErr := filepath.EvalSymlinks(ancestor)
+			if resolveErr != nil {
+				return piResolvedToolPath{}, errors.New("unsafe ancestor")
+			}
+			target := filepath.Clean(resolved)
+			for _, component := range suffix {
+				target = filepath.Join(target, component)
+			}
+			return piResolvedToolPath{target: filepath.Clean(target)}, nil
+		}
+		if !os.IsNotExist(err) {
+			return piResolvedToolPath{}, err
+		}
+	}
+}
+
+func bindPiToolPath(scope piToolSessionScope, resolved piResolvedToolPath, tool string, external bool) (*piBoundToolPath, error) {
+	// Keep the rooted directory and readable target open across approval so a
+	// later symlink or rename cannot redirect execution to another file.
+	rootPath := scope.cwd
+	name, err := filepath.Rel(rootPath, resolved.target)
+	if external {
+		rootPath = filepath.Dir(resolved.target)
+		name = filepath.Base(resolved.target)
+	} else if err != nil || filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+		return nil, errors.New("invalid rooted tool path")
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	bound := &piBoundToolPath{resolved: resolved, root: root, rootPath: rootPath, name: name}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = bound.Close()
+		}
+	}()
+	bound.rootInfo, err = root.Stat(".")
+	if err != nil {
+		return nil, err
+	}
+	currentRoot, err := os.Stat(rootPath)
+	if err != nil || !os.SameFile(bound.rootInfo, currentRoot) {
+		return nil, errors.New("tool root changed")
+	}
+	if resolved.info == nil {
+		if _, statErr := root.Lstat(name); !os.IsNotExist(statErr) {
+			return nil, errors.New("write target appeared")
+		}
+		keep = true
+		return bound, nil
+	}
+	current, err := root.Stat(name)
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(resolved.info, current) {
+		return nil, errors.New("tool target changed")
+	}
+	if tool == protocol.PiApprovalToolRead || tool == protocol.PiApprovalToolEdit {
+		bound.file, err = root.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		opened, statErr := bound.file.Stat()
+		if statErr != nil || !opened.Mode().IsRegular() || !os.SameFile(resolved.info, opened) {
+			return nil, errors.New("tool target changed")
+		}
+	}
+	keep = true
+	return bound, nil
+}
+
+func (p *piBoundToolPath) revalidate(resolved piResolvedToolPath) error {
+	if p == nil || p.root == nil || resolved.target != p.resolved.target || (p.resolved.info == nil) != (resolved.info == nil) {
+		return errors.New("tool target changed")
+	}
+	currentRoot, err := os.Stat(p.rootPath)
+	if err != nil || !os.SameFile(p.rootInfo, currentRoot) {
+		return errors.New("tool root changed")
+	}
+	rootInfo, err := p.root.Stat(".")
+	if err != nil || !os.SameFile(p.rootInfo, rootInfo) {
+		return errors.New("tool root changed")
+	}
+	if p.resolved.info == nil {
+		if _, statErr := p.root.Lstat(p.name); !os.IsNotExist(statErr) {
+			return errors.New("write target appeared")
+		}
+		return nil
+	}
+	current, err := p.root.Stat(p.name)
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(p.resolved.info, current) || !os.SameFile(resolved.info, current) {
+		return errors.New("tool target changed")
+	}
+	if p.file != nil {
+		opened, statErr := p.file.Stat()
+		if statErr != nil || !os.SameFile(p.resolved.info, opened) {
+			return errors.New("tool target changed")
+		}
+	}
+	return nil
+}
+
+func (p *piBoundToolPath) Close() error {
+	if p == nil {
+		return nil
+	}
+	var err error
+	if p.file != nil {
+		err = p.file.Close()
+		p.file = nil
+	}
+	if p.root != nil {
+		if closeErr := p.root.Close(); err == nil {
+			err = closeErr
+		}
+		p.root = nil
+	}
+	return err
+}
+
+func pathContainedNative(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func executePiRead(file *os.File, offset, limit *int) (string, error) {
+	data, mode, err := readPiRegularFile(file)
+	if err != nil {
+		return "", err
+	}
+	_ = mode
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return "", errors.New("file is not text")
+	}
+	lines := strings.Split(string(data), "\n")
+	start := 0
+	if offset != nil {
+		start = *offset
+	}
+	if start > len(lines) {
+		start = len(lines)
+	}
+	end := len(lines)
+	if limit != nil && start+*limit < end {
+		end = start + *limit
+	}
+	return boundedPiText(strings.Join(lines[start:end], "\n")), nil
+}
+
+func executePiEdit(target *piBoundToolPath, edits []piToolEdit) error {
+	data, mode, err := readPiRegularFile(target.file)
+	if err != nil || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return errors.New("edit target unavailable")
+	}
+	type replacement struct {
+		start, end int
+		text       string
+	}
+	replacements := make([]replacement, 0, len(edits))
+	for _, edit := range edits {
+		first := bytes.Index(data, []byte(edit.OldText))
+		if first < 0 || bytes.Index(data[first+len(edit.OldText):], []byte(edit.OldText)) >= 0 {
+			return errors.New("edit match is not unique")
+		}
+		replacements = append(replacements, replacement{start: first, end: first + len(edit.OldText), text: edit.NewText})
+	}
+	sort.Slice(replacements, func(i, j int) bool { return replacements[i].start < replacements[j].start })
+	for i := 1; i < len(replacements); i++ {
+		if replacements[i].start < replacements[i-1].end {
+			return errors.New("edit replacements overlap")
+		}
+	}
+	var output bytes.Buffer
+	position := 0
+	for _, replacement := range replacements {
+		output.Write(data[position:replacement.start])
+		output.WriteString(replacement.text)
+		position = replacement.end
+	}
+	output.Write(data[position:])
+	if output.Len() > piToolFileLimit {
+		return errors.New("edited file too large")
+	}
+	if err := target.file.Close(); err != nil {
+		return err
+	}
+	target.file = nil
+	return atomicPiWrite(target.root, target.name, output.Bytes(), mode, true)
+}
+
+func readPiRegularFile(file *os.File) ([]byte, os.FileMode, error) {
+	if file == nil {
+		return nil, 0, errors.New("file unavailable")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > piToolFileLimit {
+		return nil, 0, errors.New("file type or size is not allowed")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, piToolFileLimit+1))
+	if err != nil || len(data) > piToolFileLimit {
+		return nil, 0, errors.New("file read failed")
+	}
+	return data, info.Mode().Perm(), nil
+}
+
+func atomicPiWrite(root *os.Root, name string, data []byte, mode os.FileMode, replace bool) error {
+	if len(data) > piToolContentLimit && mode == 0 {
+		return errors.New("write content too large")
+	}
+	if root == nil || name == "" || filepath.IsAbs(name) {
+		return errors.New("invalid rooted write path")
+	}
+	dirName := filepath.Dir(name)
+	if err := root.MkdirAll(dirName, 0o755); err != nil {
+		return err
+	}
+	dir, err := root.OpenRoot(dirName)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	base := filepath.Base(name)
+	existing, statErr := dir.Lstat(base)
+	if replace {
+		if statErr != nil || !existing.Mode().IsRegular() {
+			return errors.New("write target changed")
+		}
+		if mode == 0 {
+			mode = existing.Mode().Perm()
+		}
+	} else if !os.IsNotExist(statErr) {
+		return errors.New("write target appeared")
+	}
+	if mode == 0 {
+		mode = 0o644
+	}
+	if !replace {
+		file, createErr := dir.OpenFile(base, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if createErr != nil {
+			return createErr
+		}
+		if chmodErr := file.Chmod(mode); chmodErr != nil {
+			_ = file.Close()
+			_ = dir.Remove(base)
+			return chmodErr
+		}
+		writeErr := writeAndSyncPiFile(file, data)
+		if writeErr != nil {
+			_ = dir.Remove(base)
+		}
+		return writeErr
+	}
+	tempName, err := randomPiID(".pi-tool-")
+	if err != nil {
+		return err
+	}
+	temp, err := dir.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	defer dir.Remove(tempName)
+	if err := temp.Chmod(mode); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := writeAndSyncPiFile(temp, data); err != nil {
+		return err
+	}
+	return dir.Rename(tempName, base)
+}
+
+func writeAndSyncPiFile(file *os.File, data []byte) error {
+	if file == nil {
+		return errors.New("unsafe write directory")
+	}
+	_, err := file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+type piBoundedBuffer struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (b *piBoundedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remaining := piToolOutputLimit - len(b.data)
+	if remaining > 0 {
+		if len(data) < remaining {
+			remaining = len(data)
+		}
+		b.data = append(b.data, data[:remaining]...)
+	}
+	return len(data), nil
+}
+
+func (b *piBoundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return boundedPiText(string(bytes.ToValidUTF8(b.data, []byte("\uFFFD"))))
+}
+
+func boundedPiText(value string) string {
+	value = strings.ReplaceAll(value, "\x00", "\uFFFD")
+	if len(value) <= piToolOutputLimit {
+		return value
+	}
+	value = value[:piToolOutputLimit]
+	for !utf8.ValidString(value) {
+		value = value[:len(value)-1]
+	}
+	return value
+}
+
+func executePiShell(ctx context.Context, cwd, command string, timeoutMS *int) (string, error) {
+	timeout := 30 * time.Second
+	if timeoutMS != nil {
+		timeout = time.Duration(*timeoutMS) * time.Millisecond
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := piShellCommand(command)
+	cmd.Dir = cwd
+	cmd.Env = piShellEnvironment()
+	configurePiToolProcess(cmd)
+	var output piBoundedBuffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return output.String(), err
+	case <-commandCtx.Done():
+		killPiToolProcess(cmd)
+		<-done
+		return output.String(), commandCtx.Err()
+	}
+}
+
+func piShellEnvironment() []string {
+	allowed := []string{"PATH", "HOME", "USERPROFILE", "TMP", "TEMP", "SystemRoot", "ComSpec", "PATHEXT"}
+	env := make([]string, 0, len(allowed))
+	for _, key := range allowed {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
+func piShellCommand(command string) *exec.Cmd {
+	return platformPiShellCommand(command)
+}

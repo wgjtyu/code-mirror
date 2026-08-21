@@ -13,16 +13,19 @@ import (
 )
 
 const (
-	PiOpProjectList   = "project.list"
-	PiOpSessionList   = "session.list"
-	PiOpSessionCreate = "session.create"
-	PiOpSessionGet    = "session.get"
-	PiOpSessionClose  = "session.close"
-	PiOpChatHistory   = "chat.history"
-	PiOpChatPrompt    = "chat.prompt"
-	PiOpChatCancel    = "chat.cancel"
-	PiOpModelList     = "model.list"
-	PiOpModelSet      = "model.set"
+	PiOpProjectList     = "project.list"
+	PiOpSessionList     = "session.list"
+	PiOpSessionCreate   = "session.create"
+	PiOpSessionGet      = "session.get"
+	PiOpSessionClose    = "session.close"
+	PiOpChatHistory     = "chat.history"
+	PiOpChatPrompt      = "chat.prompt"
+	PiOpChatCancel      = "chat.cancel"
+	PiOpModelList       = "model.list"
+	PiOpModelSet        = "model.set"
+	PiOpApprovalList    = "approval.list"
+	PiOpApprovalRespond = "approval.respond"
+	PiOpApprovalClear   = "approval.clear"
 )
 
 const (
@@ -55,6 +58,28 @@ const (
 const MaxPiEventBytes = 256 << 10
 
 const MaxPiMessageCount = 1 << 30
+
+const (
+	PiApprovalIDPrefix         = "pia_"
+	MaxPiApprovalIDBytes       = 128
+	MaxPiApprovalPathBytes     = 4096
+	MaxPiApprovalCommandBytes  = 8192
+	MaxPiApprovalSnapshotBytes = 2 << 20
+	MaxPiApprovals             = 1000
+)
+
+const (
+	PiApprovalDecisionOnce    = "once"
+	PiApprovalDecisionSession = "session"
+	PiApprovalDecisionReject  = "reject"
+)
+
+const (
+	PiApprovalToolRead  = "read"
+	PiApprovalToolWrite = "write"
+	PiApprovalToolEdit  = "edit"
+	PiApprovalToolBash  = "bash"
+)
 
 const (
 	MaxPiModels          = 4096
@@ -273,7 +298,7 @@ func (t PiToolCall) Validate() error {
 	if t.ID == "" || len(t.ID) > MaxPiToolIDBytes || strings.ContainsAny(t.ID, "\x00\n\r\t /\\") {
 		return fmt.Errorf("invalid pi tool id")
 	}
-	if t.Name != "read" && t.Name != "grep" && t.Name != "find" && t.Name != "ls" {
+	if t.Name != "read" && t.Name != "grep" && t.Name != "find" && t.Name != "ls" && t.Name != "write" && t.Name != "edit" && t.Name != "bash" {
 		return fmt.Errorf("invalid pi tool name")
 	}
 	if t.Status != "running" && t.Status != "completed" && t.Status != "error" {
@@ -293,6 +318,28 @@ func (t PiToolCall) Validate() error {
 }
 
 func validatePiToolInput(name string, input map[string]any) error {
+	if name == "bash" {
+		if len(input) != 0 {
+			return fmt.Errorf("invalid pi bash public input")
+		}
+		return nil
+	}
+	if name == "write" || name == "edit" {
+		if len(input) != 1 {
+			return fmt.Errorf("invalid pi mutation public input")
+		}
+		if external, ok := input["external"]; ok {
+			if value, valid := external.(bool); !valid || !value {
+				return fmt.Errorf("invalid pi mutation public input")
+			}
+			return nil
+		}
+		path, ok := input["path"].(string)
+		if !ok || !validPiToolPublicPath(path) {
+			return fmt.Errorf("invalid pi mutation public path")
+		}
+		return nil
+	}
 	allowed := map[string]string{"path": "string", "limit": "number"}
 	switch name {
 	case "read":
@@ -317,16 +364,8 @@ func validatePiToolInput(name string, input map[string]any) error {
 			if !ok || text == "" || len(text) > 4096 || strings.Contains(text, "\x00") {
 				return fmt.Errorf("invalid pi tool string input")
 			}
-			if key == "path" {
-				normalized := strings.ReplaceAll(text, "\\", "/")
-				if strings.HasPrefix(normalized, "/") || (len(normalized) >= 2 && isDriveLetter(normalized[0]) && normalized[1] == ':') {
-					return fmt.Errorf("invalid pi tool public path")
-				}
-				for _, segment := range strings.Split(normalized, "/") {
-					if segment == ".." {
-						return fmt.Errorf("invalid pi tool public path")
-					}
-				}
+			if key == "path" && !validPiToolPublicPath(text) {
+				return fmt.Errorf("invalid pi tool public path")
 			}
 		case "number":
 			if !validPiToolNumber(key, value) {
@@ -349,6 +388,22 @@ func validatePiToolInput(name string, input map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func validPiToolPublicPath(path string) bool {
+	if path == "" || len(path) > 4096 || strings.Contains(path, "\x00") {
+		return false
+	}
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	if strings.HasPrefix(normalized, "/") || (len(normalized) >= 2 && isDriveLetter(normalized[0]) && normalized[1] == ':') {
+		return false
+	}
+	for _, segment := range strings.Split(normalized, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func validPiToolNumber(key string, value any) bool {
@@ -416,6 +471,325 @@ func (c PiChatCursor) Validate() error {
 		}
 	}
 	return nil
+}
+
+type PiApprovalCursor = PiChatCursor
+
+type PiApproval struct {
+	ID        string `json:"id"`
+	SessionID string `json:"sessionId"`
+	Tool      string `json:"tool"`
+	Path      string `json:"path,omitempty"`
+	Command   string `json:"command,omitempty"`
+	CreatedAt string `json:"createdAt"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
+func (a PiApproval) Validate() error {
+	if err := validatePiApprovalID(a.ID); err != nil {
+		return err
+	}
+	if err := validatePiApprovalSessionID(a.SessionID); err != nil {
+		return err
+	}
+	switch a.Tool {
+	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit:
+		if a.Command != "" || len(a.Path) > MaxPiApprovalPathBytes || strings.Contains(a.Path, "\x00") || !isCleanWirePath(a.Path) {
+			return fmt.Errorf("invalid pi approval file scope")
+		}
+	case PiApprovalToolBash:
+		if a.Path != "" || a.Command == "" || len(a.Command) > MaxPiApprovalCommandBytes || strings.Contains(a.Command, "\x00") {
+			return fmt.Errorf("invalid pi approval command")
+		}
+	default:
+		return fmt.Errorf("invalid pi approval tool")
+	}
+	createdAt, err := time.Parse(time.RFC3339Nano, a.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("invalid pi approval createdAt: %w", err)
+	}
+	expiresAt, err := time.Parse(time.RFC3339Nano, a.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("invalid pi approval expiresAt: %w", err)
+	}
+	if !expiresAt.After(createdAt) {
+		return fmt.Errorf("pi approval expiresAt must be after createdAt")
+	}
+	return nil
+}
+
+func (a *PiApproval) UnmarshalJSON(data []byte) error {
+	allowed := map[string]bool{
+		"id": true, "sessionId": true, "tool": true, "path": true,
+		"command": true, "createdAt": true, "expiresAt": true,
+	}
+	if err := checkExactObjectKeys(data, "PiApproval", allowed); err != nil {
+		return err
+	}
+	type plain PiApproval
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"id", "sessionId", "tool", "createdAt", "expiresAt"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiApproval missing or null required field %q", required)
+		}
+	}
+	_, hasPath := fields["path"]
+	_, hasCommand := fields["command"]
+	switch decoded.Tool {
+	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit:
+		if !hasPath || hasCommand {
+			return fmt.Errorf("PiApproval file tool requires only path")
+		}
+	case PiApprovalToolBash:
+		if hasPath || !hasCommand {
+			return fmt.Errorf("PiApproval bash tool requires only command")
+		}
+	}
+	*a = PiApproval(decoded)
+	return a.Validate()
+}
+
+func validatePiApprovalID(id string) error {
+	if len(id) <= len(PiApprovalIDPrefix) || len(id) > MaxPiApprovalIDBytes || !strings.HasPrefix(id, PiApprovalIDPrefix) {
+		return fmt.Errorf("invalid pi approval id")
+	}
+	for _, char := range id[len(PiApprovalIDPrefix):] {
+		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') && char != '_' && char != '-' {
+			return fmt.Errorf("invalid pi approval id")
+		}
+	}
+	return nil
+}
+
+func validatePiApprovalSessionID(sessionID string) error {
+	if sessionID == "" || len(sessionID) > MaxPiNativeIDBytes || strings.ContainsAny(sessionID, "\x00\n\r\t /\\") {
+		return fmt.Errorf("invalid pi approval sessionId")
+	}
+	return nil
+}
+
+func validatePiApprovalDecision(decision string) error {
+	if decision != PiApprovalDecisionOnce && decision != PiApprovalDecisionSession && decision != PiApprovalDecisionReject {
+		return fmt.Errorf("invalid pi approval decision")
+	}
+	return nil
+}
+
+type PiApprovalListResult struct {
+	Approvals []PiApproval     `json:"approvals"`
+	Cursor    PiApprovalCursor `json:"cursor"`
+}
+
+// Validate optionally accepts the session expected by the current protocol
+// boundary. Without one, every non-empty approval must still name one session.
+func (r PiApprovalListResult) Validate(expectedSessionID ...string) error {
+	if len(expectedSessionID) > 1 {
+		return fmt.Errorf("too many expected pi approval session IDs")
+	}
+	if r.Approvals == nil || len(r.Approvals) > MaxPiApprovals {
+		return fmt.Errorf("invalid pi approval list size")
+	}
+	if err := r.Cursor.Validate(); err != nil {
+		return err
+	}
+	sessionID := ""
+	if len(expectedSessionID) == 1 {
+		sessionID = expectedSessionID[0]
+		if err := validatePiApprovalSessionID(sessionID); err != nil {
+			return err
+		}
+	}
+	seen := make(map[string]struct{}, len(r.Approvals))
+	for _, approval := range r.Approvals {
+		if err := approval.Validate(); err != nil {
+			return err
+		}
+		if sessionID == "" {
+			sessionID = approval.SessionID
+		} else if approval.SessionID != sessionID {
+			return fmt.Errorf("pi approval sessionId mismatch")
+		}
+		if _, duplicate := seen[approval.ID]; duplicate {
+			return fmt.Errorf("duplicate pi approval id")
+		}
+		seen[approval.ID] = struct{}{}
+	}
+	encoded, err := json.Marshal(r)
+	if err != nil || len(encoded) > MaxPiApprovalSnapshotBytes {
+		return fmt.Errorf("pi approval list too large")
+	}
+	return nil
+}
+
+func (r *PiApprovalListResult) UnmarshalJSON(data []byte) error {
+	if err := checkExactObjectKeys(data, "PiApprovalListResult", map[string]bool{"approvals": true, "cursor": true}); err != nil {
+		return err
+	}
+	type plain PiApprovalListResult
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"approvals", "cursor"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiApprovalListResult missing or null required field %q", required)
+		}
+	}
+	*r = PiApprovalListResult(decoded)
+	return r.Validate()
+}
+
+type PiApprovalRespondResult struct {
+	Ok         bool   `json:"ok"`
+	ApprovalID string `json:"approvalId"`
+}
+
+type PiApprovalResponseResult = PiApprovalRespondResult
+
+func (r PiApprovalRespondResult) Validate() error {
+	if !r.Ok {
+		return fmt.Errorf("pi approval response not ok")
+	}
+	return validatePiApprovalID(r.ApprovalID)
+}
+
+func (r *PiApprovalRespondResult) UnmarshalJSON(data []byte) error {
+	if err := checkExactObjectKeys(data, "PiApprovalRespondResult", map[string]bool{"ok": true, "approvalId": true}); err != nil {
+		return err
+	}
+	type plain PiApprovalRespondResult
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"ok", "approvalId"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiApprovalRespondResult missing or null required field %q", required)
+		}
+	}
+	*r = PiApprovalRespondResult(decoded)
+	return r.Validate()
+}
+
+type PiApprovalClearResult struct {
+	Cleared bool `json:"cleared"`
+}
+
+func (r PiApprovalClearResult) Validate() error {
+	if !r.Cleared {
+		return fmt.Errorf("pi approvals were not cleared")
+	}
+	return nil
+}
+
+func (r *PiApprovalClearResult) UnmarshalJSON(data []byte) error {
+	if err := checkExactObjectKeys(data, "PiApprovalClearResult", map[string]bool{"cleared": true}); err != nil {
+		return err
+	}
+	type plain PiApprovalClearResult
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	if value, ok := fields["cleared"]; !ok || bytes.Equal(value, []byte("null")) {
+		return fmt.Errorf("PiApprovalClearResult missing or null required field \"cleared\"")
+	}
+	*r = PiApprovalClearResult(decoded)
+	return r.Validate()
+}
+
+const (
+	PiApprovalEventReplaced = "approval.replaced"
+	PiApprovalEventResync   = "approval.resync"
+)
+
+type PiApprovalEvent struct {
+	Type      string       `json:"type"`
+	SessionID string       `json:"sessionId"`
+	Epoch     string       `json:"epoch"`
+	Sequence  uint64       `json:"sequence"`
+	Approvals []PiApproval `json:"approvals"`
+}
+
+func (e PiApprovalEvent) Validate() error {
+	if e.Type != PiApprovalEventReplaced && e.Type != PiApprovalEventResync {
+		return fmt.Errorf("invalid pi approval event type")
+	}
+	if err := validatePiApprovalSessionID(e.SessionID); err != nil {
+		return err
+	}
+	if e.Sequence == 0 || e.Approvals == nil || len(e.Approvals) > MaxPiApprovals {
+		return fmt.Errorf("invalid pi approval event")
+	}
+	if err := (PiApprovalCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
+		return err
+	}
+	if e.Type == PiApprovalEventResync && len(e.Approvals) != 0 {
+		return fmt.Errorf("invalid pi approval resync event")
+	}
+	seen := make(map[string]struct{}, len(e.Approvals))
+	for _, approval := range e.Approvals {
+		if err := approval.Validate(); err != nil {
+			return err
+		}
+		if approval.SessionID != e.SessionID {
+			return fmt.Errorf("pi approval event sessionId mismatch")
+		}
+		if _, duplicate := seen[approval.ID]; duplicate {
+			return fmt.Errorf("duplicate pi approval id")
+		}
+		seen[approval.ID] = struct{}{}
+	}
+	encoded, err := json.Marshal(e)
+	if err != nil || len(encoded) > MaxPiApprovalSnapshotBytes {
+		return fmt.Errorf("pi approval event too large")
+	}
+	return nil
+}
+
+func (e *PiApprovalEvent) UnmarshalJSON(data []byte) error {
+	allowed := map[string]bool{
+		"type": true, "sessionId": true, "epoch": true,
+		"sequence": true, "approvals": true,
+	}
+	if err := checkExactObjectKeys(data, "PiApprovalEvent", allowed); err != nil {
+		return err
+	}
+	type plain PiApprovalEvent
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"type", "sessionId", "epoch", "sequence", "approvals"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiApprovalEvent missing or null required field %q", required)
+		}
+	}
+	*e = PiApprovalEvent(decoded)
+	return e.Validate()
 }
 
 type PiChatHistoryResult struct {
@@ -603,6 +977,8 @@ type PiAgentCommand struct {
 	Prompt     string `json:"prompt"`
 	ProviderID string `json:"providerId,omitempty"`
 	ModelID    string `json:"modelId,omitempty"`
+	ApprovalID string `json:"approvalId,omitempty"`
+	Decision   string `json:"decision,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -634,7 +1010,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpChatHistory, PiOpChatCancel, PiOpModelList:
+	case PiOpSessionGet, PiOpSessionClose, PiOpChatHistory, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}
@@ -670,11 +1046,27 @@ func (c PiAgentCommand) Validate() error {
 		if err := (PiModelRef{ProviderID: c.ProviderID, ModelID: c.ModelID}).Validate(); err != nil {
 			return err
 		}
+	case PiOpApprovalRespond:
+		if c.Cwd == "" || c.NativeID == "" || c.ApprovalID == "" || c.Decision == "" {
+			return fmt.Errorf("cwd, nativeId, approvalId and decision required")
+		}
+		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" || len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("invalid approval.respond scope")
+		}
+		if err := validatePiApprovalID(c.ApprovalID); err != nil {
+			return err
+		}
+		if err := validatePiApprovalDecision(c.Decision); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unsupported operation: %s", c.Operation)
 	}
 	if c.Operation != PiOpModelSet && (c.ProviderID != "" || c.ModelID != "") {
 		return fmt.Errorf("model fields not allowed")
+	}
+	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "") {
+		return fmt.Errorf("approval fields not allowed")
 	}
 	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
 		return fmt.Errorf("cwd must be absolute and clean")

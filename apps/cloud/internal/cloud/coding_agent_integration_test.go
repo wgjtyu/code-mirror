@@ -21,18 +21,23 @@ import (
 )
 
 type fakePiAgent struct {
-	mu             sync.Mutex
-	envelopes      []protocol.Envelope
-	replies        map[string]protocol.Envelope
-	created        map[string]string // native -> cwd
-	listCallCount  int
-	strictEnvelope bool
-	envelopeErrors []string
-	seededSessions []seededSession
-	modelSetError  string
-	modelSetStatus int
-	modelListBody  json.RawMessage
-	modelSetBody   json.RawMessage
+	mu                  sync.Mutex
+	envelopes           []protocol.Envelope
+	replies             map[string]protocol.Envelope
+	created             map[string]string // native -> cwd
+	listCallCount       int
+	strictEnvelope      bool
+	envelopeErrors      []string
+	seededSessions      []seededSession
+	modelSetError       string
+	modelSetStatus      int
+	modelListBody       json.RawMessage
+	modelSetBody        json.RawMessage
+	approvalListBody    json.RawMessage
+	approvalRespondBody json.RawMessage
+	approvalClearBody   json.RawMessage
+	approvalError       string
+	approvalStatus      int
 }
 
 type seededSession struct {
@@ -160,6 +165,44 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 				resp.Body = modelSetBody
 			} else {
 				resp.Body, _ = json.Marshal(protocol.PiModelSetResult{Model: protocol.PiModelRef{ProviderID: cmd.ProviderID, ModelID: cmd.ModelID}})
+			}
+		case protocol.PiOpApprovalList:
+			a.mu.Lock()
+			approvalListBody := append(json.RawMessage(nil), a.approvalListBody...)
+			a.mu.Unlock()
+			if len(approvalListBody) == 0 {
+				approvalListBody, _ = json.Marshal(protocol.PiApprovalListResult{
+					Approvals: []protocol.PiApproval{
+						{ID: "pia_read", SessionID: cmd.NativeID, Tool: protocol.PiApprovalToolRead, Path: "/outside/private.txt", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-01T00:05:00Z"},
+						{ID: "pia_bash", SessionID: cmd.NativeID, Tool: protocol.PiApprovalToolBash, Command: "printf private-command", CreatedAt: "2026-01-01T00:00:00Z", ExpiresAt: "2026-01-01T00:05:00Z"},
+					},
+					Cursor: protocol.PiApprovalCursor{Epoch: "abcdefghijklmnop", Sequence: 1},
+				})
+			}
+			resp.Body = approvalListBody
+		case protocol.PiOpApprovalRespond:
+			a.mu.Lock()
+			approvalError := a.approvalError
+			approvalStatus := a.approvalStatus
+			approvalRespondBody := append(json.RawMessage(nil), a.approvalRespondBody...)
+			a.mu.Unlock()
+			if approvalError != "" {
+				resp.OK = false
+				resp.Status = approvalStatus
+				resp.Error = approvalError
+			} else if len(approvalRespondBody) > 0 {
+				resp.Body = approvalRespondBody
+			} else {
+				resp.Body, _ = json.Marshal(protocol.PiApprovalRespondResult{Ok: true, ApprovalID: cmd.ApprovalID})
+			}
+		case protocol.PiOpApprovalClear:
+			a.mu.Lock()
+			approvalClearBody := append(json.RawMessage(nil), a.approvalClearBody...)
+			a.mu.Unlock()
+			if len(approvalClearBody) > 0 {
+				resp.Body = approvalClearBody
+			} else {
+				resp.Body, _ = json.Marshal(protocol.PiApprovalClearResult{Cleared: true})
 			}
 		default:
 			resp.OK = false
@@ -303,6 +346,13 @@ func (a *fakePiAgent) setModelBodies(list, set json.RawMessage) {
 	a.mu.Lock()
 	a.modelListBody = append(a.modelListBody[:0], list...)
 	a.modelSetBody = append(a.modelSetBody[:0], set...)
+	a.mu.Unlock()
+}
+
+func (a *fakePiAgent) setApprovalFailure(status int, detail string) {
+	a.mu.Lock()
+	a.approvalStatus = status
+	a.approvalError = detail
 	a.mu.Unlock()
 }
 
@@ -732,6 +782,50 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		t.Fatalf("viewer model.list invalid: %+v err=%v", modelList, err)
 	}
 
+	approvalListRec := httptest.NewRecorder()
+	approvalListReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"approval.list","sessionId":"`+seededSessionID+`"}`))
+	approvalListReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(approvalListRec, approvalListReq)
+	if approvalListRec.Code != http.StatusOK {
+		t.Fatalf("viewer approval.list status = %d, body: %s", approvalListRec.Code, approvalListRec.Body.String())
+	}
+	if strings.Contains(approvalListRec.Body.String(), seededNative) {
+		t.Fatalf("approval.list exposed native session ID: %s", approvalListRec.Body.String())
+	}
+	var approvalList protocol.PiApprovalListResult
+	if err := json.NewDecoder(approvalListRec.Body).Decode(&approvalList); err != nil || len(approvalList.Approvals) != 2 || approvalList.Cursor.Sequence != 1 {
+		t.Fatalf("viewer approval.list invalid: %+v err=%v", approvalList, err)
+	}
+	for _, approval := range approvalList.Approvals {
+		if approval.SessionID != seededSessionID {
+			t.Fatalf("approval sessionId = %q, want %q", approval.SessionID, seededSessionID)
+		}
+	}
+	var sessionRows int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&sessionRows); err != nil || sessionRows != 1 {
+		t.Fatalf("approval.list changed Cloud session persistence: rows=%d err=%v", sessionRows, err)
+	}
+
+	viewerMutations := []struct {
+		operation string
+		body      string
+	}{
+		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"` + seededSessionID + `","approvalId":"pia_read","decision":"once"}`},
+		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"` + seededSessionID + `"}`},
+	}
+	for _, mutation := range viewerMutations {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(mutation.body))
+		request.AddCookie(memberCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("viewer %s status = %d, want 403: %s", mutation.operation, recorder.Code, recorder.Body.String())
+		}
+		if got := len(strictAgent.envelopesWithOperation(mutation.operation)); got != 0 {
+			t.Fatalf("viewer %s reached tunnel %d time(s)", mutation.operation, got)
+		}
+	}
+
 	viewerSetRec := httptest.NewRecorder()
 	viewerSetReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"model.set","sessionId":"`+seededSessionID+`","providerId":"local","modelId":"model-1"}`))
 	viewerSetReq.AddCookie(memberCookie)
@@ -805,6 +899,62 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	if setEnvelopes[0].ProjectPath != projectDir || setEnvelopes[0].ProjectID != projectID {
 		t.Fatalf("forwarded scope = path %q project %q", setEnvelopes[0].ProjectPath, setEnvelopes[0].ProjectID)
 	}
+
+	respondRec := httptest.NewRecorder()
+	respondReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"approval.respond","sessionId":"`+seededSessionID+`","approvalId":"pia_read","decision":"session"}`))
+	respondReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(respondRec, respondReq)
+	if respondRec.Code != http.StatusOK || strings.Contains(respondRec.Body.String(), seededNative) {
+		t.Fatalf("operator approval.respond status=%d body=%s", respondRec.Code, respondRec.Body.String())
+	}
+	respondEnvelopes := strictAgent.envelopesWithOperation(protocol.PiOpApprovalRespond)
+	if len(respondEnvelopes) != 1 {
+		t.Fatalf("operator approval.respond tunnel calls = %d, want 1", len(respondEnvelopes))
+	}
+	forwarded = protocol.PiAgentCommand{}
+	if err := json.Unmarshal(respondEnvelopes[0].Body, &forwarded); err != nil {
+		t.Fatalf("decode forwarded approval.respond: %v", err)
+	}
+	if forwarded.Cwd != projectDir || forwarded.NativeID != seededNative || forwarded.ApprovalID != "pia_read" || forwarded.Decision != protocol.PiApprovalDecisionSession {
+		t.Fatalf("forwarded approval.respond = %+v", forwarded)
+	}
+	if respondEnvelopes[0].ProjectPath != projectDir || respondEnvelopes[0].ProjectID != projectID {
+		t.Fatalf("forwarded approval scope = path %q project %q", respondEnvelopes[0].ProjectPath, respondEnvelopes[0].ProjectID)
+	}
+
+	clearRec := httptest.NewRecorder()
+	clearReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"approval.clear","sessionId":"`+seededSessionID+`"}`))
+	clearReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(clearRec, clearReq)
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("operator approval.clear status=%d body=%s", clearRec.Code, clearRec.Body.String())
+	}
+	clearEnvelopes := strictAgent.envelopesWithOperation(protocol.PiOpApprovalClear)
+	if len(clearEnvelopes) != 1 {
+		t.Fatalf("operator approval.clear tunnel calls = %d, want 1", len(clearEnvelopes))
+	}
+	forwarded = protocol.PiAgentCommand{}
+	if err := json.Unmarshal(clearEnvelopes[0].Body, &forwarded); err != nil || forwarded.Cwd != projectDir || forwarded.NativeID != seededNative {
+		t.Fatalf("forwarded approval.clear = %+v, err=%v", forwarded, err)
+	}
+
+	for _, failure := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusNotFound, "approval_not_found"},
+		{http.StatusConflict, "approval_conflict"},
+	} {
+		strictAgent.setApprovalFailure(failure.status, "raw Agent approval detail")
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"approval.respond","sessionId":"`+seededSessionID+`","approvalId":"pia_read","decision":"once"}`))
+		request.AddCookie(memberCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		if recorder.Code != failure.status || !strings.Contains(recorder.Body.String(), `"code":"`+failure.code+`"`) || strings.Contains(recorder.Body.String(), "raw Agent") {
+			t.Fatalf("approval.respond failure status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+	}
+	strictAgent.setApprovalFailure(0, "")
 
 	for _, code := range []string{"session_busy", "model_unavailable"} {
 		strictAgent.setModelError(code)

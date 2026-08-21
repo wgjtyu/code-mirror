@@ -92,11 +92,13 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v7')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v8')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.chat, true)
     assert.equal(ready.capabilities.readOnlyTools, true)
+    assert.equal(ready.capabilities.workspaceMutationTools, true)
+    assert.equal(ready.capabilities.toolApprovals, true)
 
     const dir1 = mkdtempSync(join(tmpdir(), 'cm-pi-test-1-'))
     const dir2 = mkdtempSync(join(tmpdir(), 'cm-pi-test-2-'))
@@ -526,7 +528,7 @@ test('real SDK catalog: malformed/unknown/oversized requests handled safely', as
   }
 })
 
-test('real SDK catalog: capabilities v5 reports catalog and native selection without invocation', async () => {
+test('real SDK catalog: v8 capabilities report broker-backed tools without model invocation', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
@@ -543,6 +545,8 @@ test('real SDK catalog: capabilities v5 reports catalog and native selection wit
     assert.equal(ready.capabilities.sessionCreate, true)
     assert.equal(ready.capabilities.sessionClose, true)
     assert.equal(ready.capabilities.multiProject, true)
+    assert.equal(ready.capabilities.workspaceMutationTools, true)
+    assert.equal(ready.capabilities.toolApprovals, true)
   } finally {
     child.kill()
     await once(child, 'exit').catch(() => {})

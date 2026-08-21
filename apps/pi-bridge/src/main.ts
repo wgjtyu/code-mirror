@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v7'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v8'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -35,6 +35,10 @@ export const MAX_TOOL_CALLS_PER_MESSAGE = 32
 export const MAX_TOOL_INPUT_BYTES = 16 << 10
 export const MAX_TOOL_OUTPUT_BYTES = 32 << 10
 export const READ_ONLY_TOOL_NAMES = ['read', 'grep', 'find', 'ls'] as const
+export const CHAT_TOOL_NAMES = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'] as const
+const BROKER_TOOL_NAMES = ['read', 'write', 'edit', 'bash'] as const
+const MAX_PENDING_TOOL_REQUESTS = 32
+const MAX_TOOL_CONTENT_BYTES = 1 << 20
 
 export interface SidecarCapabilities {
   health: boolean
@@ -45,6 +49,8 @@ export interface SidecarCapabilities {
   modelSelection: boolean
   modelInvocation: boolean
   readOnlyTools: boolean
+  workspaceMutationTools: boolean
+  toolApprovals: boolean
   projects: boolean
   sessionCatalog: boolean
   sessionCreate: boolean
@@ -99,6 +105,7 @@ type ReadyStageOutcome = 'started' | 'succeeded' | 'failed'
 interface AgentSessionRuntimeLike {
   session: {
     id?: string
+    sessionId?: string
     state?: { messages?: unknown[] }
     model?: unknown
     modelRuntime?: { getAvailableSnapshot(): readonly unknown[] }
@@ -126,7 +133,7 @@ export interface PiModelRef {
 
 export interface PiToolCallResult {
   id: string
-  name: typeof READ_ONLY_TOOL_NAMES[number]
+  name: typeof CHAT_TOOL_NAMES[number]
   input: Record<string, unknown>
   status: 'running' | 'completed' | 'error'
   output?: string
@@ -184,12 +191,15 @@ interface SdkModule {
   ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }
   getAgentDir(): string
   createAgentSessionServices(options: CreateAgentSessionServicesOptions): Promise<unknown>
-  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; noTools?: 'all'; tools?: string[]; customTools?: unknown[] }): Promise<{ session: { abort(): Promise<void> }; dispose?: () => Promise<void> }>
+  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; noTools?: 'all'; tools?: string[]; customTools?: unknown[] }): Promise<{ session: { sessionId?: string; abort(): Promise<void> }; dispose?: () => Promise<void> }>
   createAgentSessionRuntime(createRuntime: (options: { cwd: string; agentDir: string; sessionManager: unknown }) => Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }>, options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<unknown>
   createReadTool(cwd: string): ReadOnlyToolLike
   createGrepTool(cwd: string, options?: Record<string, unknown>): ReadOnlyToolLike
   createFindTool(cwd: string): ReadOnlyToolLike
   createLsTool(cwd: string, options?: Record<string, unknown>): ReadOnlyToolLike
+  createWriteTool(cwd: string): ReadOnlyToolLike
+  createEditTool(cwd: string): ReadOnlyToolLike
+  createBashTool(cwd: string): ReadOnlyToolLike
 }
 
 interface ReadOnlyToolLike {
@@ -198,6 +208,140 @@ interface ReadOnlyToolLike {
   description: string
   parameters: unknown
   execute(toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal, onUpdate?: (result: unknown) => void): Promise<unknown>
+}
+
+type BrokerToolName = typeof BROKER_TOOL_NAMES[number]
+type BrokerToolInput = Record<string, unknown>
+
+interface ToolRequestFrame {
+  kind: 'tool_request'
+  id: string
+  sessionId: string
+  cwd: string
+  tool: BrokerToolName
+  input: BrokerToolInput
+}
+
+interface ToolCancelFrame {
+  type: 'tool_cancel'
+  id: string
+}
+
+export interface ToolRuntimeRef {
+  sessionId?: string
+}
+
+interface PendingToolRequest {
+  resolve(output: string): void
+  reject(error: Error): void
+  removeAbortListener(): void
+}
+
+function fixedToolError(code: 'invalid_tool_input' | 'tool_broker_unavailable' | 'tool_broker_busy' | 'tool_canceled' | 'tool_failed' | 'tool_broker_shutdown'): Error {
+  return new Error(code)
+}
+
+export class ToolBroker {
+  private readonly pending = new Map<string, PendingToolRequest>()
+  private closed = false
+
+  constructor(private readonly write: (frame: ToolRequestFrame | ToolCancelFrame) => void = writeFrame) {}
+
+  get pendingCount(): number {
+    return this.pending.size
+  }
+
+  request(tool: BrokerToolName, rawInput: Record<string, unknown>, runtime: ToolRuntimeRef, cwd: string, signal?: AbortSignal): Promise<string> {
+    const input = validateBrokerToolInput(tool, rawInput)
+    const sessionId = runtime.sessionId
+    if (!sessionId || sessionId.includes('\x00') || Buffer.byteLength(sessionId, 'utf8') > 256) throw fixedToolError('tool_broker_unavailable')
+    if (this.closed) throw fixedToolError('tool_broker_shutdown')
+    if (signal?.aborted) throw fixedToolError('tool_canceled')
+    if (this.pending.size >= MAX_PENDING_TOOL_REQUESTS) throw fixedToolError('tool_broker_busy')
+
+    let id: string
+    do {
+      id = `pitr_${randomBytes(24).toString('base64url')}`
+    } while (this.pending.has(id))
+
+    return new Promise<string>((resolve, reject) => {
+      let abortListener: (() => void) | undefined
+      const removeAbortListener = () => {
+        if (abortListener) signal?.removeEventListener('abort', abortListener)
+        abortListener = undefined
+      }
+      const settle = (fn: () => void) => {
+        const pending = this.pending.get(id)
+        if (!pending) return
+        this.pending.delete(id)
+        pending.removeAbortListener()
+        fn()
+      }
+      const onAbort = () => settle(() => {
+        try {
+          this.write({ type: 'tool_cancel', id })
+        } catch {
+          // Cancellation still settles locally if the peer has already gone away.
+        }
+        reject(fixedToolError('tool_canceled'))
+      })
+      this.pending.set(id, { resolve, reject, removeAbortListener })
+      try {
+        this.write({ kind: 'tool_request', id, sessionId, cwd, tool, input })
+        if (!this.pending.has(id)) return
+        abortListener = onAbort
+        signal?.addEventListener('abort', abortListener, { once: true })
+        if (signal?.aborted) onAbort()
+      } catch {
+        settle(() => reject(fixedToolError('tool_broker_unavailable')))
+      }
+    })
+  }
+
+  handleResult(value: unknown): 'settled' | 'unknown' | 'malformed' {
+    const record = asRecord(value)
+    const id = typeof record?.id === 'string' ? record.id : ''
+    const pending = id ? this.pending.get(id) : undefined
+    if (!record || !hasExactKeys(record, record.ok === true ? ['type', 'id', 'ok', ...(record.output === undefined ? [] : ['output'])] : ['type', 'id', 'ok', ...(record.error === undefined ? [] : ['error'])])) {
+      if (pending) this.rejectMalformed(id, pending)
+      return 'malformed'
+    }
+    const validID = /^pitr_[A-Za-z0-9_-]+$/.test(id) && Buffer.byteLength(id, 'utf8') <= 128
+    const validOutput = record.output === undefined || (typeof record.output === 'string' && !record.output.includes('\x00') && Buffer.byteLength(record.output, 'utf8') <= MAX_TOOL_OUTPUT_BYTES)
+    const validError = record.error === undefined || (typeof record.error === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(record.error))
+    const validShape = record.type === 'tool_result'
+      && validID
+      && typeof record.ok === 'boolean'
+      && validOutput
+      && validError
+      && (record.ok ? record.error === undefined : record.output === undefined)
+    if (!validShape) {
+      if (pending) this.rejectMalformed(id, pending)
+      return 'malformed'
+    }
+    if (!pending) return 'unknown'
+    this.pending.delete(id)
+    pending.removeAbortListener()
+    if (record.ok) pending.resolve((record.output as string | undefined) ?? '')
+    else pending.reject(fixedToolError('tool_failed'))
+    return 'settled'
+  }
+
+  shutdown(): void {
+    if (this.closed) return
+    this.closed = true
+    for (const pending of this.pending.values()) {
+      pending.removeAbortListener()
+      pending.reject(fixedToolError('tool_broker_shutdown'))
+    }
+    this.pending.clear()
+  }
+
+  private rejectMalformed(id: string, pending: PendingToolRequest): void {
+    this.pending.delete(id)
+    pending.removeAbortListener()
+    pending.reject(fixedToolError('tool_failed'))
+  }
 }
 
 interface SessionInfo {
@@ -224,6 +368,7 @@ export class SidecarSessionCatalog {
   private sessionManager: SessionManagerStatic | null = null
   private runtimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
   private chatRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
+  private modelRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
 
   setSessionManager(manager: SessionManagerStatic): void {
     this.sessionManager = manager
@@ -262,6 +407,10 @@ export class SidecarSessionCatalog {
 
   setChatRuntimeFactory(factory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>): void {
     this.chatRuntimeFactory = factory
+  }
+
+  setModelRuntimeFactory(factory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>): void {
+    this.modelRuntimeFactory = factory
   }
 
   // underAnyRoot reports whether candidate (canonical) is equal to or nested
@@ -735,14 +884,14 @@ export class SidecarSessionCatalog {
   async modelList(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ models: PiModelResult[]; current: PiModelRef | null }> {
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (params.signal?.aborted) throw new Error('model list canceled')
-    if (!this.chatRuntimeFactory || !this.sessionManager) throw new Error('model runtime unavailable')
+    if (!this.modelRuntimeFactory || !this.sessionManager) throw new Error('model runtime unavailable')
     let runtime: AgentSessionRuntimeLike
     let temporary = false
     let temporaryDir = ''
     if (entry?.chatReady) {
       runtime = entry.runtime
     } else if (entry) {
-      runtime = await this.chatRuntimeFactory(readOnlySessionManager(entry.manager), entry.cwd)
+      runtime = await this.modelRuntimeFactory(readOnlySessionManager(entry.manager), entry.cwd)
       temporary = true
     } else {
       const closing = this.closing.get(activeKey(params.cwd, params.sessionId))
@@ -770,7 +919,7 @@ export class SidecarSessionCatalog {
       try {
         copyFileSync(match.path, sessionCopy)
         const manager = this.sessionManager.open(sessionCopy, temporaryDir, params.cwd)
-        runtime = await this.chatRuntimeFactory(readOnlySessionManager(manager), params.cwd)
+        runtime = await this.modelRuntimeFactory(readOnlySessionManager(manager), params.cwd)
       } catch (err) {
         rmSync(temporaryDir, { recursive: true, force: true })
         throw err
@@ -878,8 +1027,8 @@ export interface PiChatMessage {
   createdAt: string
 }
 
-// normalizeTextMessages exposes bounded text and the four allowlisted read-only
-// tool records. Raw SDK messages, native call ids, thinking, and images stay local.
+// normalizeTextMessages exposes bounded text and redacted tool records. Raw SDK
+// messages, native call ids, mutation contents, commands, thinking, and images stay local.
 export function normalizeTextMessages(messages: unknown[], cwd = ''): PiChatMessage[] {
   const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages)
   const toolResults = new Map<string, { output?: string; isError: boolean }>()
@@ -939,7 +1088,7 @@ function normalizeToolCalls(content: unknown[], results: Map<string, { output?: 
   for (const part of content.slice(0, MAX_MESSAGE_CONTENT_PARTS)) {
     if (tools.length >= MAX_TOOL_CALLS_PER_MESSAGE || !part || typeof part !== 'object') break
     const call = part as { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown }
-    if (call.type !== 'toolCall' || typeof call.id !== 'string' || typeof call.name !== 'string' || !isReadOnlyToolName(call.name)) continue
+    if (call.type !== 'toolCall' || typeof call.id !== 'string' || typeof call.name !== 'string' || !isChatToolName(call.name)) continue
     const input = sanitizeToolInput(call.name, call.arguments, cwd)
     if ((call.name === 'grep' || call.name === 'find') && typeof input.pattern !== 'string') continue
     const result = results.get(call.id)
@@ -949,7 +1098,7 @@ function normalizeToolCalls(content: unknown[], results: Map<string, { output?: 
       name: call.name,
       input,
       status: result ? (result.isError ? 'error' : 'completed') : 'running',
-      ...(result?.output ? { output: result.output } : {}),
+      ...(result?.output && call.name !== 'write' && call.name !== 'edit' ? { output: result.output } : {}),
     })
   }
   return tools
@@ -976,8 +1125,14 @@ function isReadOnlyToolName(name: string): name is typeof READ_ONLY_TOOL_NAMES[n
   return (READ_ONLY_TOOL_NAMES as readonly string[]).includes(name)
 }
 
-function sanitizeToolInput(name: typeof READ_ONLY_TOOL_NAMES[number], value: unknown, cwd: string): Record<string, unknown> {
+function isChatToolName(name: string): name is typeof CHAT_TOOL_NAMES[number] {
+  return (CHAT_TOOL_NAMES as readonly string[]).includes(name)
+}
+
+function sanitizeToolInput(name: typeof CHAT_TOOL_NAMES[number], value: unknown, cwd: string): Record<string, unknown> {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+  if (name === 'bash') return {}
+  if (name === 'write' || name === 'edit') return publicMutationToolInput(source.path, cwd)
   const input: Record<string, unknown> = {}
   const stringField = (key: string, maxBytes: number) => {
     const field = source[key]
@@ -1016,12 +1171,27 @@ function sanitizeToolInput(name: typeof READ_ONLY_TOOL_NAMES[number], value: unk
   return input
 }
 
+function publicMutationToolInput(value: unknown, cwd: string): Record<string, unknown> {
+  if (typeof value !== 'string' || !value || value.includes('\x00') || Buffer.byteLength(value, 'utf8') > 4096 || portableAbsolutePath(value)) {
+    return { external: true }
+  }
+  const root = resolve(cwd || '.')
+  const rel = relative(root, resolve(root, value))
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith(`..${sepAlt}`)) return { external: true }
+  return { path: (rel || '.').replaceAll('\\', '/') }
+}
+
+function portableAbsolutePath(value: string): boolean {
+  return isAbsolute(value) || /^[A-Za-z]:[/\\]/.test(value) || /^[/\\]/.test(value)
+}
+
 function publicToolPath(value: unknown, cwd: string): string {
   if (typeof value !== 'string' || !value || value.includes('\x00') || Buffer.byteLength(value, 'utf8') > 4096) return '.'
-  if (!isAbsolute(value)) {
+  if (!portableAbsolutePath(value)) {
     const normalized = relative('.', resolve('.', value)).replaceAll('\\', '/')
     return normalized === '' ? '.' : normalized.startsWith('../') || normalized === '..' ? '[outside workspace]' : normalized
   }
+  if (!isAbsolute(value)) return '[absolute path]'
   if (!cwd) return '[absolute path]'
   const rel = relative(cwd, value)
   if (rel === '') return '.'
@@ -1149,6 +1319,8 @@ export class PiBridge {
       modelSelection: chat,
       modelInvocation: false,
       readOnlyTools: chat,
+      workspaceMutationTools: chat,
+      toolApprovals: chat,
       projects: true,
       sessionCatalog: true,
       sessionCreate: true,
@@ -1398,6 +1570,100 @@ export function createConfinedReadOnlyTools(sdk: SdkModule, cwd: string): unknow
   })
 }
 
+export function createBrokerBackedTools(sdk: SdkModule, cwd: string, broker: ToolBroker, runtime: ToolRuntimeRef): unknown[] {
+  const tools = [sdk.createReadTool(cwd), sdk.createWriteTool(cwd), sdk.createEditTool(cwd), sdk.createBashTool(cwd)]
+  const prompt: Record<BrokerToolName, { snippet: string; guidelines: string[] }> = {
+    read: { snippet: 'Read file contents', guidelines: ['Use read to examine files instead of shell commands.'] },
+    write: { snippet: 'Create or overwrite files', guidelines: ['Use write only for new files or complete rewrites.'] },
+    edit: { snippet: 'Make precise file edits with exact text replacement', guidelines: ['Use edit for precise changes and combine disjoint edits to one file in one call.'] },
+    bash: { snippet: 'Execute shell commands', guidelines: ['Shell commands require approval and run in the current workspace.'] },
+  }
+  return tools.map((tool) => {
+    if (!isBrokerToolName(tool.name)) throw new Error('unexpected broker tool')
+    const toolName = tool.name
+    return {
+      ...tool,
+      promptSnippet: prompt[toolName].snippet,
+      promptGuidelines: prompt[toolName].guidelines,
+      async execute(_toolCallId: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+        const output = await broker.request(toolName, params, runtime, cwd, signal)
+        return { content: [{ type: 'text', text: output }], details: undefined }
+      },
+    }
+  })
+}
+
+export function createChatTools(sdk: SdkModule, cwd: string, broker: ToolBroker, runtime: ToolRuntimeRef): unknown[] {
+  const local = createConfinedReadOnlyTools(sdk, cwd) as ReadOnlyToolLike[]
+  const brokered = createBrokerBackedTools(sdk, cwd, broker, runtime) as ReadOnlyToolLike[]
+  const byName = new Map([...local, ...brokered].map((tool) => [tool.name, tool]))
+  return CHAT_TOOL_NAMES.map((name) => {
+    const tool = byName.get(name)
+    if (!tool) throw new Error(`missing chat tool: ${name}`)
+    return tool
+  })
+}
+
+function isBrokerToolName(name: string): name is BrokerToolName {
+  return (BROKER_TOOL_NAMES as readonly string[]).includes(name)
+}
+
+function validateBrokerToolInput(tool: BrokerToolName, value: Record<string, unknown>): BrokerToolInput {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw fixedToolError('invalid_tool_input')
+  const path = value.path
+  const validPath = typeof path === 'string' && path.length > 0 && !path.includes('\x00') && Buffer.byteLength(path, 'utf8') <= 4096
+  if (tool !== 'bash' && !validPath) throw fixedToolError('invalid_tool_input')
+
+  if (tool === 'read') {
+    if (!hasOnlyKeys(value, ['path', 'offset', 'limit'])) throw fixedToolError('invalid_tool_input')
+    const input: BrokerToolInput = { path }
+    for (const key of ['offset', 'limit'] as const) {
+      const field = value[key]
+      if (field === undefined) continue
+      const maximum = key === 'offset' ? 1_000_000 : 10_000
+      if (!Number.isSafeInteger(field) || (field as number) < 0 || (field as number) > maximum) throw fixedToolError('invalid_tool_input')
+      input[key] = field
+    }
+    return input
+  }
+  if (tool === 'write') {
+    if (!hasExactKeys(value, ['path', 'content']) || typeof value.content !== 'string' || value.content.includes('\x00') || Buffer.byteLength(value.content, 'utf8') > MAX_TOOL_CONTENT_BYTES) {
+      throw fixedToolError('invalid_tool_input')
+    }
+    return { path, content: value.content }
+  }
+  if (tool === 'edit') {
+    if (!hasExactKeys(value, ['path', 'edits']) || !Array.isArray(value.edits) || value.edits.length === 0 || value.edits.length > 128) {
+      throw fixedToolError('invalid_tool_input')
+    }
+    let bytes = 0
+    const edits: Array<{ oldText: string; newText: string }> = []
+    for (const edit of value.edits) {
+      const record = asRecord(edit)
+      if (!record || !hasExactKeys(record, ['oldText', 'newText']) || typeof record.oldText !== 'string' || !record.oldText || record.oldText.includes('\x00') || typeof record.newText !== 'string' || record.newText.includes('\x00')) {
+        throw fixedToolError('invalid_tool_input')
+      }
+      bytes += Buffer.byteLength(record.oldText, 'utf8') + Buffer.byteLength(record.newText, 'utf8')
+      if (bytes > MAX_TOOL_CONTENT_BYTES) throw fixedToolError('invalid_tool_input')
+      edits.push({ oldText: record.oldText, newText: record.newText })
+    }
+    return { path, edits }
+  }
+  if (!hasOnlyKeys(value, ['command', 'timeout']) || typeof value.command !== 'string' || value.command.length === 0 || value.command.includes('\x00') || Buffer.byteLength(value.command, 'utf8') > 8192) {
+    throw fixedToolError('invalid_tool_input')
+  }
+  const input: BrokerToolInput = { command: value.command }
+  if (value.timeout !== undefined) {
+    if (!Number.isSafeInteger(value.timeout) || (value.timeout as number) < 1 || (value.timeout as number) > 120_000) throw fixedToolError('invalid_tool_input')
+    input.timeout = value.timeout
+  }
+  return input
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key))
+}
+
 function readBoundedToolFile(root: string, value: string): string {
   const path = pinWorkspaceToolPath(root, value)
   const stat = statSync(path)
@@ -1465,7 +1731,7 @@ function pathContained(root: string, candidate: string): boolean {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }
 
-async function verifySdk(): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
+async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createModelRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
   startReadyStage('sdk_import')
   let mod: unknown
   try {
@@ -1478,7 +1744,7 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
 
   startReadyStage('sdk_validate')
   const sdk = mod as SdkModule
-  const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'createReadTool', 'createGrepTool', 'createFindTool', 'createLsTool', 'ModelRuntime', 'SessionManager', 'getAgentDir']
+  const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'createReadTool', 'createGrepTool', 'createFindTool', 'createLsTool', 'createWriteTool', 'createEditTool', 'createBashTool', 'ModelRuntime', 'SessionManager', 'getAgentDir']
   for (const name of required) {
     const value = (mod as Record<string, unknown>)[name]
     if (typeof value !== 'function') {
@@ -1539,7 +1805,7 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
     throw err
   }
 
-  const createRuntimeFactoryFor = (modelRuntime: unknown, readOnlyTools: boolean) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
+  const createRuntimeFactoryFor = (modelRuntime: unknown, withChatTools: boolean) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
     const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
       const services = await sdk.createAgentSessionServices({
         cwd: options.cwd,
@@ -1553,16 +1819,18 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
           noContextFiles: true,
         },
       })
-      const created = await sdk.createAgentSessionFromServices(readOnlyTools ? {
+      const runtimeRef: ToolRuntimeRef = {}
+      const created = await sdk.createAgentSessionFromServices(withChatTools ? {
         services,
         sessionManager: options.sessionManager,
-        tools: [...READ_ONLY_TOOL_NAMES],
-        customTools: createConfinedReadOnlyTools(sdk, options.cwd),
+        tools: [...CHAT_TOOL_NAMES],
+        customTools: createChatTools(sdk, options.cwd, broker, runtimeRef),
       } : {
         services,
         sessionManager: options.sessionManager,
         noTools: 'all',
       })
+      if (withChatTools && typeof created.session.sessionId === 'string') runtimeRef.sessionId = created.session.sessionId
       return { ...(created as object), services, diagnostics: (services as { diagnostics: unknown }).diagnostics } as { session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }
     }
     const runtime = await sdk.createAgentSessionRuntime(factory, { cwd, agentDir: sdk.getAgentDir(), sessionManager: manager as unknown }) as { session: AgentSessionRuntimeLike['session']; dispose: () => Promise<void> }
@@ -1599,6 +1867,7 @@ async function verifySdk(): Promise<{ version: string; pkg: string; SessionManag
     SessionManager,
     createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime, false),
     createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, true),
+    createModelRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, false),
   }
 }
 
@@ -1681,7 +1950,7 @@ export function createStaticCredentialStore(authPath: string): {
   }
 }
 
-function writeFrame(frame: Frame): void {
+function writeFrame(frame: Frame | ToolRequestFrame | ToolCancelFrame): void {
   stdout.write(JSON.stringify(frame) + '\n')
 }
 
@@ -1751,7 +2020,7 @@ const MAX_PENDING_REQUESTS = 64
 // the matching controller immediately, without waiting for the queue. The
 // returned promise resolves only after the queue drains, so callers awaiting it
 // (before EOF disposeAll) see all in-flight work settle.
-async function readLines(bridge: PiBridge): Promise<void> {
+async function readLines(bridge: PiBridge, broker: ToolBroker): Promise<void> {
   const rl = createInterface({ input: stdin, terminal: false, crlfDelay: Infinity })
   const controllers = new Map<string, AbortController>()
   let queue: Promise<void> = Promise.resolve()
@@ -1769,6 +2038,11 @@ async function readLines(bridge: PiBridge): Promise<void> {
       parsed = JSON.parse(line)
     } catch {
       writeFrame({ kind: 'error', id: undefined, error: 'malformed request' })
+      continue
+    }
+    if (asRecord(parsed)?.type === 'tool_result') {
+      const outcome = broker.handleResult(parsed)
+      if (outcome !== 'settled') writeFrame({ kind: 'error', error: outcome === 'unknown' ? 'unknown tool result' : 'malformed tool result' })
       continue
     }
     if (isCancelFrame(parsed)) {
@@ -1844,17 +2118,20 @@ async function readLines(bridge: PiBridge): Promise<void> {
   running.abort()
   controllers.forEach((ctl) => ctl.abort())
   controllers.clear()
+  broker.shutdown()
   // Await the serialized queue so in-flight request handling settles before the
   // caller disposes the catalog on EOF.
   await queue
 }
 
 async function main(): Promise<void> {
-  const { version, pkg, SessionManager, createRuntimeFactory, createChatRuntimeFactory } = await verifySdk()
+  const broker = new ToolBroker()
+  const { version, pkg, SessionManager, createRuntimeFactory, createChatRuntimeFactory, createModelRuntimeFactory } = await verifySdk(broker)
   const catalog = new SidecarSessionCatalog()
   catalog.setSessionManager(SessionManager)
   catalog.setRuntimeFactory(createRuntimeFactory)
   catalog.setChatRuntimeFactory(createChatRuntimeFactory)
+  catalog.setModelRuntimeFactory(createModelRuntimeFactory)
   const bridge = new PiBridge(version, pkg, catalog, true)
 
   startReadyStage('ready_write')
@@ -1873,8 +2150,9 @@ async function main(): Promise<void> {
   }
 
   try {
-    await readLines(bridge)
+    await readLines(bridge, broker)
   } finally {
+    broker.shutdown()
     await catalog.disposeAll()
   }
 }

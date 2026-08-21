@@ -141,6 +141,13 @@ type piModelSetRequest struct {
 	ModelID    string `json:"modelId"`
 }
 
+type piApprovalRespondRequest struct {
+	Operation  string `json:"operation"`
+	SessionID  string `json:"sessionId"`
+	ApprovalID string `json:"approvalId"`
+	Decision   string `json:"decision"`
+}
+
 type piSessionRow struct {
 	ID           string
 	DeviceID     string
@@ -322,6 +329,25 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	if !response.OK || response.Status < 200 || response.Status >= 300 {
 		unlockDevice()
 		unlockUser()
+		if (operation == protocol.PiOpApprovalList || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear) && response.Status == http.StatusNotImplemented {
+			writeError(w, http.StatusNotImplemented, "approval_operation_unsupported", "Pi tool approvals are not supported by this sidecar")
+			return
+		}
+		if operation == protocol.PiOpApprovalRespond {
+			switch response.Status {
+			case http.StatusNotFound:
+				writeError(w, http.StatusNotFound, "approval_not_found", "approval not found")
+			case http.StatusConflict:
+				writeError(w, http.StatusConflict, "approval_conflict", "approval is no longer pending")
+			default:
+				writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent approval operation failed")
+			}
+			return
+		}
+		if operation == protocol.PiOpApprovalList || operation == protocol.PiOpApprovalClear {
+			writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent approval operation failed")
+			return
+		}
 		if operation == protocol.PiOpModelList || operation == protocol.PiOpModelSet {
 			if operation == protocol.PiOpModelSet && response.Status == http.StatusConflict && (response.Error == "session_busy" || response.Error == "model_unavailable") {
 				message := "session is busy"
@@ -436,6 +462,18 @@ var piOperationKeys = map[string]struct {
 		mandatory: map[string]bool{"operation": true, "sessionId": true, "providerId": true, "modelId": true},
 		optional:  map[string]bool{}, noNull: map[string]bool{},
 	},
+	protocol.PiOpApprovalList: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
+	protocol.PiOpApprovalRespond: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true, "approvalId": true, "decision": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
+	protocol.PiOpApprovalClear: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{}, noNull: map[string]bool{},
+	},
 }
 
 func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
@@ -475,12 +513,14 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		dst = &piSessionActionRequest{}
 	case protocol.PiOpChatPrompt:
 		dst = &piChatPromptRequest{}
 	case protocol.PiOpModelSet:
 		dst = &piModelSetRequest{}
+	case protocol.PiOpApprovalRespond:
+		dst = &piApprovalRespondRequest{}
 	default:
 		return "", nil, fmt.Errorf("unsupported operation: %s", operation)
 	}
@@ -491,6 +531,24 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		setModel := dst.(*piModelSetRequest)
 		if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID}).Validate(); err != nil {
 			return "", nil, err
+		}
+	}
+	if operation == protocol.PiOpApprovalList || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear {
+		var sessionID string
+		if operation == protocol.PiOpApprovalRespond {
+			respond := dst.(*piApprovalRespondRequest)
+			sessionID = respond.SessionID
+			if err := (protocol.PiApprovalRespondResult{Ok: true, ApprovalID: respond.ApprovalID}).Validate(); err != nil {
+				return "", nil, err
+			}
+			if respond.Decision != protocol.PiApprovalDecisionOnce && respond.Decision != protocol.PiApprovalDecisionSession && respond.Decision != protocol.PiApprovalDecisionReject {
+				return "", nil, errors.New("invalid approval decision")
+			}
+		} else {
+			sessionID = dst.(*piSessionActionRequest).SessionID
+		}
+		if !isPiSessionID(sessionID) || sessionID != strings.TrimSpace(sessionID) {
+			return "", nil, errors.New("sessionId must be canonical")
 		}
 	}
 	return operation, json.RawMessage(body), nil
@@ -665,6 +723,7 @@ type piAuthContext struct {
 	grantedSessions map[string]bool
 	providerID      string
 	modelID         string
+	approvalID      string
 }
 
 func (s *Server) authorizeAndResolve(user User, deviceID string, operation string, body json.RawMessage) (piAuthContext, error) {
@@ -735,7 +794,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("title too long")
 		}
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
 		var req piSessionActionRequest
 		if operation == protocol.PiOpChatPrompt {
 			var prompt piChatPromptRequest
@@ -756,6 +815,13 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 				return ctx, piForbidden(err.Error())
 			}
 			ctx.providerID, ctx.modelID = setModel.ProviderID, setModel.ModelID
+		} else if operation == protocol.PiOpApprovalRespond {
+			var respond piApprovalRespondRequest
+			if err := decodeJSONStrict(&respond, body); err != nil {
+				return ctx, err
+			}
+			req.SessionID = respond.SessionID
+			ctx.approvalID = respond.ApprovalID
 		} else if err := decodeJSONStrict(&req, body); err != nil {
 			return ctx, err
 		}
@@ -771,7 +837,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piNotFound("session not found")
 		}
 		requiredRole := resourceRoleViewer
-		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpModelSet {
+		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear {
 			requiredRole = resourceRoleOperator
 		}
 		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
@@ -823,7 +889,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
 		return cmd, nil
@@ -840,6 +906,13 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 			return cmd, err
 		}
 		cmd.Cwd, cmd.NativeID, cmd.ProviderID, cmd.ModelID = authCtx.projectPath, authCtx.nativeID, req.ProviderID, req.ModelID
+		return cmd, nil
+	case protocol.PiOpApprovalRespond:
+		var req piApprovalRespondRequest
+		if err := decodeJSONStrict(&req, body); err != nil {
+			return cmd, err
+		}
+		cmd.Cwd, cmd.NativeID, cmd.ApprovalID, cmd.Decision = authCtx.projectPath, authCtx.nativeID, req.ApprovalID, req.Decision
 		return cmd, nil
 	default:
 		return cmd, errors.New("unknown operation")
@@ -871,6 +944,12 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return respondPiModelList(w, response.Body)
 	case protocol.PiOpModelSet:
 		return respondPiModelSet(w, response.Body, authCtx.providerID, authCtx.modelID)
+	case protocol.PiOpApprovalList:
+		return respondPiApprovalList(w, response.Body, authCtx.nativeID, authCtx.canonicalID)
+	case protocol.PiOpApprovalRespond:
+		return respondPiApprovalRespond(w, response.Body, authCtx.approvalID)
+	case protocol.PiOpApprovalClear:
+		return respondPiApprovalClear(w, response.Body)
 	default:
 		return piInternalServerError("unknown operation")
 	}
@@ -956,6 +1035,39 @@ func respondPiModelSet(w http.ResponseWriter, body json.RawMessage, providerID, 
 	var result protocol.PiModelSetResult
 	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil || result.Model.ProviderID != providerID || result.Model.ModelID != modelID {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid model.set response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiApprovalList(w http.ResponseWriter, body json.RawMessage, nativeID, canonicalID string) error {
+	var result protocol.PiApprovalListResult
+	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate(nativeID) != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid approval.list response")
+		return nil
+	}
+	for i := range result.Approvals {
+		result.Approvals[i].SessionID = canonicalID
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiApprovalRespond(w http.ResponseWriter, body json.RawMessage, approvalID string) error {
+	var result protocol.PiApprovalRespondResult
+	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil || result.ApprovalID != approvalID {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid approval.respond response")
+		return nil
+	}
+	writeJSON(w, http.StatusOK, result)
+	return nil
+}
+
+func respondPiApprovalClear(w http.ResponseWriter, body json.RawMessage) error {
+	var result protocol.PiApprovalClearResult
+	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil {
+		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid approval.clear response")
 		return nil
 	}
 	writeJSON(w, http.StatusOK, result)

@@ -80,12 +80,13 @@ type Config struct {
 	OpencodeHost string `json:"opencodeHost"`
 	// These fields are test/development-only launch overrides. They are not
 	// persisted or exposed to users; production uses automatic discovery.
-	PiNodePath     string   `json:"-"`
-	PiBridgePath   string   `json:"-"`
-	PortBase       int      `json:"portBase"`
-	WorkspaceRoots []string `json:"workspaceRoots"`
-	UpdateURL      string   `json:"updateUrl"`
-	AutoUpdate     bool     `json:"autoUpdate"`
+	PiNodePath       string   `json:"-"`
+	PiBridgePath     string   `json:"-"`
+	PiApprovalDBPath string   `json:"-"`
+	PortBase         int      `json:"portBase"`
+	WorkspaceRoots   []string `json:"workspaceRoots"`
+	UpdateURL        string   `json:"updateUrl"`
+	AutoUpdate       bool     `json:"autoUpdate"`
 }
 
 func LoadConfig() Config {

@@ -153,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v7","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v7"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v8","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v8"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -596,6 +596,7 @@ func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
 			Capabilities: &PiRuntimeCapabilities{
 				Health: true, Chat: true, Events: true, Direct: false,
 				ModelCatalog: true, ModelSelection: true, ModelInvocation: false, ReadOnlyTools: true, Projects: true, SessionCatalog: true,
+				WorkspaceMutationTools: true, ToolApprovals: true,
 				SessionCreate: true, SessionClose: true, MultiProject: true,
 				SDKPackage: piSDKPackage, SDKVersion: piExpectedSDKVersion,
 				ProtocolVersion: piProtocolVersion,
@@ -658,7 +659,8 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 }
 
 func TestPiRuntimeAcceptsV6WithoutStartupStageFrames(t *testing.T) {
-	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v7", "pi-bridge.v6")
+	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v8", "pi-bridge.v6")
+	legacy = strings.ReplaceAll(legacy, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	frame, err := decodeFrameStrict([]byte(legacy))
 	if err != nil {
 		t.Fatalf("decode v6 ready: %v", err)

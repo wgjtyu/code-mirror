@@ -1,0 +1,306 @@
+package agent
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	maxPiApprovalIdentityBytes = 256
+	maxPiApprovalCWDBytes      = 4096
+	maxPiApprovalScopeBytes    = 64 << 10
+)
+
+var errPiApprovalStoreClosed = errors.New("pi approval store is closed")
+
+// PiApprovalStore persists exact, session-scoped Pi tool approvals. Raw tool
+// scopes are hashed before they reach SQLite and are never stored in the DB.
+type PiApprovalStore struct {
+	db *sql.DB
+}
+
+// OpenPiApprovalStore opens the Agent's shared state database and applies the
+// Pi approval migration without changing tables owned by other stores.
+func OpenPiApprovalStore() (*PiApprovalStore, error) {
+	path, err := StateDBPath()
+	if err != nil {
+		return nil, err
+	}
+	return openPiApprovalStore(path)
+}
+
+func openPiApprovalStore(path string) (*PiApprovalStore, error) {
+	if path == "" || !filepath.IsAbs(path) {
+		return nil, errors.New("pi approval database path must be absolute")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("create pi approval config directory: %w", err)
+	}
+	if err := chmodPiApprovalPath(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("secure pi approval config directory: %w", err)
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("pi approval database path is not a regular file")
+		}
+		if err := chmodPiApprovalPath(path, 0o600); err != nil {
+			return nil, fmt.Errorf("secure pi approval database: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("inspect pi approval database: %w", err)
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open pi approval database: %w", err)
+	}
+	// PRAGMA settings are connection-local. Keeping one connection also
+	// serializes concurrent calls and avoids transient SQLITE_BUSY failures.
+	db.SetMaxOpenConns(1)
+	store := &PiApprovalStore{db: db}
+	if err := store.configure(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := store.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := chmodPiApprovalPath(path, 0o600); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("secure pi approval database: %w", err)
+	}
+	return store, nil
+}
+
+func chmodPiApprovalPath(path string, mode os.FileMode) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return os.Chmod(path, mode)
+}
+
+func (s *PiApprovalStore) configure() error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
+		return fmt.Errorf("configure pi approval database busy timeout: %w", err)
+	}
+	if _, err := s.db.Exec(`PRAGMA synchronous = FULL`); err != nil {
+		return fmt.Errorf("configure pi approval database durability: %w", err)
+	}
+	return nil
+}
+
+func (s *PiApprovalStore) migrate() error {
+	if err := s.ready(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`
+CREATE TABLE IF NOT EXISTS pi_session_approval_rules (
+  device_id TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  canonical_cwd TEXT NOT NULL,
+  tool_kind TEXT NOT NULL,
+  scope_digest BLOB NOT NULL CHECK(length(scope_digest) = 32),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_pi_session_approval_rules_device_session
+  ON pi_session_approval_rules(device_id, native_session_id, canonical_cwd);
+`)
+	if err != nil {
+		return fmt.Errorf("migrate pi approval database: %w", err)
+	}
+	return nil
+}
+
+func (s *PiApprovalStore) Close() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// AllowSession durably records approval for one exact raw scope. Existing
+// approvals retain their creation time and refresh their update time.
+func (s *PiApprovalStore) AllowSession(deviceID, nativeSessionID, canonicalCWD, toolKind, scope string) error {
+	digest, err := validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, toolKind, scope)
+	if err != nil {
+		return err
+	}
+	if err := s.ready(); err != nil {
+		return err
+	}
+	now := piApprovalTimestamp()
+	_, err = s.db.Exec(`
+INSERT INTO pi_session_approval_rules
+  (device_id, native_session_id, canonical_cwd, tool_kind, scope_digest, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, native_session_id, canonical_cwd, tool_kind, scope_digest)
+DO UPDATE SET updated_at = excluded.updated_at`,
+		deviceID, nativeSessionID, canonicalCWD, toolKind, digest[:], now, now,
+	)
+	if err != nil {
+		return fmt.Errorf("persist pi session approval: %w", err)
+	}
+	return nil
+}
+
+// IsAllowed reports whether an approval exists for the exact supplied tuple.
+// Validation and database failures are returned with false so callers fail closed.
+func (s *PiApprovalStore) IsAllowed(deviceID, nativeSessionID, canonicalCWD, toolKind, scope string) (bool, error) {
+	digest, err := validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, toolKind, scope)
+	if err != nil {
+		return false, err
+	}
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	var present int
+	err = s.db.QueryRow(`
+SELECT 1 FROM pi_session_approval_rules
+WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?
+  AND tool_kind = ? AND scope_digest = ?`,
+		deviceID, nativeSessionID, canonicalCWD, toolKind, digest[:],
+	).Scan(&present)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check pi session approval: %w", err)
+	}
+	return present == 1, nil
+}
+
+// DeleteSession removes every approval for one exact session identity and
+// returns the number of deleted rules.
+func (s *PiApprovalStore) DeleteSession(deviceID, nativeSessionID, canonicalCWD string) (int64, error) {
+	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
+		return 0, err
+	}
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	result, err := s.db.Exec(`
+DELETE FROM pi_session_approval_rules
+WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?`,
+		deviceID, nativeSessionID, canonicalCWD,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("delete pi session approvals: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count deleted pi session approvals: %w", err)
+	}
+	return deleted, nil
+}
+
+// ClearSession is an alias for DeleteSession for lifecycle cleanup callers.
+func (s *PiApprovalStore) ClearSession(deviceID, nativeSessionID, canonicalCWD string) (int64, error) {
+	return s.DeleteSession(deviceID, nativeSessionID, canonicalCWD)
+}
+
+// PruneOtherDevices removes approvals belonging to every device identity other
+// than currentDeviceID and returns the number of deleted rules.
+func (s *PiApprovalStore) PruneOtherDevices(currentDeviceID string) (int64, error) {
+	if err := validatePiApprovalIdentity("device ID", currentDeviceID); err != nil {
+		return 0, err
+	}
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	result, err := s.db.Exec(`DELETE FROM pi_session_approval_rules WHERE device_id <> ?`, currentDeviceID)
+	if err != nil {
+		return 0, fmt.Errorf("prune pi approvals for other devices: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count pruned pi approvals: %w", err)
+	}
+	return deleted, nil
+}
+
+func (s *PiApprovalStore) ready() error {
+	if s == nil || s.db == nil {
+		return errPiApprovalStoreClosed
+	}
+	return nil
+}
+
+func validatePiApprovalRule(deviceID, nativeSessionID, canonicalCWD, toolKind, scope string) ([sha256.Size]byte, error) {
+	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	if !validPiApprovalTool(toolKind) {
+		return [sha256.Size]byte{}, errors.New("invalid pi approval tool kind")
+	}
+	if scope == "" || len(scope) > maxPiApprovalScopeBytes || !utf8.ValidString(scope) || strings.ContainsRune(scope, '\x00') || strings.TrimSpace(scope) == "" {
+		return [sha256.Size]byte{}, errors.New("invalid pi approval scope")
+	}
+	return sha256.Sum256([]byte(scope)), nil
+}
+
+func validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD string) error {
+	if err := validatePiApprovalIdentity("device ID", deviceID); err != nil {
+		return err
+	}
+	if err := validatePiApprovalIdentity("native session ID", nativeSessionID); err != nil {
+		return err
+	}
+	if canonicalCWD == "" || len(canonicalCWD) > maxPiApprovalCWDBytes || !utf8.ValidString(canonicalCWD) || strings.ContainsRune(canonicalCWD, '\x00') {
+		return errors.New("invalid canonical cwd")
+	}
+	if !filepath.IsAbs(canonicalCWD) || filepath.Clean(canonicalCWD) != canonicalCWD {
+		return errors.New("canonical cwd must be a clean absolute path")
+	}
+	if canonicalCWD == filepath.Clean(filepath.VolumeName(canonicalCWD)+string(filepath.Separator)) {
+		return errors.New("canonical cwd cannot be a filesystem root")
+	}
+	resolved, err := filepath.EvalSymlinks(canonicalCWD)
+	if err != nil || filepath.Clean(resolved) != canonicalCWD {
+		return errors.New("canonical cwd must be an existing symlink-resolved path")
+	}
+	info, err := os.Stat(canonicalCWD)
+	if err != nil || !info.IsDir() {
+		return errors.New("canonical cwd must be an existing directory")
+	}
+	return nil
+}
+
+func validatePiApprovalIdentity(name, value string) error {
+	if value == "" || len(value) > maxPiApprovalIdentityBytes || !utf8.ValidString(value) {
+		return fmt.Errorf("invalid pi approval %s", name)
+	}
+	for _, r := range value {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' && r != '.' && r != ':' {
+			return fmt.Errorf("invalid pi approval %s", name)
+		}
+	}
+	return nil
+}
+
+func validPiApprovalTool(toolKind string) bool {
+	switch toolKind {
+	case "read", "write", "edit", "bash":
+		return true
+	default:
+		return false
+	}
+}
+
+func piApprovalTimestamp() int64 {
+	return time.Now().UTC().UnixNano()
+}

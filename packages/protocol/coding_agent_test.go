@@ -218,7 +218,7 @@ func TestPiChatMessageValidate(t *testing.T) {
 	}
 }
 
-func TestPiReadOnlyToolMessageValidate(t *testing.T) {
+func TestPiToolMessageValidate(t *testing.T) {
 	valid := PiChatMessage{
 		ID: "pim_tools", Role: "assistant", CreatedAt: testNow,
 		Tools: []PiToolCall{{ID: "pit_1", Name: "read", Input: map[string]any{"path": "src/main.go", "offset": 1}, Status: "completed", Output: "package main"}},
@@ -226,21 +226,34 @@ func TestPiReadOnlyToolMessageValidate(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid tool message rejected: %v", err)
 	}
+	for _, tool := range []PiToolCall{
+		{ID: "pit_write", Name: "write", Input: map[string]any{"path": "src/main.go"}, Status: "completed"},
+		{ID: "pit_edit", Name: "edit", Input: map[string]any{"external": true}, Status: "completed"},
+		{ID: "pit_bash", Name: "bash", Input: map[string]any{}, Status: "error", Output: "failed"},
+	} {
+		message := PiChatMessage{ID: "pim_mutation", Role: "assistant", CreatedAt: testNow, Tools: []PiToolCall{tool}}
+		if err := message.Validate(); err != nil {
+			t.Fatalf("valid %s public transcript rejected: %v", tool.Name, err)
+		}
+	}
 	for name, tool := range map[string]PiToolCall{
-		"write tool":        {ID: "pit_1", Name: "write", Input: map[string]any{}, Status: "completed"},
-		"absolute path":     {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file"}, Status: "completed"},
-		"absolute trailing": {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file/"}, Status: "completed"},
-		"absolute repeated": {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private//file"}, Status: "completed"},
-		"windows rooted":    {ID: "pit_1", Name: "read", Input: map[string]any{"path": `\private\file`}, Status: "completed"},
-		"windows drive":     {ID: "pit_1", Name: "read", Input: map[string]any{"path": `C:\private\file\`}, Status: "completed"},
-		"backslash parent":  {ID: "pit_1", Name: "read", Input: map[string]any{"path": `..\private\file`}, Status: "completed"},
-		"parent path":       {ID: "pit_1", Name: "ls", Input: map[string]any{"path": "../private"}, Status: "completed"},
-		"unknown input":     {ID: "pit_1", Name: "read", Input: map[string]any{"path": "a", "secret": true}, Status: "completed"},
-		"missing pattern":   {ID: "pit_1", Name: "grep", Input: map[string]any{}, Status: "completed"},
-		"oversized context": {ID: "pit_1", Name: "grep", Input: map[string]any{"pattern": "x", "context": 1001}, Status: "completed"},
-		"oversized limit":   {ID: "pit_1", Name: "ls", Input: map[string]any{"limit": 10_001}, Status: "completed"},
-		"running output":    {ID: "pit_1", Name: "ls", Input: map[string]any{}, Status: "running", Output: "premature"},
-		"oversized output":  {ID: "pit_1", Name: "ls", Input: map[string]any{}, Status: "completed", Output: strings.Repeat("x", MaxPiToolOutputBytes+1)},
+		"write missing scope": {ID: "pit_1", Name: "write", Input: map[string]any{}, Status: "completed"},
+		"write private input": {ID: "pit_1", Name: "write", Input: map[string]any{"path": "src/main.go", "content": "secret"}, Status: "completed"},
+		"edit false external": {ID: "pit_1", Name: "edit", Input: map[string]any{"external": false}, Status: "completed"},
+		"bash private input":  {ID: "pit_1", Name: "bash", Input: map[string]any{"command": "secret"}, Status: "completed"},
+		"absolute path":       {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file"}, Status: "completed"},
+		"absolute trailing":   {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file/"}, Status: "completed"},
+		"absolute repeated":   {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private//file"}, Status: "completed"},
+		"windows rooted":      {ID: "pit_1", Name: "read", Input: map[string]any{"path": `\private\file`}, Status: "completed"},
+		"windows drive":       {ID: "pit_1", Name: "read", Input: map[string]any{"path": `C:\private\file\`}, Status: "completed"},
+		"backslash parent":    {ID: "pit_1", Name: "read", Input: map[string]any{"path": `..\private\file`}, Status: "completed"},
+		"parent path":         {ID: "pit_1", Name: "ls", Input: map[string]any{"path": "../private"}, Status: "completed"},
+		"unknown input":       {ID: "pit_1", Name: "read", Input: map[string]any{"path": "a", "secret": true}, Status: "completed"},
+		"missing pattern":     {ID: "pit_1", Name: "grep", Input: map[string]any{}, Status: "completed"},
+		"oversized context":   {ID: "pit_1", Name: "grep", Input: map[string]any{"pattern": "x", "context": 1001}, Status: "completed"},
+		"oversized limit":     {ID: "pit_1", Name: "ls", Input: map[string]any{"limit": 10_001}, Status: "completed"},
+		"running output":      {ID: "pit_1", Name: "ls", Input: map[string]any{}, Status: "running", Output: "premature"},
+		"oversized output":    {ID: "pit_1", Name: "ls", Input: map[string]any{}, Status: "completed", Output: strings.Repeat("x", MaxPiToolOutputBytes+1)},
 	} {
 		message := PiChatMessage{ID: "pim_tools", Role: "assistant", CreatedAt: testNow, Tools: []PiToolCall{tool}}
 		if err := message.Validate(); err == nil {
@@ -385,6 +398,333 @@ func TestPiModelCommandsAreSessionScoped(t *testing.T) {
 	} {
 		if err := command.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
+func validPiApproval() PiApproval {
+	return PiApproval{
+		ID:        "pia_request_1",
+		SessionID: "native_1",
+		Tool:      PiApprovalToolRead,
+		Path:      "/outside/project/file.go",
+		CreatedAt: testNow,
+		ExpiresAt: "2026-01-02T00:05:00Z",
+	}
+}
+
+func TestPiApprovalValidate(t *testing.T) {
+	for _, approval := range []PiApproval{
+		validPiApproval(),
+		{ID: "pia_write", SessionID: "pis_canonical", Tool: PiApprovalToolWrite, Path: `C:\outside\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+		{ID: "pia_edit", SessionID: "native.1", Tool: PiApprovalToolEdit, Path: `\\server\share\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+		{ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: "printf 'one\\ntwo'\nprintf done", CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+		{ID: PiApprovalIDPrefix + strings.Repeat("a", MaxPiApprovalIDBytes-len(PiApprovalIDPrefix)), SessionID: "native_1", Tool: PiApprovalToolRead, Path: "/" + strings.Repeat("p", MaxPiApprovalPathBytes-1), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+		{ID: "pia_max_command", SessionID: "native_1", Tool: PiApprovalToolBash, Command: strings.Repeat("x", MaxPiApprovalCommandBytes), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+	} {
+		if err := approval.Validate(); err != nil {
+			t.Errorf("valid approval rejected: %+v: %v", approval, err)
+		}
+	}
+
+	cases := []struct {
+		name string
+		mut  func(*PiApproval)
+	}{
+		{"empty id", func(a *PiApproval) { a.ID = "" }},
+		{"prefix only", func(a *PiApproval) { a.ID = PiApprovalIDPrefix }},
+		{"wrong prefix", func(a *PiApproval) { a.ID = "pit_request" }},
+		{"id punctuation", func(a *PiApproval) { a.ID = "pia_bad.id" }},
+		{"id too long", func(a *PiApproval) {
+			a.ID = PiApprovalIDPrefix + strings.Repeat("a", MaxPiApprovalIDBytes-len(PiApprovalIDPrefix)+1)
+		}},
+		{"empty session", func(a *PiApproval) { a.SessionID = "" }},
+		{"invalid session", func(a *PiApproval) { a.SessionID = "native 1" }},
+		{"session too long", func(a *PiApproval) { a.SessionID = strings.Repeat("n", MaxPiNativeIDBytes+1) }},
+		{"unknown tool", func(a *PiApproval) { a.Tool = "grep" }},
+		{"relative path", func(a *PiApproval) { a.Path = "outside/file" }},
+		{"unclean path", func(a *PiApproval) { a.Path = "/outside/../file" }},
+		{"trailing path", func(a *PiApproval) { a.Path = "/outside/file/" }},
+		{"nul path", func(a *PiApproval) { a.Path = "/outside/fi\x00le" }},
+		{"path too long", func(a *PiApproval) { a.Path = "/" + strings.Repeat("p", MaxPiApprovalPathBytes) }},
+		{"file command", func(a *PiApproval) { a.Command = "pwd" }},
+		{"bash without command", func(a *PiApproval) { a.Tool, a.Path = PiApprovalToolBash, "" }},
+		{"bash with path", func(a *PiApproval) { a.Tool, a.Command = PiApprovalToolBash, "pwd" }},
+		{"bash nul", func(a *PiApproval) { a.Tool, a.Path, a.Command = PiApprovalToolBash, "", "a\x00b" }},
+		{"bash too long", func(a *PiApproval) {
+			a.Tool, a.Path, a.Command = PiApprovalToolBash, "", strings.Repeat("x", MaxPiApprovalCommandBytes+1)
+		}},
+		{"bad createdAt", func(a *PiApproval) { a.CreatedAt = "now" }},
+		{"bad expiresAt", func(a *PiApproval) { a.ExpiresAt = "later" }},
+		{"equal timestamps", func(a *PiApproval) { a.ExpiresAt = a.CreatedAt }},
+		{"expires before created", func(a *PiApproval) { a.ExpiresAt = "2026-01-01T23:59:59Z" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			approval := validPiApproval()
+			tc.mut(&approval)
+			if err := approval.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestPiApprovalJSONIsExactAndPreservesCommands(t *testing.T) {
+	command := "  printf 'one\\ntwo'\nprintf done  \n"
+	body, err := json.Marshal(PiApproval{
+		ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: command,
+		CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z",
+	})
+	if err != nil {
+		t.Fatalf("marshal valid approval: %v", err)
+	}
+	var approval PiApproval
+	if err := json.Unmarshal(body, &approval); err != nil {
+		t.Fatalf("unmarshal valid approval: %v", err)
+	}
+	if approval.Command != command {
+		t.Fatalf("command changed: got %q, want %q", approval.Command, command)
+	}
+
+	base := `"sessionId":"native_1","tool":"read","path":"/outside/file","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z"`
+	for name, invalid := range map[string]string{
+		"missing id":           `{` + base + `}`,
+		"null id":              `{"id":null,` + base + `}`,
+		"unknown field":        `{"id":"pia_1",` + base + `,"cwd":"/private"}`,
+		"case alias":           `{"ID":"pia_1",` + base + `}`,
+		"duplicate id":         `{"id":"pia_1","id":"pia_2",` + base + `}`,
+		"file missing path":    `{"id":"pia_1","sessionId":"native_1","tool":"read","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z"}`,
+		"file command present": `{"id":"pia_1",` + base + `,"command":""}`,
+		"bash path present":    `{"id":"pia_1","sessionId":"native_1","tool":"bash","path":null,"command":"pwd","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z"}`,
+		"bash missing command": `{"id":"pia_1","sessionId":"native_1","tool":"bash","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z"}`,
+		"trailing data":        `{"id":"pia_1",` + base + `}{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := json.Unmarshal([]byte(invalid), &approval); err == nil {
+				t.Fatal("expected strict decode error")
+			}
+		})
+	}
+}
+
+func TestPiApprovalListAndResultsValidate(t *testing.T) {
+	cursor := PiApprovalCursor{Epoch: "abcdefghijklmnop", Sequence: 4}
+	first := validPiApproval()
+	second := first
+	second.ID, second.Tool, second.Path, second.Command = "pia_bash_2", PiApprovalToolBash, "", "printf ok"
+	valid := PiApprovalListResult{Approvals: []PiApproval{first, second}, Cursor: cursor}
+	if err := valid.Validate("native_1"); err != nil {
+		t.Fatalf("valid list rejected: %v", err)
+	}
+	if err := (PiApprovalListResult{Approvals: []PiApproval{}, Cursor: cursor}).Validate("pis_canonical"); err != nil {
+		t.Fatalf("valid empty list rejected: %v", err)
+	}
+
+	for name, result := range map[string]PiApprovalListResult{
+		"nil approvals":      {Cursor: cursor},
+		"bad cursor":         {Approvals: []PiApproval{}, Cursor: PiApprovalCursor{Epoch: "short"}},
+		"duplicate id":       {Approvals: []PiApproval{first, first}, Cursor: cursor},
+		"mixed sessions":     {Approvals: []PiApproval{first, func() PiApproval { a := second; a.SessionID = "native_2"; return a }()}, Cursor: cursor},
+		"too many approvals": {Approvals: make([]PiApproval, MaxPiApprovals+1), Cursor: cursor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := result.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+	if err := valid.Validate("native_2"); err == nil {
+		t.Fatal("expected boundary session mismatch")
+	}
+	if err := valid.Validate("native_1", "native_2"); err == nil {
+		t.Fatal("expected multiple boundary sessions to fail")
+	}
+	large := PiApprovalListResult{Approvals: make([]PiApproval, MaxPiApprovalSnapshotBytes/MaxPiApprovalCommandBytes+2), Cursor: cursor}
+	for i := range large.Approvals {
+		large.Approvals[i] = PiApproval{
+			ID: fmt.Sprintf("pia_list_%d", i), SessionID: "native_1", Tool: PiApprovalToolBash,
+			Command: strings.Repeat("x", MaxPiApprovalCommandBytes), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z",
+		}
+	}
+	if err := large.Validate(); err == nil {
+		t.Fatal("oversized list accepted")
+	}
+
+	if err := (PiApprovalRespondResult{Ok: true, ApprovalID: first.ID}).Validate(); err != nil {
+		t.Fatalf("valid response rejected: %v", err)
+	}
+	if err := (PiApprovalRespondResult{ApprovalID: first.ID}).Validate(); err == nil {
+		t.Fatal("false response accepted")
+	}
+	if err := (PiApprovalClearResult{Cleared: true}).Validate(); err != nil {
+		t.Fatalf("valid clear rejected: %v", err)
+	}
+	if err := (PiApprovalClearResult{}).Validate(); err == nil {
+		t.Fatal("false clear accepted")
+	}
+
+	for name, body := range map[string]string{
+		"list unknown":        `{"approvals":[],"cursor":{"epoch":"abcdefghijklmnop","sequence":0},"sessionId":"hidden"}`,
+		"list duplicate":      `{"approvals":[],"approvals":[],"cursor":{"epoch":"abcdefghijklmnop","sequence":0}}`,
+		"list null":           `{"approvals":null,"cursor":{"epoch":"abcdefghijklmnop","sequence":0}}`,
+		"response missing ok": `{"approvalId":"pia_1"}`,
+		"response false":      `{"ok":false,"approvalId":"pia_1"}`,
+		"response unknown":    `{"ok":true,"approvalId":"pia_1","decision":"once"}`,
+		"clear missing":       `{}`,
+		"clear false":         `{"cleared":false}`,
+		"clear duplicate":     `{"cleared":true,"cleared":true}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var target any
+			switch {
+			case strings.HasPrefix(name, "list"):
+				target = &PiApprovalListResult{}
+			case strings.HasPrefix(name, "response"):
+				target = &PiApprovalRespondResult{}
+			default:
+				target = &PiApprovalClearResult{}
+			}
+			if err := json.Unmarshal([]byte(body), target); err == nil {
+				t.Fatal("expected strict decode error")
+			}
+		})
+	}
+}
+
+func TestPiApprovalEventValidateAndStrictJSON(t *testing.T) {
+	approval := validPiApproval()
+	event := PiApprovalEvent{
+		Type: PiApprovalEventReplaced, SessionID: approval.SessionID,
+		Epoch: "abcdefghijklmnop", Sequence: 1, Approvals: []PiApproval{approval},
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid replacement rejected: %v", err)
+	}
+	resync := PiApprovalEvent{
+		Type: PiApprovalEventResync, SessionID: "pis_canonical",
+		Epoch: "abcdefghijklmnop", Sequence: 2, Approvals: []PiApproval{},
+	}
+	if err := resync.Validate(); err != nil {
+		t.Fatalf("valid resync rejected: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*PiApprovalEvent){
+		"unknown type":         func(e *PiApprovalEvent) { e.Type = "approval.updated" },
+		"empty session":        func(e *PiApprovalEvent) { e.SessionID = "" },
+		"zero sequence":        func(e *PiApprovalEvent) { e.Sequence = 0 },
+		"bad epoch":            func(e *PiApprovalEvent) { e.Epoch = "bad epoch" },
+		"nil approvals":        func(e *PiApprovalEvent) { e.Approvals = nil },
+		"session mismatch":     func(e *PiApprovalEvent) { e.Approvals[0].SessionID = "native_2" },
+		"duplicate approval":   func(e *PiApprovalEvent) { e.Approvals = append(e.Approvals, e.Approvals[0]) },
+		"resync with approval": func(e *PiApprovalEvent) { e.Type = PiApprovalEventResync },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := event
+			candidate.Approvals = append([]PiApproval(nil), event.Approvals...)
+			mutate(&candidate)
+			if err := candidate.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+
+	large := event
+	large.Approvals = make([]PiApproval, MaxPiApprovalSnapshotBytes/MaxPiApprovalCommandBytes+2)
+	for i := range large.Approvals {
+		large.Approvals[i] = PiApproval{
+			ID: fmt.Sprintf("pia_large_%d", i), SessionID: "native_1", Tool: PiApprovalToolBash,
+			Command: strings.Repeat("x", MaxPiApprovalCommandBytes), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z",
+		}
+	}
+	if err := large.Validate(); err == nil {
+		t.Fatal("oversized event accepted")
+	}
+
+	validJSON, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	var decoded PiApprovalEvent
+	if err := json.Unmarshal(validJSON, &decoded); err != nil {
+		t.Fatalf("valid event decode: %v", err)
+	}
+	approvalJSON := `{"id":"pia_1","sessionId":"native_1","tool":"read","path":"/outside/file","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z"}`
+	for name, body := range map[string]string{
+		"unknown field":    `{"type":"approval.replaced","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1,"approvals":[],"status":"idle"}`,
+		"case alias":       `{"Type":"approval.replaced","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1,"approvals":[]}`,
+		"duplicate field":  `{"type":"approval.replaced","type":"approval.resync","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1,"approvals":[]}`,
+		"missing field":    `{"type":"approval.replaced","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1}`,
+		"null approvals":   `{"type":"approval.replaced","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1,"approvals":null}`,
+		"nested unknown":   `{"type":"approval.replaced","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1,"approvals":[{"id":"pia_1","sessionId":"native_1","tool":"read","path":"/outside/file","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z","cwd":"/secret"}]}`,
+		"nested duplicate": `{"type":"approval.replaced","sessionId":"native_1","epoch":"abcdefghijklmnop","sequence":1,"approvals":[` + strings.Replace(approvalJSON, `"id":"pia_1"`, `"id":"pia_1","id":"pia_2"`, 1) + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := json.Unmarshal([]byte(body), &decoded); err == nil {
+				t.Fatal("expected strict decode error")
+			}
+		})
+	}
+}
+
+func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
+	for _, operation := range []string{PiOpApprovalList, PiOpApprovalClear} {
+		command := PiAgentCommand{Operation: operation, Cwd: "/work/project", NativeID: "native_1"}
+		if err := command.Validate(); err != nil {
+			t.Fatalf("valid %s rejected: %v", operation, err)
+		}
+		command.ApprovalID = "pia_1"
+		if err := command.Validate(); err == nil {
+			t.Errorf("%s accepted approvalId", operation)
+		}
+	}
+	for _, decision := range []string{PiApprovalDecisionOnce, PiApprovalDecisionSession, PiApprovalDecisionReject} {
+		command := PiAgentCommand{
+			Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1",
+			ApprovalID: "pia_request_1", Decision: decision,
+		}
+		if err := command.Validate(); err != nil {
+			t.Errorf("valid decision %q rejected: %v", decision, err)
+		}
+	}
+
+	for name, command := range map[string]PiAgentCommand{
+		"list missing cwd":         {Operation: PiOpApprovalList, NativeID: "native_1"},
+		"clear missing native":     {Operation: PiOpApprovalClear, Cwd: "/work/project"},
+		"respond missing id":       {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", Decision: PiApprovalDecisionOnce},
+		"respond missing decision": {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1"},
+		"respond bad id":           {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "bad_1", Decision: PiApprovalDecisionOnce},
+		"respond bad decision":     {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: "always"},
+		"respond relative cwd":     {Operation: PiOpApprovalRespond, Cwd: "work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce},
+		"respond prompt":           {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce, Prompt: "hidden"},
+		"respond model":            {Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1", ApprovalID: "pia_1", Decision: PiApprovalDecisionOnce, ProviderID: "local"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := command.Validate(); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+
+	existing := []PiAgentCommand{
+		{Operation: PiOpProjectList},
+		{Operation: PiOpSessionList, Cwd: "/work/project"},
+		{Operation: PiOpSessionCreate, Cwd: "/work/project"},
+		{Operation: PiOpSessionGet, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpSessionClose, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "hello"},
+		{Operation: PiOpChatCancel, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpModelList, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1"},
+	}
+	for _, command := range existing {
+		if err := command.Validate(); err != nil {
+			t.Fatalf("existing valid %s changed: %v", command.Operation, err)
+		}
+		command.ApprovalID, command.Decision = "pia_1", PiApprovalDecisionOnce
+		if err := command.Validate(); err == nil {
+			t.Errorf("%s accepted approval-only fields", command.Operation)
 		}
 	}
 }
