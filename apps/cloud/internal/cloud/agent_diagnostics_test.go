@@ -53,7 +53,7 @@ func TestAgentDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	}
 }
 
-func TestAgentReadyStageDiagnosticAcceptedWithFixedFields(t *testing.T) {
+func TestAgentReadyStageTimeoutDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	logs, restoreLogger := captureAgentDiagnosticLogs(t)
 	defer restoreLogger()
 
@@ -63,7 +63,7 @@ func TestAgentReadyStageDiagnosticAcceptedWithFixedFields(t *testing.T) {
 	waitForTunnel(t, server, device.ID)
 
 	occurredAt := time.Now().UTC().Format(time.RFC3339Nano)
-	body := fmt.Sprintf(`{"type":"agent.diagnostic","body":{"schemaVersion":2,"sequence":9,"occurredAt":%q,"event":"pi.ready_stage","outcome":"succeeded","readyStage":"sdk_import","durationMs":7}}`, occurredAt)
+	body := fmt.Sprintf(`{"type":"agent.diagnostic","body":{"schemaVersion":2,"sequence":9,"occurredAt":%q,"event":"pi.ready_stage","outcome":"timed_out","readyStage":"sdk_import","durationMs":45000,"errorCategory":"ready_timeout"}}`, occurredAt)
 	writeAgentDiagnosticRaw(t, conn, body)
 	fields := waitForObservedMessage(t, logs, "agent diagnostic", 1)[0].ContextMap()
 	want := map[string]any{
@@ -75,9 +75,10 @@ func TestAgentReadyStageDiagnosticAcceptedWithFixedFields(t *testing.T) {
 		"sequence":        uint64(9),
 		"agentOccurredAt": occurredAt,
 		"event":           "pi.ready_stage",
-		"outcome":         "succeeded",
+		"outcome":         "timed_out",
 		"readyStage":      "sdk_import",
-		"durationMs":      int64(7),
+		"durationMs":      int64(45000),
+		"errorCategory":   "ready_timeout",
 	}
 	if !reflect.DeepEqual(fields, want) {
 		t.Fatalf("ready-stage fields = %#v, want %#v", fields, want)

@@ -18,6 +18,7 @@ func TestAgentDiagnosticStrictDecodeAndValidate(t *testing.T) {
 		`{"schemaVersion":2,"sequence":6,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"started","readyStage":"sdk_import"}`,
 		`{"schemaVersion":2,"sequence":7,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"succeeded","readyStage":"model_runtime_create","durationMs":9}`,
 		`{"schemaVersion":2,"sequence":8,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"failed","readyStage":"sdk_validate","durationMs":1,"errorCategory":"failed"}`,
+		`{"schemaVersion":2,"sequence":9,"occurredAt":"2026-08-20T01:02:03.123Z","event":"pi.ready_stage","outcome":"timed_out","readyStage":"sdk_import","durationMs":45000,"errorCategory":"ready_timeout"}`,
 	}
 	for _, body := range valid {
 		var diagnostic AgentDiagnostic
@@ -174,17 +175,18 @@ func TestAgentDiagnosticEventShapes(t *testing.T) {
 	cacheHit := true
 
 	cases := map[string]AgentDiagnostic{
-		"materialize operation":      {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiMaterialize, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation},
-		"process start version":      {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessStart, Outcome: AgentDiagnosticOutcomeStarted, NodeVersion: &version},
-		"ready missing versions":     {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReady, Outcome: AgentDiagnosticOutcomeSucceeded, NodeVersion: &version},
-		"process exit cache":         {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessExit, Outcome: AgentDiagnosticOutcomeExpected, ExitCode: &exitCode, CacheHit: &cacheHit},
-		"operation missing duration": {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiOperation, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation, HTTPStatus: &status},
-		"operation version":          {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiOperation, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation, HTTPStatus: &status, DurationMS: &duration, SDKVersion: &version},
-		"process exit started":       {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessExit, Outcome: AgentDiagnosticOutcomeStarted, ExitCode: &exitCode},
-		"success category":           {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessStart, Outcome: AgentDiagnosticOutcomeSucceeded, ErrorCategory: &category},
-		"ready stage on old schema":  {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeStarted, ReadyStage: &stage},
-		"ready stage no duration":    {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeSucceeded, ReadyStage: &stage},
-		"ready stage start duration": {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeStarted, ReadyStage: &stage, DurationMS: &duration},
+		"materialize operation":        {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiMaterialize, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation},
+		"process start version":        {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessStart, Outcome: AgentDiagnosticOutcomeStarted, NodeVersion: &version},
+		"ready missing versions":       {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReady, Outcome: AgentDiagnosticOutcomeSucceeded, NodeVersion: &version},
+		"process exit cache":           {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessExit, Outcome: AgentDiagnosticOutcomeExpected, ExitCode: &exitCode, CacheHit: &cacheHit},
+		"operation missing duration":   {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiOperation, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation, HTTPStatus: &status},
+		"operation version":            {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiOperation, Outcome: AgentDiagnosticOutcomeSucceeded, Operation: &operation, HTTPStatus: &status, DurationMS: &duration, SDKVersion: &version},
+		"process exit started":         {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessExit, Outcome: AgentDiagnosticOutcomeStarted, ExitCode: &exitCode},
+		"success category":             {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiProcessStart, Outcome: AgentDiagnosticOutcomeSucceeded, ErrorCategory: &category},
+		"ready stage on old schema":    {SchemaVersion: 1, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeStarted, ReadyStage: &stage},
+		"ready stage no duration":      {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeSucceeded, ReadyStage: &stage},
+		"ready stage start duration":   {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeStarted, ReadyStage: &stage, DurationMS: &duration},
+		"ready stage timeout category": {SchemaVersion: 2, Sequence: 1, OccurredAt: testDiagnosticOccurredAt, Event: AgentDiagnosticEventPiReadyStage, Outcome: AgentDiagnosticOutcomeTimedOut, ReadyStage: &stage, DurationMS: &duration, ErrorCategory: &category},
 	}
 	for name, diagnostic := range cases {
 		t.Run(name, func(t *testing.T) {

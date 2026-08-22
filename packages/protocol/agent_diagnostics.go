@@ -253,7 +253,7 @@ func (d AgentDiagnostic) validateEventShape() error {
 			return fmt.Errorf("successful pi.ready requires nodeVersion, sdkVersion, and protocolVersion")
 		}
 	case AgentDiagnosticEventPiReadyStage:
-		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeStarted, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed) {
+		if !oneOfDiagnosticOutcomes(d.Outcome, AgentDiagnosticOutcomeStarted, AgentDiagnosticOutcomeSucceeded, AgentDiagnosticOutcomeFailed, AgentDiagnosticOutcomeTimedOut) {
 			return fmt.Errorf("invalid pi.ready_stage outcome")
 		}
 		if d.ReadyStage == nil {
@@ -267,6 +267,9 @@ func (d AgentDiagnostic) validateEventShape() error {
 		}
 		if d.Outcome == AgentDiagnosticOutcomeFailed && (d.ErrorCategory == nil || *d.ErrorCategory != AgentDiagnosticErrorFailed) {
 			return fmt.Errorf("failed pi.ready_stage requires failed category")
+		}
+		if d.Outcome == AgentDiagnosticOutcomeTimedOut && (d.ErrorCategory == nil || *d.ErrorCategory != AgentDiagnosticErrorReadyTimeout) {
+			return fmt.Errorf("timed out pi.ready_stage requires ready_timeout category")
 		}
 		if unexpected(d.Operation != nil, d.HTTPStatus != nil, d.BridgeVersion != nil, d.NodeVersion != nil, d.SDKVersion != nil, d.ProtocolVersion != nil, d.ExitCode != nil, d.CacheHit != nil, d.StderrLines != nil) {
 			return fmt.Errorf("pi.ready_stage contains irrelevant fields")

@@ -39,7 +39,7 @@ const (
 	// protocol.MaxSessionCatalogBodyBytes plus bounded frame overhead so a full
 	// catalog result frame is not rejected as oversized.
 	piMaxLineBytes   = protocol.MaxSessionCatalogBodyBytes + 64<<10
-	piReadyTimeout   = 20 * time.Second
+	piReadyTimeout   = 45 * time.Second
 	piRequestTimeout = 30 * time.Second
 	// piStopGrace bounds how long Stop waits for the child to exit naturally
 	// after stdin EOF before killing it, so the sidecar's finally {disposeAll}
@@ -535,6 +535,23 @@ func (r *PiRuntime) emitReadyTerminal(ch *genChannels, outcome protocol.AgentDia
 	})
 }
 
+func (r *PiRuntime) emitReadyStageTimeout(ch *genChannels) {
+	ch.readyStageEmitMu.Lock()
+	defer ch.readyStageEmitMu.Unlock()
+	stage, duration, ok := ch.timeoutReadyStage(time.Now())
+	if !ok {
+		return
+	}
+	category := protocol.AgentDiagnosticErrorReadyTimeout
+	r.diagnostics.Emit(protocol.AgentDiagnostic{
+		Event:         protocol.AgentDiagnosticEventPiReadyStage,
+		Outcome:       protocol.AgentDiagnosticOutcomeTimedOut,
+		ReadyStage:    &stage,
+		DurationMS:    duration,
+		ErrorCategory: &category,
+	})
+}
+
 func (r *PiRuntime) emitProcessExit(ch *genChannels, expected bool, exitCode int) {
 	ch.exitOnce.Do(func() {
 		ch.mu.Lock()
@@ -652,6 +669,7 @@ type genChannels struct {
 	readyStageSeen      bool
 	readyStage          protocol.AgentDiagnosticReadyStage
 	readyStageStartedAt time.Time
+	readyStageEmitMu    sync.Mutex
 }
 
 var piReadyStageOrder = [...]protocol.AgentDiagnosticReadyStage{
@@ -700,6 +718,19 @@ func (c *genChannels) acceptReadyStage(stage protocol.AgentDiagnosticReadyStage,
 		c.readyStageIndex++
 	}
 	return duration, true
+}
+
+func (c *genChannels) timeoutReadyStage(now time.Time) (protocol.AgentDiagnosticReadyStage, *int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.readyStageActive {
+		return "", nil, false
+	}
+	stage := c.readyStage
+	duration := diagnosticDurationValue(now.Sub(c.readyStageStartedAt))
+	c.readyStageActive = false
+	c.readyStageFailed = true
+	return stage, duration, true
 }
 
 func (c *genChannels) readyFrameAllowed(protocolVersion string) bool {
@@ -986,6 +1017,7 @@ func (r *PiRuntime) runStartupTimer(gen int64, ch *genChannels) {
 				ch.expectedExit.Store(true)
 				r.mu.Unlock()
 				ch.finish(PiStateUnhealthy, timeoutErr)
+				r.emitReadyStageTimeout(ch)
 				r.emitReadyTerminal(ch, protocol.AgentDiagnosticOutcomeTimedOut, protocol.AgentDiagnosticErrorReadyTimeout, nil)
 				r.killProcess(proc)
 				return
@@ -1205,32 +1237,32 @@ func (r *PiRuntime) handleMalformedFrame(pgen piGen) {
 }
 
 func (r *PiRuntime) handleReadyStageDiagnostic(frame piFrame, pgen piGen) {
+	pgen.ch.readyStageEmitMu.Lock()
+	defer pgen.ch.readyStageEmitMu.Unlock()
 	r.mu.Lock()
 	state := r.state
 	current := r.procGen == pgen.gen && (state == PiStateStarting || state == PiStateReady)
-	r.mu.Unlock()
 	if !current {
+		r.mu.Unlock()
 		return
 	}
 	if state == PiStateReady && (frame.ReadyStage != protocol.AgentDiagnosticReadyStageReadyWrite || frame.Outcome != protocol.AgentDiagnosticOutcomeSucceeded) {
+		r.mu.Unlock()
 		r.handleMalformedFrame(pgen)
 		return
 	}
 	if state == PiStateStarting && frame.ReadyStage == protocol.AgentDiagnosticReadyStageReadyWrite && frame.Outcome == protocol.AgentDiagnosticOutcomeSucceeded {
+		r.mu.Unlock()
 		r.handleMalformedFrame(pgen)
 		return
 	}
 	duration, accepted := pgen.ch.acceptReadyStage(frame.ReadyStage, frame.Outcome, time.Now())
 	if !accepted {
+		r.mu.Unlock()
 		r.handleMalformedFrame(pgen)
 		return
 	}
-	r.mu.Lock()
-	current = r.procGen == pgen.gen && (r.state == PiStateStarting || r.state == PiStateReady)
 	r.mu.Unlock()
-	if !current {
-		return
-	}
 	var category *protocol.AgentDiagnosticErrorCategory
 	if frame.Outcome == protocol.AgentDiagnosticOutcomeFailed {
 		failed := protocol.AgentDiagnosticErrorFailed

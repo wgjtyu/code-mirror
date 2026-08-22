@@ -367,6 +367,12 @@ func TestPiRuntimeAsyncTimeout(t *testing.T) {
 	rt.Stop()
 }
 
+func TestPiRuntimeDefaultReadyTimeoutAllowsWindowsImportMargin(t *testing.T) {
+	if piReadyTimeout != 45*time.Second {
+		t.Fatalf("ready timeout = %v, want 45s", piReadyTimeout)
+	}
+}
+
 func TestPiRuntimeEarlyExit(t *testing.T) {
 	script := writeScript(t, "process.exit(0);\n")
 	rt := newTestRuntime(t, Config{PiBridgePath: script, PiNodePath: "node"})
@@ -738,6 +744,24 @@ func TestPiReadyStageStateMachine(t *testing.T) {
 	}
 	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageReadyWrite, protocol.AgentDiagnosticOutcomeSucceeded, now); ok {
 		t.Fatal("duplicate ready_write terminal accepted")
+	}
+}
+
+func TestPiReadyStageTimeoutTerminatesActiveStage(t *testing.T) {
+	ch := &genChannels{}
+	now := time.Now()
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeStarted, now); !ok {
+		t.Fatal("sdk_import start rejected")
+	}
+	stage, duration, ok := ch.timeoutReadyStage(now.Add(25 * time.Millisecond))
+	if !ok || stage != protocol.AgentDiagnosticReadyStageSDKImport || duration == nil || *duration != 25 {
+		t.Fatalf("stage timeout = %q, %v, %v", stage, duration, ok)
+	}
+	if _, _, ok := ch.timeoutReadyStage(now.Add(30 * time.Millisecond)); ok {
+		t.Fatal("duplicate stage timeout accepted")
+	}
+	if _, ok := ch.acceptReadyStage(protocol.AgentDiagnosticReadyStageSDKImport, protocol.AgentDiagnosticOutcomeSucceeded, now.Add(30*time.Millisecond)); ok {
+		t.Fatal("stage terminal accepted after timeout")
 	}
 }
 
