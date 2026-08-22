@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
@@ -364,6 +364,123 @@ test('canceling prompt acceptance aborts the running chat runtime', async () => 
 
   await assert.rejects(prompt, /chat prompt canceled/)
   assert.equal(aborted, 1)
+})
+
+test('external session refresh waits for an active chat run to settle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-pi-active-refresh-'))
+  const sessionFile = join(dir, 'session.jsonl')
+  const catalog = new SidecarSessionCatalog()
+  const manager = { ...makeManager(), getSessionFile: () => sessionFile }
+  let settleRun!: () => void
+  let chatRuntimeCalls = 0
+  const fileMessages = () => existsSync(sessionFile)
+    ? (JSON.parse(readFileSync(sessionFile, 'utf8')) as string[]).map((content, index) => ({ role: 'user', content, timestamp: index + 1 }))
+    : []
+  try {
+    catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+    catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: fileMessages() } }, dispose: async () => {} }))
+    catalog.setChatRuntimeFactory(async () => {
+      chatRuntimeCalls++
+      return {
+        session: {
+          abort: async () => { settleRun?.() },
+          state: { messages: fileMessages() },
+          prompt: async (_text, options) => {
+            options?.preflightResult?.(true)
+            await new Promise<void>((resolve) => { settleRun = resolve })
+          },
+        },
+        dispose: async () => {},
+      }
+    })
+    await catalog.createSession({ cwd: '/work/proj' })
+    await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    writeFileSync(sessionFile, JSON.stringify(['before']))
+    await catalog.chatPrompt({ cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'run' })
+    assert.equal(chatRuntimeCalls, 2)
+
+    writeFileSync(sessionFile, JSON.stringify(['before', 'external']))
+    assert.deepEqual(await catalog.refreshExternallyModifiedSessions(), [])
+    assert.equal(chatRuntimeCalls, 2)
+
+    const activeRun = catalog.activeEntry('/work/proj', 'pi_chat')?.chatRun
+    assert.ok(activeRun)
+    settleRun()
+    await activeRun
+    const history = await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    assert.deepEqual(history.messages.map((message) => message.text), ['before', 'external'])
+    assert.equal(chatRuntimeCalls, 3)
+  } finally {
+    await catalog.disposeAll().catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('external refresh keeps the replacement when previous runtime cleanup fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-pi-refresh-cleanup-'))
+  const sessionFile = join(dir, 'session.jsonl')
+  const catalog = new SidecarSessionCatalog()
+  const manager = { ...makeManager(), getSessionFile: () => sessionFile }
+  let chatRuntimeCalls = 0
+  const fileMessages = () => existsSync(sessionFile)
+    ? (JSON.parse(readFileSync(sessionFile, 'utf8')) as string[]).map((content, index) => ({ role: 'user', content, timestamp: index + 1 }))
+    : []
+  try {
+    catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+    catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+    catalog.setChatRuntimeFactory(async () => {
+      const call = ++chatRuntimeCalls
+      return {
+        session: { abort: async () => {}, state: { messages: fileMessages() } },
+        dispose: async () => { if (call === 1) throw new Error('old runtime dispose failed') },
+      }
+    })
+    await catalog.createSession({ cwd: '/work/proj' })
+    await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    writeFileSync(sessionFile, JSON.stringify(['external']))
+
+    const history = await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    assert.deepEqual(history.messages.map((message) => message.text), ['external'])
+    assert.equal(chatRuntimeCalls, 2)
+  } finally {
+    await catalog.disposeAll().catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('bridge disposal suppresses settlement events while catalog runtimes close', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const manager = makeManager()
+  let settleRun!: () => void
+  catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => { settleRun() },
+      state: { messages: [] },
+      prompt: async (_text, options) => {
+        options?.preflightResult?.(true)
+        await new Promise<void>((resolve) => { settleRun = resolve })
+      },
+    },
+    dispose: async () => {},
+  }))
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  await bridge.handle('chat.subscribe', { subscriptionId: 'sub.dispose' })
+  await bridge.handle('session.create', { cwd: '/work/proj' })
+  await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'run' })
+  await bridge.dispose()
+  let shutdownHistoryCalls = 0
+  const originalHistory = catalog.chatHistory.bind(catalog)
+  catalog.chatHistory = async (params) => {
+    shutdownHistoryCalls++
+    return originalHistory(params)
+  }
+
+  await catalog.disposeAll()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(shutdownHistoryCalls, 0)
+  assert.equal(catalog.activeEntry('/work/proj', 'pi_chat'), undefined)
 })
 
 test('failed prompt abort does not report cancellation while the run continues', async () => {

@@ -121,6 +121,10 @@ selection operations. Agents still accept versions 4 through 7 with their
 reported capabilities disabled or reduced. Do not configure the npm `pi` CLI,
 `pi.cmd`, or another CLI wrapper as the bridge.
 
+Active Pi chat runtimes reconcile idle SDK state with externally modified
+session files while live event subscribers exist. See
+[ADR-0062](ADR/0062.refresh-externally-modified-pi-sessions.md).
+
 Pi chat reads only literal API keys or OAuth records from the local Pi
 `auth.json`. Command-backed credentials are rejected and never executed. Model
 responses expose only bounded identifiers, display names, token limits, and a

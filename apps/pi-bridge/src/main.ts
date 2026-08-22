@@ -39,6 +39,7 @@ export const CHAT_TOOL_NAMES = ['read', 'grep', 'find', 'ls', 'write', 'edit', '
 const BROKER_TOOL_NAMES = ['read', 'write', 'edit', 'bash'] as const
 const MAX_PENDING_TOOL_REQUESTS = 32
 const MAX_TOOL_CONTENT_BYTES = 1 << 20
+export const EXTERNAL_SESSION_POLL_MS = 1000
 
 export interface SidecarCapabilities {
   health: boolean
@@ -158,6 +159,11 @@ interface ActiveEntry {
   manager: SessionManagerInstance
   chatReady: boolean
   chatRun?: Promise<void>
+  sessionFile: string | undefined
+  sessionVersion: string | null
+  refreshRun?: Promise<boolean>
+  runtimeTransition?: Promise<void>
+  closing: boolean
 }
 
 export function activeKey(cwd: string, nativeId: string): string {
@@ -168,6 +174,7 @@ interface SessionManagerInstance {
   list(cwd: string): Promise<SessionInfo[]>
   getSessionId(): string
   getCwd(): string
+  getSessionFile?(): string | undefined
 }
 
 interface SessionManagerStatic {
@@ -358,6 +365,24 @@ interface SessionInfo {
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+interface SessionFileSnapshot {
+  version: string
+  modifiedAt: string
+}
+
+function sessionFileSnapshot(path: string): SessionFileSnapshot | null {
+  try {
+    const stats = statSync(path, { bigint: true })
+    if (!stats.isFile()) return null
+    return {
+      version: `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`,
+      modifiedAt: new Date(Number(stats.mtimeNs / 1_000_000n)).toISOString(),
+    }
+  } catch {
+    return null
+  }
 }
 
 export class SidecarSessionCatalog {
@@ -584,6 +609,9 @@ export class SidecarSessionCatalog {
       persisted: false,
       manager,
       chatReady: false,
+      sessionFile: manager.getSessionFile?.(),
+      sessionVersion: null,
+      closing: false,
     }
     this.active.set(key, entry)
     return {
@@ -650,6 +678,7 @@ export class SidecarSessionCatalog {
     }
     // Open only via the SDK-returned path (D9).
     this.assertCwdStable(params.cwd, pinned, pinResolved)
+    const openedSnapshot = sessionFileSnapshot(match.path)
     const manager = this.sessionManager.open(match.path, undefined, params.cwd)
     const runtime = await this.runtimeFactory(manager, params.cwd)
     if (params.signal?.aborted) {
@@ -674,6 +703,9 @@ export class SidecarSessionCatalog {
       persisted: true,
       manager,
       chatReady: false,
+      sessionFile: match.path,
+      sessionVersion: openedSnapshot?.version ?? null,
+      closing: false,
     }
     this.active.set(activeKey(params.cwd, nativeId), stored)
     return {
@@ -734,13 +766,17 @@ export class SidecarSessionCatalog {
       return { ok: true, sessionId: params.sessionId }
     }
     const entry = active
+    entry.closing = true
+    if (entry.refreshRun) await entry.refreshRun.catch(() => undefined)
+    if (entry.runtimeTransition) await entry.runtimeTransition.catch(() => undefined)
+    if (this.active.get(key) !== entry) return this.closeSession(params)
     // Move out of active immediately so disposeAll never double-disposes this
     // entry (it now lives in the closing map). On failure we move it back into
     // active so tracking is retained for retry; only on success is it dropped.
     this.active.delete(key)
     const closing = Promise.resolve()
       .then(() => this.disposeEntry(entry))
-      .catch((err) => { this.active.set(key, entry); throw err })
+      .catch((err) => { entry.closing = false; this.active.set(key, entry); throw err })
       .finally(() => { this.closing.delete(key) })
     this.closing.set(key, closing)
     await closing
@@ -770,6 +806,9 @@ export class SidecarSessionCatalog {
       persisted: false,
       manager: {} as SessionManagerInstance,
       chatReady: false,
+      sessionFile: undefined,
+      sessionVersion: null,
+      closing: true,
     }
     this.cleanupFailures.set(key, entry)
   }
@@ -781,6 +820,13 @@ export class SidecarSessionCatalog {
   // fails it throws an aggregate describing all rejected entries.
   async disposeAll(): Promise<void> {
     const entries = [...this.active.entries()]
+    for (const [, entry] of entries) entry.closing = true
+    await Promise.allSettled(entries.flatMap(([, entry]) => {
+      const runs: Promise<unknown>[] = []
+      if (entry.refreshRun) runs.push(entry.refreshRun)
+      if (entry.runtimeTransition) runs.push(entry.runtimeTransition)
+      return runs
+    }))
     const cleanupEntries = [...this.cleanupFailures.entries()]
     this.active.clear()
     this.cleanupFailures.clear()
@@ -819,6 +865,71 @@ export class SidecarSessionCatalog {
     return { messages: normalizeTextMessages(entry.runtime.session.state?.messages || [], entry.cwd), status: entry.chatRun ? 'busy' : 'idle' }
   }
 
+  async refreshExternallyModifiedSessions(): Promise<Array<{ sessionId: string; cwd: string }>> {
+    const changed: Array<{ sessionId: string; cwd: string }> = []
+    for (const entry of this.active.values()) {
+      if (!entry.chatReady) continue
+      try {
+        if (await this.refreshEntryIfChanged(entry)) changed.push({ sessionId: entry.nativeId, cwd: entry.cwd })
+      } catch {
+        // Keep the last known-good runtime; a later stable snapshot can retry.
+      }
+    }
+    return changed
+  }
+
+  private async refreshEntryIfChanged(entry: ActiveEntry): Promise<boolean> {
+    if (!entry.sessionFile || entry.chatRun || entry.runtimeTransition || entry.closing) return false
+    if (entry.refreshRun) {
+      await entry.refreshRun
+      return false
+    }
+    const observed = sessionFileSnapshot(entry.sessionFile)
+    if (!observed || observed.version === entry.sessionVersion) return false
+    const refresh = this.reloadEntry(entry, observed)
+    entry.refreshRun = refresh
+    try {
+      return await refresh
+    } finally {
+      if (entry.refreshRun === refresh) entry.refreshRun = undefined
+    }
+  }
+
+  private async reloadEntry(entry: ActiveEntry, observed: SessionFileSnapshot): Promise<boolean> {
+    if (!this.sessionManager) return false
+    const factory = entry.chatReady ? this.chatRuntimeFactory : this.runtimeFactory
+    if (!factory || !entry.sessionFile) return false
+    const manager = this.sessionManager.open(entry.sessionFile, undefined, entry.cwd)
+    if (manager.getSessionId() !== entry.nativeId) throw new Error('session identity changed')
+    const runtime = await factory(manager, entry.cwd)
+    const discard = async () => {
+      try {
+        await this.disposeRuntime(runtime)
+      } catch (err) {
+        this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
+        throw err
+      }
+    }
+    const loaded = sessionFileSnapshot(entry.sessionFile)
+    if (!loaded || loaded.version !== observed.version || entry.chatRun || entry.closing || this.activeEntry(entry.cwd, entry.nativeId) !== entry) {
+      await discard()
+      return false
+    }
+    const previousRuntime = entry.runtime
+    entry.manager = manager
+    entry.runtime = runtime
+    entry.sessionVersion = loaded.version
+    entry.modifiedAt = loaded.modifiedAt
+    entry.messageCount = runtime.session.state?.messages?.length ?? entry.messageCount
+    entry.persisted = true
+    try {
+      await this.disposeRuntime(previousRuntime)
+    } catch {
+      this.retainForCleanup(entry.nativeId, entry.cwd, previousRuntime)
+    }
+    return true
+  }
+
   async chatPrompt(params: { sessionId: string; cwd: string; prompt: string; signal?: AbortSignal; onAccepted?: () => void; onSettled?: () => void }): Promise<{ accepted: true }> {
     const entry = await this.chatEntry(params)
     if (params.signal?.aborted) throw new Error('chat prompt canceled')
@@ -846,9 +957,15 @@ export class SidecarSessionCatalog {
     entry.chatRun = run.then(() => {
       entry.modifiedAt = nowIso()
       entry.messageCount = entry.runtime.session.state?.messages?.length || entry.messageCount
-    }, () => {}).finally(() => {
+    }, () => {}).finally(async () => {
       entry.chatRun = undefined
-      params.onSettled?.()
+      try {
+        await this.refreshEntryIfChanged(entry)
+      } catch {
+        // The current runtime still contains the completed local run.
+      } finally {
+        params.onSettled?.()
+      }
     })
     let removeAbortListener: () => void = () => undefined
     const canceled = new Promise<void>((_, reject) => {
@@ -974,32 +1091,46 @@ export class SidecarSessionCatalog {
     await this.getSession(params)
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (!entry) throw new Error('session not active')
+    await this.refreshEntryIfChanged(entry)
+    if (this.activeEntry(params.cwd, params.sessionId) !== entry) throw new Error('session is closing')
     if (entry.chatReady) return entry
+    if (entry.runtimeTransition) {
+      await entry.runtimeTransition
+      if (entry.chatReady && this.activeEntry(params.cwd, params.sessionId) === entry) return entry
+      throw new Error('chat runtime unavailable')
+    }
     if (!this.chatRuntimeFactory) throw new Error('chat runtime unavailable')
     if (params.signal?.aborted) throw new Error('chat operation canceled')
-    const runtime = await this.chatRuntimeFactory(entry.manager, entry.cwd)
-    if (params.signal?.aborted) {
+    const transition = this.chatRuntimeFactory(entry.manager, entry.cwd).then(async (runtime) => {
+      if (params.signal?.aborted || entry.closing || this.activeEntry(params.cwd, params.sessionId) !== entry) {
+        try {
+          await this.disposeRuntime(runtime)
+        } catch (err) {
+          this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
+          throw err
+        }
+        throw new Error(params.signal?.aborted ? 'chat operation canceled' : 'session is closing')
+      }
       try {
-        await this.disposeRuntime(runtime)
+        await this.disposeRuntime(entry.runtime)
       } catch (err) {
-        this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
+        try {
+          await this.disposeRuntime(runtime)
+        } catch (cleanupErr) {
+          this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
+          throw new Error(`chat runtime replacement failed: ${err instanceof Error ? err.message : String(err)}; replacement cleanup failed: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`)
+        }
         throw err
       }
-      throw new Error('chat operation canceled')
-    }
+      entry.runtime = runtime
+      entry.chatReady = true
+    })
+    entry.runtimeTransition = transition
     try {
-      await this.disposeRuntime(entry.runtime)
-    } catch (err) {
-      try {
-        await this.disposeRuntime(runtime)
-      } catch (cleanupErr) {
-        this.retainForCleanup(entry.nativeId, entry.cwd, runtime)
-        throw new Error(`chat runtime replacement failed: ${err instanceof Error ? err.message : String(err)}; replacement cleanup failed: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`)
-      }
-      throw err
+      await transition
+    } finally {
+      if (entry.runtimeTransition === transition) entry.runtimeTransition = undefined
     }
-    entry.runtime = runtime
-    entry.chatReady = true
     return entry
   }
 }
@@ -1307,6 +1438,8 @@ export class PiBridge {
   private readonly sessionEventGenerations = new Map<string, number>()
   private readonly closedSessions = new Set<string>()
   private eventTail = Promise.resolve()
+  private externalSessionPoll: ReturnType<typeof setInterval> | undefined
+  private externalSessionPollRun: Promise<void> | undefined
 
   constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false) {
     this.catalog = catalog
@@ -1334,6 +1467,13 @@ export class PiBridge {
 
   get capabilities(): SidecarCapabilities {
     return this.caps
+  }
+
+  async dispose(): Promise<void> {
+    this.stopExternalSessionPoll()
+    this.eventSubscriptions.clear()
+    await this.externalSessionPollRun
+    await this.eventTail
   }
 
   async handle(operation: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; body: unknown; ok: boolean }> {
@@ -1453,7 +1593,9 @@ export class PiBridge {
           if (!/^[A-Za-z0-9._:-]{1,128}$/.test(subscriptionId)) {
             return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
           }
+          const startPolling = this.eventSubscriptions.size === 0
           this.eventSubscriptions.add(subscriptionId)
+          if (startPolling) this.startExternalSessionPoll()
           return { status: 200, ok: true, body: { subscribed: true } }
         }
         case 'chat.unsubscribe': {
@@ -1462,6 +1604,7 @@ export class PiBridge {
             return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
           }
           this.eventSubscriptions.delete(subscriptionId)
+          if (this.eventSubscriptions.size === 0) this.stopExternalSessionPoll()
           return { status: 200, ok: true, body: { unsubscribed: true } }
         }
         case 'diagnostics.capabilities':
@@ -1488,7 +1631,7 @@ export class PiBridge {
       if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
       try {
         const { messages } = await this.catalog.chatHistory({ sessionId, cwd })
-        if (this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
+        if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
         const body = { type: 'chat.replaced', sessionId, epoch: this.eventEpoch, sequence, status, messages }
         let encoded = JSON.stringify({ kind: 'event', event: 'pi', body })
         if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {
@@ -1499,6 +1642,28 @@ export class PiBridge {
         // A later snapshot repairs any advisory event failure.
       }
     })
+  }
+
+  private startExternalSessionPoll(): void {
+    if (this.externalSessionPoll) return
+    this.externalSessionPoll = setInterval(() => this.pollExternalSessions(), EXTERNAL_SESSION_POLL_MS)
+    this.externalSessionPoll.unref()
+  }
+
+  private stopExternalSessionPoll(): void {
+    if (!this.externalSessionPoll) return
+    clearInterval(this.externalSessionPoll)
+    this.externalSessionPoll = undefined
+  }
+
+  private pollExternalSessions(): void {
+    if (this.externalSessionPollRun) return
+    const run = this.catalog.refreshExternallyModifiedSessions().then((changed) => {
+      for (const { sessionId, cwd } of changed) this.queueChatReplacement(sessionId, cwd, 'idle')
+    }).finally(() => {
+      if (this.externalSessionPollRun === run) this.externalSessionPollRun = undefined
+    })
+    this.externalSessionPollRun = run
   }
 
   private extractRoots(params: Record<string, unknown>): string[] {
@@ -2153,6 +2318,7 @@ async function main(): Promise<void> {
     await readLines(bridge, broker)
   } finally {
     broker.shutdown()
+    await bridge.dispose()
     await catalog.disposeAll()
   }
 }

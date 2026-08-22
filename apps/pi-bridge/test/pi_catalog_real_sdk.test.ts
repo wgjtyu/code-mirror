@@ -242,6 +242,76 @@ test('real SDK chat history reads restored AgentSession state', async () => {
   }
 })
 
+test('real SDK bridge reloads and emits externally appended session messages', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-external-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-external-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'initial message', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'initial reply' }],
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 6,
+    })
+    const nativeId = manager.getSessionId()
+
+    child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)])
+    writeOp(child, 'subscribe-external', 'chat.subscribe', { subscriptionId: 'external-test' })
+    const subscribed = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(subscribed.body.subscribed, true)
+    writeOp(child, 'history-before-external', 'chat.history', { cwd: projectDir, sessionId: nativeId })
+    const before = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(before.body.messages.length, 2)
+
+    manager.appendMessage({ role: 'user', content: 'external message', timestamp: 7 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'external reply' }],
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 8,
+    })
+
+    const event = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(event.kind, 'event')
+    assert.equal(event.event, 'pi')
+    assert.equal(event.body.type, 'chat.replaced')
+    assert.equal(event.body.sessionId, nativeId)
+    assert.deepEqual(event.body.messages.map((message: { text: string }) => message.text), [
+      'initial message', 'initial reply', 'external message', 'external reply',
+    ])
+
+    writeOp(child, 'history-after-external', 'chat.history', { cwd: projectDir, sessionId: nativeId })
+    const after = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(after.ok, true, JSON.stringify(after))
+    assert.deepEqual(after.body.messages.map((message: { text: string }) => message.text), [
+      'initial message', 'initial reply', 'external message', 'external reply',
+    ])
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
 test('real SDK chat prompt restores a custom local model', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-agent-'))
   const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-project-'))
