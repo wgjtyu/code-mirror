@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: string }>, failListAll = false) {
+function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: string; firstMessage?: string }>, failListAll = false) {
   const sm = {
     store: infos,
     create(cwd: string) {
@@ -30,6 +30,8 @@ function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: strin
         id: i.id,
         cwd: i.cwd,
         name: i.name ?? '',
+        firstMessage: i.firstMessage ?? '',
+        allMessagesText: i.firstMessage ?? '',
         created: new Date('2026-01-01'),
         modified: new Date('2026-01-02'),
         messageCount: 3,
@@ -42,6 +44,8 @@ function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: strin
         id: i.id,
         cwd: i.cwd,
         name: i.name ?? '',
+        firstMessage: i.firstMessage ?? '',
+        allMessagesText: i.firstMessage ?? '',
         created: new Date('2026-01-01'),
         modified: new Date('2026-01-02'),
         messageCount: 3,
@@ -97,6 +101,20 @@ test('createSession fallback title does not expose the workspace name', async ()
 
   assert.equal(created.title, 'Pi session')
   assert.equal(created.title.includes('customer-repository'), false)
+})
+
+test('persisted session list and get use the same first-message title fallback', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([{ id: 'native_empty_name', cwd: 'work/proj', firstMessage: '  Review the deployment logs  ' }])
+  const { factory } = makeRuntimeFactory()
+  catalog.setSessionManager(sm as unknown as never)
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  const listed = await catalog.listSessions('work/proj')
+  assert.equal(listed[0]?.title, 'Review the deployment logs')
+
+  const opened = await catalog.getSession({ cwd: 'work/proj', sessionId: 'native_empty_name' })
+  assert.equal(opened.title, 'Review the deployment logs')
 })
 
 test('closeSession missing session is no-op', async () => {

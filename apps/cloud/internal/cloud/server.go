@@ -950,14 +950,18 @@ func (s *Server) handleListMyShares(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range projects {
 		if s.isPiBackendProject(projects[i]) {
+			if strings.TrimSpace(projects[i].Title) == "" || strings.ContainsAny(projects[i].Title, `/\\`) {
+				projects[i].Title = piProjectTitle(projects[i].Directory)
+			}
 			projects[i].Directory = ""
-			projects[i].Title = "Pi project"
 		}
 	}
 	for i := range sessions {
 		if isPiSessionID(sessions[i].ID) {
+			if strings.TrimSpace(sessions[i].Title) == "" {
+				sessions[i].Title = "Pi session"
+			}
 			sessions[i].Directory = ""
-			sessions[i].Title = "Pi session"
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects, "sessions": sessions})

@@ -363,6 +363,16 @@ interface SessionInfo {
   allMessagesText: string
 }
 
+const MAX_DISPLAY_TITLE_LENGTH = 120
+
+function normalizeDisplayTitle(value: string | undefined): string {
+  return (value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_DISPLAY_TITLE_LENGTH)
+}
+
+function sessionDisplayTitle(info: Pick<SessionInfo, 'name' | 'firstMessage' | 'cwd'>): string {
+  return normalizeDisplayTitle(info.name) || normalizeDisplayTitle(info.firstMessage) || basename(info.cwd || '') || 'Pi session'
+}
+
 function nowIso(): string {
   return new Date().toISOString()
 }
@@ -696,7 +706,7 @@ export class SidecarSessionCatalog {
       nativeId,
       cwd: params.cwd,
       projectId: '',
-      title: match.name || 'Pi session',
+      title: sessionDisplayTitle(match),
       createdAt: match.created.toISOString(),
       modifiedAt: match.modified.toISOString(),
       messageCount: match.messageCount,
@@ -851,7 +861,7 @@ export class SidecarSessionCatalog {
     return {
       nativeId: info.id,
       cwd: info.cwd || '',
-      title: info.name || '',
+      title: sessionDisplayTitle(info),
       messageCount: info.messageCount,
       createdAt: info.created.toISOString(),
       modifiedAt: info.modified.toISOString(),

@@ -587,8 +587,8 @@ func TestPiSessionGrantAcceptance(t *testing.T) {
 	if len(myShares.Projects) != 1 || myShares.Projects[0].ID != projectID {
 		t.Fatalf("list-my-shares should include redacted pi project %s, got %+v", projectID, myShares.Projects)
 	}
-	if myShares.Projects[0].Title != "Pi project" {
-		t.Fatalf("list-my-shares Pi project title = %q, want redacted title", myShares.Projects[0].Title)
+	if myShares.Projects[0].Title != "proj" {
+		t.Fatalf("list-my-shares Pi project title = %q, want directory basename", myShares.Projects[0].Title)
 	}
 
 	rec = httptest.NewRecorder()

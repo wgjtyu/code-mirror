@@ -1141,7 +1141,7 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 		}
 		seen[resolvedID] = struct{}{}
 		validated = append(validated, validatedProject{
-			public: pub{ID: resolvedID, Title: "Pi project", DeviceID: deviceID},
+			public: pub{ID: resolvedID, Title: piProjectTitle(cwd), DeviceID: deviceID},
 			cwd:    cwd,
 		})
 	}
@@ -1173,7 +1173,7 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 	// deterministic derived id (resolvedID == derived id when no row exists).
 	batch := make([]projectMetadata, 0, len(validated))
 	for _, p := range validated {
-		batch = append(batch, projectMetadata{ID: p.public.ID, Worktree: p.cwd})
+		batch = append(batch, projectMetadata{ID: p.public.ID, Worktree: p.cwd, Title: p.public.Title})
 	}
 	if err := s.resources.upsertPiProjectBatch(context.Background(), owner, deviceID, batch); err != nil {
 		zap.L().Error("failed to upsert pi projects", zap.Error(err))

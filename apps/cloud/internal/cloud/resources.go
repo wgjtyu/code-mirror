@@ -1032,6 +1032,7 @@ type projectMetadata struct {
 	ID       string `json:"id"`
 	Worktree string `json:"worktree"`
 	VCS      string `json:"vcs"`
+	Title    string `json:"title"`
 }
 
 // upsertProjectBatch writes one or more project rows inside a single context-
@@ -1114,7 +1115,10 @@ func (s *resourceStore) upsertPiProjectBatch(ctx context.Context, ownerUserID st
 		if id == "" || directory == "" {
 			continue
 		}
-		title := "Pi project"
+		title := strings.TrimSpace(project.Title)
+		if title == "" {
+			title = piProjectTitle(directory)
+		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1129,6 +1133,18 @@ ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
 		}
 	}
 	return tx.Commit()
+}
+
+func piProjectTitle(directory string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(directory), `/\\`)
+	trimmed = strings.ReplaceAll(trimmed, `\`, "/")
+	if index := strings.LastIndexByte(trimmed, '/'); index >= 0 {
+		trimmed = trimmed[index+1:]
+	}
+	if trimmed == "" || (len(trimmed) == 2 && trimmed[1] == ':') {
+		return "Pi project"
+	}
+	return trimmed
 }
 
 // upsertSessions keeps omitted parent fields sparse unless the caller has a complete
