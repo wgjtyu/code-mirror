@@ -868,6 +868,9 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 		}
 		session.AccessRole = s.sessionAccessRole(user, session)
 		if session.AccessRole != "" {
+			if isPiSessionID(session.ID) {
+				session.Directory = "pi-project:" + session.ProjectID
+			}
 			visible = append(visible, session)
 			visibleSessionIDs = append(visibleSessionIDs, session.ID)
 			visibleProjectIDs = append(visibleProjectIDs, session.ProjectID)

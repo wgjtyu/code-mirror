@@ -551,7 +551,7 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
 	for _, meta := range metas {
 		card := protocol.SessionCatalogCard{
-			ID: meta.ID, Title: meta.Title, Directory: meta.Cwd, ProjectID: meta.ProjectID,
+			ID: meta.ID, Title: meta.Title, Directory: "pi-project:" + meta.ProjectID, ProjectID: meta.ProjectID,
 			UpdatedAt: meta.ModifiedAt.Format(time.RFC3339Nano), CreatedAt: meta.CreatedAt.Format(time.RFC3339Nano),
 			LastActivityAt: meta.ModifiedAt.Format(time.RFC3339Nano), LastActivityTime: meta.ModifiedAt.UnixMilli(),
 		}
