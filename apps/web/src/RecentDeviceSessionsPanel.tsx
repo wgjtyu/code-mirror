@@ -30,6 +30,7 @@ export type RecentDeviceSessionsEventState =
 
 type RecentDeviceSessionsPanelProps = {
   deviceId: string;
+  allDevices?: boolean;
   sessionResources: SessionResource[];
   projectResources: ProjectResource[];
   eventState: RecentDeviceSessionsEventState;
@@ -37,6 +38,7 @@ type RecentDeviceSessionsPanelProps = {
 
 export function RecentDeviceSessionsPanel({
   deviceId,
+  allDevices = false,
   sessionResources,
   projectResources,
   eventState,
@@ -56,34 +58,46 @@ export function RecentDeviceSessionsPanel({
   const pendingPermissions = useWebStore((state) => state.pendingPermissions);
   const pendingQuestions = useWebStore((state) => state.pendingQuestions);
   const [cached, setCached] = useState<Record<string, MessageBundle[]>>({});
-  const runtimeSessions: SessionResource[] = Object.entries(
-    sessionsByProjectKey,
-  )
-    .filter(([key]) => key.startsWith(`${deviceId}:`))
-    .flatMap(([key, sessions]) =>
-      sessions.map((session: Session) => ({
+  const scopedDeviceIds = allDevices
+    ? devices.map((device) => device.id)
+    : [deviceId];
+  const runtimeSessionsByDevice = new Map<string, SessionResource[]>();
+  for (const [key, sessions] of Object.entries(sessionsByProjectKey)) {
+    const separator = key.indexOf(":");
+    const runtimeDeviceId = separator >= 0 ? key.slice(0, separator) : "";
+    if (!scopedDeviceIds.includes(runtimeDeviceId)) continue;
+    const directory = separator >= 0 ? key.slice(separator + 1) : "";
+    const current = runtimeSessionsByDevice.get(runtimeDeviceId) || [];
+    current.push(
+      ...sessions.map((session: Session) => ({
         ...session,
-        deviceId,
-        directory: session.directory || key.slice(deviceId.length + 1),
+        deviceId: runtimeDeviceId,
+        directory: session.directory || directory,
         ownerUserId: "",
         seenAt: "",
       })),
     );
-  const cacheKeys = recentSessionCacheKeys(
-    deviceId,
-    sessionResources,
-    projectResources,
-    runtimeSessions,
+    runtimeSessionsByDevice.set(runtimeDeviceId, current);
+  }
+  const cacheKeys = scopedDeviceIds.flatMap((scopedDeviceId) =>
+    recentSessionCacheKeys(
+      scopedDeviceId,
+      sessionResources,
+      projectResources,
+      runtimeSessionsByDevice.get(scopedDeviceId) || [],
+    ),
   );
-  const candidates = recentSessionCandidates(
-    deviceId,
-    sessionResources,
-    Date.now(),
-    projectResources,
-    runtimeSessions,
-    { ...cached, ...runtime },
-    observedActivity,
-  );
+  const candidates = scopedDeviceIds.flatMap((scopedDeviceId) =>
+    recentSessionCandidates(
+      scopedDeviceId,
+      sessionResources,
+      Date.now(),
+      projectResources,
+      runtimeSessionsByDevice.get(scopedDeviceId) || [],
+      { ...cached, ...runtime },
+      observedActivity,
+    ),
+  ).sort((a, b) => b.activityTime - a.activityTime || a.deviceId!.localeCompare(b.deviceId!));
   useEffect(() => {
     let canceled = false;
     void Promise.all(
@@ -100,6 +114,7 @@ export function RecentDeviceSessionsPanel({
   const projects = new Map(
     projectResources.map((project) => [project.id, project]),
   );
+  const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
   const deviceIsOnline = devices.some(
     (device) => device.id === deviceId && device.online,
   );
@@ -122,7 +137,8 @@ export function RecentDeviceSessionsPanel({
             </Text>
           ) : (
             candidates.map((session) => {
-              const key = `${deviceId}:${session.id}`;
+              const sessionDeviceId = session.deviceId || deviceId;
+              const key = `${sessionDeviceId}:${session.id}`;
               const messages = Object.prototype.hasOwnProperty.call(
                 runtime,
                 key,
@@ -139,7 +155,7 @@ export function RecentDeviceSessionsPanel({
                 projects.get(session.projectId)?.directory ||
                 session.directory ||
                 "";
-              const projectKey = projectPath ? `${deviceId}:${projectPath}` : "";
+              const projectKey = projectPath ? `${sessionDeviceId}:${projectPath}` : "";
               const runtimeStatus = statusVisible
                 ? projectKey
                   ? runtimeStatusByProjectKey[projectKey]?.[session.id]
@@ -147,7 +163,7 @@ export function RecentDeviceSessionsPanel({
                 : undefined;
               const pendingCount = projectPath
                 ? pendingCountForDeviceSession(
-                    deviceId,
+                    sessionDeviceId,
                     session.id,
                     projectPath,
                     pendingPermissions,
@@ -172,7 +188,7 @@ export function RecentDeviceSessionsPanel({
                   component={Link}
                   to={chatPath(deviceId, session.projectId, session.id)}
                   state={{
-                     returnTo: recentSessionsPath(deviceId),
+                     returnTo: recentSessionsPath(sessionDeviceId),
                   }}
                   withBorder
                   p="sm"
@@ -187,6 +203,7 @@ export function RecentDeviceSessionsPanel({
                     className="recent-session-header"
                   >
                     <Text fw={600} className="recent-session-title">
+                      {allDevices && `${deviceNames.get(sessionDeviceId) || sessionDeviceId} / `}
                       {projectDisplayName(
                         projects.get(session.projectId),
                         session.directory,

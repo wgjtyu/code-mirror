@@ -674,8 +674,11 @@ export function App() {
   };
   useEffect(() => {
     const recentRoute = currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute : null;
+    const allDevicesRoute = currentRoute?.name === "devices";
     const deviceId = recentRoute?.deviceId || "";
-    const identity = `${recentRoute?.name || ""}:${deviceId}`;
+    const identity = allDevicesRoute
+      ? `devices:${devices.map((device) => device.id).sort().join(",")}`
+      : `${recentRoute?.name || ""}:${deviceId}`;
     if (recentActivationRef.current.identity === identity && !recentActivationRef.current.controller?.signal.aborted) return;
     recentActivationRef.current.controller?.abort();
     recentDiscoveryRef.current = "";
@@ -683,33 +686,40 @@ export function App() {
     recentActivationRef.current = {
       identity,
       key: recentActivationRef.current.key + 1,
-      controller: deviceId ? new AbortController() : null,
+      controller: deviceId || allDevicesRoute ? new AbortController() : null,
     };
-    if (!deviceId) {
+    if (!deviceId && !allDevicesRoute) {
       recentDiscoveryRef.current = "";
       return;
     }
     return () => {
       if (recentActivationRef.current.identity === identity) recentActivationRef.current.controller?.abort();
     };
-  }, [currentRoute?.name, currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute?.deviceId : ""]);
+  }, [currentRoute?.name, currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute?.deviceId : "", devices]);
   useEffect(() => {
     const recentRoute = currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute : null;
     const deviceId = recentRoute?.deviceId || "";
-    const identity = `${recentRoute?.name || ""}:${deviceId}`;
-    if (!deviceId || !recentActivationRef.current.controller) return;
-    const key = recentDiscoveryKeyFor(deviceId);
+    const allDevicesRoute = currentRoute?.name === "devices";
+    const deviceIds = allDevicesRoute ? devices.map((device) => device.id) : deviceId ? [deviceId] : [];
+    const identity = allDevicesRoute
+      ? `devices:${deviceIds.slice().sort().join(",")}`
+      : `${recentRoute?.name || ""}:${deviceId}`;
+    if (deviceIds.length === 0 || !recentActivationRef.current.controller) return;
+    const keys = deviceIds.map(recentDiscoveryKeyFor).filter(Boolean);
+    const key = keys.join("|");
     if (!key) return;
     if (recentDiscoveryRef.current === key) return;
     const pass = ++recentDiscoveryPassRef.current;
     recentDiscoveryRef.current = key;
-    void discoverRecentDeviceSessionsRef.current(deviceId, {
-      signal: recentActivationRef.current.controller.signal,
-      activationKey: String(recentActivationRef.current.key),
-    }).then((complete) => {
-      handleRecentDiscoverySettled(pass, identity, key, complete);
+    void Promise.all(deviceIds.map((currentDeviceId) =>
+      discoverRecentDeviceSessionsRef.current(currentDeviceId, {
+        signal: recentActivationRef.current.controller!.signal,
+        activationKey: String(recentActivationRef.current.key),
+      }),
+    )).then((results) => {
+      handleRecentDiscoverySettled(pass, identity, key, results.every(Boolean));
     });
-  }, [currentRoute?.name, currentRoute && (currentRoute.name === "recentSessions" || currentRoute.name === "projects" ? currentRoute.deviceId : ""), projectResources]);
+  }, [currentRoute?.name, currentRoute && (currentRoute.name === "recentSessions" || currentRoute.name === "projects" ? currentRoute.deviceId : ""), projectResources, devices]);
   useEffect(() => {
     const recentRoute = currentRoute?.name === "recentSessions" || currentRoute?.name === "projects" ? currentRoute : null;
     const deviceId = recentRoute?.deviceId || "";

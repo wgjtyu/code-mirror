@@ -44,7 +44,12 @@ export function ConsoleLayout({
       <Container fluid px={{ base: "md", sm: "xl" }} py={{ base: "md", sm: "xl" }}>
         {isMobileConsole ? (
           <Box className="mobile-console-pane">
-            {children}
+            {desktopPane === "devices" ? (
+              <>
+                {children}
+                <RecentDeviceSessionsPanel {...recentDeviceSessionsProps} allDevices />
+              </>
+            ) : children}
           </Box>
         ) : (
           <Box className="console-grid">
@@ -53,7 +58,7 @@ export function ConsoleLayout({
               {(desktopPane === "projects" || desktopPane === "recent") && <ProjectPanel {...desktopProjectPanelProps} />}
               {desktopPane === "sessions" && <SessionList {...sessionListProps} title={desktopSessionTitle} />}
             </Box>
-            {desktopPane === "recent" || desktopPane === "projects" ? <RecentDeviceSessionsPanel {...recentDeviceSessionsProps} /> : <ChatPanel {...chatPanelProps} />}
+            {desktopPane === "recent" || desktopPane === "projects" || desktopPane === "devices" ? <RecentDeviceSessionsPanel {...recentDeviceSessionsProps} allDevices={desktopPane === "devices"} /> : <ChatPanel {...chatPanelProps} />}
           </Box>
         )}
       </Container>

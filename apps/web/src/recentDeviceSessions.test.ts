@@ -51,6 +51,19 @@ describe("recent device sessions", () => {
     expect(recentSessionCandidates("dev_1", [], now, projects, [piSession]).map(({ id }) => id)).toEqual(["pis_catalog"]);
   });
 
+  it("keeps sessions scoped when aggregating multiple devices", () => {
+    const otherProjects: ProjectResource[] = [
+      ...projects,
+      { ...projects[0], id: "project-2", deviceId: "dev_2", directory: "/app-2" },
+    ];
+    const sessions = [
+      session("dev-1-session"),
+      { ...session("dev-2-session"), deviceId: "dev_2", projectId: "project-2", directory: "/app-2" },
+    ];
+    expect(recentSessionCandidates("dev_1", sessions, now, otherProjects).map(({ id }) => id)).toEqual(["dev-1-session"]);
+    expect(recentSessionCandidates("dev_2", sessions, now, otherProjects).map(({ id }) => id)).toEqual(["dev-2-session"]);
+  });
+
   it("uses message time for activity and stable project/id tie breaks", () => {
     const result = recentSessionCandidates("dev_1", [session("b"), session("a")], now, projects, [], {
       "dev_1:a": [message("new", now - 10)],
