@@ -96,6 +96,7 @@ function mergedSessionResources(
   for (const session of union) {
     if (session.deviceId !== deviceId) continue;
     const existing = byKey.get(`${deviceId}:${session.id}`);
+    if (!existing && !session.id.startsWith("pis_")) continue;
     const project = existing
       ? projectResources.find(
           (item) => item.id === existing.projectId && item.deviceId === deviceId,

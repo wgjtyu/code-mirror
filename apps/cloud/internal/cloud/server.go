@@ -847,7 +847,7 @@ func (s *Server) handleListResourceSessions(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
 		return
 	}
-	sessions, err := s.resources.listSessions()
+	sessions, err := s.resources.listSessionsAll()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "sessions_list_failed", err.Error())
 		return

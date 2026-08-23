@@ -1019,6 +1019,23 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	if len(recentResp.Items) != 1 || recentResp.Items[0].Title != "Recent Pi session" {
 		t.Fatalf("Pi recent session catalog = %+v", recentResp.Items)
 	}
+	resourceSessions := listResourceSessionsForTest(t, server, adminCookie)
+	var recentResource *sessionResource
+	for i := range resourceSessions {
+		if strings.HasPrefix(resourceSessions[i].ID, protocol.PiSessionIDPrefix) {
+			recentResource = &resourceSessions[i]
+			break
+		}
+	}
+	if recentResource == nil {
+		t.Fatalf("resource sessions omitted Pi catalog session: %+v", resourceSessions)
+	}
+	if recentResource.DeviceID != piDev.ID || recentResource.ProjectID != preservedID || recentResource.Title != "Recent Pi session" || recentResource.ParentState != "root" || recentResource.LastActivityTime == 0 {
+		t.Fatalf("Pi resource session = %+v", recentResource)
+	}
+	if recentResource.Directory != "pi-project:"+preservedID || strings.Contains(recentResource.Directory, dir) {
+		t.Fatalf("Pi resource session leaked native directory: %+v", recentResource)
+	}
 
 	// No ghost resource row should have been created.
 	var ghostCount int

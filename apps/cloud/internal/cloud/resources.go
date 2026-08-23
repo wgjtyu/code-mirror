@@ -585,6 +585,51 @@ ORDER BY s.seen_at DESC, s.title, s.id`)
 	return sessions, rows.Err()
 }
 
+func (s *resourceStore) listPiSessions() ([]sessionResource, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	rows, err := s.db.Query(`
+SELECT ps.id, ps.device_id, COALESCE(ps.project_id, ''), ps.owner_user_id, COALESCE(ps.cwd, ''), COALESCE(ps.title, ''), ps.modified_at, ps.seen_at
+FROM pi_sessions ps
+ORDER BY ps.seen_at DESC, ps.title, ps.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []sessionResource
+	for rows.Next() {
+		var session sessionResource
+		var modifiedAtText string
+		var seenAtText string
+		if err := rows.Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &modifiedAtText, &seenAtText); err != nil {
+			return nil, err
+		}
+		session.UpdatedAt = modifiedAtText
+		if modifiedAt, err := time.Parse(time.RFC3339Nano, modifiedAtText); err == nil {
+			session.LastActivityTime = modifiedAt.UnixMilli()
+		}
+		session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
+		session.ParentState = "root"
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
+func (s *resourceStore) listSessionsAll() ([]sessionResource, error) {
+	sessions, err := s.listSessions()
+	if err != nil {
+		return nil, err
+	}
+	piSessions, err := s.listPiSessions()
+	if err != nil {
+		return nil, err
+	}
+	sessions = append(sessions, piSessions...)
+	sortSessionResources(sessions)
+	return sessions, nil
+}
+
 func (s *resourceStore) listOwnedSharedSessions(ownerUserID string) ([]sessionResource, error) {
 	if s == nil || s.db == nil || ownerUserID == "" {
 		return nil, nil
@@ -665,6 +710,11 @@ func (s *resourceStore) listOwnedSharedSessionsAll(ownerUserID string) ([]sessio
 		return nil, err
 	}
 	sessions = append(sessions, piSessions...)
+	sortSessionResources(sessions)
+	return sessions, nil
+}
+
+func sortSessionResources(sessions []sessionResource) {
 	sort.Slice(sessions, func(i, j int) bool {
 		if !sessions[i].SeenAt.Equal(sessions[j].SeenAt) {
 			return sessions[i].SeenAt.After(sessions[j].SeenAt)
@@ -674,7 +724,6 @@ func (s *resourceStore) listOwnedSharedSessionsAll(ownerUserID string) ([]sessio
 		}
 		return sessions[i].ID < sessions[j].ID
 	})
-	return sessions, nil
 }
 
 func (s *resourceStore) projectByID(projectID string) (projectResource, error) {
