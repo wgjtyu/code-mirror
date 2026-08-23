@@ -732,12 +732,19 @@ func TestPiProjectHiddenFromGenericOpenCodeRoutes(t *testing.T) {
 		t.Fatalf("insert pi project: %v", err)
 	}
 
-	// Generic list must exclude the Pi project.
+	// Resource list includes the Pi project with an opaque workspace key.
 	projects := listResourceProjectsForTest(t, server, adminCookie)
+	found := false
 	for _, p := range projects {
 		if p.ID == projectID {
-			t.Fatalf("Pi project %q leaked into generic project list", projectID)
+			found = true
+			if p.Directory != "pi-project:"+projectID {
+				t.Fatalf("Pi project directory = %q, want opaque workspace key", p.Directory)
+			}
 		}
+	}
+	if !found {
+		t.Fatalf("Pi project %q missing from resource list", projectID)
 	}
 
 	// Generic resolve must 404 the Pi project.

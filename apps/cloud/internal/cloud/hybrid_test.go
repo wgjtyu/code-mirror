@@ -267,7 +267,7 @@ func TestHybridSameDeviceDistinctProjectRowsAndGrants(t *testing.T) {
 		t.Fatal("Pi project should have the Pi grant")
 	}
 
-	// Generic list excludes the Pi project but includes the OpenCode project.
+	// Resource list includes both projects, with the Pi workspace path redacted.
 	projects := listResourceProjectsForTest(t, server, adminCookie)
 	var sawOC, sawPi bool
 	for _, p := range projects {
@@ -281,8 +281,8 @@ func TestHybridSameDeviceDistinctProjectRowsAndGrants(t *testing.T) {
 	if !sawOC {
 		t.Fatal("OpenCode project missing from generic list")
 	}
-	if sawPi {
-		t.Fatal("Pi project leaked into generic list")
+	if !sawPi {
+		t.Fatal("Pi project missing from resource list")
 	}
 }
 
