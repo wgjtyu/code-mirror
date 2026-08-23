@@ -66,7 +66,7 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
       column-rule: 0.25mm solid #dbeafe;
     }
     .print-markdown-content pre, .print-markdown-content table, .print-markdown-content blockquote,
-    .print-markdown-content ul, .print-markdown-content ol { break-inside: avoid; }
+    .print-markdown-content li { break-inside: avoid; }
     .print-markdown-content h1, .print-markdown-content h2, .print-markdown-content h3, .print-markdown-content h4 {
       break-after: avoid-column;
       page-break-after: avoid;
