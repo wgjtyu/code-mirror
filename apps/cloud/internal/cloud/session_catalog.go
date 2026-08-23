@@ -468,9 +468,12 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 	response, err := tunnel.request(ctx, protocol.Envelope{
 		Method:      http.MethodPost,
 		Path:        "/cm/coding-agent",
-		ProjectPath: project.Directory,
+		CloudOrigin: true,
 		Target:      protocol.RouteTargetPi,
+		ProjectPath: project.Directory,
+		ProjectID:   project.ID,
 		Body:        body,
+		TimeoutMS:   30000,
 	})
 	if err != nil {
 		zap.L().Warn("pi_recent_catalog_failed",
