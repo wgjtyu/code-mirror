@@ -74,7 +74,13 @@ function mergedSessionResources(
     const hasKnownEmptyParent = (["parentID", "parentId", "parent_id"] as const).some(
       (key) => key in session && session[key] === "",
     );
-    if (session.parentState !== "root" && !hasKnownEmptyParent) continue;
+    // Pi catalog sessions do not include parent metadata; they are root sessions
+    // unless the catalog explicitly marks them otherwise.
+    if (
+      session.parentState !== "root" &&
+      !hasKnownEmptyParent &&
+      !session.id.startsWith("pis_")
+    ) continue;
     if (session.parentState === "child" || session.parentState === "unknown") continue;
     const project = session.projectId
       ? projectResources.find(
