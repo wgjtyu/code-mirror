@@ -69,7 +69,7 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	catalog, fullCatalogRevision, _, err := s.requestSessionCatalog(r.Context(), deviceID, project)
+	catalog, fullCatalogRevision, _, err := s.requestSessionCatalog(r.Context(), user, deviceID, project)
 	if err != nil {
 		status, code := tunnelHTTPError(err)
 		if errors.Is(err, errAgentOffline) {
@@ -234,11 +234,6 @@ var (
 func (s *Server) projectSessionListRequest(user User, r *http.Request) (projectResource, string, string, int, *sessionCatalogCursor, error) {
 	project, err := s.resources.projectByID(r.PathValue("id"))
 	deviceID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
-	// A Pi project must not surface through the generic OpenCode session route;
-	// return the same non-disclosing 404 as the other generic project routes.
-	if err == nil && s.isPiBackendProject(project) {
-		return projectResource{}, "", "", 0, nil, errProjectNotFound
-	}
 	if err != nil || deviceID == "" || project.DeviceID != deviceID || s.projectAccessRole(user, project) == "" {
 		return projectResource{}, "", "", 0, nil, errProjectNotFound
 	}
@@ -274,13 +269,16 @@ func sessionCatalogCursorStale(cursor *sessionCatalogCursor, catalogRevision str
 	return cursor != nil && (cursor.CatalogRevision != catalogRevision || cursor.PreferenceRevision != preferenceRevision || cursor.VisibilityRevision != visibilityRevision)
 }
 
-func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, project projectResource) (protocol.SessionCatalog, string, *agentTunnel, error) {
+func (s *Server) requestSessionCatalog(parent context.Context, user User, deviceID string, project projectResource) (protocol.SessionCatalog, string, *agentTunnel, error) {
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
 		return protocol.SessionCatalog{}, "", nil, errAgentOffline
 	}
 	ctx, cancel := context.WithTimeout(parent, opencodeLargeMessageRPCTimeout)
 	defer cancel()
+	if s.isPiBackendProject(project) {
+		return s.requestPiSessionCatalog(ctx, user, deviceID, project, tunnel)
+	}
 	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/cm/session-catalog", ProjectPath: project.Directory, Target: protocol.RouteTargetOpencode})
 	if err != nil {
 		return protocol.SessionCatalog{}, "", tunnel, err
@@ -401,6 +399,67 @@ func (s *Server) requestSessionCatalog(parent context.Context, deviceID string, 
 		return protocol.SessionCatalog{}, "", tunnel, err
 	}
 	return catalog, fullRevision, tunnel, nil
+}
+
+func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceID string, project projectResource, tunnel *agentTunnel) (protocol.SessionCatalog, string, *agentTunnel, error) {
+	owner := s.devices.ownerUserID(deviceID)
+	authCtx := piAuthContext{
+		projectID:     project.ID,
+		projectPath:   project.Directory,
+		deviceOwner:   owner,
+		projectViewer: s.projectDirectAccessRole(user, project) != "",
+	}
+	if !authCtx.projectViewer {
+		authCtx.grantedSessions = s.resources.piSessionGrantsForProject(user.ID, project.ID)
+	}
+	body, err := json.Marshal(map[string]string{"operation": protocol.PiOpSessionList, "cwd": project.Directory})
+	if err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+	}
+	response, err := tunnel.request(ctx, protocol.Envelope{
+		Method:      http.MethodPost,
+		Path:        "/cm/coding-agent",
+		ProjectPath: project.Directory,
+		Target:      protocol.RouteTargetPi,
+		Body:        body,
+	})
+	if err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	if !response.OK || len(response.Body) > int(protocol.MaxSessionCatalogBodyBytes) || !hasNonNullJSONMember(response.Body, "sessions") {
+		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+	}
+	var results protocol.PiSessionListResults
+	if err := decodeSidecarResponse(&results, response.Body); err != nil || len(results.Sessions) > maxPiListItems {
+		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+	}
+	metas := make([]*piSessionRow, 0, len(results.Sessions))
+	seen := make(map[string]struct{}, len(results.Sessions))
+	for _, session := range results.Sessions {
+		meta := s.canonicalizePiSessionFromSidecar(deviceID, authCtx, session)
+		if meta == nil {
+			return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+		}
+		if _, exists := seen[meta.ID]; exists {
+			return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+		}
+		seen[meta.ID] = struct{}{}
+		metas = append(metas, meta)
+	}
+	if err := s.upsertAndReconcilePiSessions(deviceID, authCtx, metas); err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
+	for _, meta := range metas {
+		card := protocol.SessionCatalogCard{
+			ID: meta.ID, Title: meta.Title, Directory: meta.Cwd, ProjectID: meta.ProjectID,
+			UpdatedAt: meta.ModifiedAt.Format(time.RFC3339Nano), CreatedAt: meta.CreatedAt.Format(time.RFC3339Nano),
+			LastActivityAt: meta.ModifiedAt.Format(time.RFC3339Nano), LastActivityTime: meta.ModifiedAt.UnixMilli(),
+		}
+		cards = append(cards, card)
+	}
+	revision := sessionCatalogPublicRevision(cards)
+	return protocol.SessionCatalog{Sessions: cards, Revision: revision}, revision, tunnel, nil
 }
 
 func equalStringSlices(left, right []string) bool {

@@ -1001,6 +1001,25 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 		t.Fatalf("owner project.list omitted project modified time: %+v", ownerResp.Projects[0])
 	}
 
+	recentRec := httptest.NewRecorder()
+	recentReq := httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+preservedID+"/sessions?deviceId="+piDev.ID, nil)
+	recentReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(recentRec, recentReq)
+	if recentRec.Code != http.StatusOK {
+		t.Fatalf("Pi recent session catalog status = %d (body: %s)", recentRec.Code, recentRec.Body.String())
+	}
+	var recentResp struct {
+		Items []struct {
+			Title string `json:"title"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(recentRec.Body).Decode(&recentResp); err != nil {
+		t.Fatalf("decode Pi recent session catalog: %v", err)
+	}
+	if len(recentResp.Items) != 1 || recentResp.Items[0].Title != "Recent Pi session" {
+		t.Fatalf("Pi recent session catalog = %+v", recentResp.Items)
+	}
+
 	// No ghost resource row should have been created.
 	var ghostCount int
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM opencode_projects WHERE device_id = ? AND id = ?", piDev.ID, derivedID).Scan(&ghostCount); err != nil {
@@ -1129,6 +1148,8 @@ func (a *preservedIDFakeAgent) serve(ws *websocket.Conn) {
 					title = "project"
 				}
 				resp.Body = json.RawMessage(`{"session":{"nativeId":"` + a.nativeID + `","cwd":"` + a.dir + `","title":"` + title + `","messageCount":0,"createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z","persisted":false,"active":true}}`)
+			} else if err == nil && cmd.Operation == protocol.PiOpSessionList {
+				resp.Body = json.RawMessage(`{"sessions":[{"nativeId":"` + a.nativeID + `","cwd":"` + a.dir + `","title":"Recent Pi session","messageCount":2,"createdAt":"2024-03-01T00:00:00Z","modifiedAt":"2024-03-04T05:06:07Z","persisted":true,"active":false}]}`)
 			} else {
 				resp.Body = json.RawMessage(`{"sessions":[]}`)
 			}

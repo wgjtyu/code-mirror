@@ -653,7 +653,7 @@ func TestSessionCatalogDoesNotFallbackForOtherAgentFailures(t *testing.T) {
 					_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: false, Status: status, Error: "failed"})
 				}
 			}()
-			if _, _, _, err := server.requestSessionCatalog(ctx, device.ID, project); !errors.Is(err, errInvalidSessionCatalog) {
+			if _, _, _, err := server.requestSessionCatalog(ctx, User{}, device.ID, project); !errors.Is(err, errInvalidSessionCatalog) {
 				t.Fatalf("error = %v", err)
 			}
 			if request := <-requests; request.Path != "/cm/session-catalog" {

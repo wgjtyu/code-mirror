@@ -1054,9 +1054,8 @@ func TestAdminDisableSerializesWithInFlightCodingAgent(t *testing.T) {
 }
 
 // TestGenericRoutesFilterPiProjects verifies that Pi backend projects are
-// filtered from every generic OpenCode route, including
-// GET /api/resources/projects/{id}/sessions, returning the same non-disclosing
-// 404 as the other generic project routes (req #3).
+// filtered from generic OpenCode project routes while the shared session
+// catalog endpoint remains available for Pi Recent Sessions.
 func TestGenericRoutesFilterPiProjects(t *testing.T) {
 	server := newTestServerWithDB(t)
 	adminCookie := login(t, server)
@@ -1069,13 +1068,14 @@ func TestGenericRoutesFilterPiProjects(t *testing.T) {
 		t.Fatalf("insert project: %v", err)
 	}
 
-	// The generic session route must return 404 (non-disclosing) for a Pi project.
+	// The shared session catalog route reaches the Pi backend; without an agent
+	// it reports the backend availability error rather than hiding the project.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/resources/projects/"+projectID+"/sessions?deviceId="+dev.ID, nil)
 	req.AddCookie(adminCookie)
 	server.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /projects/{id}/sessions status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /projects/{id}/sessions status = %d, want 503 (body: %s)", rec.Code, rec.Body.String())
 	}
 
 	// The generic resolve route must also return 404 for a Pi project.
