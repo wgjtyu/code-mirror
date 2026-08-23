@@ -80,6 +80,7 @@ export type SidecarOperation =
 
 export interface PiProjectResult {
   cwd: string
+  modifiedAt?: string
 }
 
 export interface PiSessionResult {
@@ -423,7 +424,7 @@ export class SidecarSessionCatalog {
       .map((root) => this.realpathOrNull(root.replace(/\/+$/, '')))
       .filter((r): r is string => r !== null)
     const seen = new Set<string>(resolvedRoots)
-    const results: PiProjectResult[] = resolvedRoots.map((cwd) => ({ cwd }))
+    const modifiedAtByCwd = new Map<string, string>()
     if (this.sessionManager) {
       const infos = await this.sessionManager.listAll()
       for (const info of infos) {
@@ -432,12 +433,15 @@ export class SidecarSessionCatalog {
         const resolved = this.realpathOrNull(cwd)
         if (!resolved) continue
         if (!this.underAnyRoot(resolved, resolvedRoots)) continue
-        if (seen.has(resolved)) continue
+        const modifiedAt = info.modified?.toISOString()
+        if (modifiedAt && (!modifiedAtByCwd.has(resolved) || modifiedAt > modifiedAtByCwd.get(resolved)!)) {
+          modifiedAtByCwd.set(resolved, modifiedAt)
+        }
         seen.add(resolved)
-        results.push({ cwd: resolved })
       }
     }
-    return results
+    return resolvedRoots.map((cwd) => ({ cwd, ...(modifiedAtByCwd.has(cwd) ? { modifiedAt: modifiedAtByCwd.get(cwd) } : {}) }))
+      .concat([...seen].filter((cwd) => !resolvedRoots.includes(cwd)).map((cwd) => ({ cwd, ...(modifiedAtByCwd.has(cwd) ? { modifiedAt: modifiedAtByCwd.get(cwd) } : {}) })))
   }
 
   setChatRuntimeFactory(factory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>): void {

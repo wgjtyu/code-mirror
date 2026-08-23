@@ -985,7 +985,6 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	var ownerResp struct {
 		Projects []struct {
 			ID        string `json:"id"`
-			CreatedAt string `json:"createdAt"`
 			UpdatedAt string `json:"updatedAt"`
 		} `json:"projects"`
 	}
@@ -998,8 +997,8 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	if ownerResp.Projects[0].ID != preservedID {
 		t.Fatalf("owner project.list returned id = %q, want preserved %q (derived would be %q)", ownerResp.Projects[0].ID, preservedID, derivedID)
 	}
-	if ownerResp.Projects[0].CreatedAt == "" || ownerResp.Projects[0].UpdatedAt == "" {
-		t.Fatalf("owner project.list omitted project times: %+v", ownerResp.Projects[0])
+	if ownerResp.Projects[0].UpdatedAt == "" {
+		t.Fatalf("owner project.list omitted project modified time: %+v", ownerResp.Projects[0])
 	}
 
 	// No ghost resource row should have been created.
@@ -1123,7 +1122,7 @@ func (a *preservedIDFakeAgent) serve(ws *websocket.Conn) {
 		if env.Path == "/cm/coding-agent" {
 			var cmd protocol.PiAgentCommand
 			if err := json.Unmarshal(env.Body, &cmd); err == nil && cmd.Operation == protocol.PiOpProjectList {
-				resp.Body = json.RawMessage(`{"projects":[{"cwd":"` + a.dir + `"}]}`)
+				resp.Body = json.RawMessage(`{"projects":[{"cwd":"` + a.dir + `","modifiedAt":"2024-03-04T05:06:07.000Z"}]}`)
 			} else if err == nil && cmd.Operation == protocol.PiOpSessionCreate {
 				title := cmd.Title
 				if title == "" {

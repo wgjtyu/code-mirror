@@ -517,7 +517,7 @@ export function useRouteHydration({
           directory: piProjectWorkspaceKey(project.id),
           title: project.title,
           accessRole: project.accessRole,
-          createdAt: project.createdAt || "",
+          createdAt: "",
           updatedAt: project.updatedAt || "",
         })),
       );
@@ -531,8 +531,8 @@ export function useRouteHydration({
           worktree: piProjectWorkspaceKey(project.id),
           title: project.title,
           accessRole: project.accessRole,
-          ...(project.updatedAt || project.createdAt ? {
-            time: { initialized: Date.parse(project.updatedAt || "") || Date.parse(project.createdAt || "") },
+          ...(project.updatedAt ? {
+            time: { initialized: Date.parse(project.updatedAt) || undefined },
           } : {}),
         })),
       ]);
@@ -699,7 +699,7 @@ export function useRouteHydration({
               directory: piProjectWorkspaceKey(piProject.id),
               title: piProject.title,
               accessRole: piProject.accessRole,
-              createdAt: piProject.createdAt || "",
+              createdAt: "",
               updatedAt: piProject.updatedAt || "",
             }
           : project;

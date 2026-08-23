@@ -42,7 +42,7 @@ afterEach(() => {
 describe("piCodingAgent api", () => {
   it("posts project.list with only operation field", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ projects: [{ id: "proj_x", deviceId: "dev_1", title: "Pi project", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" }] }), { status: 200 }),
+      new Response(JSON.stringify({ projects: [{ id: "proj_x", deviceId: "dev_1", title: "Pi project", updatedAt: "2026-01-02T00:00:00Z" }] }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
     const result = await listPiProjects("dev_1")

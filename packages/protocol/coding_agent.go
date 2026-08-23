@@ -964,7 +964,8 @@ func validatePiDisplayName(field, value string) error {
 }
 
 type PiProject struct {
-	Cwd string `json:"cwd"`
+	Cwd        string `json:"cwd"`
+	ModifiedAt string `json:"modifiedAt,omitempty"`
 }
 
 type PiSession struct {

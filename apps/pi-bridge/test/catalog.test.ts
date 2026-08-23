@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: string; firstMessage?: string }>, failListAll = false) {
+function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: string; firstMessage?: string; modified?: string }>, failListAll = false) {
   const sm = {
     store: infos,
     create(cwd: string) {
@@ -33,7 +33,7 @@ function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: strin
         firstMessage: i.firstMessage ?? '',
         allMessagesText: i.firstMessage ?? '',
         created: new Date('2026-01-01'),
-        modified: new Date('2026-01-02'),
+        modified: new Date(i.modified ?? '2026-01-02'),
         messageCount: 3,
       }))
     },
@@ -47,7 +47,7 @@ function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: strin
         firstMessage: i.firstMessage ?? '',
         allMessagesText: i.firstMessage ?? '',
         created: new Date('2026-01-01'),
-        modified: new Date('2026-01-02'),
+        modified: new Date(i.modified ?? '2026-01-02'),
         messageCount: 3,
       }))
     },
@@ -325,7 +325,7 @@ test('listProjects unions configured roots with discovered persisted cwd', async
   const root = mkdtempSync(join(tmpdir(), 'cm-root-'))
   const proj = join(root, 'proj')
   mkdirSync(proj)
-  const sm = makeSessionManager([{ id: 'nat_disc', cwd: proj, name: 'Discovered' }])
+  const sm = makeSessionManager([{ id: 'nat_disc', cwd: proj, name: 'Discovered', modified: '2024-03-04T05:06:07.000Z' }])
   catalog.setSessionManager(sm as unknown as never)
 
   const results = await catalog.listProjects([root])
@@ -335,6 +335,7 @@ test('listProjects unions configured roots with discovered persisted cwd', async
   // temp dir may resolve across a symlink (e.g. /var -> /private/var).
   assert.ok(cwds.includes(realpathSync(root)))
   assert.ok(cwds.includes(realpathSync(proj)))
+  assert.equal(results.find((result) => result.cwd === realpathSync(proj))?.modifiedAt, '2024-03-04T05:06:07.000Z')
   assert.equal(new Set(cwds).size, cwds.length)
 })
 

@@ -1099,8 +1099,7 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 		Title      string `json:"title"`
 		DeviceID   string `json:"deviceId"`
 		AccessRole string `json:"accessRole"`
-		CreatedAt  string `json:"createdAt"`
-		UpdatedAt  string `json:"updatedAt"`
+		UpdatedAt  string `json:"updatedAt,omitempty"`
 	}
 	type validatedProject struct {
 		public pub
@@ -1142,19 +1141,19 @@ func (s *Server) respondProjectList(w http.ResponseWriter, deviceID string, user
 			return nil
 		}
 		seen[resolvedID] = struct{}{}
-		now := time.Now().UTC()
-		createdAt, updatedAt := now, now
+		updatedAt := p.ModifiedAt
 		if err == nil {
-			createdAt = existing.CreatedAt
-			updatedAt = existing.UpdatedAt
-			if existing.LastSessionAt != nil && existing.LastSessionAt.After(updatedAt) {
-				updatedAt = *existing.LastSessionAt
+			if existing.LastSessionAt != nil {
+				lastSessionAt := existing.LastSessionAt.Format(time.RFC3339Nano)
+				if updatedAt == "" || lastSessionAt > updatedAt {
+					updatedAt = lastSessionAt
+				}
 			}
 		}
 		validated = append(validated, validatedProject{
 			public: pub{
 				ID: resolvedID, Title: piProjectTitle(cwd), DeviceID: deviceID,
-				CreatedAt: createdAt.Format(time.RFC3339Nano), UpdatedAt: updatedAt.Format(time.RFC3339Nano),
+				UpdatedAt: updatedAt,
 			},
 			cwd: cwd,
 		})

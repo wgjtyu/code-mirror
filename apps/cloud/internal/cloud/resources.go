@@ -1029,10 +1029,11 @@ func (s *resourceStore) upsertCurrentProject(ctx context.Context, ownerUserID st
 // by both the catalog-array and single-current persistence paths. The Agent
 // only requires id/worktree/vcs to resolve and authorize a workspace.
 type projectMetadata struct {
-	ID       string `json:"id"`
-	Worktree string `json:"worktree"`
-	VCS      string `json:"vcs"`
-	Title    string `json:"title"`
+	ID        string `json:"id"`
+	Worktree  string `json:"worktree"`
+	VCS       string `json:"vcs"`
+	Title     string `json:"title"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
 // upsertProjectBatch writes one or more project rows inside a single context-
@@ -1118,6 +1119,7 @@ func (s *resourceStore) upsertPiProjectBatch(ctx context.Context, ownerUserID st
 		if title == "" {
 			title = piProjectTitle(directory)
 		}
+		updatedAt := strings.TrimSpace(project.UpdatedAt)
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, opencode_project_id, title, vcs, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1126,8 +1128,8 @@ ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
   opencode_project_id = excluded.opencode_project_id,
   title = excluded.title,
   vcs = excluded.vcs,
-  updated_at = excluded.updated_at`,
-			id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
+	updated_at = CASE WHEN excluded.updated_at = '' THEN opencode_projects.updated_at ELSE excluded.updated_at END`,
+			id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, updatedAt); err != nil {
 			return err
 		}
 	}
