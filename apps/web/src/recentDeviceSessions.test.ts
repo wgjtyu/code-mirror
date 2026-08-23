@@ -35,6 +35,7 @@ describe("recent device sessions", () => {
     delete missingParent.parentState;
     expect(recentSessionCandidates("dev_1", [missingParent], now, projects)).toEqual([]);
     expect(recentSessionCandidates("dev_1", [{ ...missingParent, id: "pis_root" }], now, projects).map(({ id }) => id)).toEqual(["pis_root"]);
+    expect(recentSessionCandidates("dev_1", [{ ...missingParent, id: "pis_unknown", parentState: "unknown" }], now, projects).map(({ id }) => id)).toEqual(["pis_unknown"]);
     expect(recentSessionCandidates("dev_1", [session("root", { parentID: "" })], now, projects).map(({ id }) => id)).toEqual(["root"]);
   });
 

@@ -81,7 +81,10 @@ function mergedSessionResources(
       !hasKnownEmptyParent &&
       !session.id.startsWith("pis_")
     ) continue;
-    if (session.parentState === "child" || session.parentState === "unknown") continue;
+    if (
+      session.parentState === "child" ||
+      (session.parentState === "unknown" && !session.id.startsWith("pis_"))
+    ) continue;
     const project = session.projectId
       ? projectResources.find(
           (item) => item.id === session.projectId && item.deviceId === deviceId,
