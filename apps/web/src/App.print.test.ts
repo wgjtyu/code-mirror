@@ -23,6 +23,8 @@ describe("messagePrintCSS", () => {
     expect(css).toContain("size: A4 landscape;");
     expect(css).toContain("column-count: 2;");
     expect(css).toContain("column-gap: 12mm;");
+    expect(css).toContain(".print-markdown-content pre, .print-markdown-content table");
+    expect(css).not.toContain(".print-markdown-content > * { break-inside: avoid; }");
   });
 
   it("clamps invalid margins", () => {
