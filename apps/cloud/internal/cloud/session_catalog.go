@@ -68,9 +68,28 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		writeError(w, status, code, err.Error())
 		return
 	}
+	piCatalog := s.isPiBackendProject(project)
+	startedAt := time.Now()
+	if piCatalog {
+		zap.L().Info("pi_recent_catalog_requested",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.String("section", section),
+			zap.Int("limit", limit),
+		)
+	}
 
 	catalog, fullCatalogRevision, _, err := s.requestSessionCatalog(r.Context(), user, deviceID, project)
 	if err != nil {
+		if piCatalog {
+			zap.L().Warn("pi_recent_catalog_failed",
+				zap.String("deviceID", deviceID),
+				zap.String("projectID", project.ID),
+				zap.String("stage", "session_catalog"),
+				zap.String("errorCode", errorCodeForSessionCatalog(err)),
+				zap.Duration("duration", time.Since(startedAt)),
+			)
+		}
 		status, code := tunnelHTTPError(err)
 		if errors.Is(err, errAgentOffline) {
 			status, code = http.StatusServiceUnavailable, "agent_offline"
@@ -141,6 +160,30 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		response.NextCursor = next
 	}
 	writeJSON(w, http.StatusOK, response)
+	if piCatalog {
+		zap.L().Info("pi_recent_catalog_completed",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.Int("catalogCount", len(catalog.Sessions)),
+			zap.Int("visibleCount", len(visibleCatalog)),
+			zap.Int("itemCount", len(response.Items)),
+			zap.Int("archivedCount", archivedCount),
+			zap.Duration("duration", time.Since(startedAt)),
+		)
+	}
+}
+
+func errorCodeForSessionCatalog(err error) string {
+	switch {
+	case errors.Is(err, errAgentOffline):
+		return "agent_offline"
+	case errors.Is(err, errInvalidSessionCatalog):
+		return "invalid_session_catalog"
+	case errors.Is(err, errSessionCatalogStale):
+		return "session_catalog_stale"
+	default:
+		return "request_failed"
+	}
 }
 
 func (s *Server) visibleSessionCatalog(user User, catalog []protocol.SessionCatalogCard) []protocol.SessionCatalogCard {
@@ -402,6 +445,7 @@ func (s *Server) requestSessionCatalog(parent context.Context, user User, device
 }
 
 func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceID string, project projectResource, tunnel *agentTunnel) (protocol.SessionCatalog, string, *agentTunnel, error) {
+	startedAt := time.Now()
 	owner := s.devices.ownerUserID(deviceID)
 	authCtx := piAuthContext{
 		projectID:     project.ID,
@@ -416,6 +460,11 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 	if err != nil {
 		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 	}
+	zap.L().Info("pi_recent_catalog_agent_request",
+		zap.String("deviceID", deviceID),
+		zap.String("projectID", project.ID),
+		zap.String("operation", protocol.PiOpSessionList),
+	)
 	response, err := tunnel.request(ctx, protocol.Envelope{
 		Method:      http.MethodPost,
 		Path:        "/cm/coding-agent",
@@ -424,15 +473,51 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		Body:        body,
 	})
 	if err != nil {
+		zap.L().Warn("pi_recent_catalog_failed",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.String("stage", "agent_request"),
+			zap.String("errorCode", "tunnel_request_failed"),
+			zap.Duration("duration", time.Since(startedAt)),
+		)
 		return protocol.SessionCatalog{}, "", tunnel, err
 	}
 	if !response.OK || len(response.Body) > int(protocol.MaxSessionCatalogBodyBytes) || !hasNonNullJSONMember(response.Body, "sessions") {
+		zap.L().Warn("pi_recent_catalog_agent_response_invalid",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.Int("status", response.Status),
+			zap.Int("responseBytes", len(response.Body)),
+		)
 		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 	}
 	var results protocol.PiSessionListResults
-	if err := decodeSidecarResponse(&results, response.Body); err != nil || len(results.Sessions) > maxPiListItems {
+	if err := decodeSidecarResponse(&results, response.Body); err != nil {
+		zap.L().Warn("pi_recent_catalog_failed",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.String("stage", "decode_agent_response"),
+			zap.String("errorCode", "invalid_session_list"),
+		)
 		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
 	}
+	if len(results.Sessions) > maxPiListItems {
+		zap.L().Warn("pi_recent_catalog_failed",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.String("stage", "validate_agent_response"),
+			zap.String("errorCode", "session_list_too_large"),
+			zap.Int("sessionCount", len(results.Sessions)),
+		)
+		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+	}
+	zap.L().Info("pi_recent_catalog_agent_response",
+		zap.String("deviceID", deviceID),
+		zap.String("projectID", project.ID),
+		zap.Int("status", response.Status),
+		zap.Int("sessionCount", len(results.Sessions)),
+		zap.Int("responseBytes", len(response.Body)),
+	)
 	metas := make([]*piSessionRow, 0, len(results.Sessions))
 	seen := make(map[string]struct{}, len(results.Sessions))
 	for _, session := range results.Sessions {
@@ -447,8 +532,19 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		metas = append(metas, meta)
 	}
 	if err := s.upsertAndReconcilePiSessions(deviceID, authCtx, metas); err != nil {
+		zap.L().Warn("pi_recent_catalog_failed",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.String("stage", "persist"),
+			zap.String("errorCode", "resource_upsert_failed"),
+		)
 		return protocol.SessionCatalog{}, "", tunnel, err
 	}
+	zap.L().Info("pi_recent_catalog_persisted",
+		zap.String("deviceID", deviceID),
+		zap.String("projectID", project.ID),
+		zap.Int("sessionCount", len(metas)),
+	)
 	cards := make([]protocol.SessionCatalogCard, 0, len(metas))
 	for _, meta := range metas {
 		card := protocol.SessionCatalogCard{
