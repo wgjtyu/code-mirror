@@ -52,6 +52,8 @@ export function useAppStoreBindings() {
     setPrintCustomFontFamily: useWebStore((state) => state.setPrintCustomFontFamily),
     printFontSizePt: useWebStore((state) => state.printFontSizePt),
     setPrintFontSizePt: useWebStore((state) => state.setPrintFontSizePt),
+    printLayout: useWebStore((state) => state.printLayout),
+    setPrintLayout: useWebStore((state) => state.setPrintLayout),
     pendingTaskSessionIds: useWebStore((state) => state.pendingTaskSessionIds),
     pendingTaskSessions: useWebStore((state) => state.pendingTaskSessions),
     addPendingTaskSession: useWebStore((state) => state.addPendingTaskSession),

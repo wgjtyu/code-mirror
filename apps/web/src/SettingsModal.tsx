@@ -1,6 +1,6 @@
 import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Tabs, Text, TextInput, Title } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
-import { PrintFontPreset, SendShortcut } from "./store";
+import { PrintFontPreset, PrintLayout, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
 import { canUseIndexedDB } from "./indexedDbStorage";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
@@ -25,6 +25,7 @@ export function SettingsModal({
   onPrintFontPresetChange,
   onPrintFontSizeChange,
   onPrintMarginChange,
+  onPrintLayoutChange,
   onToastNotificationsChange,
   onWebPushSubscribe,
   onWebPushDisable,
@@ -34,6 +35,7 @@ export function SettingsModal({
   printFontPreset,
   printFontSizePt,
   printMarginMm,
+  printLayout,
   sendShortcut,
   soundAlertVolume,
   soundAlertsEnabled,
@@ -59,6 +61,7 @@ export function SettingsModal({
   onPrintFontPresetChange: (preset: PrintFontPreset) => void;
   onPrintFontSizeChange: (fontSizePt: number) => void;
   onPrintMarginChange: (marginMm: number) => void;
+  onPrintLayoutChange: (layout: PrintLayout) => void;
   onToastNotificationsChange: (enabled: boolean) => void;
   onWebPushSubscribe: () => void;
   onWebPushDisable: () => void;
@@ -68,6 +71,7 @@ export function SettingsModal({
   printFontPreset: PrintFontPreset;
   printFontSizePt: number;
   printMarginMm: number;
+  printLayout: PrintLayout;
   sendShortcut: SendShortcut;
   soundAlertVolume: number;
   soundAlertsEnabled: boolean;
@@ -189,6 +193,16 @@ export function SettingsModal({
         <Tabs.Panel value="print">
           <Stack gap="xs">
             <Title order={3} size="h5">Print</Title>
+            <Select
+              label="Layout"
+              value={printLayout}
+              onChange={(value) => onPrintLayoutChange((value || "portrait") as PrintLayout)}
+              data={[
+                { value: "portrait", label: "Portrait, single column" },
+                { value: "landscape-two-column", label: "Landscape A4, two columns" },
+              ]}
+              allowDeselect={false}
+            />
             <Select
               label="Font"
               value={printFontPreset}

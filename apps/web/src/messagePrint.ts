@@ -9,16 +9,18 @@ export function formatPrintDateTime(date: Date) {
   return formatLocalDateTime(date, { seconds: true });
 }
 
-export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11 }: {
+export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "system", customFontFamily = "", fontSizePt = 11, layout = "portrait" }: {
   marginMm: number;
   debugEnabled?: boolean;
   fontPreset?: string;
   customFontFamily?: string;
   fontSizePt?: number;
+  layout?: "portrait" | "landscape-two-column";
 }) {
   const pageMarginMm = Math.min(40, Math.max(0, Math.round(Number.isFinite(marginMm) ? marginMm : 18)));
   const printFontSizePt = Math.min(18, Math.max(8, Math.round(Number.isFinite(fontSizePt) ? fontSizePt : 11)));
   const printFontFamily = printFontFamilyForPreset(fontPreset, customFontFamily);
+  const isLandscape = layout === "landscape-two-column";
   const debugCSS = debugEnabled ? `
       html { background: #ffffff; }
       body {
@@ -57,6 +59,15 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
     .print-document-title { min-width: 0; overflow-wrap: anywhere; font-weight: 700; color: #0f172a; }
     .print-document-meta { flex: 0 0 auto; text-align: right; white-space: nowrap; }
     .print-markdown-content { max-width: 760px; margin: 0 auto; }
+    ${isLandscape ? `.print-markdown-content {
+      max-width: none;
+      column-count: 2;
+      column-gap: 12mm;
+      column-rule: 0.25mm solid #dbeafe;
+    }
+    .print-markdown-content > * { break-inside: avoid; }
+    .print-markdown-content h1, .print-markdown-content h2, .print-markdown-content h3, .print-markdown-content h4 { break-after: avoid-column; }
+    ` : ""}
     .print-markdown-content > :first-child { margin-top: 0; }
     .print-markdown-content > :last-child { margin-bottom: 0; }
     p, ul, ol, blockquote, pre, table { margin: 0 0 14px; }
@@ -76,6 +87,7 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
     th { background: #eff6ff; }
     a { color: #1d4ed8; text-decoration: underline; }
     @page {
+      size: ${isLandscape ? "A4 landscape" : "A4 portrait"};
       margin: 0;
       @bottom-right {
         content: "Page " counter(page) " / " counter(pages);
@@ -88,6 +100,7 @@ export function messagePrintCSS({ marginMm, debugEnabled = false, fontPreset = "
       body { padding: ${pageMarginMm}mm; }
       .print-document-header { max-width: none; margin: 0 0 18px; }
       .print-markdown-content { max-width: none; margin: 0; }
+      ${isLandscape ? ".print-markdown-content { column-count: 2; }" : ".print-markdown-content { column-count: 1; }"}
       ${debugCSS}
     }
   `;
