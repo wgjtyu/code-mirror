@@ -48,6 +48,7 @@ export type SendShortcut =
 export type SelectedModel = { providerID: string; modelID: string };
 export type PrintFontPreset =
   "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
+export type PrintLayout = "portrait" | "landscape-two-column";
 
 export type PendingPermission = {
   id: string;
@@ -195,6 +196,7 @@ type WebState = {
   printFontPreset: PrintFontPreset;
   printCustomFontFamily: string;
   printFontSizePt: number;
+  printLayout: PrintLayout;
   pendingTaskSessionIds: string[];
   pendingTaskSessions: Record<string, PendingTaskSession>;
   recentIdleSessions: Record<string, RecentIdleSession>;
@@ -273,6 +275,7 @@ type WebState = {
   setPrintFontPreset: (preset: PrintFontPreset) => void;
   setPrintCustomFontFamily: (fontFamily: string) => void;
   setPrintFontSizePt: (fontSizePt: number) => void;
+  setPrintLayout: (layout: PrintLayout) => void;
   addPendingTaskSession: (
     sessionID: string,
     info?: { title?: string; projectPath?: string; deviceId?: string },
@@ -428,6 +431,7 @@ export const useWebStore = create<WebState>()(
       printFontPreset: "system",
       printCustomFontFamily: "",
       printFontSizePt: 11,
+      printLayout: "portrait",
       pendingTaskSessionIds: [],
       pendingTaskSessions: {},
       recentIdleSessions: {},
@@ -835,6 +839,8 @@ export const useWebStore = create<WebState>()(
         }),
       setPrintFontSizePt: (printFontSizePt) =>
         set({ printFontSizePt: clampPrintFontSize(printFontSizePt) }),
+      setPrintLayout: (printLayout) =>
+        set({ printLayout: normalizePrintLayout(printLayout) }),
       addPendingTaskSession: (sessionID, info = {}) =>
         set((state) => {
           if (!sessionID) return {};
@@ -1487,6 +1493,7 @@ export const useWebStore = create<WebState>()(
           state.printCustomFontFamily,
         ),
         printFontSizePt: clampPrintFontSize(state.printFontSizePt),
+        printLayout: normalizePrintLayout(state.printLayout),
         pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
         pendingTaskSessions: normalizePendingTaskSessions(
           state.pendingTaskSessions,
@@ -1674,6 +1681,7 @@ async function migratePersistedState(
     printFontPreset: normalizePrintFontPreset(state.printFontPreset),
     printCustomFontFamily: sanitizePrintFontFamily(state.printCustomFontFamily),
     printFontSizePt: clampPrintFontSize(state.printFontSizePt ?? 11),
+    printLayout: normalizePrintLayout(state.printLayout),
     pendingTaskSessionIds: safeArray(state.pendingTaskSessionIds),
     pendingTaskSessions: normalizePendingTaskSessions(
       state.pendingTaskSessions,
@@ -1973,6 +1981,10 @@ function normalizePrintFontPreset(value: unknown): PrintFontPreset {
     value === "custom"
     ? value
     : "system";
+}
+
+function normalizePrintLayout(value: unknown): PrintLayout {
+  return value === "landscape-two-column" ? value : "portrait";
 }
 
 function sanitizePrintFontFamily(value: unknown) {

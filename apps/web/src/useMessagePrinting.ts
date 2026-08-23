@@ -10,6 +10,7 @@ type UseMessagePrintingOptions = {
   printFontPreset: string;
   printFontSizePt: number;
   printMarginMm: number;
+  printLayout: "portrait" | "landscape-two-column";
   projectPathInput: string;
   projectResourcesByDirectory: Record<string, ProjectResource>;
   resolveSessionTitle: (sessionID: string) => string;
@@ -25,6 +26,7 @@ export function useMessagePrinting({
   printFontPreset,
   printFontSizePt,
   printMarginMm,
+  printLayout,
   projectPathInput,
   projectResourcesByDirectory,
   resolveSessionTitle,
@@ -64,6 +66,7 @@ export function useMessagePrinting({
   <title>Print message</title>
   <style>${messagePrintCSS({
     marginMm: printMarginMm,
+    layout: printLayout,
     debugEnabled: printDebugEnabled,
     fontPreset: printFontPreset,
     customFontFamily: printCustomFontFamily,

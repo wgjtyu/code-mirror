@@ -6,6 +6,7 @@ describe("messagePrintCSS", () => {
     const css = messagePrintCSS({ marginMm: 30 });
 
     expect(css).toContain("@page {");
+    expect(css).toContain("size: A4 portrait;");
     expect(css).toContain("margin: 0;");
     expect(css).toContain('content: "Page " counter(page) " / " counter(pages);');
     expect(css).toContain("body { padding: 30mm; }");
@@ -14,6 +15,14 @@ describe("messagePrintCSS", () => {
     expect(css).toContain("font-size: 11pt;");
     expect(css).toContain(".print-markdown-content { max-width: none; margin: 0; }");
     expect(css).not.toContain("outline: 1.5mm solid");
+  });
+
+  it("uses A4 landscape double-column layout when selected", () => {
+    const css = messagePrintCSS({ marginMm: 18, layout: "landscape-two-column" });
+
+    expect(css).toContain("size: A4 landscape;");
+    expect(css).toContain("column-count: 2;");
+    expect(css).toContain("column-gap: 12mm;");
   });
 
   it("clamps invalid margins", () => {
