@@ -96,11 +96,20 @@ function mergedSessionResources(
   for (const session of union) {
     if (session.deviceId !== deviceId) continue;
     const existing = byKey.get(`${deviceId}:${session.id}`);
-    if (!existing) continue;
-    const project = projectResources.find(
-      (item) => item.id === existing.projectId && item.deviceId === deviceId,
-    );
+    const project = existing
+      ? projectResources.find(
+          (item) => item.id === existing.projectId && item.deviceId === deviceId,
+        )
+      : session.projectId
+        ? projectResources.find(
+            (item) => item.id === session.projectId && item.deviceId === deviceId,
+          )
+        : projectsByDirectory.get(`${deviceId}:${session.directory || ""}`);
     if (!project) continue;
+    if (!existing) {
+      byKey.set(`${deviceId}:${session.id}`, { ...session, projectId: project.id });
+      continue;
+    }
     const existingTime = Math.max(
       existing?.lastActivityTime || 0,
       sessionActivityTimeWithoutSeenAt(existing || {}) || 0,

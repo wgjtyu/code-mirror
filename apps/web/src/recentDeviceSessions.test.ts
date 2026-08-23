@@ -46,6 +46,11 @@ describe("recent device sessions", () => {
     expect(enriched[0]).toMatchObject({ id: "same", title: "Runtime", projectId: "project" });
   });
 
+  it("includes Pi catalog sessions that are not in the global session resource list", () => {
+    const piSession = { ...session("pis_catalog"), parentState: "unknown" as const };
+    expect(recentSessionCandidates("dev_1", [], now, projects, [piSession]).map(({ id }) => id)).toEqual(["pis_catalog"]);
+  });
+
   it("uses message time for activity and stable project/id tie breaks", () => {
     const result = recentSessionCandidates("dev_1", [session("b"), session("a")], now, projects, [], {
       "dev_1:a": [message("new", now - 10)],
