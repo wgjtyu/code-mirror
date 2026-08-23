@@ -1087,7 +1087,8 @@ func TestGenericRoutesFilterPiProjects(t *testing.T) {
 		t.Fatalf("GET /projects/{id} status = %d, want 404 (body: %s)", rec.Code, rec.Body.String())
 	}
 
-	// The list route must not include the Pi project.
+	// The list route includes Pi projects with an opaque workspace key so Recent
+	// Sessions can discover them without exposing the native workspace path.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/resources/projects", nil)
 	req.AddCookie(adminCookie)
@@ -1103,10 +1104,14 @@ func TestGenericRoutesFilterPiProjects(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&listResp); err != nil {
 		t.Fatalf("decode projects: %v", err)
 	}
+	foundPi := false
 	for _, p := range listResp.Projects {
 		if p.ID == projectID {
-			t.Fatalf("Pi project %s leaked into generic project list", projectID)
+			foundPi = true
 		}
+	}
+	if !foundPi {
+		t.Fatalf("Pi project %s missing from resource project list", projectID)
 	}
 }
 

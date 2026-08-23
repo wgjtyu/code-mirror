@@ -729,10 +729,10 @@ func (s *Server) handleListResourceProjects(w http.ResponseWriter, r *http.Reque
 	}
 	visible := make([]projectResource, 0, len(projects))
 	for _, project := range projects {
-		// Pi projects are owned by the dedicated Pi project API; keep them out
-		// of the generic OpenCode list so they are not forwarded to OpenCode.
 		if s.isPiBackendProject(project) {
-			continue
+			// Recent Sessions discovers projects from this resource list. Keep Pi
+			// projects visible there, but never expose their native workspace path.
+			project.Directory = "pi-project:" + project.ID
 		}
 		project.AccessRole = s.projectAccessRole(user, project)
 		if project.AccessRole != "" {
