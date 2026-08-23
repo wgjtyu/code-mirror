@@ -1083,8 +1083,7 @@ ON CONFLICT(device_id, backend_kind, directory) DO UPDATE SET
   owner_user_id = excluded.owner_user_id,
   opencode_project_id = excluded.opencode_project_id,
   title = excluded.title,
-  vcs = excluded.vcs,
-  updated_at = excluded.updated_at`,
+  vcs = excluded.vcs`,
 		id, deviceID, backendKind, ownerUserID, directory, nullString(project.ID), title, nullString(project.VCS), now, now); err != nil {
 		return err
 	}

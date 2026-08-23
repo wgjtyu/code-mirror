@@ -517,8 +517,8 @@ export function useRouteHydration({
           directory: piProjectWorkspaceKey(project.id),
           title: project.title,
           accessRole: project.accessRole,
-          createdAt: "",
-          updatedAt: "",
+          createdAt: project.createdAt || "",
+          updatedAt: project.updatedAt || "",
         })),
       );
       const store = useWebStore.getState();
@@ -531,6 +531,9 @@ export function useRouteHydration({
           worktree: piProjectWorkspaceKey(project.id),
           title: project.title,
           accessRole: project.accessRole,
+          ...(project.updatedAt || project.createdAt ? {
+            time: { initialized: Date.parse(project.updatedAt || "") || Date.parse(project.createdAt || "") },
+          } : {}),
         })),
       ]);
     }
@@ -696,8 +699,8 @@ export function useRouteHydration({
               directory: piProjectWorkspaceKey(piProject.id),
               title: piProject.title,
               accessRole: piProject.accessRole,
-              createdAt: "",
-              updatedAt: "",
+              createdAt: piProject.createdAt || "",
+              updatedAt: piProject.updatedAt || "",
             }
           : project;
         if (!project) {

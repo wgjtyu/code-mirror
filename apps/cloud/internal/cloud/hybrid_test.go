@@ -984,7 +984,9 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	}
 	var ownerResp struct {
 		Projects []struct {
-			ID string `json:"id"`
+			ID        string `json:"id"`
+			CreatedAt string `json:"createdAt"`
+			UpdatedAt string `json:"updatedAt"`
 		} `json:"projects"`
 	}
 	if err := json.NewDecoder(ownerRec.Body).Decode(&ownerResp); err != nil {
@@ -995,6 +997,9 @@ func TestProjectListPreservesSeededPiProjectID(t *testing.T) {
 	}
 	if ownerResp.Projects[0].ID != preservedID {
 		t.Fatalf("owner project.list returned id = %q, want preserved %q (derived would be %q)", ownerResp.Projects[0].ID, preservedID, derivedID)
+	}
+	if ownerResp.Projects[0].CreatedAt == "" || ownerResp.Projects[0].UpdatedAt == "" {
+		t.Fatalf("owner project.list omitted project times: %+v", ownerResp.Projects[0])
 	}
 
 	// No ghost resource row should have been created.

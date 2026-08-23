@@ -44,6 +44,14 @@ describe("sortProjectsByActivity", () => {
     expect(sortProjectsByActivity(projects).map((p) => p.id)).toEqual(["new", "mid", "old"]);
   });
 
+  it("sorts Pi projects using their initialized timestamp", () => {
+    const projects: OpencodeProject[] = [
+      { id: "pi_old", worktree: "pi-project:old", time: { initialized: 100 } },
+      { id: "pi_new", worktree: "pi-project:new", time: { initialized: 300 } },
+    ];
+    expect(sortProjectsByActivity(projects).map((p) => p.id)).toEqual(["pi_new", "pi_old"]);
+  });
+
   it("uses worktree localeCompare as a deterministic tiebreaker for equal timestamps", () => {
     const projects: OpencodeProject[] = [
       { id: "b", worktree: "/z" },

@@ -42,11 +42,12 @@ afterEach(() => {
 describe("piCodingAgent api", () => {
   it("posts project.list with only operation field", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ projects: [{ id: "proj_x", deviceId: "dev_1", title: "Pi project" }] }), { status: 200 }),
+      new Response(JSON.stringify({ projects: [{ id: "proj_x", deviceId: "dev_1", title: "Pi project", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" }] }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
     const result = await listPiProjects("dev_1")
     expect(result[0].id).toBe("proj_x")
+    expect(result[0].updatedAt).toBe("2026-01-02T00:00:00Z")
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
     expect(body).toEqual({ operation: "project.list" })

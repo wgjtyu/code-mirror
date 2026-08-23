@@ -637,6 +637,9 @@ export function useProjectSessions({
           id: project.id,
           worktree: piProjectWorkspaceKey(project.id),
           title: project.title,
+          ...(project.updatedAt || project.createdAt ? {
+            time: { initialized: Date.parse(project.updatedAt || "") || Date.parse(project.createdAt || "") },
+          } : {}),
           accessRole: project.accessRole,
         })),
         ...normalizeProjects(useWebStore.getState().projectsByDeviceId[deviceId] || []).filter((project) =>

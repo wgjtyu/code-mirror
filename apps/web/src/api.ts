@@ -1291,6 +1291,8 @@ export type PiProject = {
   deviceId: string;
   title: string;
   accessRole: ResourceAccessRole;
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 export type PiSession = {
