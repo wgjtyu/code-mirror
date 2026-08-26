@@ -100,6 +100,10 @@ func (s *Server) handleListProjectSessions(w http.ResponseWriter, r *http.Reques
 		if errors.Is(err, errSessionCatalogStale) {
 			status, code = http.StatusConflict, "session_catalog_stale"
 		}
+		var agentErr *sessionCatalogAgentError
+		if errors.As(err, &agentErr) {
+			status, code = agentErr.status, agentErr.code
+		}
 		writeError(w, status, code, err.Error())
 		return
 	}
@@ -182,6 +186,10 @@ func errorCodeForSessionCatalog(err error) string {
 	case errors.Is(err, errSessionCatalogStale):
 		return "session_catalog_stale"
 	default:
+		var agentErr *sessionCatalogAgentError
+		if errors.As(err, &agentErr) {
+			return agentErr.code
+		}
 		return "request_failed"
 	}
 }
@@ -274,6 +282,33 @@ var (
 	errSessionCatalogStale   = errors.New("session catalog became stale")
 )
 
+type sessionCatalogAgentError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *sessionCatalogAgentError) Error() string {
+	return e.message
+}
+
+func newSessionCatalogAgentError(response protocol.Envelope) error {
+	switch response.Status {
+	case http.StatusBadRequest:
+		return &sessionCatalogAgentError{status: http.StatusBadRequest, code: "project_scope_invalid", message: "project is unavailable on the device agent"}
+	case http.StatusForbidden:
+		return &sessionCatalogAgentError{status: http.StatusForbidden, code: "project_scope_denied", message: "project is unavailable on the device agent"}
+	case http.StatusNotFound, http.StatusNotImplemented:
+		return &sessionCatalogAgentError{status: http.StatusNotImplemented, code: "session_catalog_unsupported", message: "session catalog is not supported by the device agent"}
+	case http.StatusTooManyRequests:
+		return &sessionCatalogAgentError{status: http.StatusTooManyRequests, code: "agent_busy", message: "device agent is busy"}
+	case http.StatusServiceUnavailable:
+		return &sessionCatalogAgentError{status: http.StatusServiceUnavailable, code: "agent_unavailable", message: "device agent is unavailable"}
+	default:
+		return &sessionCatalogAgentError{status: http.StatusBadGateway, code: "agent_request_failed", message: "device agent could not load the session catalog"}
+	}
+}
+
 func (s *Server) projectSessionListRequest(user User, r *http.Request) (projectResource, string, string, int, *sessionCatalogCursor, error) {
 	project, err := s.resources.projectByID(r.PathValue("id"))
 	deviceID := strings.TrimSpace(r.URL.Query().Get("deviceId"))
@@ -344,7 +379,7 @@ func (s *Server) requestSessionCatalog(parent context.Context, user User, device
 				return protocol.SessionCatalog{}, "", tunnel, err
 			}
 			if !pageResponse.OK {
-				return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+				return protocol.SessionCatalog{}, "", tunnel, newSessionCatalogAgentError(pageResponse)
 			}
 			remaining := int64(protocol.MaxSessionCatalogBodyBytes) - usedBytes
 			if remaining <= 0 {
@@ -392,7 +427,7 @@ func (s *Server) requestSessionCatalog(parent context.Context, user User, device
 		response.Body = marshalSessionCatalogBody(catalog)
 	}
 	if !response.OK {
-		return protocol.SessionCatalog{}, "", tunnel, errInvalidSessionCatalog
+		return protocol.SessionCatalog{}, "", tunnel, newSessionCatalogAgentError(response)
 	}
 	catalog, err := decodeSessionCatalog(response.Body)
 	if err != nil {
@@ -485,7 +520,16 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		)
 		return protocol.SessionCatalog{}, "", tunnel, err
 	}
-	if !response.OK || len(response.Body) > int(protocol.MaxSessionCatalogBodyBytes) || !hasNonNullJSONMember(response.Body, "sessions") {
+	if !response.OK {
+		zap.L().Warn("pi_recent_catalog_agent_rejected",
+			zap.String("deviceID", deviceID),
+			zap.String("projectID", project.ID),
+			zap.Int("status", response.Status),
+			zap.Int("responseBytes", len(response.Body)),
+		)
+		return protocol.SessionCatalog{}, "", tunnel, newSessionCatalogAgentError(response)
+	}
+	if len(response.Body) > int(protocol.MaxSessionCatalogBodyBytes) || !hasNonNullJSONMember(response.Body, "sessions") {
 		zap.L().Warn("pi_recent_catalog_agent_response_invalid",
 			zap.String("deviceID", deviceID),
 			zap.String("projectID", project.ID),

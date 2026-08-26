@@ -3,6 +3,7 @@ import {
   Device,
   IncompleteCatalogError,
   ProjectResource,
+  RequestError,
   SessionResource,
   isAbortError,
   listDevices,
@@ -56,10 +57,21 @@ type ReconnectRerunContext = {
   signal?: AbortSignal;
 };
 
-const CATALOG_MAX_CONCURRENCY = 4;
+const CATALOG_MAX_CONCURRENCY = 1;
 const CATALOG_RETRY_BASE_MS = 150;
 const CATALOG_RETRY_MAX_MS = 10_000;
 const CATALOG_REFRESH_DEBOUNCE_MS = 25;
+
+function isTerminalCatalogError(error: unknown): boolean {
+  return error instanceof RequestError && (
+    error.code === "invalid_session_catalog" ||
+    error.code === "project_not_found" ||
+    error.code === "project_scope_invalid" ||
+    error.code === "session_catalog_unsupported" ||
+    error.status === 403 ||
+    error.status === 404
+  );
+}
 
 export function useDeviceResources({
   selectedDeviceId,
@@ -645,6 +657,21 @@ export function useDeviceResources({
             if (attemptRefreshIsCurrent()) {
               scheduleSessionResourcesRefresh(attemptSignal);
             }
+            return true;
+          }
+          if (isTerminalCatalogError(err)) {
+            recentDiscoveryIncompleteRef.current.add(key);
+            recentDiscoveryRetryCountsRef.current.delete(key);
+            const pending = recentDiscoveryTimersRef.current.get(key);
+            if (pending) {
+              clearTimeout(pending.timer);
+              recentDiscoveryTimersRef.current.delete(key);
+            }
+            void logFrontend("warn", "recent session catalog discovery rejected", {
+              error: errorMessage(err),
+              projectID: project.id,
+              activationKey,
+            });
             return true;
           }
           void logFrontend("warn", "recent session catalog discovery failed", {

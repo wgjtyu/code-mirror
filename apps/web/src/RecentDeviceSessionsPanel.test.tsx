@@ -169,6 +169,32 @@ describe("RecentDeviceSessionsPanel", () => {
     ).toBeInTheDocument();
   });
 
+  it("uses the session device in cross-device links", async () => {
+    const otherDevice = { ...onlineDevice, id: "dev_2", name: "Other" };
+    const otherProject = { ...project, id: "project-2", deviceId: "dev_2", directory: "/other" };
+    const otherSession = { ...session, id: "session-2", deviceId: "dev_2", projectId: "project-2", directory: "/other" };
+    useWebStore.setState({ devices: [onlineDevice, otherDevice], devicesLoaded: true });
+    getCachedSessionMessages.mockResolvedValue([]);
+    render(
+      <MantineProvider>
+        <MemoryRouter>
+          <RecentDeviceSessionsPanel
+            allDevices
+            deviceId="dev_1"
+            sessionResources={[otherSession]}
+            projectResources={[otherProject]}
+            eventState="live"
+          />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+
+    expect(await screen.findByRole("link", { name: "Open Work" })).toHaveAttribute(
+      "href",
+      "/devices/dev_2/projects/project-2/sessions/session-2",
+    );
+  });
+
   it("uses a recent cached message when metadata is outside the activity window", async () => {
     const oldSession = {
       ...session,

@@ -52,6 +52,20 @@ afterEach(() => {
 });
 
 describe("desktop hierarchical workspace navigation", () => {
+  it("shows persisted sessions on Devices without scanning every project catalog", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/me", body: user("alice", "member") },
+      { path: "/api/devices", body: { devices: [device] } },
+      { path: "/api/resources/projects", body: { projects: [projectResource] } },
+      { path: "/api/resources/sessions", body: { sessions: [{ ...sessionResource, title: "Persisted", parentState: "root", lastActivityTime: Date.now() }] } },
+      { path: "/api/shares/mine", body: { projects: [], sessions: [] } },
+    ], { matchByPath: true });
+    renderApp("/");
+
+    expect(await screen.findByRole("link", { name: "Open Persisted" })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => /\/api\/resources\/projects\/[^/]+\/sessions/.test(String(input)))).toBe(false);
+  });
+
   it("replaces the single navigator through Device, Project, and Session routes", async () => {
     mockFetch(workspaceMocks(), { matchByPath: true });
     const { container } = renderApp("/");

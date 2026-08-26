@@ -186,7 +186,7 @@ export function RecentDeviceSessionsPanel({
               return (
                 <Paper
                   component={Link}
-                  to={chatPath(deviceId, session.projectId, session.id)}
+                  to={chatPath(sessionDeviceId, session.projectId, session.id)}
                   state={{
                      returnTo: recentSessionsPath(sessionDeviceId),
                   }}

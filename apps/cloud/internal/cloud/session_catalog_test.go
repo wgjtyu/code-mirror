@@ -20,6 +20,36 @@ import (
 	"nhooyr.io/websocket/wsjson"
 )
 
+func TestSessionCatalogAgentErrorClassification(t *testing.T) {
+	tests := []struct {
+		name        string
+		agentStatus int
+		wantStatus  int
+		wantCode    string
+	}{
+		{name: "scope", agentStatus: http.StatusBadRequest, wantStatus: http.StatusBadRequest, wantCode: "project_scope_invalid"},
+		{name: "busy", agentStatus: http.StatusTooManyRequests, wantStatus: http.StatusTooManyRequests, wantCode: "agent_busy"},
+		{name: "unavailable", agentStatus: http.StatusServiceUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: "agent_unavailable"},
+		{name: "unsupported", agentStatus: http.StatusNotFound, wantStatus: http.StatusNotImplemented, wantCode: "session_catalog_unsupported"},
+		{name: "failure", agentStatus: http.StatusInternalServerError, wantStatus: http.StatusBadGateway, wantCode: "agent_request_failed"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := newSessionCatalogAgentError(protocol.Envelope{Status: test.agentStatus})
+			var agentErr *sessionCatalogAgentError
+			if !errors.As(err, &agentErr) {
+				t.Fatalf("error type = %T, want *sessionCatalogAgentError", err)
+			}
+			if agentErr.status != test.wantStatus || agentErr.code != test.wantCode {
+				t.Fatalf("classification = (%d, %q), want (%d, %q)", agentErr.status, agentErr.code, test.wantStatus, test.wantCode)
+			}
+			if errorCodeForSessionCatalog(err) != test.wantCode {
+				t.Fatalf("error code = %q, want %q", errorCodeForSessionCatalog(err), test.wantCode)
+			}
+		})
+	}
+}
+
 func TestComposeProjectSessionCardsOrdersStatesAndFilters(t *testing.T) {
 	server, cookie, user, device, project := seedSessionCatalogProject(t)
 	server.resources.upsertSessions(user.ID, device.ID, string(protocol.BackendKindOpencode), project.Directory, []byte(`[
@@ -631,8 +661,15 @@ func TestSessionCatalogFallbackSupported(t *testing.T) {
 }
 
 func TestSessionCatalogDoesNotFallbackForOtherAgentFailures(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
+	for _, test := range []struct {
+		status int
+		code   string
+	}{
+		{status: http.StatusUnauthorized, code: "agent_request_failed"},
+		{status: http.StatusForbidden, code: "project_scope_denied"},
+		{status: http.StatusInternalServerError, code: "agent_request_failed"},
+	} {
+		t.Run(http.StatusText(test.status), func(t *testing.T) {
 			server, _, _, device, project := seedSessionCatalogProject(t)
 			testServer := httptest.NewServer(server.Handler())
 			defer testServer.Close()
@@ -650,11 +687,11 @@ func TestSessionCatalogDoesNotFallbackForOtherAgentFailures(t *testing.T) {
 				var request protocol.Envelope
 				if wsjson.Read(ctx, conn, &request) == nil {
 					requests <- request
-					_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: false, Status: status, Error: "failed"})
+					_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: false, Status: test.status, Error: "failed"})
 				}
 			}()
-			if _, _, _, err := server.requestSessionCatalog(ctx, User{}, device.ID, project); !errors.Is(err, errInvalidSessionCatalog) {
-				t.Fatalf("error = %v", err)
+			if _, _, _, err := server.requestSessionCatalog(ctx, User{}, device.ID, project); errorCodeForSessionCatalog(err) != test.code {
+				t.Fatalf("error = %v, code = %q", err, errorCodeForSessionCatalog(err))
 			}
 			if request := <-requests; request.Path != "/cm/session-catalog" {
 				t.Fatalf("request = %#v", request)

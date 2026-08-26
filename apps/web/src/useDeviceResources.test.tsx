@@ -706,6 +706,55 @@ describe("useDeviceResources project metadata refresh", () => {
     });
     expect(catalogCalls).toBe(2);
   });
+
+  it("does not retry an invalid catalog until a new activation", async () => {
+    vi.useFakeTimers();
+    let catalogCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/resources/projects/proj_1/sessions")) {
+        catalogCalls++;
+        return new Response(JSON.stringify({ error: { code: "invalid_session_catalog", message: "invalid session catalog" } }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ sessions: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const { result } = renderHook(() =>
+      useDeviceResources({
+        selectedDeviceId: "dev_1",
+        setBusyAction: vi.fn(),
+        setSessionStatusValue: vi.fn(),
+        setSessionStatusDetailValue: vi.fn(),
+        refreshProjects: vi.fn(() => Promise.resolve()),
+      }),
+    );
+    act(() => {
+      result.current.setProjectResources([{
+        id: "proj_1",
+        deviceId: "dev_1",
+        ownerUserId: "usr_1",
+        directory: "/workspace/app",
+        createdAt: "",
+        updatedAt: "",
+      }]);
+    });
+
+    await act(async () => {
+      expect(await result.current.discoverRecentDeviceSessions("dev_1", { activationKey: "first" })).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    expect(catalogCalls).toBe(1);
+
+    await act(async () => {
+      expect(await result.current.discoverRecentDeviceSessions("dev_1", { activationKey: "second" })).toBe(true);
+    });
+    expect(catalogCalls).toBe(2);
+  });
 });
 
 describe("useDeviceResources device-list readiness", () => {
@@ -2464,7 +2513,7 @@ describe("useDeviceResources recent session discovery retries", () => {
     controller.abort();
   });
 
-  it("caps recent catalog discovery at four concurrent requests", async () => {
+  it("serializes recent catalog discovery to protect the Agent heavy queue", async () => {
     const projects = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"].map(
       (id) => projectResource(id),
     );
@@ -2504,22 +2553,22 @@ describe("useDeviceResources recent session discovery retries", () => {
         signal: controller.signal,
       });
     });
-    await vi.waitFor(() => expect(started).toBe(4));
-    expect(maxInFlight).toBe(4);
+    await vi.waitFor(() => expect(started).toBe(1));
+    expect(maxInFlight).toBe(1);
 
     await act(async () => {
-      for (const release of releases.splice(0, 4)) release();
+      releases.shift()?.();
     });
-    await vi.waitFor(() => expect(started).toBe(8));
-    expect(maxInFlight).toBe(4);
-
-    await act(async () => {
-      for (const release of releases.splice(0, 4)) release();
-    });
+    for (let expected = 2; expected <= projects.length; expected++) {
+      await vi.waitFor(() => expect(started).toBe(expected));
+      await act(async () => {
+        releases.shift()?.();
+      });
+    }
     await act(async () => {
       await pass;
     });
-    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBe(1);
 
     controller.abort();
     unmount();
