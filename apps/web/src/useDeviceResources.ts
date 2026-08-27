@@ -58,6 +58,7 @@ type ReconnectRerunContext = {
 };
 
 const CATALOG_MAX_CONCURRENCY = 1;
+const CATALOG_MAX_RETRIES = 4;
 const CATALOG_RETRY_BASE_MS = 150;
 const CATALOG_RETRY_MAX_MS = 10_000;
 const CATALOG_REFRESH_DEBOUNCE_MS = 25;
@@ -696,6 +697,15 @@ export function useDeviceResources({
       const attemptSignal = rerun?.signal ?? signal;
       if (recentDiscoveryDisposedRef.current || attemptSignal?.aborted) return;
       const attempt = (recentDiscoveryRetryCountsRef.current.get(key) || 0) + 1;
+      if (attempt > CATALOG_MAX_RETRIES) {
+        recentDiscoveryIncompleteRef.current.add(key);
+        recentDiscoveryRetryCountsRef.current.delete(key);
+        void logFrontend("warn", "recent session catalog discovery retries exhausted", {
+          projectID: project.id,
+          activationKey,
+        });
+        return;
+      }
       recentDiscoveryRetryCountsRef.current.set(key, attempt);
       const delay = Math.min(
         CATALOG_RETRY_BASE_MS * 2 ** (attempt - 1),

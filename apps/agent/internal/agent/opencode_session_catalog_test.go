@@ -113,6 +113,24 @@ func TestOpencodeProxySessionCatalogRequiresProjectPath(t *testing.T) {
 	}
 }
 
+func TestOpencodeProxySessionCatalogRejectsProjectOutsideWorkspace(t *testing.T) {
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	manager := NewOpencodeManager(Config{WorkspaceRoots: []string{workspace}})
+	proxy := OpencodeProxy{
+		Manager: manager,
+		ResolveBaseURL: func(string) (string, error) {
+			t.Fatal("out-of-scope catalog request reached resolver")
+			return "", nil
+		},
+	}
+
+	response, err := proxy.Handle(context.Background(), protocol.Envelope{Method: http.MethodGet, Path: "/cm/session-catalog", ProjectPath: outside})
+	if err != nil || response.OK || response.Status != http.StatusBadRequest {
+		t.Fatalf("response=%#v err=%v", response, err)
+	}
+}
+
 func TestOpencodeProxySessionCatalogRejectsEmptySessionID(t *testing.T) {
 	opencode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`[{"id":""},{"id":"ses_valid"}]`))

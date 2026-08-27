@@ -990,6 +990,54 @@ describe("useDeviceResources recent session discovery retries", () => {
     unmount();
   });
 
+  it("stops retrying an unknown catalog failure after four retries until reactivation", async () => {
+    vi.useFakeTimers();
+    let catalogCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (/^\/api\/resources\/projects\/[^/]+\/sessions/.test(url)) {
+        catalogCalls++;
+        throw new Error("network offline");
+      }
+      if (url === "/api/resources/sessions") return sessionsResponse();
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    const { result, unmount } = renderDiscoveryResources();
+    act(() => {
+      result.current.setProjectResources([projectResource("proj_1")]);
+    });
+
+    await act(async () => {
+      await result.current.discoverRecentDeviceSessions("dev_1", {
+        signal: controller.signal,
+        activationKey: "first",
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(catalogCalls).toBe(5);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(catalogCalls).toBe(5);
+
+    await act(async () => {
+      await result.current.discoverRecentDeviceSessions("dev_1", {
+        signal: controller.signal,
+        activationKey: "second",
+      });
+    });
+    expect(catalogCalls).toBe(6);
+
+    controller.abort();
+    unmount();
+  });
+
   it("never reports an activation complete while any project is still failing", async () => {
     vi.useFakeTimers();
     const catalogCalls: string[] = [];

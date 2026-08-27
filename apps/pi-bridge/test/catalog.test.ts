@@ -117,6 +117,23 @@ test('persisted session list and get use the same first-message title fallback',
   assert.equal(opened.title, 'Review the deployment logs')
 })
 
+test('persisted session titles stay within the protocol UTF-8 byte limit', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const firstMessage = '桥'.repeat(120)
+  const sm = makeSessionManager([{ id: 'native_multibyte_title', cwd: 'work/proj', firstMessage }])
+  const { factory } = makeRuntimeFactory()
+  catalog.setSessionManager(sm as unknown as never)
+  catalog.setRuntimeFactory(factory as unknown as never)
+
+  const listed = await catalog.listSessions('work/proj')
+  const opened = await catalog.getSession({ cwd: 'work/proj', sessionId: 'native_multibyte_title' })
+
+  assert.equal(listed[0]?.title, opened.title)
+  assert.equal(Buffer.byteLength(opened.title, 'utf8') <= 256, true)
+  assert.equal([...opened.title].length <= 120, true)
+  assert.equal(opened.title.includes('\uFFFD'), false)
+})
+
 test('closeSession missing session is no-op', async () => {
   const catalog = new SidecarSessionCatalog()
   const { factory, calls } = makeRuntimeFactory()

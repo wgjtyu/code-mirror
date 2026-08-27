@@ -190,6 +190,11 @@ func (p *OpencodeProxy) handleSessionCatalog(ctx context.Context, request protoc
 	if strings.TrimSpace(request.ProjectPath) == "" {
 		return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "project path is required"}, nil
 	}
+	if p.Manager != nil {
+		if _, err := p.Manager.validateRequestDirectory(request.ProjectPath); err != nil {
+			return protocol.Envelope{OK: false, Status: http.StatusBadRequest, Error: "project path is outside allowed workspace roots"}, nil
+		}
+	}
 	baseURL, err := p.baseURL(ctx, request.ProjectPath)
 	if err != nil {
 		return protocol.Envelope{}, err

@@ -365,13 +365,25 @@ interface SessionInfo {
 }
 
 const MAX_DISPLAY_TITLE_LENGTH = 120
+const MAX_DISPLAY_TITLE_BYTES = 256
 
 function normalizeDisplayTitle(value: string | undefined): string {
-  return (value || '').replace(/\s+/g, ' ').trim().slice(0, MAX_DISPLAY_TITLE_LENGTH)
+  const normalized = (value || '').replace(/\s+/g, ' ').trim()
+  let title = ''
+  let bytes = 0
+  let characters = 0
+  for (const character of normalized) {
+    const characterBytes = Buffer.byteLength(character, 'utf8')
+    if (characters >= MAX_DISPLAY_TITLE_LENGTH || bytes + characterBytes > MAX_DISPLAY_TITLE_BYTES) break
+    title += character
+    bytes += characterBytes
+    characters++
+  }
+  return title
 }
 
 function sessionDisplayTitle(info: Pick<SessionInfo, 'name' | 'firstMessage' | 'cwd'>): string {
-  return normalizeDisplayTitle(info.name) || normalizeDisplayTitle(info.firstMessage) || basename(info.cwd || '') || 'Pi session'
+  return normalizeDisplayTitle(info.name) || normalizeDisplayTitle(info.firstMessage) || normalizeDisplayTitle(basename(info.cwd || '')) || 'Pi session'
 }
 
 function nowIso(): string {
