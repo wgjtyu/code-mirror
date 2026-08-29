@@ -1,6 +1,7 @@
 import { PendingPermission, PendingPiApproval, PendingQuestion } from "./store";
 import { canOperate, effectiveAccessRole, AccessRole } from "./accessRoles";
 import { Device, ProjectResource, SessionResource } from "./api";
+import { interactionCompositeKey, interactionCompositeKeyForItem } from "./interactionIdentity";
 
 export type InboxInteractionKind = "permission" | "pi-approval" | "question";
 
@@ -9,10 +10,15 @@ export type InboxInteraction =
   | { kind: "pi-approval"; item: PendingPiApproval }
   | { kind: "question"; item: PendingQuestion };
 
-export function inboxInteractionKey(kind: InboxInteractionKind, deviceId: string, interactionId: string): string {
-  const safeDevice = deviceId || "_";
-  const safeId = interactionId || "_";
-  return `${kind}:${encodeURIComponent(safeDevice)}:${encodeURIComponent(safeId)}`;
+export function inboxInteractionKey(kind: InboxInteractionKind, deviceId: string, interactionId: string, projectPath = "", sessionId = ""): string {
+  return interactionCompositeKey({
+    backend: kind === "pi-approval" ? "pi" : "opencode",
+    deviceId,
+    projectPath,
+    sessionId,
+    kind,
+    id: interactionId,
+  });
 }
 
 export function interactionIdentity(kind: InboxInteractionKind, deviceId: string, interactionId: string): string {
@@ -20,7 +26,7 @@ export function interactionIdentity(kind: InboxInteractionKind, deviceId: string
 }
 
 export function inboxInteractionKeyForItem(interaction: InboxInteraction): string {
-  return inboxInteractionKey(interaction.kind, interaction.item.deviceId, interaction.item.id);
+  return interactionCompositeKeyForItem(interaction.kind, interaction.item);
 }
 
 export function sortInboxInteractions(items: InboxInteraction[]): InboxInteraction[] {
@@ -111,16 +117,17 @@ export type InteractionCapabilityInput = {
   projectResources?: readonly ProjectResource[];
   sessionResources?: readonly SessionResource[];
   role?: AccessRole;
+  requiresProjectPath?: boolean;
 };
 
-export function resolveInboxOperability({ selectedDeviceId, itemDeviceId, sessionID = "", projectPath = "", devices = [], projectResources = [], sessionResources = [], role }: InteractionCapabilityInput): InteractionCapability {
+export function resolveInboxOperability({ selectedDeviceId, itemDeviceId, sessionID = "", projectPath = "", devices = [], projectResources = [], sessionResources = [], role, requiresProjectPath = false }: InteractionCapabilityInput): InteractionCapability {
   const sessionRole = sessionResources.find((resource) => resource.deviceId === itemDeviceId && resource.id === sessionID)?.accessRole;
   const projectRole = projectResources.find((resource) => resource.deviceId === itemDeviceId && resource.directory === projectPath)?.accessRole;
   const deviceRole = devices.find((device) => device.id === itemDeviceId)?.accessRole;
   const deviceKnown = devices.some((device) => device.id === itemDeviceId);
   const effectiveRole = effectiveAccessRole(sessionRole, projectRole, deviceRole || role);
   return {
-    canOperate: deviceKnown && canOperate(effectiveRole),
+    canOperate: deviceKnown && canOperate(effectiveRole) && (!requiresProjectPath || Boolean(projectPath)),
     role: effectiveRole,
     isCurrentDevice: Boolean(selectedDeviceId) && Boolean(itemDeviceId) && selectedDeviceId === itemDeviceId,
   };

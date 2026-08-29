@@ -93,6 +93,55 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	if event, ok := server.canonicalPiApprovalEvent(meta, validEnvelope); ok {
 		t.Fatalf("ambiguous native session accepted: %#v", event)
 	}
+	scoped := piApprovalReplacementEvent(meta.NativeID, "pia_scoped", "/outside/file.txt")
+	scoped.Cwd = meta.Cwd
+	if event, ok := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+		t.Fatalf("tuple-scoped approval event rejected: %#v ok=%t", event, ok)
+	}
+	envelopeScoped := piEventEnvelope("pi-approval", piApprovalReplacementEvent(meta.NativeID, "pia_envelope", "/outside/file.txt"))
+	envelopeScoped.ProjectPath = meta.Cwd
+	if event, ok := server.canonicalPiApprovalEvent(meta, envelopeScoped); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+		t.Fatalf("envelope-scoped approval event rejected: %#v ok=%t", event, ok)
+	}
+	envelopeScoped.ProjectPath = "/workspace/pi-other"
+	if event, ok := server.canonicalPiApprovalEvent(meta, envelopeScoped); ok {
+		t.Fatalf("wrong envelope cwd approval event accepted: %#v", event)
+	}
+	scoped.Cwd = "/workspace/pi-other"
+	if event, ok := server.canonicalPiApprovalEvent(meta, piEventEnvelope("pi-approval", scoped)); ok {
+		t.Fatalf("wrong-cwd approval event accepted: %#v", event)
+	}
+	scoped.Cwd = meta.Cwd
+	conflictingScope := piEventEnvelope("pi-approval", scoped)
+	conflictingScope.ProjectPath = "/workspace/pi-other"
+	if event, ok := server.canonicalPiApprovalEvent(meta, conflictingScope); ok {
+		t.Fatalf("conflicting body and envelope cwd accepted: %#v", event)
+	}
+}
+
+func TestPiEventBridgeReplaysLatestApprovalIndexToNewSubscriber(t *testing.T) {
+	index := protocol.PiApprovalIndexEvent{Type: protocol.PiApprovalIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 3, Refs: []protocol.PiApprovalIndexRef{}}
+	body, _ := json.Marshal(index)
+	snapshot := protocol.Envelope{Event: "pi-approval-index", Body: body}
+	bridges := newPiEventBridges()
+	tunnel := &agentTunnel{}
+	bridge := &deviceEventBridge{
+		deviceID: "dev_replay", tunnel: tunnel, target: protocol.RouteTargetPi, name: "pi",
+		subscribers: map[string]deviceEventSubscriber{}, latestSnapshot: &snapshot,
+	}
+	bridges.bridges[bridge.deviceID] = bridge
+	ch, _, err := bridges.subscribe(context.Background(), bridge.deviceID, tunnel, newEventHub())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case replayed := <-ch:
+		if replayed.Event != snapshot.Event || string(replayed.Body) != string(snapshot.Body) {
+			t.Fatalf("unexpected replayed snapshot: %#v", replayed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("latest Pi approval index was not replayed")
+	}
 }
 
 func TestDevicePiEventsAuthorizesViewerCanonicalizesAndTearsDown(t *testing.T) {

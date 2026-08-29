@@ -66,7 +66,7 @@ describe("InboxInteractionPage direct routes", () => {
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/permission", body: { ok: true, status: 200, body: [{ id: "p_cold", sessionID: "s1", title: "Cold request" }] } },
       { path: "/api/devices/dev_1/opencode", requestBodyPath: "/session/s1/permissions/p_cold", body: { ok: true, status: 200, body: true } },
     ], { matchByPath: true });
-    renderAppWithHistory(["/inbox/dev_1/permission/p_cold?projectPath=%2Fworkspace%2Fapp"]);
+    const { getPathname } = renderAppWithHistory(["/inbox/dev_1/permission/p_cold?projectPath=%2Fworkspace%2Fapp"]);
     await waitFor(() => expect(screen.getByText("Cold request")).toBeInTheDocument(), { timeout: 3000 });
 
     fireEvent.keyDown(window, { key: "3" });
@@ -85,6 +85,7 @@ describe("InboxInteractionPage direct routes", () => {
       const body = JSON.parse(String(call[1]?.body));
       expect(body.body.response).toBe("reject");
     });
+    await waitFor(() => expect(getPathname()).toBe("/inbox"));
   });
 
   it("cold direct permission route mocks /session/s1, renders its title, and does not display raw s1 as a separate value", async () => {

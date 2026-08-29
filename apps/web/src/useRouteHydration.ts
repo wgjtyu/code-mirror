@@ -19,6 +19,7 @@ import {
 import { AppRoute, WorkspaceRoute, isWorkspaceRoute, parseRoute, parentRoute, routeToPath } from "./routes";
 import type { LoadSessionsOptions } from "./useProjectSessions";
 import { useWebStore } from "./store";
+import { sessionProjectIndexKey, sessionProjectIndexSessionId } from "./pending";
 import {
   bumpAuthorizationScopeGeneration,
   deleteUnauthorizedProjectAttachmentDrafts,
@@ -1432,9 +1433,10 @@ function collectProjectSessionIds(
       sessionIds.add(store.selectedSessionId);
     }
   }
-  for (const [sessionId, info] of Object.entries(store.sessionProjectIndex)) {
+  for (const [key, info] of Object.entries(store.sessionProjectIndex)) {
     if (belongs(info.deviceId, info.projectID, info.projectPath)) {
-      sessionIds.add(sessionId);
+      const sessionId = sessionProjectIndexSessionId(key, info);
+      if (sessionId) sessionIds.add(sessionId);
     }
   }
   return Array.from(sessionIds);
@@ -1498,7 +1500,7 @@ function firstSnapshotRevokedSessionPurges(
   // authorized projects stay intact.
   const attribution = new Map<
     string,
-    { deviceId: string; projectId?: string; directory?: string }
+    { sessionId: string; deviceId: string; projectId?: string; directory?: string }
   >();
   const rememberSession = (
     sessionId: string,
@@ -1507,8 +1509,10 @@ function firstSnapshotRevokedSessionPurges(
     directory: string | undefined,
   ) => {
     if (!sessionId || !deviceId) return;
-    const existing = attribution.get(sessionId);
-    attribution.set(sessionId, {
+    const key = sessionProjectIndexKey(deviceId, sessionId);
+    const existing = attribution.get(key);
+    attribution.set(key, {
+      sessionId,
       deviceId,
       projectId: projectId || existing?.projectId,
       directory: directory || existing?.directory,
@@ -1541,7 +1545,7 @@ function firstSnapshotRevokedSessionPurges(
       const deviceId = key.slice(0, separator);
       const sessionId = key.slice(separator + 1);
       if (!sessionId) continue;
-      const existing = attribution.get(sessionId);
+      const existing = attribution.get(sessionProjectIndexKey(deviceId, sessionId));
       rememberSession(sessionId, deviceId, existing?.projectId, existing?.directory);
     }
   }
@@ -1550,19 +1554,23 @@ function firstSnapshotRevokedSessionPurges(
     if (separator < 1 || !sessionId) continue;
     const deviceId = key.slice(0, separator);
     const directory = key.slice(separator + 1);
-    const existing = attribution.get(sessionId);
+    const existing = attribution.get(sessionProjectIndexKey(deviceId, sessionId));
     rememberSession(sessionId, deviceId, existing?.projectId, directory);
   }
   // Session-project index entries may be missing the device (older persisted
   // data): merge their project identity into the device inferred from the
   // device-keyed caches so the project can still be matched to authorization.
-  for (const [sessionId, info] of Object.entries(store.sessionProjectIndex)) {
+  for (const [key, info] of Object.entries(store.sessionProjectIndex)) {
     if (!info || typeof info !== "object") continue;
-    const existing = attribution.get(sessionId);
+    const indexedSessionId = sessionProjectIndexSessionId(key, info);
+    if (!indexedSessionId) continue;
+    const existing = info.deviceId
+      ? attribution.get(sessionProjectIndexKey(info.deviceId, indexedSessionId))
+      : Array.from(attribution.values()).find((entry) => entry.sessionId === indexedSessionId);
     const deviceId = info.deviceId || existing?.deviceId;
     if (!deviceId) continue;
     rememberSession(
-      sessionId,
+      indexedSessionId,
       deviceId,
       info.projectID || existing?.projectId,
       info.projectPath || existing?.directory,
@@ -1570,8 +1578,9 @@ function firstSnapshotRevokedSessionPurges(
   }
 
   const revokedByDevice = new Map<string, { deviceId: string; sessionIds: Set<string> }>();
-  for (const [sessionId, info] of attribution) {
+  for (const info of attribution.values()) {
     if (!info || !info.deviceId) continue;
+    const sessionId = info.sessionId;
     const sessionKey = `${info.deviceId}:${sessionId}`;
     if (authorizedSessionKeys.has(sessionKey)) continue;
     if (store.isCreatedSessionPropagating(info.deviceId, sessionId)) continue;

@@ -149,19 +149,20 @@ type piApprovalRespondRequest struct {
 }
 
 type piSessionRow struct {
-	ID           string
-	DeviceID     string
-	ProjectID    string
-	NativeID     string
-	Cwd          string
-	Title        string
-	MessageCount int
-	Persisted    bool
-	Active       bool
-	CreatedAt    time.Time
-	ModifiedAt   time.Time
-	SeenAt       time.Time
-	OwnerUserID  string
+	ID                     string
+	DeviceID               string
+	ProjectID              string
+	NativeID               string
+	Cwd                    string
+	Title                  string
+	MessageCount           int
+	Persisted              bool
+	Active                 bool
+	CreatedAt              time.Time
+	CreatedAtAuthoritative bool
+	ModifiedAt             time.Time
+	SeenAt                 time.Time
+	OwnerUserID            string
 }
 
 type publicPiSession struct {
@@ -1458,7 +1459,7 @@ func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAut
 		title = "Pi session"
 	}
 	now := time.Now().UTC()
-	createdAt, _ := time.Parse(time.RFC3339Nano, sc.CreatedAt)
+	createdAt, createdAtErr := time.Parse(time.RFC3339Nano, sc.CreatedAt)
 	if createdAt.IsZero() {
 		createdAt = now
 	}
@@ -1467,19 +1468,20 @@ func (s *Server) canonicalizePiSessionFromSidecar(deviceID string, authCtx piAut
 		modifiedAt = now
 	}
 	return &piSessionRow{
-		ID:           canonicalID,
-		DeviceID:     deviceID,
-		ProjectID:    projectID,
-		NativeID:     nativeID,
-		Cwd:          cwd,
-		Title:        title,
-		MessageCount: sc.MessageCount,
-		Persisted:    sc.Persisted,
-		Active:       sc.Active,
-		CreatedAt:    createdAt,
-		ModifiedAt:   modifiedAt,
-		SeenAt:       now,
-		OwnerUserID:  authCtx.deviceOwner,
+		ID:                     canonicalID,
+		DeviceID:               deviceID,
+		ProjectID:              projectID,
+		NativeID:               nativeID,
+		Cwd:                    cwd,
+		Title:                  title,
+		MessageCount:           sc.MessageCount,
+		Persisted:              sc.Persisted,
+		Active:                 sc.Active,
+		CreatedAt:              createdAt,
+		CreatedAtAuthoritative: createdAtErr == nil,
+		ModifiedAt:             modifiedAt,
+		SeenAt:                 now,
+		OwnerUserID:            authCtx.deviceOwner,
 	}
 }
 
@@ -1528,6 +1530,7 @@ ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
   message_count = excluded.message_count,
   persisted = excluded.persisted,
   active = excluded.active,
+  created_at = CASE WHEN ? THEN excluded.created_at ELSE created_at END,
   modified_at = excluded.modified_at,
   seen_at = excluded.seen_at
 WHERE device_id = excluded.device_id
@@ -1538,7 +1541,7 @@ WHERE device_id = excluded.device_id
   AND id = excluded.id`,
 		meta.ID, meta.DeviceID, meta.ProjectID, meta.OwnerUserID, meta.NativeID,
 		meta.Cwd, nullString(meta.Title), meta.MessageCount, piBoolToInt(meta.Persisted), piBoolToInt(meta.Active),
-		meta.CreatedAt.Format(time.RFC3339Nano), meta.ModifiedAt.Format(time.RFC3339Nano), meta.SeenAt.Format(time.RFC3339Nano))
+		meta.CreatedAt.Format(time.RFC3339Nano), meta.ModifiedAt.Format(time.RFC3339Nano), meta.SeenAt.Format(time.RFC3339Nano), meta.CreatedAtAuthoritative)
 	if err != nil {
 		return err
 	}

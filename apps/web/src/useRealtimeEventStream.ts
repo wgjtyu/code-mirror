@@ -9,6 +9,7 @@ import { OpencodeEvent } from "./useOpencodeEvents";
 import { type PendingPiApproval, useWebStore } from "./store";
 import { usePiBackgroundApprovalStreams } from "./usePiBackgroundApprovalStreams";
 import { usePiRealtimeEventStream } from "./usePiRealtimeEventStream";
+import { accountInteractionCovers } from "./accountInteractionCoverage";
 
 type UseRealtimeEventStreamOptions = {
   auth: string;
@@ -339,6 +340,7 @@ export function useRealtimeEventStream({
       if (!isCloudControl && eventDeviceId && eventDeviceId !== trustedDeviceId) return;
       if (!isCloudControl) opencodeEvent.deviceId = trustedDeviceId;
       opencodeEvent.deviceId ||= selectedDeviceId;
+      if (isOpencodeInteractionEvent(opencodeEvent.type) && accountInteractionCovers("opencode", trustedDeviceId)) return;
       if (opencodeEvent.type === "agent_offline" || opencodeEvent.type === "event_subscribe_failed") {
         transitionToNonLive("reconnecting");
         void logFrontend("warn", "opencode events agent offline", { deviceId: selectedDeviceId, event: opencodeEvent.type });
@@ -888,4 +890,11 @@ export function useRealtimeEventStream({
       transitionToNonLive("offline");
     };
   }, [auth, selectedDeviceId, backendKind, usesPiRealtime]);
+}
+
+function isOpencodeInteractionEvent(type: string) {
+  return [
+    "permission.asked", "permission.updated", "permission.replied",
+    "question.asked", "question.updated", "question.replied", "question.rejected",
+  ].includes(type);
 }

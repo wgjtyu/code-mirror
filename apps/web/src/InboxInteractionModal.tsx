@@ -7,6 +7,7 @@ import { OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api
 import { PendingPermission, PendingPiApproval, PendingQuestion, SessionProjectInfo } from "./store";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
+import { interactionBusyKeyMatches } from "./interactionIdentity";
 
 export type InboxInteractionModalProps = {
   interaction: InboxInteraction | null;
@@ -51,9 +52,9 @@ export function InboxInteractionModal({
     return "Inbox";
   }, [permission, piApproval, question]);
   const isBusy = Boolean(
-    (question && answeringQuestionId === question.id) ||
-    (permission && approvingPermissionAction?.id === permission.id) ||
-    (piApproval && approvingPiApprovalAction?.id === piApproval.id),
+    (question && interactionBusyKeyMatches(answeringQuestionId, "question", question)) ||
+    (permission && interactionBusyKeyMatches(approvingPermissionAction?.interactionKey || approvingPermissionAction?.id, "permission", permission)) ||
+    (piApproval && interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", piApproval)),
   );
   return (
     <Modal

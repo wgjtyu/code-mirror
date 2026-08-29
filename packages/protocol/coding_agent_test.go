@@ -597,7 +597,7 @@ func TestPiApprovalListAndResultsValidate(t *testing.T) {
 func TestPiApprovalEventValidateAndStrictJSON(t *testing.T) {
 	approval := validPiApproval()
 	event := PiApprovalEvent{
-		Type: PiApprovalEventReplaced, SessionID: approval.SessionID,
+		Type: PiApprovalEventReplaced, SessionID: approval.SessionID, Cwd: "/workspace/project",
 		Epoch: "abcdefghijklmnop", Sequence: 1, Approvals: []PiApproval{approval},
 	}
 	if err := event.Validate(); err != nil {
@@ -614,6 +614,7 @@ func TestPiApprovalEventValidateAndStrictJSON(t *testing.T) {
 	for name, mutate := range map[string]func(*PiApprovalEvent){
 		"unknown type":         func(e *PiApprovalEvent) { e.Type = "approval.updated" },
 		"empty session":        func(e *PiApprovalEvent) { e.SessionID = "" },
+		"relative cwd":         func(e *PiApprovalEvent) { e.Cwd = "workspace/project" },
 		"zero sequence":        func(e *PiApprovalEvent) { e.Sequence = 0 },
 		"bad epoch":            func(e *PiApprovalEvent) { e.Epoch = "bad epoch" },
 		"nil approvals":        func(e *PiApprovalEvent) { e.Approvals = nil },
@@ -666,6 +667,54 @@ func TestPiApprovalEventValidateAndStrictJSON(t *testing.T) {
 				t.Fatal("expected strict decode error")
 			}
 		})
+	}
+}
+
+func TestPiApprovalIndexEventIsStrictAndMetadataOnly(t *testing.T) {
+	event := PiApprovalIndexEvent{
+		Type: PiApprovalIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1,
+		Refs: []PiApprovalIndexRef{{SessionID: "native_1", Cwd: "/work/project", PendingCount: 2}},
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid index rejected: %v", err)
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal index: %v", err)
+	}
+	for _, sensitiveKey := range []string{`"id"`, `"approvalId"`, `"path"`, `"command"`} {
+		if strings.Contains(string(body), sensitiveKey) {
+			t.Fatal("approval index contains a sensitive field")
+		}
+	}
+	var decoded PiApprovalIndexEvent
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode valid index: %v", err)
+	}
+
+	for name, invalid := range map[string]string{
+		"unknown event field":   `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[],"approvalId":"pia_hidden"}`,
+		"duplicate event field": `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"sequence":2,"refs":[]}`,
+		"missing refs":          `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1}`,
+		"null refs":             `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":null}`,
+		"unknown ref field":     `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/project","pendingCount":1,"path":"/hidden"}]}`,
+		"duplicate ref field":   `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/project","cwd":"/work/other","pendingCount":1}]}`,
+		"missing ref field":     `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/project"}]}`,
+		"invalid cwd":           `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"work/project","pendingCount":1}]}`,
+		"zero count":            `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/project","pendingCount":0}]}`,
+		"duplicate scope":       `{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/project","pendingCount":1},{"sessionId":"native_1","cwd":"/work/project","pendingCount":1}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := json.Unmarshal([]byte(invalid), &decoded); err == nil {
+				t.Fatal("expected strict decode error")
+			}
+		})
+	}
+
+	largeRef := `{"sessionId":"native_1","cwd":"/work/` + strings.Repeat("x", 300) + `","pendingCount":1}`
+	oversized := []byte(`{"type":"approval-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[` + strings.TrimSuffix(strings.Repeat(largeRef+",", MaxPiApprovalIndexEntries), ",") + `]}`)
+	if err := json.Unmarshal(oversized, &decoded); err == nil {
+		t.Fatal("oversized index accepted")
 	}
 }
 

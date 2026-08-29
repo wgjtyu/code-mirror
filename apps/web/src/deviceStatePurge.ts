@@ -24,11 +24,13 @@ export function purgeDeviceState<T extends StateRecord>(
     if (key.startsWith(prefix)) addSessions(sessions);
   }
   if (state.selectedDeviceId === deviceId) addSessions(state.sessions);
-  for (const [sessionId, project] of Object.entries(
+  for (const [indexKey, project] of Object.entries(
     record(state.sessionProjectIndex),
   )) {
-    if (isRecord(project) && project.deviceId === deviceId)
-      sessionIds.add(sessionId);
+    if (isRecord(project) && project.deviceId === deviceId) {
+      const sessionId = indexedSessionId(indexKey, deviceId);
+      if (sessionId) sessionIds.add(sessionId);
+    }
   }
   for (const task of Object.values(record(state.pendingTaskSessions))) {
     if (
@@ -62,6 +64,11 @@ export function purgeDeviceState<T extends StateRecord>(
   const removeDeviceKeys = (value: unknown) =>
     Object.fromEntries(
       Object.entries(record(value)).filter(([key]) => !key.startsWith(prefix)),
+    );
+  const encodedDevicePrefix = `${encodeURIComponent(deviceId)}:`;
+  const removeEncodedDeviceKeys = (value: unknown) =>
+    Object.fromEntries(
+      Object.entries(record(value)).filter(([key]) => !key.startsWith(encodedDevicePrefix)),
     );
   const removeSessionKeys = (value: unknown) =>
     Object.fromEntries(
@@ -120,7 +127,9 @@ export function purgeDeviceState<T extends StateRecord>(
     mainSessionIDsByProjectKey: removeDeviceKeys(
       state.mainSessionIDsByProjectKey,
     ),
-    sessionProjectIndex: removeSessionKeys(state.sessionProjectIndex),
+    sessionProjectIndex: Object.fromEntries(
+      Object.entries(record(state.sessionProjectIndex)).filter(([, info]) => !isRecord(info) || info.deviceId !== deviceId),
+    ),
     messagesBySessionKey: removeDeviceKeys(state.messagesBySessionKey),
     messageSyncAnchorBySessionKey: removeDeviceKeys(
       state.messageSyncAnchorBySessionKey,
@@ -155,6 +164,8 @@ export function purgeDeviceState<T extends StateRecord>(
     pendingPiApprovals: array(state.pendingPiApprovals).filter(
       (item) => !isRecord(item) || item.deviceId !== deviceId,
     ),
+    piApprovalCursors: removeEncodedDeviceKeys(state.piApprovalCursors),
+    piApprovalRetiredEpochs: removeEncodedDeviceKeys(state.piApprovalRetiredEpochs),
     pendingQuestions: array(state.pendingQuestions).filter(
       (item) => !isRecord(item) || item.deviceId !== deviceId,
     ),
@@ -195,6 +206,19 @@ export function purgeSessionState<T extends StateRecord>(
       Object.entries(record(value)).filter(
         ([candidate]) => candidate !== sessionId,
       ),
+    );
+  const compositeSessionIndexKey = `${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionId)}`;
+  const removeCompositeSessionKey = (value: unknown): StateRecord =>
+    Object.fromEntries(
+      Object.entries(record(value)).filter(([candidate]) => candidate !== compositeSessionIndexKey),
+    );
+  const removeSessionProjectIndex = (value: unknown): StateRecord =>
+    Object.fromEntries(
+      Object.entries(record(value)).filter(([candidate, info]) => {
+        if (candidate === compositeSessionIndexKey) return false;
+        if (candidate !== sessionId) return true;
+        return isRecord(info) && typeof info.deviceId === "string" && info.deviceId !== deviceId;
+      }),
     );
   const removeSessionIdFromMap = (value: unknown): StateRecord => {
     const map = record(value);
@@ -287,7 +311,7 @@ export function purgeSessionState<T extends StateRecord>(
         ],
       ),
     ),
-    sessionProjectIndex: removeSessionId(state.sessionProjectIndex),
+    sessionProjectIndex: removeSessionProjectIndex(state.sessionProjectIndex),
     messagesBySessionKey: removeKey(state.messagesBySessionKey),
     messageSyncAnchorBySessionKey: removeKey(
       state.messageSyncAnchorBySessionKey,
@@ -328,6 +352,8 @@ export function purgeSessionState<T extends StateRecord>(
         item.deviceId !== deviceId ||
         item.sessionId !== sessionId,
     ),
+    piApprovalCursors: removeCompositeSessionKey(state.piApprovalCursors),
+    piApprovalRetiredEpochs: removeCompositeSessionKey(state.piApprovalRetiredEpochs),
     pendingQuestions: array(state.pendingQuestions).filter(
       (item) =>
         !isRecord(item) ||
@@ -342,11 +368,14 @@ export function purgeSessionState<T extends StateRecord>(
       : {}),
     inboxHistory: array(state.inboxHistory).filter((item) => {
       if (!isRecord(item) || !isRecord(item.item)) return true;
-      return item.item.deviceId !== deviceId || item.item.sessionID !== sessionId;
+      return item.item.deviceId !== deviceId
+        || (item.item.sessionID !== sessionId && item.item.sessionId !== sessionId);
     }),
-    // Deferred inbox keys (kind:encodedDeviceId:interactionId) do not encode
-    // session identity, so a session purge cannot safely correlate them. Leave
-    // them intact; they will expire through the existing inbox reconciliation.
+    deferredInboxKeys: array(state.deferredInboxKeys).filter((key) => {
+      if (typeof key !== "string") return true;
+      const identity = deferredInteractionIdentity(key);
+      return !identity || identity.deviceId !== deviceId || identity.sessionId !== sessionId;
+    }),
   } as T;
 }
 
@@ -391,4 +420,27 @@ function isRecord(value: unknown): value is StateRecord {
 function normalizeUnreadCount(value: unknown, historyLength: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
   return Math.min(historyLength, Math.max(0, Math.round(value)));
+}
+
+function indexedSessionId(key: string, deviceId: string): string {
+  const prefix = `${encodeURIComponent(deviceId)}:`;
+  if (!key.startsWith(prefix)) return key;
+  try {
+    return decodeURIComponent(key.slice(prefix.length));
+  } catch {
+    return "";
+  }
+}
+
+function deferredInteractionIdentity(key: string): { deviceId: string; sessionId: string } | undefined {
+  const parts = key.split(":");
+  if (parts.length !== 6) return undefined;
+  try {
+    const deviceId = decodeURIComponent(parts[1]);
+    const sessionId = decodeURIComponent(parts[3]);
+    if (!deviceId || deviceId === "_" || !sessionId || sessionId === "_") return undefined;
+    return { deviceId, sessionId };
+  } catch {
+    return undefined;
+  }
 }

@@ -1263,6 +1263,70 @@ describe("useOpencodeEvents", () => {
     expect(onInboxInteractionDiscovered).toHaveBeenCalledTimes(1);
   });
 
+  it("applies interaction-only events for a non-selected device without changing selected session state", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_selected", selectedSessionId: "ses_selected", pendingPermissions: [], messages: [] });
+    const setSessionStatus = vi.fn();
+    const setSessionStatusDetail = vi.fn();
+    const { applyOpencodeInteractionEvent } = createEvents({
+      currentSessionId: "ses_selected",
+      setSessionStatus,
+      setSessionStatusDetail,
+      upsertPendingPermission: (permission) => useWebStore.getState().upsertPendingPermission(permission),
+    });
+
+    expect(applyOpencodeInteractionEvent({
+      type: "permission.asked",
+      deviceId: "dev_background",
+      projectPath: "/workspace/background",
+      permission: { id: "perm_background", deviceId: "untrusted", projectPath: "/workspace/background", sessionID: "ses_background", title: "Approve", createdAt: 1 },
+    })).toBe(true);
+
+    expect(useWebStore.getState().pendingPermissions).toContainEqual(expect.objectContaining({ id: "perm_background", deviceId: "dev_background" }));
+    expect(useWebStore.getState().messages).toEqual([]);
+    expect(setSessionStatus).not.toHaveBeenCalled();
+    expect(setSessionStatusDetail).not.toHaveBeenCalled();
+  });
+
+  it("keeps same-id interactions in distinct scopes and removes the event device scope", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_selected", selectedSessionId: "ses_selected", pendingQuestions: [] });
+    const removePendingQuestion = vi.fn((id, deviceId, projectPath, sessionId) => useWebStore.getState().removePendingQuestion(id, deviceId, projectPath, sessionId));
+    const { applyOpencodeInteractionEvent } = createEvents({
+      currentSessionId: "ses_selected",
+      removePendingQuestion,
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+    const question = (deviceId: string, projectPath: string, sessionID: string) => ({
+      id: "q_shared",
+      deviceId,
+      projectPath,
+      sessionID,
+      questions: [{ question: "Pick", header: "H", options: [] }],
+      createdAt: 1,
+    });
+    applyOpencodeInteractionEvent({ type: "question.asked", deviceId: "dev_a", question: question("dev_a", "/a", "ses_a") });
+    applyOpencodeInteractionEvent({ type: "question.asked", deviceId: "dev_b", question: question("dev_b", "/b", "ses_b") });
+    applyOpencodeInteractionEvent({ type: "question.replied", deviceId: "dev_b", projectPath: "/b", sessionID: "ses_b", questionID: "q_shared" });
+
+    expect(removePendingQuestion).toHaveBeenCalledWith("q_shared", "dev_b", "/b", "ses_b");
+    expect(useWebStore.getState().pendingQuestions).toEqual([expect.objectContaining({ deviceId: "dev_a", sessionID: "ses_a" })]);
+  });
+
+  it("applies question.updated without rediscovering an existing question", () => {
+    useWebStore.setState({ selectedDeviceId: "dev_1", selectedSessionId: "ses_1", pendingQuestions: [] });
+    const discovered = vi.fn();
+    const { applyOpencodeInteractionEvent } = createEvents({
+      currentSessionId: "ses_1",
+      onInboxInteractionDiscovered: discovered,
+      upsertPendingQuestion: (question) => useWebStore.getState().upsertPendingQuestion(question),
+    });
+    const base = { id: "q_1", deviceId: "dev_1", projectPath: "/app", sessionID: "ses_1", questions: [{ question: "Old", header: "H", options: [] }], createdAt: 1 };
+    applyOpencodeInteractionEvent({ type: "question.asked", deviceId: "dev_1", question: base });
+    applyOpencodeInteractionEvent({ type: "question.updated", deviceId: "dev_1", question: { ...base, questions: [{ question: "New", header: "H", options: [] }] } });
+
+    expect(useWebStore.getState().pendingQuestions[0].questions[0].question).toBe("New");
+    expect(discovered).toHaveBeenCalledTimes(1);
+  });
+
   it("hydrates session title for live permission when path is known but title is missing", () => {
     useWebStore.setState({
       selectedDeviceId: "dev_1",
@@ -1764,7 +1828,7 @@ describe("useOpencodeEvents", () => {
   });
 });
 
-function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessionStatus?: Parameters<typeof useOpencodeEvents>[0]["setSessionStatus"]; setSessionStatusDetail?: Parameters<typeof useOpencodeEvents>[0]["setSessionStatusDetail"]; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"]; resolvePendingSessionProject?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingSessionProject"]; resolvePendingProjectPath?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingProjectPath"] }) {
+function createEvents(options: { currentSessionId: string; activeProjectId?: string; activeProjectPath?: string; visibleSessionKeys?: string[]; scrollMessagesToEnd?: () => void; scrollMessagesToEndIfNearBottom?: () => void; setSessionStatus?: Parameters<typeof useOpencodeEvents>[0]["setSessionStatus"]; setSessionStatusDetail?: Parameters<typeof useOpencodeEvents>[0]["setSessionStatusDetail"]; setSessions?: Parameters<typeof useOpencodeEvents>[0]["setSessions"]; onInboxInteractionDiscovered?: Parameters<typeof useOpencodeEvents>[0]["onInboxInteractionDiscovered"]; upsertPendingPermission?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingPermission"]; upsertPendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["upsertPendingQuestion"]; removePendingPermission?: Parameters<typeof useOpencodeEvents>[0]["removePendingPermission"]; removePendingQuestion?: Parameters<typeof useOpencodeEvents>[0]["removePendingQuestion"]; notifiedPermissionIdsRef?: Parameters<typeof useOpencodeEvents>[0]["notifiedPermissionIdsRef"]; selectedDeviceIdRef?: Parameters<typeof useOpencodeEvents>[0]["selectedDeviceIdRef"]; fetchExactMessage?: Parameters<typeof useOpencodeEvents>[0]["fetchExactMessage"]; resolvePendingSessionProject?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingSessionProject"]; resolvePendingProjectPath?: Parameters<typeof useOpencodeEvents>[0]["resolvePendingProjectPath"] }) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } })));
   const hook = renderHook(() => useOpencodeEvents({
     activeOpencodeProjectIdRef: { current: options.activeProjectId || "proj_current" },
@@ -1779,8 +1843,8 @@ function createEvents(options: { currentSessionId: string; activeProjectId?: str
     notifyPermissionRequested: vi.fn(),
     notifyQuestionRequested: vi.fn(),
     onInboxInteractionDiscovered: options.onInboxInteractionDiscovered,
-    removePendingPermission: vi.fn(),
-    removePendingQuestion: vi.fn(),
+    removePendingPermission: options.removePendingPermission || vi.fn(),
+    removePendingQuestion: options.removePendingQuestion || vi.fn(),
     rememberSessionProjects: (sessions, fallbackProjectPath) => useWebStore.getState().rememberSessionProjects(sessions, fallbackProjectPath),
     resolvePendingProjectPath: options.resolvePendingProjectPath || (() => "/workspace/app"),
     resolvePendingSessionProject: options.resolvePendingSessionProject || vi.fn(),

@@ -94,6 +94,15 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
 	}
+	if question, ok := opencodeQuestionMutationTarget(request); ok {
+		validationCtx, validationCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		valid := question.Valid && validateOpencodeQuestionMutation(validationCtx, tunnel, request.ProjectPath, question.QuestionID, question.SessionID)
+		validationCancel()
+		if !valid {
+			writeError(w, http.StatusNotFound, "question_not_found", "question not found")
+			return
+		}
+	}
 
 	var activePromptWatch promptWatch
 	if promptAsyncSessionID(request.Method, request.Path) != "" {
@@ -120,6 +129,11 @@ func (s *Server) handleDeviceOpencode(w http.ResponseWriter, r *http.Request) {
 	// restarts its configured shared serve rather than a project-scoped one.
 	// Device-level operator authorization above remains authoritative.
 	forward := request
+	if _, ok := opencodeQuestionMutationTarget(request); ok {
+		query, _ := url.ParseQuery(forward.Query)
+		query.Del("sessionId")
+		forward.Query = query.Encode()
+	}
 	if request.Path == "/cm/restart" {
 		forward.ProjectPath = ""
 	}
@@ -554,6 +568,61 @@ func opencodeRequiredRole(request protocol.Envelope) string {
 	return resourceRoleOperator
 }
 
+type opencodeQuestionMutation struct {
+	QuestionID string
+	SessionID  string
+	Valid      bool
+}
+
+func opencodeQuestionMutationTarget(request protocol.Envelope) (opencodeQuestionMutation, bool) {
+	if request.Method != http.MethodPost || (!strings.HasSuffix(request.Path, "/reply") && !strings.HasSuffix(request.Path, "/reject")) {
+		return opencodeQuestionMutation{}, false
+	}
+	parts := strings.Split(strings.Trim(request.Path, "/"), "/")
+	if len(parts) != 3 || parts[0] != "question" || parts[1] == "" {
+		return opencodeQuestionMutation{}, false
+	}
+	target := opencodeQuestionMutation{QuestionID: parts[1]}
+	query, err := url.ParseQuery(request.Query)
+	if err != nil {
+		return target, true
+	}
+	if len(query) == 0 {
+		target.Valid = true
+		return target, true
+	}
+	for key, values := range query {
+		if (key != "sessionId" && key != "directory") || len(values) != 1 || values[0] == "" {
+			return target, true
+		}
+	}
+	if directory := query.Get("directory"); directory != "" && directory != request.ProjectPath {
+		return target, true
+	}
+	target.SessionID = query.Get("sessionId")
+	target.Valid = true
+	return target, true
+}
+
+func validateOpencodeQuestionMutation(ctx context.Context, tunnel *agentTunnel, projectPath, questionID, sessionID string) bool {
+	response, err := tunnel.request(ctx, protocol.Envelope{Method: http.MethodGet, Path: "/question", ProjectPath: projectPath, Target: protocol.RouteTargetOpencode})
+	if err != nil || !response.OK {
+		return false
+	}
+	var questions []map[string]any
+	if json.Unmarshal(response.Body, &questions) != nil {
+		return false
+	}
+	for _, question := range questions {
+		id := consistentStringAliases(question, "id", "requestID", "questionID")
+		candidateSessionID := consistentStringAliases(question, "sessionID", "sessionId")
+		if id == questionID && candidateSessionID != "" && (sessionID == "" || candidateSessionID == sessionID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) canAccessOpencodeResource(user User, deviceID string, request protocol.Envelope, requiredRole string) (bool, bool) {
 	if !s.devices.active(deviceID) {
 		return false, false
@@ -563,6 +632,35 @@ func (s *Server) canAccessOpencodeResource(user User, deviceID string, request p
 			return true, false
 		}
 		return false, false
+	}
+	if question, ok := opencodeQuestionMutationTarget(request); ok {
+		if !question.Valid {
+			return false, false
+		}
+		if session, err := s.resources.sessionByID(question.SessionID); question.SessionID != "" && err == nil {
+			if session.DeviceID != deviceID || (request.ProjectPath != "" && session.Directory != request.ProjectPath) {
+				return false, false
+			}
+			if s.canAccessSession(user, question.SessionID, requiredRole) {
+				return true, false
+			}
+			if requiredRole == resourceRoleOperator && s.canAccessSession(user, question.SessionID, resourceRoleViewer) {
+				return false, true
+			}
+			return false, false
+		}
+		if request.ProjectPath != "" {
+			project, err := s.resources.projectByDirectory(deviceID, string(s.devices.backendKind(deviceID)), string(protocol.BackendKindOpencode), request.ProjectPath)
+			if err == nil {
+				if s.canAccessProject(user, project.ID, requiredRole) {
+					return true, false
+				}
+				if requiredRole == resourceRoleOperator && s.canAccessProject(user, project.ID, resourceRoleViewer) {
+					return false, true
+				}
+				return false, false
+			}
+		}
 	}
 
 	if sessionID := sessionIDFromPath(request.Path); sessionID != "" {

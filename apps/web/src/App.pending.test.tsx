@@ -372,7 +372,7 @@ describe("App pending interactions", () => {
       const body = JSON.parse(String(replyCall?.[1]?.body));
       expect(body).toMatchObject({
         path: "/question/q_1/reply",
-        query: "directory=%2FUsers%2Falice%2Fwork%2Fother",
+        query: "directory=%2FUsers%2Falice%2Fwork%2Fother&sessionId=ses_other",
         projectPath: "/Users/alice/work/other",
       });
     });

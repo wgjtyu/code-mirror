@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import { useWebStore } from "./store";
 import { useInboxPresentation } from "./useInboxPresentation";
-import { inboxInteractionKey, queueInteractions, sortInboxInteractions } from "./inboxPresentation";
+import { inboxInteractionKey, inboxInteractionKeyForItem, queueInteractions, sortInboxInteractions } from "./inboxPresentation";
 
 afterEach(() => {
   localStorage.clear();
@@ -78,7 +78,7 @@ describe("useInboxPresentation", () => {
 
     expect(result.current.active).toBeNull();
     expect(useWebStore.getState().pendingPermissions).toHaveLength(1);
-    expect(useWebStore.getState().deferredInboxKeys).toEqual([inboxInteractionKey("permission", "dev_1", "perm_1")]);
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([inboxInteractionKeyForItem({ kind: "permission", item: makePermission("perm_1", "dev_1", 1) })]);
     expect(useWebStore.getState().inboxHistory).toEqual([]);
   });
 
@@ -110,11 +110,11 @@ describe("useInboxPresentation", () => {
       pendingPermissions: [makePermission("perm_active", "dev_1", 100)],
       pendingQuestions: [],
     });
-    useWebStore.getState().markInboxInteractionDeferred(inboxInteractionKey("permission", "dev_1", "perm_active"));
+    useWebStore.getState().markInboxInteractionDeferred(inboxInteractionKeyForItem({ kind: "permission", item: makePermission("perm_active", "dev_1", 100) }));
 
     renderHook(() => useInboxPresentation({ selectedDeviceId: "dev_1", selectedRole: "owner", devices: [{ id: "dev_1" } as any], accessResourcesReady: true }));
 
-    expect(useWebStore.getState().deferredInboxKeys).toEqual([inboxInteractionKey("permission", "dev_1", "perm_active")]);
+    expect(useWebStore.getState().deferredInboxKeys).toEqual([inboxInteractionKeyForItem({ kind: "permission", item: makePermission("perm_active", "dev_1", 100) })]);
 
     act(() => {
       useWebStore.getState().removePendingPermission("perm_active", "dev_1");
@@ -122,6 +122,36 @@ describe("useInboxPresentation", () => {
     });
 
     expect(useWebStore.getState().deferredInboxKeys).toEqual([]);
+  });
+
+  it("presents an operator interaction from a non-selected device", () => {
+    const permission = makePermission("remote", "dev_remote", 1);
+    useWebStore.setState({ pendingPermissions: [permission] });
+    const { result } = renderHook(() => useInboxPresentation({
+      selectedDeviceId: "dev_selected",
+      devices: [{ id: "dev_selected", accessRole: "owner" } as any, { id: "dev_remote", accessRole: "operator" } as any],
+      accessResourcesReady: true,
+    }));
+
+    act(() => result.current.discover("permission", permission));
+    expect(result.current.active?.item.deviceId).toBe("dev_remote");
+  });
+
+  it("does not present viewer or pathless OpenCode interactions", () => {
+    const viewer = makePermission("viewer", "dev_viewer", 1);
+    const pathless = { ...makeQuestion("pathless", "dev_operator", 2), projectPath: "" };
+    useWebStore.setState({ pendingPermissions: [viewer], pendingQuestions: [pathless] });
+    const { result } = renderHook(() => useInboxPresentation({
+      selectedDeviceId: "dev_selected",
+      devices: [{ id: "dev_viewer", accessRole: "viewer" } as any, { id: "dev_operator", accessRole: "operator" } as any],
+      accessResourcesReady: true,
+    }));
+
+    act(() => {
+      result.current.discover("permission", viewer);
+      result.current.discover("question", pathless);
+    });
+    expect(result.current.active).toBeNull();
   });
 });
 

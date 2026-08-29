@@ -62,7 +62,7 @@ export function inboxInteractionPath(deviceId: string, kind: InboxInteractionRou
   const path = `${inboxPath}/${encodeURIComponent(deviceId)}/${encodeURIComponent(kind)}/${encodeURIComponent(interactionId)}`;
   const query = [];
   if (projectPath) query.push(`projectPath=${encodeURIComponent(projectPath)}`);
-  if (kind === "pi-approval" && sessionId) query.push(`sessionId=${encodeURIComponent(sessionId)}`);
+  if (sessionId) query.push(`sessionId=${encodeURIComponent(sessionId)}`);
   return query.length > 0 ? `${path}?${query.join("&")}` : path;
 }
 

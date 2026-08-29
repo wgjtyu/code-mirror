@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"code-mirror/packages/protocol"
+	"go.uber.org/zap"
 )
 
 const (
@@ -80,6 +81,15 @@ type piPendingApproval struct {
 type piApprovalCursorState struct {
 	epoch    string
 	sequence uint64
+}
+
+type piApprovalSessionKey struct {
+	sessionID string
+	cwd       string
+}
+
+func newPiApprovalSessionKey(sessionID, cwd string) piApprovalSessionKey {
+	return piApprovalSessionKey{sessionID: sessionID, cwd: cwd}
 }
 
 type piApprovalDecisionTombstone struct {
@@ -302,8 +312,8 @@ func (r *PiRuntime) handleToolRequest(req piToolRequest, pgen piGen) {
 		go r.writeToolResult(pgen.gen, req.ID, "", "tool_broker_busy")
 		return
 	}
-	scope, ok := r.sessionScopes[req.SessionID]
-	if !ok || scope.cwd != req.CWD {
+	_, ok := r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
+	if !ok {
 		r.mu.Unlock()
 		go r.writeToolResult(pgen.gen, req.ID, "", "tool_broker_unavailable")
 		return
@@ -344,8 +354,8 @@ func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen i
 
 func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (string, string) {
 	r.mu.Lock()
-	scope, ok := r.sessionScopes[req.SessionID]
-	stable := ok && scope.cwd == req.CWD && r.toolSessionStableLocked(scope)
+	scope, ok := r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
+	stable := ok && r.toolSessionStableLocked(scope)
 	r.mu.Unlock()
 	if !stable {
 		return "", "tool_broker_unavailable"
@@ -397,8 +407,8 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		return "", "tool_canceled"
 	}
 	r.mu.Lock()
-	scope, ok = r.sessionScopes[req.SessionID]
-	stable = ok && scope.cwd == req.CWD && r.toolSessionStableLocked(scope)
+	scope, ok = r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
+	stable = ok && r.toolSessionStableLocked(scope)
 	r.mu.Unlock()
 	if !stable {
 		return "", "tool_broker_unavailable"
@@ -452,7 +462,8 @@ func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, 
 		return "", errors.New("too many approvals")
 	}
 	r.approvals[id] = pending
-	r.emitApprovalSnapshotLocked(req.SessionID)
+	r.emitApprovalSnapshotLocked(req.SessionID, req.CWD)
+	r.emitApprovalIndexSnapshotLocked()
 	r.mu.Unlock()
 	timer := time.NewTimer(piApprovalTTL)
 	defer timer.Stop()
@@ -473,7 +484,8 @@ func (r *PiRuntime) removePendingApproval(id string, pending *piPendingApproval)
 	if r.approvals[id] == pending {
 		delete(r.approvals, id)
 		close(pending.responseDone)
-		r.emitApprovalSnapshotLocked(pending.approval.SessionID)
+		r.emitApprovalSnapshotLocked(pending.approval.SessionID, pending.cwd)
+		r.emitApprovalIndexSnapshotLocked()
 	}
 	r.mu.Unlock()
 }
@@ -548,6 +560,9 @@ func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protoco
 		if err != nil {
 			response.Status, response.OK, response.Error = http.StatusServiceUnavailable, false, "pi approval store unavailable"
 		} else {
+			r.mu.Lock()
+			r.emitApprovalIndexSnapshotLocked()
+			r.mu.Unlock()
 			response.Status, response.OK = http.StatusOK, true
 			response.Body, _ = json.Marshal(protocol.PiApprovalClearResult{Cleared: true})
 		}
@@ -557,7 +572,7 @@ func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protoco
 
 func (r *PiRuntime) approvalListLocked(sessionID, cwd string) protocol.PiApprovalListResult {
 	r.pruneExpiredApprovalsLocked(time.Now().UTC())
-	cursor := r.approvalCursorLocked(sessionID)
+	cursor := r.approvalCursorLocked(sessionID, cwd)
 	approvals := make([]protocol.PiApproval, 0)
 	for _, pending := range r.approvals {
 		if pending.approval.SessionID == sessionID && pending.cwd == cwd {
@@ -588,7 +603,8 @@ func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, e
 	if expires, _ := time.Parse(time.RFC3339Nano, pending.approval.ExpiresAt); !expires.After(time.Now().UTC()) {
 		delete(r.approvals, id)
 		close(pending.responseDone)
-		r.emitApprovalSnapshotLocked(sessionID)
+		r.emitApprovalSnapshotLocked(sessionID, cwd)
+		r.emitApprovalIndexSnapshotLocked()
 		r.mu.Unlock()
 		return http.StatusNotFound, errors.New("approval not found")
 	}
@@ -606,7 +622,8 @@ func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, e
 	r.addApprovalTombstoneLocked(id, piApprovalDecisionTombstone{sessionID: sessionID, cwd: cwd, decision: decision})
 	pending.decision <- decision
 	close(pending.responseDone)
-	r.emitApprovalSnapshotLocked(sessionID)
+	r.emitApprovalSnapshotLocked(sessionID, cwd)
+	r.emitApprovalIndexSnapshotLocked()
 	r.mu.Unlock()
 	return http.StatusOK, nil
 }
@@ -624,42 +641,46 @@ func (r *PiRuntime) addApprovalTombstoneLocked(id string, tombstone piApprovalDe
 }
 
 func (r *PiRuntime) pruneExpiredApprovalsLocked(now time.Time) {
-	changed := make(map[string]struct{})
+	changed := make(map[piApprovalSessionKey]struct{})
 	for id, pending := range r.approvals {
 		expires, err := time.Parse(time.RFC3339Nano, pending.approval.ExpiresAt)
 		if err == nil && !expires.After(now) {
 			delete(r.approvals, id)
 			pending.decision <- piApprovalDecisionExpired
 			close(pending.responseDone)
-			changed[pending.approval.SessionID] = struct{}{}
+			changed[newPiApprovalSessionKey(pending.approval.SessionID, pending.cwd)] = struct{}{}
 		}
 	}
-	for sessionID := range changed {
-		r.emitApprovalSnapshotLocked(sessionID)
+	for key := range changed {
+		r.emitApprovalSnapshotLocked(key.sessionID, key.cwd)
+	}
+	if len(changed) > 0 {
+		r.emitApprovalIndexSnapshotLocked()
 	}
 }
 
-func (r *PiRuntime) approvalCursorLocked(sessionID string) *piApprovalCursorState {
-	cursor := r.approvalCursors[sessionID]
+func (r *PiRuntime) approvalCursorLocked(sessionID, cwd string) *piApprovalCursorState {
+	key := newPiApprovalSessionKey(sessionID, cwd)
+	cursor := r.approvalCursors[key]
 	if cursor == nil {
 		epoch, err := randomPiID("")
 		if err != nil {
 			epoch = strings.Repeat("0", 32)
 		}
 		cursor = &piApprovalCursorState{epoch: epoch, sequence: 1}
-		r.approvalCursors[sessionID] = cursor
+		r.approvalCursors[key] = cursor
 	}
 	return cursor
 }
 
-func (r *PiRuntime) emitApprovalSnapshotLocked(sessionID string) {
-	cursor := r.approvalCursorLocked(sessionID)
+func (r *PiRuntime) emitApprovalSnapshotLocked(sessionID, cwd string) {
+	cursor := r.approvalCursorLocked(sessionID, cwd)
 	if cursor.sequence < ^uint64(0) {
 		cursor.sequence++
 	}
 	approvals := make([]protocol.PiApproval, 0)
 	for _, pending := range r.approvals {
-		if pending.approval.SessionID == sessionID {
+		if pending.approval.SessionID == sessionID && pending.cwd == cwd {
 			approvals = append(approvals, pending.approval)
 		}
 	}
@@ -669,19 +690,87 @@ func (r *PiRuntime) emitApprovalSnapshotLocked(sessionID string) {
 	if err != nil {
 		return
 	}
-	envelope := protocol.Envelope{Event: "pi-approval", Body: body}
+	// Keep cwd in the envelope so older strict Cloud decoders can still decode
+	// the event body during a rolling upgrade.
+	envelope := protocol.Envelope{Event: "pi-approval", ProjectPath: cwd, Body: body}
 	for _, subscriber := range r.eventSubscribers {
+		enqueuePiEvent(subscriber.events, envelope)
+	}
+}
+
+func (r *PiRuntime) approvalIndexSnapshotLocked(advance bool) protocol.Envelope {
+	if r.approvalIndexCursor == nil {
+		epoch, err := randomPiID("")
+		if err != nil {
+			epoch = strings.Repeat("0", 32)
+		}
+		r.approvalIndexCursor = &piApprovalCursorState{epoch: epoch, sequence: 1}
+	} else if advance && r.approvalIndexCursor.sequence < ^uint64(0) {
+		r.approvalIndexCursor.sequence++
+	}
+	counts := make(map[piApprovalSessionKey]int)
+	for _, pending := range r.approvals {
+		counts[newPiApprovalSessionKey(pending.approval.SessionID, pending.cwd)]++
+	}
+	refs := make([]protocol.PiApprovalIndexRef, 0, len(counts))
+	for key, pendingCount := range counts {
+		refs = append(refs, protocol.PiApprovalIndexRef{SessionID: key.sessionID, Cwd: key.cwd, PendingCount: pendingCount})
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Cwd != refs[j].Cwd {
+			return refs[i].Cwd < refs[j].Cwd
+		}
+		return refs[i].SessionID < refs[j].SessionID
+	})
+	event := protocol.PiApprovalIndexEvent{
+		Type: protocol.PiApprovalIndexEventReplaced, Epoch: r.approvalIndexCursor.epoch,
+		Sequence: r.approvalIndexCursor.sequence, Refs: refs,
+	}
+	if err := event.Validate(); err != nil {
+		r.logger.Warn("pi approval index rejected", zap.Error(err))
+		return protocol.Envelope{Event: "pi.reset"}
+	}
+	body, err := json.Marshal(event)
+	if err != nil {
+		return protocol.Envelope{Event: "pi.reset"}
+	}
+	return protocol.Envelope{Event: "pi-approval-index", Body: body}
+}
+
+func (r *PiRuntime) emitApprovalIndexSnapshotLocked() {
+	envelope := r.approvalIndexSnapshotLocked(true)
+	for _, subscriber := range r.eventSubscribers {
+		enqueueLatestPiIndex(subscriber, envelope)
+	}
+}
+
+func enqueueLatestPiIndex(subscriber piEventSubscriber, envelope protocol.Envelope) {
+	if subscriber.index == nil {
+		enqueuePiEvent(subscriber.events, envelope)
+		return
+	}
+	select {
+	case subscriber.index <- envelope:
+	default:
 		select {
-		case subscriber.events <- envelope:
+		case <-subscriber.index:
 		default:
-			select {
-			case <-subscriber.events:
-			default:
-			}
-			select {
-			case subscriber.events <- envelope:
-			default:
-			}
+		}
+		subscriber.index <- envelope
+	}
+}
+
+func enqueuePiEvent(events chan protocol.Envelope, envelope protocol.Envelope) {
+	select {
+	case events <- envelope:
+	default:
+		select {
+		case <-events:
+		default:
+		}
+		select {
+		case events <- envelope:
+		default:
 		}
 	}
 }
@@ -720,16 +809,14 @@ func (r *PiRuntime) registerToolSession(sessionID, cwd string) error {
 			return errors.New("configured workspace changed")
 		}
 	}
-	if existing, exists := r.sessionScopes[sessionID]; exists {
-		if existing.cwd != cwd {
-			return errors.New("pi session workspace changed")
-		}
+	key := newPiApprovalSessionKey(sessionID, cwd)
+	if existing, exists := r.sessionScopes[key]; exists {
 		if !os.SameFile(existing.info, info) {
 			store, storeErr := r.ensurePiApprovalStore()
 			if storeErr == nil {
 				_, storeErr = store.DeleteSession(r.config.DeviceID, sessionID, cwd)
 			}
-			delete(r.sessionScopes, sessionID)
+			delete(r.sessionScopes, key)
 			if storeErr != nil {
 				return errors.New("pi approval cleanup unavailable")
 			}
@@ -737,7 +824,7 @@ func (r *PiRuntime) registerToolSession(sessionID, cwd string) error {
 		}
 		return nil
 	}
-	r.sessionScopes[sessionID] = piToolSessionScope{cwd: cwd, identity: identity, info: info}
+	r.sessionScopes[key] = piToolSessionScope{cwd: cwd, identity: identity, info: info}
 	return nil
 }
 
@@ -771,9 +858,7 @@ func (r *PiRuntime) cleanupToolSession(sessionID, cwd string) error {
 			return err
 		}
 	}
-	if scope, ok := r.sessionScopes[sessionID]; ok && scope.cwd == cwd {
-		delete(r.sessionScopes, sessionID)
-	}
+	delete(r.sessionScopes, newPiApprovalSessionKey(sessionID, cwd))
 	for _, request := range r.toolRequests {
 		if request.sessionID == sessionID && request.cwd == cwd {
 			request.cancel()
@@ -783,20 +868,22 @@ func (r *PiRuntime) cleanupToolSession(sessionID, cwd string) error {
 }
 
 func (r *PiRuntime) abortToolRequestsLocked() {
-	changed := make(map[string]struct{})
+	changed := make(map[piApprovalSessionKey]struct{})
 	for _, request := range r.toolRequests {
 		request.cancel()
 	}
 	clear(r.toolRequests)
+	clear(r.sessionScopes)
 	for id, pending := range r.approvals {
 		delete(r.approvals, id)
 		pending.decision <- protocol.PiApprovalDecisionReject
 		close(pending.responseDone)
-		changed[pending.approval.SessionID] = struct{}{}
+		changed[newPiApprovalSessionKey(pending.approval.SessionID, pending.cwd)] = struct{}{}
 	}
-	for sessionID := range changed {
-		r.emitApprovalSnapshotLocked(sessionID)
+	for key := range changed {
+		r.emitApprovalSnapshotLocked(key.sessionID, key.cwd)
 	}
+	r.emitApprovalIndexSnapshotLocked()
 }
 
 func (r *PiRuntime) writeToolResult(gen int64, id, output, code string) {

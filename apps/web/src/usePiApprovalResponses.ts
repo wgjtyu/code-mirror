@@ -3,8 +3,10 @@ import { clearPiApprovals, isValidPiSessionId, listPiApprovals, RequestError, re
 import { errorMessage } from "./appHelpers";
 import { pendingPiApproval } from "./piApproval";
 import { type PendingPiApproval, useWebStore } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { getSessionProjectInfo } from "./pending";
 
-export type ApprovingPiApprovalAction = { id: string; decision: PiApprovalDecision } | null;
+export type ApprovingPiApprovalAction = { id: string; decision: PiApprovalDecision; interactionKey?: string } | null;
 
 export function usePiApprovalResponses({
   selectedDeviceId,
@@ -28,13 +30,14 @@ export function usePiApprovalResponses({
     const sessionId = options.sessionId || selectedSessionId;
     if (!deviceId || !isValidPiSessionId(sessionId)) return false;
     try {
+      const expectedCursor = useWebStore.getState().piApprovalCursors[`${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionId)}`] || null;
       const snapshot = await listPiApprovals(deviceId, sessionId, { signal: options.signal });
       const state = useWebStore.getState();
-      const projectPath = state.sessionProjectIndex[sessionId]?.projectPath || "";
-      const known = new Set(state.pendingPiApprovals.filter((item) => item.deviceId === deviceId && item.sessionId === sessionId).map((item) => item.id));
+      const projectPath = getSessionProjectInfo(state.sessionProjectIndex, sessionId, deviceId)?.projectPath || "";
+      const known = new Set(state.pendingPiApprovals.map((item) => interactionCompositeKeyForItem("pi-approval", item)));
       const approvals = snapshot.approvals.map((approval) => pendingPiApproval(approval, deviceId, projectPath));
-      for (const approval of approvals) if (!known.has(approval.id)) onDiscoveredRef.current?.(approval);
-      state.replacePendingPiApprovals(deviceId, sessionId, approvals);
+      if (!state.replacePendingPiApprovals(deviceId, sessionId, approvals, snapshot.cursor, expectedCursor)) return true;
+      for (const approval of approvals) if (!known.has(interactionCompositeKeyForItem("pi-approval", approval))) onDiscoveredRef.current?.(approval);
       return true;
     } catch (error) {
       if (options.signal?.aborted) return false;
@@ -44,14 +47,14 @@ export function usePiApprovalResponses({
   }, [selectedDeviceId, selectedSessionId]);
 
   async function respondToPiApproval(approval: PendingPiApproval, decision: PiApprovalDecision) {
-    setApprovingPiApprovalAction({ id: approval.id, decision });
+    setApprovingPiApprovalAction({ id: approval.id, decision, interactionKey: interactionCompositeKeyForItem("pi-approval", approval) });
     setError("");
     try {
       await respondPiApproval(approval.deviceId, approval.sessionId, approval.id, decision);
-      useWebStore.getState().removePendingPiApproval(approval.id, approval.deviceId);
+      useWebStore.getState().removePendingPiApproval(approval.id, approval.deviceId, approval.projectPath, approval.sessionId);
     } catch (error) {
       if (error instanceof RequestError && error.status === 404) {
-        useWebStore.getState().removePendingPiApproval(approval.id, approval.deviceId);
+        useWebStore.getState().removePendingPiApproval(approval.id, approval.deviceId, approval.projectPath, approval.sessionId);
         return;
       }
       if (error instanceof RequestError && error.status === 409) {

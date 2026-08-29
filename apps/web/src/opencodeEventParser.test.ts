@@ -32,6 +32,23 @@ describe("opencodeEventParser", () => {
     expect(event?.question?.questions[0]?.options[0]?.label).toBe("A");
   });
 
+  it("parses question.updated and preserves the event device on replies", async () => {
+    const updated = await parseOpencodeEvent(JSON.stringify({
+      projectPath: "/repo",
+      body: { payload: { deviceId: "dev_event", type: "question.updated", properties: {
+        id: "q1",
+        sessionID: "s1",
+        questions: [{ header: "Choose", question: "Updated?", options: [] }],
+      } } },
+    }));
+    const replied = await parseOpencodeEvent(JSON.stringify({
+      body: { payload: { deviceId: "dev_event", type: "question.replied", properties: { requestID: "q1", sessionID: "s1" } } },
+    }));
+
+    expect(updated).toMatchObject({ type: "question.updated", deviceId: "dev_event", questionID: "q1", sessionID: "s1" });
+    expect(replied).toMatchObject({ type: "question.replied", deviceId: "dev_event", questionID: "q1", sessionID: "s1" });
+  });
+
   it("normalizes session status events", async () => {
     const event = await parseOpencodeEvent(JSON.stringify({
       body: {

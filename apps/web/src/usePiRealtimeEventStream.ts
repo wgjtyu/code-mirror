@@ -3,10 +3,12 @@ import { isValidPiSessionId, listPiApprovals, piEventsURL, supportsPi, type Back
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement, piChatMessagesToBundles, type PiChatReplacement } from "./piEvent";
-import { getDeviceSessionInfo } from "./pending";
+import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { sessionKey } from "./sessionKeys";
 import { type PendingPiApproval, useWebStore } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { accountInteractionCovers } from "./accountInteractionCoverage";
 
 type EventCursor = { epoch: string; sequence: number; status?: "busy" | "idle" };
 
@@ -107,18 +109,21 @@ export function usePiRealtimeEventStream({
       buffered.push({ replacement, bytes });
       bufferedBytes += bytes;
     };
-    const replaceApprovals = (approvals: PiApprovalEvent["approvals"]) => {
+    const replaceApprovals = (approvals: PiApprovalEvent["approvals"], nextCursor: { epoch: string; sequence: number }, expectedCursor?: { epoch: string; sequence: number } | null) => {
       const store = useWebStore.getState();
-      const known = new Set(store.pendingPiApprovals.filter((item) => item.deviceId === trustedDeviceId && item.sessionId === trustedSessionId).map((item) => item.id));
-      const projectPath = getDeviceSessionInfo(store.sessionProjectIndex[trustedSessionId], trustedDeviceId)?.projectPath || "";
+      const known = new Set(store.pendingPiApprovals.map((item) => interactionCompositeKeyForItem("pi-approval", item)));
+      const projectPath = getSessionProjectInfo(store.sessionProjectIndex, trustedSessionId, trustedDeviceId)?.projectPath || "";
       const pending = approvals.map((approval) => pendingPiApproval(approval, trustedDeviceId, projectPath));
-      for (const approval of pending) if (!known.has(approval.id)) onApprovalDiscoveredRef.current?.(approval);
-      store.replacePendingPiApprovals(trustedDeviceId, trustedSessionId, pending);
+      if (!store.replacePendingPiApprovals(trustedDeviceId, trustedSessionId, pending, nextCursor, expectedCursor)) return false;
+      for (const approval of pending) if (!known.has(interactionCompositeKeyForItem("pi-approval", approval))) onApprovalDiscoveredRef.current?.(approval);
+      return true;
     };
     const applyApprovalReplacement = (replacement: PiApprovalEvent) => {
       if (!isCurrent() || !approvalCursor || replacement.epoch !== approvalCursor.epoch || replacement.sequence !== approvalCursor.sequence + 1) return false;
-      approvalCursor = { epoch: replacement.epoch, sequence: replacement.sequence };
-      replaceApprovals(replacement.approvals);
+      const previousCursor = approvalCursor;
+      const nextCursor = { epoch: replacement.epoch, sequence: replacement.sequence };
+      if (!replaceApprovals(replacement.approvals, nextCursor, previousCursor)) return false;
+      approvalCursor = nextCursor;
       return true;
     };
     const queueApprovalReplacement = (replacement: PiApprovalEvent, bytes: number) => {
@@ -141,15 +146,24 @@ export function usePiRealtimeEventStream({
       approvalSnapshotInFlight = true;
       approvalSnapshotQueued = false;
       const generation = approvalSnapshotGeneration;
+      const expectedCursor = useWebStore.getState().piApprovalCursors[`${encodeURIComponent(trustedDeviceId)}:${encodeURIComponent(trustedSessionId)}`] || null;
       try {
         const snapshot = await listPiApprovals(trustedDeviceId, trustedSessionId);
-        if (!isCurrent()) return;
+        if (!isCurrent() || accountInteractionCovers("pi", trustedDeviceId)) return;
         if (generation !== approvalSnapshotGeneration) {
           approvalSnapshotQueued = true;
           return;
         }
-        approvalCursor = snapshot.cursor;
-        replaceApprovals(snapshot.approvals);
+        if (replaceApprovals(snapshot.approvals, snapshot.cursor, expectedCursor)) {
+          approvalCursor = snapshot.cursor;
+        } else {
+          const currentCursor = useWebStore.getState().piApprovalCursors[`${encodeURIComponent(trustedDeviceId)}:${encodeURIComponent(trustedSessionId)}`];
+          if (!currentCursor || currentCursor.epoch !== snapshot.cursor.epoch || currentCursor.sequence < snapshot.cursor.sequence) {
+            approvalSnapshotQueued = true;
+            return;
+          }
+          approvalCursor = currentCursor;
+        }
         const replay = approvalBuffered;
         approvalBuffered = [];
         approvalBufferedBytes = 0;
@@ -164,7 +178,7 @@ export function usePiRealtimeEventStream({
         }
       } catch (error) {
         approvalCursor = undefined;
-        if (isCurrent() && generation === approvalSnapshotGeneration && isDefinitivePiApprovalError(error)) {
+        if (isCurrent() && !accountInteractionCovers("pi", trustedDeviceId) && generation === approvalSnapshotGeneration && isDefinitivePiApprovalError(error)) {
           useWebStore.getState().replacePendingPiApprovals(trustedDeviceId, trustedSessionId, []);
         }
       } finally {
@@ -270,7 +284,7 @@ export function usePiRealtimeEventStream({
       }
     });
     source.addEventListener("pi-approval", (event) => {
-      if (!isCurrent() || !(event instanceof MessageEvent)) return;
+      if (!isCurrent() || accountInteractionCovers("pi", trustedDeviceId) || !(event instanceof MessageEvent)) return;
       const data = String(event.data);
       const replacement = parsePiApprovalEvent(data);
       if (!replacement || replacement.sessionId !== trustedSessionId) {
@@ -289,6 +303,7 @@ export function usePiRealtimeEventStream({
       }
       if (approvalSnapshotInFlight || !approvalCursor) {
         queueApprovalReplacement(replacement, bytes);
+        if (!approvalSnapshotInFlight) void refreshApprovalSnapshot();
         return;
       }
       if (!applyApprovalReplacement(replacement)) {

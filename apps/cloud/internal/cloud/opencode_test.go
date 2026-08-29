@@ -105,6 +105,116 @@ func TestDeviceOpencodeRestartRequiresDeviceOperator(t *testing.T) {
 	}
 }
 
+func TestDeviceOpencodeQuestionMutationUsesSessionOperatorAndPreflight(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	operator := createUser(t, server, adminCookie, `{"username":"question-operator","password":"password123","role":"member"}`)
+	operatorCookie := loginWithCredentials(t, server, "question-operator", "password123", http.StatusOK)
+	created := createDeviceForTestBackend(t, server, adminCookie, "opencode", string(protocol.BackendKindOpencode))
+	directory := "/workspace/questions"
+	server.cacheOpencodeMetadata(admin.ID, created.Device.ID,
+		protocol.Envelope{Method: http.MethodGet, Path: "/project"},
+		protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_questions","worktree":"/workspace/questions","vcs":"git"}]`)})
+	server.cacheOpencodeMetadata(admin.ID, created.Device.ID,
+		protocol.Envelope{Method: http.MethodGet, Path: "/session", ProjectPath: directory},
+		protocol.Envelope{OK: true, Body: []byte(`[{"id":"ses_questions","directory":"/workspace/questions"}]`)})
+	shareResourceForTest(t, server, adminCookie, resourceTypeSession, "ses_questions", operator.ID, resourceRoleOperator)
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var forwardedQuery string
+	runIdlePushAgent(t, ctx, testServer.URL, created.Device.ID, created.Token, func(request protocol.Envelope) protocol.Envelope {
+		switch {
+		case request.Method == http.MethodGet && request.Path == "/question":
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`[{"id":"que_allowed","sessionID":"ses_questions"}]`)}
+		case request.Method == http.MethodPost && request.Path == "/question/que_allowed/reply":
+			forwardedQuery = request.Query
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`true`)}
+		default:
+			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "not found"}
+		}
+	})
+	waitForTunnel(t, server, created.Device.ID)
+
+	body, _ := json.Marshal(protocol.Envelope{
+		Method: http.MethodPost, Path: "/question/que_allowed/reply", ProjectPath: directory,
+		Query: "directory=%2Fworkspace%2Fquestions&sessionId=ses_questions", Body: []byte(`{"answers":[["yes"]]}`),
+	})
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/"+created.Device.ID+"/opencode", bytes.NewReader(body))
+	request.AddCookie(operatorCookie)
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("question response status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if forwardedQuery != "directory=%2Fworkspace%2Fquestions" {
+		t.Fatalf("forwarded query = %q", forwardedQuery)
+	}
+}
+
+func TestDeviceOpencodeQuestionMutationAllowsUncachedProjectSession(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	operator := createUser(t, server, adminCookie, `{"username":"project-question-operator","password":"password123","role":"member"}`)
+	operatorCookie := loginWithCredentials(t, server, "project-question-operator", "password123", http.StatusOK)
+	created := createDeviceForTestBackend(t, server, adminCookie, "opencode", string(protocol.BackendKindOpencode))
+	directory := "/workspace/uncached-questions"
+	server.cacheOpencodeMetadata(admin.ID, created.Device.ID,
+		protocol.Envelope{Method: http.MethodGet, Path: "/project"},
+		protocol.Envelope{OK: true, Body: []byte(`[{"id":"project_questions","worktree":"/workspace/uncached-questions","vcs":"git"}]`)})
+	projectID := server.resources.projectMetadataID(created.Device.ID, string(protocol.BackendKindOpencode), string(protocol.BackendKindOpencode), directory)
+	shareResourceForTest(t, server, adminCookie, resourceTypeProject, projectID, operator.ID, resourceRoleOperator)
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mutationCount int
+	var mu sync.Mutex
+	runIdlePushAgent(t, ctx, testServer.URL, created.Device.ID, created.Token, func(request protocol.Envelope) protocol.Envelope {
+		switch {
+		case request.Method == http.MethodGet && request.Path == "/question":
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`[{"id":"que_uncached","sessionID":"ses_uncached"}]`)}
+		case request.Method == http.MethodPost && request.Path == "/question/que_uncached/reply":
+			mu.Lock()
+			mutationCount++
+			mu.Unlock()
+			return protocol.Envelope{OK: true, Status: http.StatusOK, Body: []byte(`true`)}
+		default:
+			return protocol.Envelope{OK: false, Status: http.StatusNotFound, Error: "not found"}
+		}
+	})
+	waitForTunnel(t, server, created.Device.ID)
+
+	send := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(protocol.Envelope{
+			Method: http.MethodPost, Path: "/question/que_uncached/reply", ProjectPath: directory,
+			Query: query, Body: []byte(`{"answers":[["yes"]]}`),
+		})
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodPost, "/api/devices/"+created.Device.ID+"/opencode", bytes.NewReader(body))
+		request.AddCookie(operatorCookie)
+		server.Handler().ServeHTTP(recorder, request)
+		return recorder
+	}
+	if recorder := send("sessionId=ses_uncached"); recorder.Code != http.StatusOK {
+		t.Fatalf("uncached project session response status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := send("sessionId=ses_uncached&extra=value"); recorder.Code != http.StatusNotFound {
+		t.Fatalf("invalid internal query status = %d, want 404", recorder.Code)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if mutationCount != 1 {
+		t.Fatalf("forwarded mutation count = %d, want 1", mutationCount)
+	}
+}
+
 func TestWriteOpencodeRPCResponseUsesJSONByDefault(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/devices/dev_1/opencode", nil)

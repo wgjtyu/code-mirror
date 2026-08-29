@@ -24,7 +24,7 @@ export function opencodeEventSessionID(data: string): string {
   if (type === "message.part.updated") {
     return isObject(properties.part) ? stringPartValue(properties.part.sessionID) : "";
   }
-  if (type === "permission.asked" || type === "permission.updated" || type === "question.asked") {
+  if (type === "permission.asked" || type === "permission.updated" || type === "question.asked" || type === "question.updated") {
     const source = isObject(properties.permission) ? properties.permission : isObject(properties.question) ? properties.question : properties;
     return stringPartValue(source.sessionID) || stringPartValue(source.sessionId);
   }
@@ -62,7 +62,7 @@ export async function parseOpencodeEvent(data: string): Promise<OpencodeEvent | 
       permissionID: stringPartValue(properties.permissionID) || stringPartValue(properties.requestID) || stringPartValue(properties.id),
     };
   }
-  if (type === "question.asked") {
+  if (type === "question.asked" || type === "question.updated") {
     const question = normalizeQuestion(properties, context);
     return question ? { ...event, sessionID: question.sessionID, questionID: question.id, question } : event;
   }

@@ -2,6 +2,8 @@ import { RefObject } from "react";
 import { logFrontend, opencode, Session } from "./api";
 import { getExactSessionProjectInfo, pendingProjectPath, questionDirectoryQuery } from "./pending";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { accountInteractionCovers } from "./accountInteractionCoverage";
 
 type UsePendingInteractionsOptions = {
   selectedDeviceId: string;
@@ -133,6 +135,7 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
     try {
       void logFrontend("info", "pending question refresh started", { deviceID: deviceId, projectPath, reason });
       const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/question", projectPath }, { signal: refreshOptions.signal });
+      if (accountInteractionCovers("opencode", deviceId)) return true;
       const questions = options.normalizeQuestionList(data, deviceId, projectPath).map((question) => ({
         ...question,
         projectPath: resolvePendingProjectPath(question.sessionID, question.projectPath || projectPath),
@@ -144,18 +147,19 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         questionIDs: questions.map((question) => question.id),
         reason,
       });
-      const currentIds = new Set(questions.map((question) => question.id));
+      const currentKeys = new Set(questions.map((question) => interactionCompositeKeyForItem("question", question)));
       for (const question of questions) {
-        const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
+        const key = interactionCompositeKeyForItem("question", question);
+        const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => interactionCompositeKeyForItem("question", current) === key);
         upsertPendingQuestion(question);
         if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
       }
       const state = useWebStore.getState();
       for (const question of state.pendingQuestions) {
-        if (question.deviceId !== deviceId || currentIds.has(question.id)) continue;
+        if (question.deviceId !== deviceId || currentKeys.has(interactionCompositeKeyForItem("question", question))) continue;
         const questionProjectPath = question.projectPath;
         if (!questionProjectPath || questionProjectPath !== projectPath) continue;
-        removePendingQuestion(question.id, question.deviceId);
+        removePendingQuestion(question.id, question.deviceId, question.projectPath, question.sessionID);
       }
       const titleResolves: Promise<void>[] = [];
       for (const question of questions) {
@@ -186,6 +190,7 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         reason: refreshOptions.reason || "manual",
       });
       const data = await opencode<unknown[]>(deviceId, { method: "GET", path: "/permission", projectPath }, { signal: refreshOptions.signal });
+      if (accountInteractionCovers("opencode", deviceId)) return true;
       const permissions = options.normalizePermissionList(data, deviceId, projectPath).map((permission) => ({
         ...permission,
         projectPath: resolvePendingProjectPath(permission.sessionID, permission.projectPath || projectPath),
@@ -197,10 +202,11 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         projectPath,
         reason: refreshOptions.reason || "manual",
       });
-      const currentIds = new Set(permissions.map((permission) => permission.id));
+      const currentKeys = new Set(permissions.map((permission) => interactionCompositeKeyForItem("permission", permission)));
       const titleResolves: Promise<unknown>[] = [];
       for (const permission of permissions) {
-        const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
+        const key = interactionCompositeKeyForItem("permission", permission);
+        const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => interactionCompositeKeyForItem("permission", current) === key);
         upsertPendingPermission(permission);
         options.logPermissionRequested(permission);
         if (!permission.projectPath || !getExactSessionProjectInfo(useWebStore.getState().sessionProjectIndex[permission.sessionID], deviceId, permission.projectPath || projectPath)?.title?.trim()) {
@@ -213,9 +219,9 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
         await Promise.all(titleResolves);
       }
       for (const permission of useWebStore.getState().pendingPermissions) {
-        if (permission.deviceId !== deviceId || currentIds.has(permission.id)) continue;
+        if (permission.deviceId !== deviceId || currentKeys.has(interactionCompositeKeyForItem("permission", permission))) continue;
         if (!permission.projectPath || permission.projectPath !== projectPath) continue;
-        removePendingPermission(permission.id, permission.deviceId);
+        removePendingPermission(permission.id, permission.deviceId, permission.projectPath, permission.sessionID);
       }
       if (permissions.some((permission) => permission.sessionID === options.selectedSessionId)) options.setSessionAttention();
       return true;
@@ -227,20 +233,23 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
   }
 
   async function respondToQuestion(question: PendingQuestion, answers: string[][]) {
-    if (!options.selectedDeviceId) return;
-    options.setAnsweringQuestionId(question.id);
+    if (!question.deviceId || !question.sessionID || !question.projectPath) {
+      options.setError("This interaction is missing its response target.");
+      return;
+    }
+    options.setAnsweringQuestionId(interactionCompositeKeyForItem("question", question));
     options.setError("");
     try {
-      await opencode<boolean>(question.deviceId || options.selectedDeviceId, {
+      await opencode<boolean>(question.deviceId, {
         method: "POST",
         path: `/question/${question.id}/reply`,
-        query: questionDirectoryQuery(question.projectPath),
-        projectPath: question.projectPath || options.activeProjectPath || options.projectPath.trim(),
+        query: questionDirectoryQuery(question.projectPath, question.sessionID),
+        projectPath: question.projectPath,
         body: { answers },
       });
       options.recordInboxQuestionResponse(question, answers);
-      removePendingQuestion(question.id, question.deviceId);
-      options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`);
+      removePendingQuestion(question.id, question.deviceId, question.projectPath, question.sessionID);
+      options.notifiedQuestionIdsRef.current.delete(interactionCompositeKeyForItem("question", question));
       void logFrontend("info", "question response sent", { questionID: question.id, sessionID: question.sessionID });
     } catch (err) {
       options.setError(options.errorMessage(err));
@@ -251,19 +260,22 @@ export function usePendingInteractions(options: UsePendingInteractionsOptions) {
   }
 
   async function rejectQuestion(question: PendingQuestion) {
-    if (!options.selectedDeviceId) return;
-    options.setAnsweringQuestionId(question.id);
+    if (!question.deviceId || !question.sessionID || !question.projectPath) {
+      options.setError("This interaction is missing its response target.");
+      return;
+    }
+    options.setAnsweringQuestionId(interactionCompositeKeyForItem("question", question));
     options.setError("");
     try {
-      await opencode<boolean>(question.deviceId || options.selectedDeviceId, {
+      await opencode<boolean>(question.deviceId, {
         method: "POST",
         path: `/question/${question.id}/reject`,
-        query: questionDirectoryQuery(question.projectPath),
-        projectPath: question.projectPath || options.activeProjectPath || options.projectPath.trim(),
+        query: questionDirectoryQuery(question.projectPath, question.sessionID),
+        projectPath: question.projectPath,
       });
       options.recordInboxQuestionResponse(question, [], true);
-      removePendingQuestion(question.id, question.deviceId);
-      options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`);
+      removePendingQuestion(question.id, question.deviceId, question.projectPath, question.sessionID);
+      options.notifiedQuestionIdsRef.current.delete(interactionCompositeKeyForItem("question", question));
       void logFrontend("info", "question rejected", { questionID: question.id, sessionID: question.sessionID });
     } catch (err) {
       options.setError(options.errorMessage(err));

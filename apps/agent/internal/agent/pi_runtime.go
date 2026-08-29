@@ -297,6 +297,7 @@ type piEventSubscriber struct {
 	token     uint64
 	sidecarID string
 	events    chan protocol.Envelope
+	index     chan protocol.Envelope
 	reset     chan struct{}
 }
 
@@ -371,9 +372,10 @@ type PiRuntime struct {
 	// Reverse tool requests and approval state are generation-scoped and guarded
 	// by mu. Durable session rules are intentionally not generation-scoped.
 	toolRequests          map[string]*piToolExecution
-	sessionScopes         map[string]piToolSessionScope
+	sessionScopes         map[piApprovalSessionKey]piToolSessionScope
 	approvals             map[string]*piPendingApproval
-	approvalCursors       map[string]*piApprovalCursorState
+	approvalCursors       map[piApprovalSessionKey]*piApprovalCursorState
+	approvalIndexCursor   *piApprovalCursorState
 	approvalDecisions     map[string]piApprovalDecisionTombstone
 	approvalDecisionOrder []string
 	approvalStoreMu       sync.Mutex
@@ -428,9 +430,9 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		eventSubscribers:   make(map[string]piEventSubscriber),
 		eventRestoring:     make(map[string]uint64),
 		toolRequests:       make(map[string]*piToolExecution),
-		sessionScopes:      make(map[string]piToolSessionScope),
+		sessionScopes:      make(map[piApprovalSessionKey]piToolSessionScope),
 		approvals:          make(map[string]*piPendingApproval),
-		approvalCursors:    make(map[string]*piApprovalCursorState),
+		approvalCursors:    make(map[piApprovalSessionKey]*piApprovalCursorState),
 		approvalDecisions:  make(map[string]piApprovalDecisionTombstone),
 		workspaceRootInfos: make(map[string]os.FileInfo),
 		hungGrace:          piHungGrace,
@@ -2126,9 +2128,11 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 	token := r.nextEventSubscriber
 	sidecarSubscriptionID := fmt.Sprintf("sub.%d", token)
 	events := make(chan protocol.Envelope, 16)
+	index := make(chan protocol.Envelope, 1)
 	reset := make(chan struct{}, 1)
-	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, events: events, reset: reset}
+	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, events: events, index: index, reset: reset}
 	r.eventSubscribers[request.SubscriptionID] = subscriber
+	initialIndex := r.approvalIndexSnapshotLocked(false)
 	r.mu.Unlock()
 	if err := r.setSidecarEventSubscription(ctx, sidecarSubscriptionID, true); err != nil {
 		r.mu.Lock()
@@ -2148,6 +2152,7 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 				r.logger.Debug("pi event subscriber emit failed", zap.Error(err))
 			}
 		}
+		emitEvent(initialIndex)
 		for {
 			// A restoration failure must bypass a saturated event queue so Cloud
 			// closes the stale SSE bridge instead of leaving Web falsely live.
@@ -2166,6 +2171,8 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 			case <-resetCh:
 				emitEvent(protocol.Envelope{Event: "pi.reset"})
 				resetCh = nil
+			case event := <-index:
+				emitEvent(event)
 			case event := <-events:
 				emitEvent(event)
 			}

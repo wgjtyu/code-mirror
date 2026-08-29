@@ -6,9 +6,10 @@ import { StandalonePage } from "./StandalonePage";
 import { InboxSingleInteraction } from "./NavbarInbox";
 import { useConsoleContext } from "./ConsoleContext";
 import { inboxInteractionPath, isTrustedReturnTo, parseRoute, routeToPath } from "./routes";
-import { InboxInteraction, inboxInteractionKey, interactionProjectPath, interactionSessionId, resolveInboxOperability } from "./inboxPresentation";
+import { InboxInteraction, inboxInteractionKeyForItem, interactionProjectPath, interactionSessionId, resolveInboxOperability } from "./inboxPresentation";
 import { useWebStore } from "./store";
 import { inboxPath } from "./routes";
+import { interactionBusyKeyMatches } from "./interactionIdentity";
 
 function readReturnTo(location: ReturnType<typeof useLocation>): string | null {
   const state = (location.state as { returnTo?: unknown } | null);
@@ -49,27 +50,24 @@ export function InboxInteractionPage() {
     const value = new URLSearchParams(location.search).get("projectPath");
     return value?.trim() || "";
   }, [location.search]);
-  const piSessionId = useMemo(() => {
+  const interactionSessionID = useMemo(() => {
     const value = new URLSearchParams(location.search).get("sessionId");
-    return isValidPiSessionId(value) ? value : "";
-  }, [location.search]);
-  const routeKey = `${deviceId}:${kind || ""}:${interactionId}:${projectPath}:${piSessionId}`;
+    if (!value) return "";
+    return kind === "pi-approval" ? (isValidPiSessionId(value) ? value : "") : value.trim();
+  }, [kind, location.search]);
+  const routeKey = `${deviceId}:${kind || ""}:${interactionId}:${projectPath}:${interactionSessionID}`;
   const refreshControllerRef = useRef<AbortController | null>(null);
   const refreshAttemptKeyRef = useRef<string | null>(null);
   const hadInteractionRef = useRef(false);
+  const lastActiveKeyRef = useRef<string | null>(null);
   const [targetedRefreshStatus, setTargetedRefreshStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
 
   const returnTo = useMemo(() => readReturnTo(location), [location]);
 
-  const permission = useWebStore((state) => (kind === "permission" ? state.pendingPermissions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
-  const question = useWebStore((state) => (kind === "question" ? state.pendingQuestions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
-  const piApproval = useWebStore((state) => (kind === "pi-approval" ? state.pendingPiApprovals.find((entry) => entry.id === interactionId && entry.deviceId === deviceId) || null : null));
+  const permission = useWebStore((state) => (kind === "permission" ? state.pendingPermissions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId && (!projectPath || entry.projectPath === projectPath) && (!interactionSessionID || entry.sessionID === interactionSessionID)) || null : null));
+  const question = useWebStore((state) => (kind === "question" ? state.pendingQuestions.find((entry) => entry.id === interactionId && entry.deviceId === deviceId && (!projectPath || entry.projectPath === projectPath) && (!interactionSessionID || entry.sessionID === interactionSessionID)) || null : null));
+  const piApproval = useWebStore((state) => (kind === "pi-approval" ? state.pendingPiApprovals.find((entry) => entry.id === interactionId && entry.deviceId === deviceId && (!projectPath || entry.projectPath === projectPath) && (!interactionSessionID || entry.sessionId === interactionSessionID)) || null : null));
   const deferredInboxKeys = useWebStore((state) => state.deferredInboxKeys);
-
-  const activeKey = useMemo(() => {
-    if (!kind || !interactionId || !deviceId) return null;
-    return inboxInteractionKey(kind, deviceId, interactionId);
-  }, [kind, interactionId, deviceId]);
 
   const interaction: InboxInteraction | null = useMemo(() => {
     if (question) return { kind: "question", item: question };
@@ -78,18 +76,26 @@ export function InboxInteractionPage() {
     return null;
   }, [question, permission, piApproval]);
 
+  const activeKey = useMemo(() => {
+    if (!interaction) return null;
+    return inboxInteractionKeyForItem(interaction);
+  }, [interaction]);
+
   useEffect(() => {
     refreshControllerRef.current?.abort();
     refreshControllerRef.current = null;
     refreshAttemptKeyRef.current = null;
     hadInteractionRef.current = false;
+    lastActiveKeyRef.current = null;
     setTargetedRefreshStatus("idle");
     return () => refreshControllerRef.current?.abort();
   }, [routeKey]);
 
   useEffect(() => {
-    if (interaction) hadInteractionRef.current = true;
-  }, [interaction, routeKey]);
+    if (!interaction || !activeKey) return;
+    hadInteractionRef.current = true;
+    lastActiveKeyRef.current = activeKey;
+  }, [interaction, activeKey, routeKey]);
 
   useEffect(() => {
     if (!inboxPresentation.hydrated || !accessResourcesReady || interaction || (!projectPath && kind !== "pi-approval") || !kind || refreshAttemptKeyRef.current === routeKey) return;
@@ -100,15 +106,15 @@ export function InboxInteractionPage() {
     const refresh = kind === "permission"
       ? refreshPendingPermissions({ deviceId, projectPath, reason: "inbox-direct-route", signal: controller.signal })
       : kind === "pi-approval"
-        ? refreshPiApprovals({ deviceId, sessionId: piSessionId || undefined, signal: controller.signal })
+        ? refreshPiApprovals({ deviceId, sessionId: interactionSessionID || undefined, signal: controller.signal })
         : refreshPendingQuestions("inbox-direct-route", { deviceId, projectPath, signal: controller.signal });
     void refresh.then((success) => {
       if (!controller.signal.aborted && refreshAttemptKeyRef.current === routeKey) setTargetedRefreshStatus(success ? "success" : "error");
     });
     return () => controller.abort();
-  }, [accessResourcesReady, deviceId, interaction, inboxPresentation.hydrated, kind, piSessionId, projectPath, refreshPendingPermissions, refreshPendingQuestions, refreshPiApprovals, routeKey]);
+  }, [accessResourcesReady, deviceId, interaction, inboxPresentation.hydrated, interactionSessionID, kind, projectPath, refreshPendingPermissions, refreshPendingQuestions, refreshPiApprovals, routeKey]);
 
-  const canOperate = accessResourcesReady && interaction ? resolveInboxOperability({ selectedDeviceId: deviceId, itemDeviceId: interaction.item.deviceId, sessionID: interactionSessionId(interaction), projectPath: interactionProjectPath(interaction), devices, projectResources, sessionResources }).canOperate : false;
+  const canOperate = accessResourcesReady && interaction ? resolveInboxOperability({ selectedDeviceId: deviceId, itemDeviceId: interaction.item.deviceId, sessionID: interactionSessionId(interaction), projectPath: interactionProjectPath(interaction), devices, projectResources, sessionResources, requiresProjectPath: interaction.kind !== "pi-approval" }).canOperate : false;
 
   const isStale = useMemo(() => {
     if (!inboxPresentation.hydrated || ((projectPath || kind === "pi-approval") && !interaction && targetedRefreshStatus !== "success" && targetedRefreshStatus !== "error")) return false;
@@ -122,9 +128,9 @@ export function InboxInteractionPage() {
 
   const isDeferred = Boolean(activeKey && deferredInboxKeys.includes(activeKey));
   const busy = Boolean(
-    (kind === "question" && inboxProps.answeringQuestionId === interactionId) ||
-    (kind === "permission" && inboxProps.approvingPermissionAction?.id === interactionId) ||
-    (kind === "pi-approval" && inboxProps.approvingPiApprovalAction?.id === interactionId),
+    (question && interactionBusyKeyMatches(inboxProps.answeringQuestionId, "question", question)) ||
+    (permission && interactionBusyKeyMatches(inboxProps.approvingPermissionAction?.interactionKey || inboxProps.approvingPermissionAction?.id, "permission", permission)) ||
+    (piApproval && interactionBusyKeyMatches(inboxProps.approvingPiApprovalAction?.interactionKey || inboxProps.approvingPiApprovalAction?.id, "pi-approval", piApproval)),
   );
 
   function leaveAfterLater() {
@@ -139,11 +145,11 @@ export function InboxInteractionPage() {
   }
 
   useEffect(() => {
-    if (!inboxPresentation.hydrated || isDeferred || !activeKey) return;
+    if (!inboxPresentation.hydrated || isDeferred || !lastActiveKeyRef.current) return;
     const stillPending = (kind === "permission" && permission) || (kind === "pi-approval" && piApproval) || (kind === "question" && question);
     if (stillPending || !hadInteractionRef.current) return;
-    if (!inboxPresentation.active) gotoNextOrReturn(navigate, null, returnTo);
-  }, [inboxPresentation.hydrated, isDeferred, activeKey, kind, permission, piApproval, question, inboxPresentation.active, returnTo, navigate]);
+    gotoNextOrReturn(navigate, inboxPresentation.active, returnTo);
+  }, [inboxPresentation.hydrated, isDeferred, kind, permission, piApproval, question, inboxPresentation.active, returnTo, navigate]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

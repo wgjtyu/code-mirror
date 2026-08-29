@@ -33,13 +33,13 @@ function makeQuestion(id: string, deviceId: string, createdAt: number): PendingQ
 
 describe("inboxInteractionKey", () => {
   it("encodes kind, deviceId and interactionId", () => {
-    expect(inboxInteractionKey("permission", "dev_1", "perm_1")).toBe("permission:dev_1:perm_1");
-    expect(inboxInteractionKey("question", "dev_1", "q_1")).toBe("question:dev_1:q_1");
+    expect(inboxInteractionKey("permission", "dev_1", "perm_1")).toBe("opencode:dev_1:_:_:permission:perm_1");
+    expect(inboxInteractionKey("question", "dev_1", "q_1")).toBe("opencode:dev_1:_:_:question:q_1");
   });
 
   it("uses underscore fallback when device or id is empty", () => {
-    expect(inboxInteractionKey("permission", "", "perm_1")).toBe("permission:_:perm_1");
-    expect(inboxInteractionKey("question", "dev_1", "")).toBe("question:dev_1:_");
+    expect(inboxInteractionKey("permission", "", "perm_1")).toBe("opencode:_:_:_:permission:perm_1");
+    expect(inboxInteractionKey("question", "dev_1", "")).toBe("opencode:dev_1:_:_:question:_");
   });
 
   it("does not collide across kinds or devices for the same interaction id", () => {
@@ -54,12 +54,12 @@ describe("inboxInteractionKey", () => {
 describe("inboxInteractionKeyForItem", () => {
   it("produces a key for a permission item", () => {
     const item: InboxInteraction = { kind: "permission", item: makePermission("perm_1", "dev_1", 1) };
-    expect(inboxInteractionKeyForItem(item)).toBe("permission:dev_1:perm_1");
+    expect(inboxInteractionKeyForItem(item)).toBe("opencode:dev_1:%2Fworkspace%2Fapp:ses_perm_1:permission:perm_1");
   });
 
   it("produces a key for a question item", () => {
     const item: InboxInteraction = { kind: "question", item: makeQuestion("q_1", "dev_1", 1) };
-    expect(inboxInteractionKeyForItem(item)).toBe("question:dev_1:q_1");
+    expect(inboxInteractionKeyForItem(item)).toBe("opencode:dev_1:%2Fworkspace%2Fapp:ses_q_1:question:q_1");
   });
 });
 

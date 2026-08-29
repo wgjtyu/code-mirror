@@ -189,10 +189,25 @@ func (s *Server) canonicalPiApprovalEvent(meta *piSessionRow, envelope protocol.
 		return protocol.PiApprovalEvent{}, false
 	}
 	var event protocol.PiApprovalEvent
-	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID || !s.uniquePiNativeSession(meta) {
+	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID {
+		return protocol.PiApprovalEvent{}, false
+	}
+	eventCwd := event.Cwd
+	if eventCwd != "" && envelope.ProjectPath != "" && eventCwd != envelope.ProjectPath {
+		return protocol.PiApprovalEvent{}, false
+	}
+	if eventCwd == "" {
+		eventCwd = envelope.ProjectPath
+	}
+	if eventCwd != "" {
+		if eventCwd != meta.Cwd {
+			return protocol.PiApprovalEvent{}, false
+		}
+	} else if !s.uniquePiNativeSession(meta) {
 		return protocol.PiApprovalEvent{}, false
 	}
 	event.SessionID = meta.ID
+	event.Cwd = ""
 	for i := range event.Approvals {
 		event.Approvals[i].SessionID = meta.ID
 	}

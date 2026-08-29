@@ -333,6 +333,7 @@ describe("inbox interaction route codec", () => {
     expect(inboxInteractionPath("dev_1", "permission", "perm_1")).toBe("/inbox/dev_1/permission/perm_1");
     expect(inboxInteractionPath("dev_1", "question", "q_1")).toBe("/inbox/dev_1/question/q_1");
     expect(inboxInteractionPath("dev_1", "permission", "p_1", "/workspace/app")).toBe("/inbox/dev_1/permission/p_1?projectPath=%2Fworkspace%2Fapp");
+    expect(inboxInteractionPath("dev_1", "permission", "p_1", "/workspace/app", "ses_1")).toBe("/inbox/dev_1/permission/p_1?projectPath=%2Fworkspace%2Fapp&sessionId=ses_1");
   });
 
   it("parses inbox interaction paths for permissions and questions", () => {

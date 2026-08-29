@@ -126,10 +126,11 @@ type grantEventSubscriber struct {
 }
 
 type deviceEventBridges struct {
-	mu      sync.Mutex
-	bridges map[string]*deviceEventBridge
-	target  protocol.RouteTarget
-	name    string
+	mu          sync.Mutex
+	deviceLocks [256]sync.Mutex
+	bridges     map[string]*deviceEventBridge
+	target      protocol.RouteTarget
+	name        string
 }
 
 type deviceEventBridge struct {
@@ -141,6 +142,7 @@ type deviceEventBridge struct {
 	name           string
 	events         chan protocol.Envelope
 	subscribers    map[string]deviceEventSubscriber
+	latestSnapshot *protocol.Envelope
 }
 
 type deviceEventSubscriber struct {
@@ -208,7 +210,27 @@ func newTargetEventBridges(target protocol.RouteTarget, name string) *deviceEven
 	return &deviceEventBridges{bridges: map[string]*deviceEventBridge{}, target: target, name: name}
 }
 
+func (b *deviceEventBridges) lockDevice(deviceID string) func() {
+	var hash uint32 = 2166136261
+	for i := 0; i < len(deviceID); i++ {
+		hash ^= uint32(deviceID[i])
+		hash *= 16777619
+	}
+	deviceMu := &b.deviceLocks[hash%uint32(len(b.deviceLocks))]
+	deviceMu.Lock()
+	return deviceMu.Unlock
+}
+
 func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tunnel *agentTunnel, events *eventHub) (chan protocol.Envelope, func(), error) {
+	subscriberToken, err := randomToken()
+	if err != nil {
+		return nil, nil, err
+	}
+	subscriberID := "websub_" + subscriberToken[:16]
+
+	unlockDevice := b.lockDevice(deviceID)
+	defer unlockDevice()
+
 	b.mu.Lock()
 	bridge := b.bridges[deviceID]
 	var stale *deviceEventBridge
@@ -226,12 +248,12 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 		bridge = b.bridges[deviceID]
 	}
 	if bridge == nil {
-		subscriptionID, err := randomToken()
+		subscriptionToken, err := randomToken()
 		if err != nil {
 			b.mu.Unlock()
 			return nil, nil, err
 		}
-		subscriptionID = "devsub_" + subscriptionID[:16]
+		subscriptionID := "devsub_" + subscriptionToken[:16]
 		eventCh := events.subscribe(subscriptionID)
 		bridge = &deviceEventBridge{
 			deviceID:       deviceID,
@@ -244,18 +266,18 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 			subscribers:    map[string]deviceEventSubscriber{},
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		b.mu.Unlock()
 		response, err := tunnel.request(requestCtx, protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: subscriptionID, Target: b.target})
 		cancel()
 		if err != nil {
 			events.unsubscribe(subscriptionID)
-			b.mu.Unlock()
 			return nil, nil, err
 		}
 		if !response.OK {
 			events.unsubscribe(subscriptionID)
-			b.mu.Unlock()
 			return nil, nil, errors.New(response.Error)
 		}
+		b.mu.Lock()
 		b.bridges[deviceID] = bridge
 		zap.L().Info(b.name+" event bridge created", zap.String("deviceID", deviceID), zap.String("subscriptionID", subscriptionID))
 		go b.runBridge(deviceID, bridge)
@@ -263,13 +285,10 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 		zap.L().Info(b.name+" event bridge reused", zap.String("deviceID", deviceID), zap.String("subscriptionID", bridge.subscriptionID), zap.Int("subscriberCount", len(bridge.subscribers)))
 	}
 
-	subscriberID, err := randomToken()
-	if err != nil {
-		b.mu.Unlock()
-		return nil, nil, err
-	}
-	subscriberID = "websub_" + subscriberID[:16]
 	ch := make(chan protocol.Envelope, 64)
+	if bridge.latestSnapshot != nil {
+		ch <- *bridge.latestSnapshot
+	}
 	bridge.subscribers[subscriberID] = deviceEventSubscriber{ch: ch}
 	b.mu.Unlock()
 
@@ -279,10 +298,24 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 
 func (b *deviceEventBridges) runBridge(deviceID string, bridge *deviceEventBridge) {
 	for event := range bridge.events {
+		unlockDevice := b.lockDevice(deviceID)
 		b.mu.Lock()
 		if b.bridges[deviceID] != bridge {
 			b.mu.Unlock()
+			unlockDevice()
 			return
+		}
+		if b.target == protocol.RouteTargetPi && event.Event == "pi.reset" {
+			delete(b.bridges, deviceID)
+			bridge.closeSubscribersLocked()
+			b.mu.Unlock()
+			unlockDevice()
+			b.closeBridge(bridge)
+			return
+		}
+		if b.target == protocol.RouteTargetPi && validPiApprovalIndexEnvelope(event) {
+			snapshot := event
+			bridge.latestSnapshot = &snapshot
 		}
 		for id, subscriber := range bridge.subscribers {
 			select {
@@ -295,11 +328,23 @@ func (b *deviceEventBridges) runBridge(deviceID string, bridge *deviceEventBridg
 			}
 		}
 		b.mu.Unlock()
+		unlockDevice()
 	}
 	b.removeBridge(deviceID, bridge)
 }
 
+func validPiApprovalIndexEnvelope(envelope protocol.Envelope) bool {
+	if envelope.Event != "pi-approval-index" || len(envelope.Body) == 0 || hasDuplicateJSONKeys(envelope.Body) {
+		return false
+	}
+	var event protocol.PiApprovalIndexEvent
+	return decodeJSONStrict(&event, envelope.Body) == nil && event.Validate() == nil
+}
+
 func (b *deviceEventBridges) removeBridge(deviceID string, expected *deviceEventBridge) {
+	unlockDevice := b.lockDevice(deviceID)
+	defer unlockDevice()
+
 	var cleanup *deviceEventBridge
 	b.mu.Lock()
 	if b.bridges[deviceID] == expected {
@@ -314,6 +359,9 @@ func (b *deviceEventBridges) removeBridge(deviceID string, expected *deviceEvent
 }
 
 func (b *deviceEventBridges) unsubscribe(deviceID string, subscriberID string) {
+	unlockDevice := b.lockDevice(deviceID)
+	defer unlockDevice()
+
 	var cleanup *deviceEventBridge
 	b.mu.Lock()
 	bridge := b.bridges[deviceID]
@@ -334,6 +382,9 @@ func (b *deviceEventBridges) unsubscribe(deviceID string, subscriberID string) {
 }
 
 func (b *deviceEventBridges) removeDevice(deviceID string) {
+	unlockDevice := b.lockDevice(deviceID)
+	defer unlockDevice()
+
 	var cleanup *deviceEventBridge
 	b.mu.Lock()
 	if bridge := b.bridges[deviceID]; bridge != nil {

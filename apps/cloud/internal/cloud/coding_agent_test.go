@@ -693,6 +693,32 @@ func TestUpsertPiSessionScopeConflict(t *testing.T) {
 	}
 }
 
+func TestUpsertPiSessionReplacesProvisionalCreatedAt(t *testing.T) {
+	server := newTestServerWithDB(t)
+	provisional := time.Now().UTC().Add(-time.Hour)
+	row := &piSessionRow{
+		ID: "pis_created", DeviceID: "dev_1", ProjectID: "proj_x", OwnerUserID: "usr_owner",
+		NativeID: "native_created", Cwd: "/work/proj", CreatedAt: provisional, ModifiedAt: provisional, SeenAt: provisional,
+	}
+	if err := server.upsertPiSession(row); err != nil {
+		t.Fatalf("provisional upsert: %v", err)
+	}
+	authoritative := provisional.Add(2 * time.Hour)
+	updated := *row
+	updated.CreatedAt = authoritative
+	updated.CreatedAtAuthoritative = true
+	if err := server.upsertPiSession(&updated); err != nil {
+		t.Fatalf("authoritative upsert: %v", err)
+	}
+	var createdAt string
+	if err := server.resources.db.QueryRow("SELECT created_at FROM pi_sessions WHERE id = ?", row.ID).Scan(&createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if createdAt != authoritative.Format(time.RFC3339Nano) {
+		t.Fatalf("created_at = %q, want %q", createdAt, authoritative.Format(time.RFC3339Nano))
+	}
+}
+
 func TestUpsertPiSessionNilDBReturnsError(t *testing.T) {
 	server := newTestServerWithDB(t)
 	server.resources = nil

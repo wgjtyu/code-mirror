@@ -17,6 +17,7 @@ import {
 } from "./promptAttachmentDraftDb";
 import * as promptAttachmentDraftDb from "./promptAttachmentDraftDb";
 import { useWebStore } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
 
 function makeFile(name: string, type: string, size: number): File {
   return new File([new Uint8Array(size)], name, { type });
@@ -1187,8 +1188,8 @@ describe("web store", () => {
 
     const history = useWebStore.getState().inboxHistory;
     expect(history).toHaveLength(200);
-    expect(history[0]?.id).toBe("permission:dev_1:perm_300");
-    expect(history.at(-1)?.id).toBe("permission:dev_1:perm_101");
+    expect(history[0]?.id).toBe("opencode:dev_1:%2Fworkspace%2Fproject:ses_1:permission:perm_300");
+    expect(history.at(-1)?.id).toBe("opencode:dev_1:%2Fworkspace%2Fproject:ses_1:permission:perm_101");
   });
 
   it("remembers prompt agents per session", () => {
@@ -1449,7 +1450,24 @@ describe("web store", () => {
     expect(persisted).not.toHaveProperty("messages");
   });
 
-  it("keeps raw Pi approvals out of persisted state and histories", () => {
+  it("keeps all raw pending interaction payloads out of persisted state", () => {
+    useWebStore.getState().upsertPendingPermission({
+      id: "perm_private",
+      deviceId: "dev_1",
+      projectPath: "/private/project",
+      sessionID: "ses_1",
+      title: "Private permission",
+      metadata: { command: "private opencode command" },
+      createdAt: 1,
+    });
+    useWebStore.getState().upsertPendingQuestion({
+      id: "q_private",
+      deviceId: "dev_1",
+      projectPath: "/private/project",
+      sessionID: "ses_1",
+      questions: [{ header: "Secret", question: "private question", options: [] }],
+      createdAt: 1,
+    });
     useWebStore.getState().upsertPendingPiApproval({
       id: "pia_private",
       deviceId: "dev_1",
@@ -1464,9 +1482,78 @@ describe("web store", () => {
     const persisted = partialize(useWebStore.getState()) as Record<string, unknown>;
 
     expect(persisted).not.toHaveProperty("pendingPiApprovals");
+    expect(persisted).not.toHaveProperty("pendingPermissions");
+    expect(persisted).not.toHaveProperty("pendingQuestions");
     expect(JSON.stringify(persisted)).not.toContain("secret command");
     expect(useWebStore.getState().inboxHistory).toEqual([]);
     expect(useWebStore.getState().notificationHistory).toEqual([]);
+  });
+
+  it("rejects stale Pi approval replacements without persisting their cursor", () => {
+    const newer = [{
+      id: "pia_new", deviceId: "dev_1", projectPath: "pi-project:pip_1", sessionId: "pis_1",
+      tool: "bash" as const, command: "new", createdAt: "2026-08-21T09:00:00Z", expiresAt: "2026-08-21T09:05:00Z",
+    }];
+    expect(useWebStore.getState().replacePendingPiApprovals("dev_1", "pis_1", newer, { epoch: "abcdefghijklmnop", sequence: 2 })).toBe(true);
+    expect(useWebStore.getState().replacePendingPiApprovals("dev_1", "pis_1", [], { epoch: "abcdefghijklmnop", sequence: 1 })).toBe(false);
+    expect(useWebStore.getState().pendingPiApprovals).toEqual(newer);
+    const partialize = useWebStore.persist.getOptions().partialize!;
+    expect(partialize(useWebStore.getState())).not.toHaveProperty("piApprovalCursors");
+  });
+
+  it("rejects delayed Pi snapshots and retired epochs across concurrent feeds", () => {
+    const approval = (id: string) => [{
+      id, deviceId: "dev_1", projectPath: "pi-project:pip_1", sessionId: "pis_1",
+      tool: "bash" as const, command: id, createdAt: "2026-08-21T09:00:00Z", expiresAt: "2026-08-21T09:05:00Z",
+    }];
+    const first = { epoch: "epoch-bbbbbbbbbbbb", sequence: 2 };
+    expect(useWebStore.getState().replacePendingPiApprovals("dev_1", "pis_1", approval("pia_b"), first)).toBe(true);
+    expect(useWebStore.getState().replacePendingPiApprovals(
+      "dev_1", "pis_1", approval("pia_delayed_a"), { epoch: "epoch-aaaaaaaaaaaa", sequence: 1 }, null,
+    )).toBe(false);
+    const next = { epoch: "epoch-cccccccccccc", sequence: 1 };
+    expect(useWebStore.getState().replacePendingPiApprovals("dev_1", "pis_1", approval("pia_c"), next, first)).toBe(true);
+    expect(useWebStore.getState().replacePendingPiApprovals(
+      "dev_1", "pis_1", approval("pia_retired_b"), { epoch: first.epoch, sequence: 3 },
+    )).toBe(false);
+    expect(useWebStore.getState().pendingPiApprovals.map((item) => item.id)).toEqual(["pia_c"]);
+    const partialize = useWebStore.persist.getOptions().partialize!;
+    expect(partialize(useWebStore.getState())).not.toHaveProperty("piApprovalRetiredEpochs");
+  });
+
+  it("persists deferred identities without persisting interaction payloads", async () => {
+    const permission = {
+      id: "perm_deferred", deviceId: "dev_1", projectPath: "/workspace/app",
+      sessionID: "ses_1", title: "Approve", createdAt: 1,
+    };
+    const piApproval = {
+      id: "pia_deferred", deviceId: "dev_pi", projectPath: "pi-project:pip_1", sessionId: "pis_1",
+      tool: "bash" as const, command: "secret command", createdAt: "2026-08-21T09:00:00Z", expiresAt: "2026-08-21T09:05:00Z",
+    };
+    const keys = [
+      interactionCompositeKeyForItem("permission", permission),
+      interactionCompositeKeyForItem("pi-approval", piApproval),
+    ];
+    for (const key of keys) useWebStore.getState().markInboxInteractionDeferred(key);
+    const partialize = useWebStore.persist.getOptions().partialize!;
+    const persisted = partialize(useWebStore.getState()) as Record<string, unknown>;
+    expect(persisted.deferredInboxKeys).toEqual(keys);
+    expect(JSON.stringify(persisted)).not.toContain("secret command");
+
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = await migrate({ deferredInboxKeys: [...keys, "invalid"] }, 8) as ReturnType<typeof useWebStore.getState>;
+    expect(migrated.deferredInboxKeys).toEqual(keys);
+  });
+
+  it("clears legacy persisted pending interaction payloads during migration", async () => {
+    const migrate = useWebStore.persist.getOptions().migrate!;
+    const migrated = (await migrate({
+      pendingPermissions: [{ id: "perm_old", deviceId: "dev_1", projectPath: "/private", sessionID: "ses_1", title: "Old", createdAt: 1 }],
+      pendingQuestions: [{ id: "q_old", deviceId: "dev_1", projectPath: "/private", sessionID: "ses_1", questions: [], createdAt: 1 }],
+    }, 7)) as ReturnType<typeof useWebStore.getState>;
+
+    expect(migrated.pendingPermissions).toEqual([]);
+    expect(migrated.pendingQuestions).toEqual([]);
   });
 
   it("migrates v3 without message projections or cursors while preserving selection and settings", async () => {

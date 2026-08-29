@@ -6,15 +6,16 @@ import { MessageBundle, logFrontend, OpencodeProject, ProjectResource, type PiAp
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { formattedPartValue, partText, redactMessagePart, truncateText as truncateLongText } from "./messageUtils";
 import { formatCalendarTime } from "./timeUtils";
-import { getExactSessionProjectInfo } from "./pending";
+import { getExactSessionProjectInfo, getSessionProjectInfo } from "./pending";
 import { sessionKey } from "./sessionKeys";
 import { InboxHistoryItem, PendingPermission, PendingPiApproval, PendingQuestion, PendingQuestionInfo, SessionProjectInfo, useWebStore } from "./store";
 import type { ApprovingPiApprovalAction } from "./usePiApprovalResponses";
+import { interactionBusyKeyMatches, interactionCompositeKeyForItem } from "./interactionIdentity";
 
 const INBOX_HISTORY_PAGE_SIZE = 50;
 
 export type PermissionResponse = "once" | "always" | "reject";
-export type ApprovingPermissionAction = { id: string; response: PermissionResponse } | null;
+export type ApprovingPermissionAction = { id: string; response: PermissionResponse; interactionKey?: string } | null;
 
 const EMPTY_MESSAGES: MessageBundle[] = [];
 
@@ -61,7 +62,10 @@ export function NavbarInboxContent({
   onRespondPiApproval,
   canRespondPiApproval,
 }: NavbarInboxContentProps) {
-  const pendingIds = useMemo(() => new Set([...questions.map((question) => `question:${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`), ...permissions.map((permission) => `permission:${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`)]), [permissions, questions]);
+  const pendingIds = useMemo(() => new Set([
+    ...questions.map((question) => interactionCompositeKeyForItem("question", question)),
+    ...permissions.map((permission) => interactionCompositeKeyForItem("permission", permission)),
+  ]), [permissions, questions]);
   const visibleHistory = inboxHistory.filter((item) => !pendingIds.has(item.id));
   const hasContent = count > 0 || visibleHistory.length > 0;
   if (!hasContent) {
@@ -240,7 +244,7 @@ export function InboxSingleInteraction({
   if (question) {
     return (
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
-          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={answeringQuestionId === question.id} sessionName={interactionSessionName(question, sessionProjectIndex)} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
+          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={interactionBusyKeyMatches(answeringQuestionId, "question", question)} sessionName={interactionSessionName(question, sessionProjectIndex)} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
       </Stack>
     );
   }
@@ -248,7 +252,7 @@ export function InboxSingleInteraction({
     return (
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
         <PermissionCard
-          busyResponse={approvingPermissionAction?.id === permission.id ? approvingPermissionAction.response : undefined}
+          busyResponse={interactionBusyKeyMatches(approvingPermissionAction?.interactionKey || approvingPermissionAction?.id, "permission", permission) ? approvingPermissionAction?.response : undefined}
           context={interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
           permission={permission}
           onRespond={onRespondPermission}
@@ -263,7 +267,7 @@ export function InboxSingleInteraction({
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
         <PiPermissionCard
           approval={piApproval}
-          busyDecision={approvingPiApprovalAction?.id === piApproval.id ? approvingPiApprovalAction.decision : undefined}
+          busyDecision={interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", piApproval) ? approvingPiApprovalAction?.decision : undefined}
           context={interactionDisplayContext(piApproval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
           onRespond={onRespondPiApproval}
           readOnly={readOnly}
@@ -394,9 +398,9 @@ function QuestionInbox({
     <Stack gap="sm" mb="md">
       {questions.map((question) => (
         <QuestionCard
-          key={question.id}
+          key={interactionCompositeKeyForItem("question", question)}
           question={question}
-          busy={answeringQuestionId === question.id}
+          busy={interactionBusyKeyMatches(answeringQuestionId, "question", question)}
           sessionName={interactionSessionName(question, sessionProjectIndex)}
           onRespond={onRespond}
           onReject={onReject}
@@ -531,8 +535,8 @@ function PermissionInbox({
         const context = interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree);
         return (
           <PermissionCard
-            key={permission.id}
-            busyResponse={approvingPermissionAction?.id === permission.id ? approvingPermissionAction.response : undefined}
+            key={interactionCompositeKeyForItem("permission", permission)}
+            busyResponse={interactionBusyKeyMatches(approvingPermissionAction?.interactionKey || approvingPermissionAction?.id, "permission", permission) ? approvingPermissionAction?.response : undefined}
             context={context}
             permission={permission}
             onRespond={onRespond}
@@ -567,9 +571,9 @@ function PiApprovalInbox({
     <Stack gap="sm" mb="md">
       {approvals.map((approval) => (
         <PiPermissionCard
-          key={`${approval.deviceId}:${approval.id}`}
+          key={interactionCompositeKeyForItem("pi-approval", approval)}
           approval={approval}
-          busyDecision={approvingAction?.id === approval.id ? approvingAction.decision : undefined}
+          busyDecision={interactionBusyKeyMatches(approvingAction?.interactionKey || approvingAction?.id, "pi-approval", approval) ? approvingAction?.decision : undefined}
           context={interactionDisplayContext(approval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
           onRespond={onRespond}
           readOnly={canRespond ? !canRespond(approval) : false}
@@ -803,14 +807,14 @@ function toolCallID(part: MessageBundle["parts"][number]) {
 
 export function interactionSessionName(item: PendingPermission | PendingPiApproval | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>): string {
   const sessionID = "sessionId" in item ? item.sessionId : item.sessionID;
-  const info = getExactSessionProjectInfo(sessionProjectIndex[sessionID], item.deviceId, item.projectPath?.trim());
+  const info = getExactSessionProjectInfo(getSessionProjectInfo(sessionProjectIndex, sessionID, item.deviceId), item.deviceId, item.projectPath?.trim());
   const title = info?.title?.trim();
   return title || shortID(sessionID);
 }
 
 function interactionDisplayContext(item: PendingPermission | PendingPiApproval | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): InteractionDisplayContext {
   const sessionID = "sessionId" in item ? item.sessionId : item.sessionID;
-  const deviceInfo = getExactSessionProjectInfo(sessionProjectIndex[sessionID], item.deviceId, item.projectPath);
+  const deviceInfo = getExactSessionProjectInfo(getSessionProjectInfo(sessionProjectIndex, sessionID, item.deviceId), item.deviceId, item.projectPath);
   const projectPath = item.projectPath || deviceInfo?.projectPath || "";
   const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
   const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;

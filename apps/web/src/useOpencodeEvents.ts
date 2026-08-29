@@ -6,6 +6,7 @@ import { createdTimeValue } from "./messageUtils";
 import { getExactSessionProjectInfo } from "./pending";
 import { PendingPermission, PendingQuestion, useWebStore } from "./store";
 import { isSubAgentSession } from "./sessionFilters";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
 
 export type SessionStatusType = "unknown" | "idle" | "busy" | "retry" | "attention";
 
@@ -79,8 +80,8 @@ type UseOpencodeEventsOptions = {
   notifyPermissionRequested: (permission: PendingPermission) => void;
   notifyQuestionRequested: (question: PendingQuestion) => void;
   onInboxInteractionDiscovered?: (kind: "permission" | "question", item: PendingPermission | PendingQuestion) => void;
-  removePendingPermission: (permissionID: string, deviceId: string) => void;
-  removePendingQuestion: (questionID: string, deviceId: string) => void;
+  removePendingPermission: (permissionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
+  removePendingQuestion: (questionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
   rememberSessionProjects: (sessions: Session[], fallbackProjectPath?: string) => void;
   resolvePendingProjectPath: (sessionID: string, explicitProjectPath?: string, deviceId?: string) => string;
   resolvePendingSessionProject: (
@@ -130,84 +131,12 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     const activeProjectPathForMatch = currentProjectPath;
     const currentSessionId = storeIdentity.selectedSessionId;
     if (event.deviceId && event.deviceId !== storeIdentity.selectedDeviceId) return false;
+    if (isInteractionEvent(event.type)) return applyOpencodeInteractionEvent(event, true);
     const isSelectedSessionForActiveWorkspace = (sessionID: string, eventProjectPath: string) => {
       if (sessionID !== currentSessionId) return false;
       if (!activeProjectPathForMatch) return false;
       return eventProjectPath !== "" && eventProjectPath === activeProjectPathForMatch;
     };
-    if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
-      const permissionDeviceId = event.permission.deviceId || currentDeviceId;
-      const explicitPath = event.permission.projectPath || event.projectPath || "";
-      const projectPath = explicitPath;
-      const permission = {
-        ...event.permission,
-        deviceId: permissionDeviceId,
-        projectPath,
-      };
-      const alreadyPending = useWebStore.getState().pendingPermissions.some((current) => current.id === permission.id && current.deviceId === permission.deviceId);
-      options.upsertPendingPermission(permission);
-      const knownTitle = getExactSessionProjectInfo(
-        useWebStore.getState().sessionProjectIndex[event.permission.sessionID],
-        permissionDeviceId,
-        projectPath,
-      )?.title?.trim();
-      if (!projectPath || !knownTitle) {
-        void options.resolvePendingSessionProject(
-          event.permission.sessionID,
-          { kind: "permission", id: permission.id },
-          permissionDeviceId,
-          projectPath || undefined,
-        );
-      }
-      options.logPermissionRequested(permission);
-      if (permission.sessionID === currentSessionId && (!activeProjectPathForMatch || projectPath === activeProjectPathForMatch)) options.setSessionStatus("attention");
-      if (!alreadyPending) options.notifyPermissionRequested(permission);
-      if (!alreadyPending && event.type === "permission.asked") {
-        options.onInboxInteractionDiscovered?.("permission", permission);
-      }
-      return true;
-    }
-    if (event.type === "permission.replied" && event.permissionID) {
-      const deviceId = event.permission?.deviceId || options.selectedDeviceIdRef.current;
-      options.removePendingPermission(event.permissionID, deviceId);
-      options.notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(event.permissionID)}`);
-      return true;
-    }
-    if (event.type === "question.asked" && event.question) {
-      const questionDeviceId = event.question.deviceId || currentDeviceId;
-      const explicitPath = event.question.projectPath || event.projectPath || "";
-      const projectPath = explicitPath;
-      const question = {
-        ...event.question,
-        deviceId: questionDeviceId,
-        projectPath,
-      };
-      const alreadyPending = useWebStore.getState().pendingQuestions.some((current) => current.id === question.id && current.deviceId === question.deviceId);
-      options.upsertPendingQuestion(question);
-      const knownTitle = getExactSessionProjectInfo(
-        useWebStore.getState().sessionProjectIndex[event.question.sessionID],
-        questionDeviceId,
-        projectPath,
-      )?.title?.trim();
-      if (!projectPath || !knownTitle) {
-        void options.resolvePendingSessionProject(
-          event.question.sessionID,
-          { kind: "question", id: question.id },
-          questionDeviceId,
-          projectPath || undefined,
-        );
-      }
-      if (isSelectedSessionForActiveWorkspace(question.sessionID, projectPath)) options.setSessionStatus("attention");
-      if (!alreadyPending) options.notifyQuestionRequested(question);
-      if (!alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
-      return true;
-    }
-    if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
-      const deviceId = event.question?.deviceId || options.selectedDeviceIdRef.current;
-      options.removePendingQuestion(event.questionID, deviceId);
-      options.notifiedQuestionIdsRef.current.delete(`${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(event.questionID)}`);
-      return true;
-    }
     if (event.type === "session.status") {
       const projectPath = resolveEventProjectPath(event, currentDeviceId);
       const hasExplicitPath = Boolean(event.projectPath);
@@ -436,6 +365,106 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     return false;
   }
 
+  function applyOpencodeInteractionEvent(event: OpencodeEvent, updateSelectedStatus = false, discover = true): boolean {
+    if (disposedRef.current) return false;
+    const store = useWebStore.getState();
+    const currentDeviceId = event.deviceId || store.selectedDeviceId;
+    if (!currentDeviceId) return false;
+
+    if ((event.type === "permission.asked" || event.type === "permission.updated") && event.permission) {
+      const permission = {
+        ...event.permission,
+        deviceId: event.deviceId || event.permission.deviceId || currentDeviceId,
+        projectID: event.projectID || event.permission.projectID,
+        projectPath: event.permission.projectPath || event.projectPath || "",
+      };
+      const key = interactionCompositeKeyForItem("permission", permission);
+      const alreadyPending = store.pendingPermissions.some((current) => interactionCompositeKeyForItem("permission", current) === key);
+      options.upsertPendingPermission(permission);
+      const knownTitle = getExactSessionProjectInfo(
+        useWebStore.getState().sessionProjectIndex[permission.sessionID],
+        permission.deviceId,
+        permission.projectPath,
+      )?.title?.trim();
+      if (!permission.projectPath || !knownTitle) {
+        void options.resolvePendingSessionProject(
+          permission.sessionID,
+          { kind: "permission", id: permission.id },
+          permission.deviceId,
+          permission.projectPath || undefined,
+        );
+      }
+      options.logPermissionRequested(permission);
+      if (updateSelectedStatus
+        && permission.deviceId === store.selectedDeviceId
+        && permission.sessionID === store.selectedSessionId
+        && (!options.activeProjectPathRef.current || permission.projectPath === options.activeProjectPathRef.current)) {
+        options.setSessionStatus("attention");
+      }
+      if (discover && !alreadyPending) options.notifyPermissionRequested(permission);
+      if (discover && !alreadyPending) options.onInboxInteractionDiscovered?.("permission", permission);
+      return true;
+    }
+
+    if (event.type === "permission.replied" && event.permissionID) {
+      const deviceId = event.deviceId || event.permission?.deviceId || options.selectedDeviceIdRef.current;
+      const removed = store.pendingPermissions.filter((permission) => permission.id === event.permissionID
+        && permission.deviceId === deviceId
+        && (!event.projectPath || permission.projectPath === event.projectPath)
+        && (!event.sessionID || permission.sessionID === event.sessionID));
+      options.removePendingPermission(event.permissionID, deviceId, event.projectPath, event.sessionID);
+      for (const permission of removed) options.notifiedPermissionIdsRef.current.delete(interactionCompositeKeyForItem("permission", permission));
+      return true;
+    }
+
+    if ((event.type === "question.asked" || event.type === "question.updated") && event.question) {
+      const question = {
+        ...event.question,
+        deviceId: event.deviceId || event.question.deviceId || currentDeviceId,
+        projectID: event.projectID || event.question.projectID,
+        projectPath: event.question.projectPath || event.projectPath || "",
+      };
+      const key = interactionCompositeKeyForItem("question", question);
+      const alreadyPending = store.pendingQuestions.some((current) => interactionCompositeKeyForItem("question", current) === key);
+      options.upsertPendingQuestion(question);
+      const knownTitle = getExactSessionProjectInfo(
+        useWebStore.getState().sessionProjectIndex[question.sessionID],
+        question.deviceId,
+        question.projectPath,
+      )?.title?.trim();
+      if (!question.projectPath || !knownTitle) {
+        void options.resolvePendingSessionProject(
+          question.sessionID,
+          { kind: "question", id: question.id },
+          question.deviceId,
+          question.projectPath || undefined,
+        );
+      }
+      if (updateSelectedStatus
+        && question.deviceId === store.selectedDeviceId
+        && question.sessionID === store.selectedSessionId
+        && question.projectPath === options.activeProjectPathRef.current) {
+        options.setSessionStatus("attention");
+      }
+      if (discover && !alreadyPending) options.notifyQuestionRequested(question);
+      if (discover && !alreadyPending) options.onInboxInteractionDiscovered?.("question", question);
+      return true;
+    }
+
+    if ((event.type === "question.replied" || event.type === "question.rejected") && event.questionID) {
+      const deviceId = event.deviceId || event.question?.deviceId || options.selectedDeviceIdRef.current;
+      const removed = store.pendingQuestions.filter((question) => question.id === event.questionID
+        && question.deviceId === deviceId
+        && (!event.projectPath || question.projectPath === event.projectPath)
+        && (!event.sessionID || question.sessionID === event.sessionID));
+      options.removePendingQuestion(event.questionID, deviceId, event.projectPath, event.sessionID);
+      for (const question of removed) options.notifiedQuestionIdsRef.current.delete(interactionCompositeKeyForItem("question", question));
+      return true;
+    }
+
+    return false;
+  }
+
   function targetMessage(deviceId: string, sessionID: string, messageID: string) {
     const store = useWebStore.getState();
     const messages = store.selectedDeviceId === deviceId && store.selectedSessionId === sessionID
@@ -646,7 +675,17 @@ export function useOpencodeEvents(options: UseOpencodeEventsOptions) {
     return "applied";
   }
 
-  return { applyOpencodeEvent };
+  return { applyOpencodeEvent, applyOpencodeInteractionEvent };
+}
+
+function isInteractionEvent(type: string) {
+  return type === "permission.asked"
+    || type === "permission.updated"
+    || type === "permission.replied"
+    || type === "question.asked"
+    || type === "question.updated"
+    || type === "question.replied"
+    || type === "question.rejected";
 }
 
 type EventSummaryKind = "message" | "session";

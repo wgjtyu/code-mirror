@@ -2,6 +2,7 @@ import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "re
 import { notifications } from "@mantine/notifications";
 import { logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingPiApproval, PendingQuestion, useWebStore } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
 
 export type BrowserNotificationPermission = NotificationPermission | "unsupported";
 
@@ -101,35 +102,35 @@ function notificationSubject(projectName?: string, sessionName?: string) {
 }
 
   function notifyPermissionRequested(permission: PendingPermission) {
-    const key = `${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`;
+    const key = interactionCompositeKeyForItem("permission", permission);
     if (notifiedPermissionIdsRef.current.has(key)) return;
     notifiedPermissionIdsRef.current.add(key);
     const title = permission.title || permission.type || "Permission requested";
     const context = resolveNotificationContext(permission.sessionID, permission.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs approval.`;
     const target = notificationTarget({ deviceId: permission.deviceId, projectPath: permission.projectPath, sessionID: permission.sessionID, messageID: permission.messageID });
-    presentNotification({ sourceKey: sourceKey("permission", permission.deviceId, permission.id), kind: "warning", title: "opencode needs approval", message, color: "orange", target });
+    presentNotification({ sourceKey: sourceKey(key), kind: "warning", title: "opencode needs approval", message, color: "orange", target });
   }
 
   function notifyPiApprovalRequested(approval: PendingPiApproval) {
-    const key = `pi:${encodeURIComponent(approval.deviceId || "_")}:${encodeURIComponent(approval.id || "_")}`;
+    const key = interactionCompositeKeyForItem("pi-approval", approval);
     if (notifiedPermissionIdsRef.current.has(key)) return;
     notifiedPermissionIdsRef.current.add(key);
     const context = resolveNotificationContext(approval.sessionId, approval.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: Pi needs tool approval.`;
     const target = notificationTarget({ deviceId: approval.deviceId, projectPath: approval.projectPath, sessionID: approval.sessionId });
-    presentNotification({ sourceKey: sourceKey("pi-approval", approval.deviceId, approval.id), kind: "warning", title: "Pi needs approval", message, color: "orange", target });
+    presentNotification({ sourceKey: sourceKey(key), kind: "warning", title: "Pi needs approval", message, color: "orange", target });
   }
 
   function notifyQuestionRequested(question: PendingQuestion) {
-    const key = `${encodeURIComponent(question.deviceId || "_")}:${encodeURIComponent(question.id || "_")}`;
+    const key = interactionCompositeKeyForItem("question", question);
     if (notifiedQuestionIdsRef.current.has(key)) return;
     notifiedQuestionIdsRef.current.add(key);
     const title = question.questions[0]?.header || "Question requested";
     const context = resolveNotificationContext(question.sessionID, question.projectPath);
     const message = `${notificationSubject(context.projectName, context.sessionName)}: ${title} needs your input.`;
     const target = notificationTarget({ deviceId: question.deviceId, projectPath: question.projectPath, sessionID: question.sessionID, messageID: question.tool?.messageID });
-    presentNotification({ sourceKey: sourceKey("question", question.deviceId, question.id), kind: "warning", title: "opencode needs input", message, color: "orange", target });
+    presentNotification({ sourceKey: sourceKey(key), kind: "warning", title: "opencode needs input", message, color: "orange", target });
   }
 
   function playAlertSound(kind: "done" | "input") {

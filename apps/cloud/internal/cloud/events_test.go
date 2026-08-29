@@ -80,6 +80,97 @@ func TestEventHubClosesOverflowedSubscriber(t *testing.T) {
 	}
 }
 
+func TestDeviceEventBridgeLocksDoNotBlockOtherDevices(t *testing.T) {
+	bridges := newDeviceEventBridges()
+	unlockA := bridges.lockDevice("dev_a")
+	var unlockOnce sync.Once
+	releaseA := func() { unlockOnce.Do(unlockA) }
+	defer releaseA()
+
+	blocked := make(chan struct{})
+	go func() {
+		bridges.removeDevice("dev_a")
+		close(blocked)
+	}()
+
+	select {
+	case <-blocked:
+		t.Fatal("same-device bridge mutation was not serialized")
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	unblocked := make(chan struct{})
+	go func() {
+		bridges.removeDevice("dev_b")
+		close(unblocked)
+	}()
+
+	select {
+	case <-unblocked:
+	case <-time.After(time.Second):
+		t.Fatal("one device bridge blocked an unrelated device")
+	}
+
+	releaseA()
+	select {
+	case <-blocked:
+	case <-time.After(time.Second):
+		t.Fatal("same-device bridge mutation stayed blocked after release")
+	}
+}
+
+func TestDeviceEventBridgeSubscribeDoesNotHoldGlobalLockDuringAgentRequest(t *testing.T) {
+	bridges := newDeviceEventBridges()
+	events := newEventHub()
+	slowTunnel := newAgentTunnel(nil)
+	slowTunnel.writeGate <- struct{}{}
+	readyTunnel := &agentTunnel{}
+	bridges.bridges["dev_ready"] = &deviceEventBridge{
+		deviceID: "dev_ready", tunnel: readyTunnel, subscribers: map[string]deviceEventSubscriber{},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	slowDone := make(chan struct{})
+	go func() {
+		_, _, _ = bridges.subscribe(ctx, "dev_slow", slowTunnel, events)
+		close(slowDone)
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		slowTunnel.mu.Lock()
+		pending := len(slowTunnel.pending)
+		slowTunnel.mu.Unlock()
+		if pending > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatal("slow Agent request did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	readyDone := make(chan struct{})
+	go func() {
+		_, _, _ = bridges.subscribe(context.Background(), "dev_ready", readyTunnel, events)
+		close(readyDone)
+	}()
+	select {
+	case <-readyDone:
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("slow Agent request held the bridge registry lock")
+	}
+
+	cancel()
+	select {
+	case <-slowDone:
+	case <-time.After(time.Second):
+		t.Fatal("slow Agent request did not stop after cancellation")
+	}
+}
+
 func TestProjectShareCanOpenOpencodeEventsWhenAgentOffline(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: t.TempDir() + "/code-mirror.db"})
 	adminCookie := login(t, server)

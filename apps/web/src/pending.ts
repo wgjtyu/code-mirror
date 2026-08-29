@@ -7,6 +7,25 @@ export function getDeviceSessionInfo(sessionInfo: SessionProjectInfo | undefined
   return sessionInfo;
 }
 
+export function sessionProjectIndexKey(deviceId: string, sessionID: string): string {
+  return `${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionID)}`;
+}
+
+export function sessionProjectIndexSessionId(key: string, info: SessionProjectInfo): string {
+  if (!info.deviceId) return key;
+  const prefix = `${encodeURIComponent(info.deviceId)}:`;
+  if (!key.startsWith(prefix)) return key;
+  try {
+    return decodeURIComponent(key.slice(prefix.length));
+  } catch {
+    return "";
+  }
+}
+
+export function getSessionProjectInfo(sessionProjectIndex: Record<string, SessionProjectInfo>, sessionID: string, deviceId: string): SessionProjectInfo | undefined {
+  return getDeviceSessionInfo(sessionProjectIndex[sessionProjectIndexKey(deviceId, sessionID)] || sessionProjectIndex[sessionID], deviceId);
+}
+
 export function getExactSessionProjectInfo(
   sessionInfo: SessionProjectInfo | undefined,
   deviceId: string,
@@ -33,9 +52,10 @@ export function pendingCountForDeviceSession(
 
 export function pendingProjectPath(sessionID: string, explicitProjectPath: string | undefined, sessionProjectIndex: Record<string, SessionProjectInfo>, deviceId: string) {
   if (explicitProjectPath) return explicitProjectPath;
-  return getDeviceSessionInfo(sessionProjectIndex[sessionID], deviceId)?.projectPath || "";
+  return getSessionProjectInfo(sessionProjectIndex, sessionID, deviceId)?.projectPath || "";
 }
 
-export function questionDirectoryQuery(projectPath: string) {
-  return projectPath ? new URLSearchParams({ directory: projectPath }).toString() : undefined;
+export function questionDirectoryQuery(projectPath: string, sessionID = "") {
+  if (!projectPath && !sessionID) return undefined;
+  return new URLSearchParams({ ...(projectPath ? { directory: projectPath } : {}), ...(sessionID ? { sessionId: sessionID } : {}) }).toString();
 }

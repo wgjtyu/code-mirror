@@ -3,47 +3,45 @@ import { OpencodeError, logFrontend, opencode } from "./api";
 import { errorMessage } from "./appHelpers";
 import { ApprovingPermissionAction, PermissionResponse } from "./NavbarInbox";
 import { PendingPermission } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
 
 type UsePermissionResponsesOptions = {
-  activeDirectory: string;
   notifiedPermissionIdsRef: MutableRefObject<Set<string>>;
-  projectPathInput: string;
   recordInboxPermissionResponse: (permission: PendingPermission, response: PermissionResponse) => void;
-  removePendingPermission: (permissionID: string, deviceId: string) => void;
-  selectedDeviceId: string;
+  removePendingPermission: (permissionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
   setError: (error: string) => void;
 };
 
 export function usePermissionResponses({
-  activeDirectory,
   notifiedPermissionIdsRef,
-  projectPathInput,
   recordInboxPermissionResponse,
   removePendingPermission,
-  selectedDeviceId,
   setError,
 }: UsePermissionResponsesOptions) {
   const [approvingPermissionAction, setApprovingPermissionAction] = useState<ApprovingPermissionAction>(null);
 
   async function respondToPermission(permission: PendingPermission, response: PermissionResponse) {
-    if (!selectedDeviceId) return;
-    setApprovingPermissionAction({ id: permission.id, response });
+    if (!permission.deviceId || !permission.sessionID || !permission.projectPath) {
+      setError("This interaction is missing its response target.");
+      return;
+    }
+    setApprovingPermissionAction({ id: permission.id, response, interactionKey: interactionCompositeKeyForItem("permission", permission) });
     setError("");
     try {
-      await opencode<boolean>(permission.deviceId || selectedDeviceId, {
+      await opencode<boolean>(permission.deviceId, {
         method: "POST",
         path: `/session/${permission.sessionID}/permissions/${permission.id}`,
-        projectPath: permission.projectPath || activeDirectory || projectPathInput.trim(),
+        projectPath: permission.projectPath,
         body: { response },
       });
       recordInboxPermissionResponse(permission, response);
-      removePendingPermission(permission.id, permission.deviceId);
-      notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`);
+      removePendingPermission(permission.id, permission.deviceId, permission.projectPath, permission.sessionID);
+      notifiedPermissionIdsRef.current.delete(interactionCompositeKeyForItem("permission", permission));
       void logFrontend("info", "permission response sent", { permissionID: permission.id, sessionID: permission.sessionID, response });
     } catch (err) {
       if (err instanceof OpencodeError && err.status === 404) {
-        removePendingPermission(permission.id, permission.deviceId);
-        notifiedPermissionIdsRef.current.delete(`${encodeURIComponent(permission.deviceId || "_")}:${encodeURIComponent(permission.id || "_")}`);
+        removePendingPermission(permission.id, permission.deviceId, permission.projectPath, permission.sessionID);
+        notifiedPermissionIdsRef.current.delete(interactionCompositeKeyForItem("permission", permission));
         void logFrontend("warn", "stale permission request removed", { permissionID: permission.id, sessionID: permission.sessionID, response, error: errorMessage(err) });
         return;
       }

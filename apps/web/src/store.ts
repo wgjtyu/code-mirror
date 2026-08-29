@@ -32,6 +32,7 @@ import {
 import { canonicalMessageOrder } from "./messageReducers";
 import { displaySessions } from "./sessionFilters";
 import { SessionStatusType } from "./useOpencodeEvents";
+import { interactionCompositeKeyForItem, parseInteractionCompositeKey, type InteractionKind } from "./interactionIdentity";
 import {
   clearAllPromptAttachmentDrafts,
   deletePromptAttachmentDraftsForDevice,
@@ -53,6 +54,7 @@ export type PrintLayout = "portrait" | "landscape-two-column";
 export type PendingPermission = {
   id: string;
   deviceId: string;
+  projectID?: string;
   projectPath: string;
   sessionID: string;
   messageID?: string;
@@ -66,6 +68,7 @@ export type PendingPermission = {
 
 export type PendingPiApproval = PiApproval & {
   deviceId: string;
+  projectID?: string;
   projectPath: string;
 };
 
@@ -85,6 +88,7 @@ export type PendingQuestionInfo = {
 export type PendingQuestion = {
   id: string;
   deviceId: string;
+  projectID?: string;
   projectPath: string;
   sessionID: string;
   questions: PendingQuestionInfo[];
@@ -154,6 +158,8 @@ export type SessionProjectInfo = {
   deviceId?: string;
 };
 
+export type PiApprovalCursorState = { epoch: string; sequence: number };
+
 type Updater<T> = T | ((current: T) => T);
 
 type WebState = {
@@ -204,6 +210,8 @@ type WebState = {
   notificationUnreadCount: number;
   pendingPermissions: PendingPermission[];
   pendingPiApprovals: PendingPiApproval[];
+  piApprovalCursors: Record<string, PiApprovalCursorState>;
+  piApprovalRetiredEpochs: Record<string, string[]>;
   pendingQuestions: PendingQuestion[];
   inboxHistory: InboxHistoryItem[];
   deferredInboxKeys: string[];
@@ -299,12 +307,12 @@ type WebState = {
   clearNotificationHistory: () => void;
   markNotificationsRead: () => void;
   upsertPendingPermission: (permission: PendingPermission) => void;
-  removePendingPermission: (permissionID: string, deviceId: string) => void;
+  removePendingPermission: (permissionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
   upsertPendingPiApproval: (approval: PendingPiApproval) => void;
-  removePendingPiApproval: (approvalID: string, deviceId: string) => void;
-  replacePendingPiApprovals: (deviceId: string, sessionId: string, approvals: PendingPiApproval[]) => void;
+  removePendingPiApproval: (approvalID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
+  replacePendingPiApprovals: (deviceId: string, sessionId: string, approvals: PendingPiApproval[], cursor?: PiApprovalCursorState, expectedCursor?: PiApprovalCursorState | null) => boolean;
   upsertPendingQuestion: (question: PendingQuestion) => void;
-  removePendingQuestion: (questionID: string, deviceId: string) => void;
+  removePendingQuestion: (questionID: string, deviceId: string, projectPath?: string, sessionId?: string) => void;
   recordInboxPermissionResponse: (
     permission: PendingPermission,
     response: "once" | "always" | "reject",
@@ -439,6 +447,8 @@ export const useWebStore = create<WebState>()(
       notificationUnreadCount: 0,
       pendingPermissions: [],
       pendingPiApprovals: [],
+      piApprovalCursors: {},
+      piApprovalRetiredEpochs: {},
       pendingQuestions: [],
       inboxHistory: [],
   deferredInboxKeys: [],
@@ -532,12 +542,15 @@ export const useWebStore = create<WebState>()(
           for (const session of displaySessions(safeArray(sessions))) {
             const projectPath = session.directory || fallbackProjectPath;
             if (!session.id || !projectPath) continue;
-            sessionProjectIndex[session.id] = {
+            const targetDeviceId = deviceId || state.selectedDeviceId || undefined;
+            const info = {
               projectPath,
               projectID: session.projectID,
               title: session.title,
-              deviceId: deviceId || state.selectedDeviceId || undefined,
+              deviceId: targetDeviceId,
             };
+            sessionProjectIndex[session.id] = info;
+            if (targetDeviceId) sessionProjectIndex[`${encodeURIComponent(targetDeviceId)}:${encodeURIComponent(session.id)}`] = info;
           }
           return { sessionProjectIndex };
         }),
@@ -991,92 +1004,129 @@ export const useWebStore = create<WebState>()(
       markNotificationsRead: () => set({ notificationUnreadCount: 0 }),
       upsertPendingPermission: (permission) =>
         set((state) => ({
-          pendingPermissions: upsertByDeviceAndId(
-            state.pendingPermissions,
-            permission,
-          ),
+          pendingPermissions: upsertPendingInteraction("permission", state.pendingPermissions, permission),
         })),
-      removePendingPermission: (permissionID, deviceId) =>
+      removePendingPermission: (permissionID, deviceId, projectPath, sessionId) =>
         set((state) => {
           const removed = state.pendingPermissions.find(
             (permission) =>
               permission.id === permissionID &&
-              permission.deviceId === deviceId,
+              permission.deviceId === deviceId &&
+              (!projectPath || permission.projectPath === projectPath) &&
+              (!sessionId || permission.sessionID === sessionId),
           );
           const pendingPermissions = state.pendingPermissions.filter(
             (permission) =>
               !(
                 permission.id === permissionID &&
-                permission.deviceId === deviceId
+                permission.deviceId === deviceId &&
+                (!projectPath || permission.projectPath === projectPath) &&
+                (!sessionId || permission.sessionID === sessionId)
               ),
           );
           if (!removed) return { pendingPermissions };
-          const staleKey = pendingKey(
-            "permission",
-            removed.deviceId,
-            removed.id,
-          );
-          if (!state.deferredInboxKeys.includes(staleKey))
+          const staleKey = pendingKey("permission", removed);
+          const legacyKey = legacyPendingKey("permission", removed.deviceId, removed.id);
+          if (!state.deferredInboxKeys.includes(staleKey) && !state.deferredInboxKeys.includes(legacyKey))
             return { pendingPermissions };
           return {
             pendingPermissions,
             deferredInboxKeys: state.deferredInboxKeys.filter(
-              (key) => key !== staleKey,
+              (key) => key !== staleKey && key !== legacyKey,
             ),
           };
         }),
       upsertPendingPiApproval: (approval) =>
         set((state) => ({
-          pendingPiApprovals: upsertByDeviceAndId(state.pendingPiApprovals, approval),
+          pendingPiApprovals: upsertPendingInteraction("pi-approval", state.pendingPiApprovals, approval),
         })),
-      removePendingPiApproval: (approvalID, deviceId) =>
+      removePendingPiApproval: (approvalID, deviceId, projectPath, sessionId) =>
         set((state) => {
           const pendingPiApprovals = state.pendingPiApprovals.filter(
-            (approval) => !(approval.id === approvalID && approval.deviceId === deviceId),
+            (approval) => !(approval.id === approvalID
+              && approval.deviceId === deviceId
+              && (!projectPath || approval.projectPath === projectPath)
+              && (!sessionId || approval.sessionId === sessionId)),
           );
-          const staleKey = pendingKey("pi-approval", deviceId, approvalID);
+          const removed = state.pendingPiApprovals.find((approval) => approval.id === approvalID
+            && approval.deviceId === deviceId
+            && (!projectPath || approval.projectPath === projectPath)
+            && (!sessionId || approval.sessionId === sessionId));
+          const staleKey = removed ? pendingKey("pi-approval", removed) : "";
+          const legacyKey = legacyPendingKey("pi-approval", deviceId, approvalID);
           return {
             pendingPiApprovals,
-            deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey),
+            deferredInboxKeys: state.deferredInboxKeys.filter((key) => key !== staleKey && key !== legacyKey),
           };
         }),
-      replacePendingPiApprovals: (deviceId, sessionId, approvals) =>
+      replacePendingPiApprovals: (deviceId, sessionId, approvals, cursor, expectedCursor) => {
+        const cursorKey = `${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionId)}`;
+        let replaced = false;
         set((state) => {
+          const currentCursor = state.piApprovalCursors[cursorKey];
+          const retiredEpochs = state.piApprovalRetiredEpochs[cursorKey] || [];
+          if (cursor) {
+            if (retiredEpochs.includes(cursor.epoch)) return {};
+            if (currentCursor?.epoch === cursor.epoch && currentCursor.sequence >= cursor.sequence) return {};
+            if (expectedCursor !== undefined
+              && !samePiApprovalCursor(currentCursor, expectedCursor)
+              && currentCursor?.epoch !== cursor.epoch) return {};
+          }
           const retained = state.pendingPiApprovals.filter(
             (approval) => approval.deviceId !== deviceId || approval.sessionId !== sessionId,
           );
           const pendingPiApprovals = [...approvals, ...retained];
-          const activeKeys = new Set(pendingPiApprovals.map((approval) => pendingKey("pi-approval", approval.deviceId, approval.id)));
+          const activeKeys = new Set(pendingPiApprovals.map((approval) => pendingKey("pi-approval", approval)));
+          let piApprovalRetiredEpochs = state.piApprovalRetiredEpochs;
+          if (cursor && currentCursor && currentCursor.epoch !== cursor.epoch) {
+            piApprovalRetiredEpochs = {
+              ...state.piApprovalRetiredEpochs,
+              [cursorKey]: [...retiredEpochs.filter((epoch) => epoch !== currentCursor.epoch), currentCursor.epoch].slice(-4),
+            };
+          }
+          replaced = true;
           return {
             pendingPiApprovals,
-            deferredInboxKeys: state.deferredInboxKeys.filter((key) => !key.startsWith("pi-approval:") || activeKeys.has(key)),
+            piApprovalCursors: cursor ? { ...state.piApprovalCursors, [cursorKey]: cursor } : state.piApprovalCursors,
+            piApprovalRetiredEpochs,
+            deferredInboxKeys: state.deferredInboxKeys.filter((key) => {
+              const identity = parseInteractionCompositeKey(key);
+              return identity?.kind !== "pi-approval"
+                || identity.deviceId !== deviceId
+                || identity.sessionId !== sessionId
+                || activeKeys.has(key);
+            }),
           };
-        }),
+        });
+        return replaced;
+      },
       upsertPendingQuestion: (question) =>
         set((state) => ({
-          pendingQuestions: upsertByDeviceAndId(
-            state.pendingQuestions,
-            question,
-          ),
+          pendingQuestions: upsertPendingInteraction("question", state.pendingQuestions, question),
         })),
-      removePendingQuestion: (questionID, deviceId) =>
+      removePendingQuestion: (questionID, deviceId, projectPath, sessionId) =>
         set((state) => {
           const removed = state.pendingQuestions.find(
             (question) =>
-              question.id === questionID && question.deviceId === deviceId,
+              question.id === questionID && question.deviceId === deviceId &&
+              (!projectPath || question.projectPath === projectPath) &&
+              (!sessionId || question.sessionID === sessionId),
           );
           const pendingQuestions = state.pendingQuestions.filter(
             (question) =>
-              !(question.id === questionID && question.deviceId === deviceId),
+              !(question.id === questionID && question.deviceId === deviceId &&
+                (!projectPath || question.projectPath === projectPath) &&
+                (!sessionId || question.sessionID === sessionId)),
           );
           if (!removed) return { pendingQuestions };
-          const staleKey = pendingKey("question", removed.deviceId, removed.id);
-          if (!state.deferredInboxKeys.includes(staleKey))
+          const staleKey = pendingKey("question", removed);
+          const legacyKey = legacyPendingKey("question", removed.deviceId, removed.id);
+          if (!state.deferredInboxKeys.includes(staleKey) && !state.deferredInboxKeys.includes(legacyKey))
             return { pendingQuestions };
           return {
             pendingQuestions,
             deferredInboxKeys: state.deferredInboxKeys.filter(
-              (key) => key !== staleKey,
+              (key) => key !== staleKey && key !== legacyKey,
             ),
           };
         }),
@@ -1084,7 +1134,7 @@ export const useWebStore = create<WebState>()(
         set((state) => ({
           inboxHistory: pruneInboxHistory([
             {
-              id: pendingKey("permission", permission.deviceId, permission.id),
+              id: pendingKey("permission", permission),
               kind: "permission",
               item: permission,
               response,
@@ -1093,7 +1143,7 @@ export const useWebStore = create<WebState>()(
             ...state.inboxHistory.filter(
               (item) =>
                 item.id !==
-                pendingKey("permission", permission.deviceId, permission.id),
+                pendingKey("permission", permission),
             ),
           ]),
         })),
@@ -1101,7 +1151,7 @@ export const useWebStore = create<WebState>()(
         set((state) => ({
           inboxHistory: pruneInboxHistory([
             {
-              id: pendingKey("question", question.deviceId, question.id),
+              id: pendingKey("question", question),
               kind: "question",
               item: question,
               answers,
@@ -1111,7 +1161,7 @@ export const useWebStore = create<WebState>()(
             ...state.inboxHistory.filter(
               (item) =>
                 item.id !==
-                pendingKey("question", question.deviceId, question.id),
+                pendingKey("question", question),
             ),
           ]),
         })),
@@ -1427,6 +1477,8 @@ export const useWebStore = create<WebState>()(
           notificationUnreadCount: 0,
           pendingPermissions: [],
           pendingPiApprovals: [],
+          piApprovalCursors: {},
+          piApprovalRetiredEpochs: {},
           pendingQuestions: [],
           inboxHistory: [],
           deferredInboxKeys: [],
@@ -1439,7 +1491,7 @@ export const useWebStore = create<WebState>()(
     {
       name: "code-mirror-web-state-v1",
       storage: createJSONStorage(() => createIndexedDbStorage()),
-      version: 7,
+      version: 8,
       migrate: async (persistedState, version) =>
         await migratePersistedState(persistedState, version) as WebState,
       partialize: (state) => ({
@@ -1502,14 +1554,8 @@ export const useWebStore = create<WebState>()(
         recentIdleSessions: normalizeRecentIdleSessions(
           state.recentIdleSessions,
         ),
-        pendingPermissions: normalizePendingItems(state.pendingPermissions),
-        pendingQuestions: normalizePendingItems(state.pendingQuestions),
         inboxHistory: normalizeInboxHistory(state.inboxHistory),
-        deferredInboxKeys: normalizeDeferredInboxKeys(
-          state.deferredInboxKeys,
-          state.pendingPermissions,
-          state.pendingQuestions,
-        ),
+        deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys),
       }),
     },
   ),
@@ -1614,24 +1660,30 @@ function upsertById<T extends { id: string }>(items: T[], item: T) {
   );
 }
 
-function upsertByDeviceAndId<T extends { id: string; deviceId: string }>(
+function upsertPendingInteraction<T extends { id: string; deviceId: string; projectPath: string; sessionID?: string; sessionId?: string }>(
+  kind: InteractionKind,
   items: T[],
   item: T,
 ) {
-  const index = items.findIndex(
-    (current) => current.id === item.id && current.deviceId === item.deviceId,
-  );
+  const key = interactionCompositeKeyForItem(kind, item);
+  let index = items.findIndex((current) => interactionCompositeKeyForItem(kind, current) === key);
+  if (index < 0) {
+    index = items.findIndex((current) => current.id === item.id
+      && current.deviceId === item.deviceId
+      && (current.sessionId || current.sessionID || "") === (item.sessionId || item.sessionID || "")
+      && (!current.projectPath || !item.projectPath));
+  }
   if (index < 0) return [item, ...items];
   return items.map((current, currentIndex) =>
     currentIndex === index ? { ...current, ...item } : current,
   );
 }
 
-function pendingKey(
-  kind: "permission" | "pi-approval" | "question",
-  deviceId: string,
-  id: string,
-) {
+function pendingKey(kind: InteractionKind, item: PendingPermission | PendingPiApproval | PendingQuestion) {
+  return interactionCompositeKeyForItem(kind, item);
+}
+
+function legacyPendingKey(kind: InteractionKind, deviceId: string, id: string) {
   return `${kind}:${encodeURIComponent(deviceId || "_")}:${encodeURIComponent(id || "_")}`;
 }
 
@@ -1695,15 +1747,13 @@ async function migratePersistedState(
       state.notificationUnreadCount,
       state.notificationHistory,
     ),
-    pendingPermissions: normalizePendingItems(state.pendingPermissions),
+    pendingPermissions: [],
     pendingPiApprovals: [],
-    pendingQuestions: normalizePendingItems(state.pendingQuestions),
+    piApprovalCursors: {},
+    piApprovalRetiredEpochs: {},
+    pendingQuestions: [],
     inboxHistory: normalizeInboxHistory(state.inboxHistory),
-    deferredInboxKeys: normalizeDeferredInboxKeys(
-      state.deferredInboxKeys,
-      state.pendingPermissions,
-      state.pendingQuestions,
-    ),
+    deferredInboxKeys: normalizeDeferredInboxKeys(state.deferredInboxKeys),
   };
   const withDeviceAssociations =
     version < 5 ? migrateV4DeviceAssociations(migrated) : migrated;
@@ -2150,8 +2200,6 @@ function normalizePendingItems<
 
 function normalizeDeferredInboxKeys(
   value: unknown,
-  permissions: unknown,
-  questions: unknown,
 ) {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -2162,46 +2210,20 @@ function normalizeDeferredInboxKeys(
     result.push(raw);
     if (result.length >= DEFERRED_INBOX_KEY_LIMIT) break;
   }
-  const valid = new Set<string>();
-  if (Array.isArray(permissions)) {
-    for (const permission of permissions) {
-      if (
-        permission &&
-        typeof permission === "object" &&
-        !Array.isArray(permission)
-      ) {
-        const candidate = permission as { id?: unknown; deviceId?: unknown };
-        if (
-          typeof candidate.id === "string" &&
-          candidate.id &&
-          typeof candidate.deviceId === "string" &&
-          candidate.deviceId
-        ) {
-          valid.add(pendingKey("permission", candidate.deviceId, candidate.id));
-        }
-      }
-    }
-  }
-  if (Array.isArray(questions)) {
-    for (const question of questions) {
-      if (
-        question &&
-        typeof question === "object" &&
-        !Array.isArray(question)
-      ) {
-        const candidate = question as { id?: unknown; deviceId?: unknown };
-        if (
-          typeof candidate.id === "string" &&
-          candidate.id &&
-          typeof candidate.deviceId === "string" &&
-          candidate.deviceId
-        ) {
-          valid.add(pendingKey("question", candidate.deviceId, candidate.id));
-        }
-      }
-    }
-  }
-  return result.filter((key) => valid.has(key));
+  return result.filter(isDeferredInboxKey);
+}
+
+function isDeferredInboxKey(key: string) {
+  return deferredInboxKeyKind(key) !== "";
+}
+
+function deferredInboxKeyKind(key: string): InteractionKind | "" {
+  return parseInteractionCompositeKey(key)?.kind || "";
+}
+
+function samePiApprovalCursor(left: PiApprovalCursorState | undefined, right: PiApprovalCursorState | null) {
+  if (!left || !right) return !left && !right;
+  return left.epoch === right.epoch && left.sequence === right.sequence;
 }
 
 function pruneInboxHistory(items: InboxHistoryItem[]) {
@@ -2229,7 +2251,7 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
           return [];
         return [
           {
-            id: pendingKey("permission", permission.deviceId, permission.id),
+            id: pendingKey("permission", permission),
             kind: "permission",
             item: permission,
             response: candidate.response,
@@ -2259,7 +2281,7 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
           : undefined;
         return [
           {
-            id: pendingKey("question", question.deviceId, question.id),
+            id: pendingKey("question", question),
             kind: "question",
             item: question,
             answers,

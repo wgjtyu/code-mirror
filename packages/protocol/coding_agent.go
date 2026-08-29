@@ -66,6 +66,9 @@ const (
 	MaxPiApprovalCommandBytes  = 8192
 	MaxPiApprovalSnapshotBytes = 2 << 20
 	MaxPiApprovals             = 1000
+	MaxPiApprovalIndexCWDBytes = 4096
+	MaxPiApprovalIndexBytes    = 256 << 10
+	MaxPiApprovalIndexEntries  = 1000
 )
 
 const (
@@ -732,8 +735,11 @@ const (
 )
 
 type PiApprovalEvent struct {
-	Type      string       `json:"type"`
-	SessionID string       `json:"sessionId"`
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	// Cwd disambiguates new Agents while remaining optional for deployed peers
+	// whose native session IDs are still unique on a device.
+	Cwd       string       `json:"cwd,omitempty"`
 	Epoch     string       `json:"epoch"`
 	Sequence  uint64       `json:"sequence"`
 	Approvals []PiApproval `json:"approvals"`
@@ -745,6 +751,9 @@ func (e PiApprovalEvent) Validate() error {
 	}
 	if err := validatePiApprovalSessionID(e.SessionID); err != nil {
 		return err
+	}
+	if e.Cwd != "" && (len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd)) {
+		return fmt.Errorf("invalid pi approval event cwd")
 	}
 	if e.Sequence == 0 || e.Approvals == nil || len(e.Approvals) > MaxPiApprovals {
 		return fmt.Errorf("invalid pi approval event")
@@ -777,7 +786,7 @@ func (e PiApprovalEvent) Validate() error {
 
 func (e *PiApprovalEvent) UnmarshalJSON(data []byte) error {
 	allowed := map[string]bool{
-		"type": true, "sessionId": true, "epoch": true,
+		"type": true, "sessionId": true, "cwd": true, "epoch": true,
 		"sequence": true, "approvals": true,
 	}
 	if err := checkExactObjectKeys(data, "PiApprovalEvent", allowed); err != nil {
@@ -798,6 +807,116 @@ func (e *PiApprovalEvent) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*e = PiApprovalEvent(decoded)
+	return e.Validate()
+}
+
+const PiApprovalIndexEventReplaced = "approval-index.replaced"
+
+// PiApprovalIndexRef is intentionally metadata-only. Approval identifiers,
+// paths, commands, and other request details stay in the Agent.
+type PiApprovalIndexRef struct {
+	SessionID    string `json:"sessionId"`
+	Cwd          string `json:"cwd"`
+	PendingCount int    `json:"pendingCount"`
+}
+
+type PiApprovalIndexEntry = PiApprovalIndexRef
+
+func (e PiApprovalIndexRef) Validate() error {
+	if err := validatePiApprovalSessionID(e.SessionID); err != nil {
+		return err
+	}
+	if len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd) {
+		return fmt.Errorf("invalid pi approval index cwd")
+	}
+	if e.PendingCount <= 0 || e.PendingCount > MaxPiApprovals {
+		return fmt.Errorf("invalid pi approval index pendingCount")
+	}
+	return nil
+}
+
+func (e *PiApprovalIndexRef) UnmarshalJSON(data []byte) error {
+	allowed := map[string]bool{"sessionId": true, "cwd": true, "pendingCount": true}
+	if err := checkExactObjectKeys(data, "PiApprovalIndexRef", allowed); err != nil {
+		return err
+	}
+	type plain PiApprovalIndexRef
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"sessionId", "cwd", "pendingCount"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiApprovalIndexRef missing or null required field %q", required)
+		}
+	}
+	*e = PiApprovalIndexRef(decoded)
+	return e.Validate()
+}
+
+type PiApprovalIndexEvent struct {
+	Type     string               `json:"type"`
+	Epoch    string               `json:"epoch"`
+	Sequence uint64               `json:"sequence"`
+	Refs     []PiApprovalIndexRef `json:"refs"`
+}
+
+func (e PiApprovalIndexEvent) Validate() error {
+	if e.Type != PiApprovalIndexEventReplaced || e.Sequence == 0 || e.Refs == nil || len(e.Refs) > MaxPiApprovalIndexEntries {
+		return fmt.Errorf("invalid pi approval index event")
+	}
+	if err := (PiApprovalCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
+		return err
+	}
+	type indexKey struct {
+		nativeSessionID string
+		cwd             string
+	}
+	seen := make(map[indexKey]struct{}, len(e.Refs))
+	for _, entry := range e.Refs {
+		if err := entry.Validate(); err != nil {
+			return err
+		}
+		key := indexKey{nativeSessionID: entry.SessionID, cwd: entry.Cwd}
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("duplicate pi approval index entry")
+		}
+		seen[key] = struct{}{}
+	}
+	encoded, err := json.Marshal(e)
+	if err != nil || len(encoded) > MaxPiApprovalIndexBytes {
+		return fmt.Errorf("pi approval index event too large")
+	}
+	return nil
+}
+
+func (e *PiApprovalIndexEvent) UnmarshalJSON(data []byte) error {
+	if len(data) > MaxPiApprovalIndexBytes {
+		return fmt.Errorf("pi approval index event too large")
+	}
+	allowed := map[string]bool{"type": true, "epoch": true, "sequence": true, "refs": true}
+	if err := checkExactObjectKeys(data, "PiApprovalIndexEvent", allowed); err != nil {
+		return err
+	}
+	type plain PiApprovalIndexEvent
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"type", "epoch", "sequence", "refs"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiApprovalIndexEvent missing or null required field %q", required)
+		}
+	}
+	*e = PiApprovalIndexEvent(decoded)
 	return e.Validate()
 }
 

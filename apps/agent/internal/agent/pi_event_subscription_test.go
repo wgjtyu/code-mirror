@@ -18,7 +18,7 @@ func TestPiSubscribeEventsAcknowledgesAndCleansUp(t *testing.T) {
 	defer runtime.Stop()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	received := make(chan protocol.Envelope, 1)
+	received := make(chan protocol.Envelope, 2)
 	request := protocol.Envelope{Method: http.MethodGet, Path: "/event", SubscriptionID: "pi-sub", Target: protocol.RouteTargetPi}
 	returned := make(chan error, 1)
 	go func() {
@@ -34,6 +34,18 @@ func TestPiSubscribeEventsAcknowledgesAndCleansUp(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Pi event subscription did not return for tunnel acknowledgement")
+	}
+	select {
+	case event := <-received:
+		if event.Event != "pi-approval-index" {
+			t.Fatal("first Pi event was not the approval index snapshot")
+		}
+		var index protocol.PiApprovalIndexEvent
+		if err := json.Unmarshal(event.Body, &index); err != nil || len(index.Refs) != 0 {
+			t.Fatal("initial approval index snapshot was invalid")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Pi event subscriber did not receive initial approval index snapshot")
 	}
 
 	body, _ := json.Marshal(protocol.PiChatEvent{
@@ -89,6 +101,11 @@ func TestPiEventBackpressureDoesNotBlockSidecarReadLoop(t *testing.T) {
 		t.Fatalf("subscribe: %v", err)
 	}
 	defer close(release)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("initial snapshot did not start subscriber")
+	}
 
 	makeBody := func(sequence uint64) json.RawMessage {
 		body, _ := json.Marshal(protocol.PiChatEvent{
@@ -98,11 +115,6 @@ func TestPiEventBackpressureDoesNotBlockSidecarReadLoop(t *testing.T) {
 		return body
 	}
 	runtime.broadcastEvent(piFrame{Kind: "event", Event: "pi", Body: makeBody(1)}, runtime.procGen)
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("subscriber did not start")
-	}
 	startedAt := time.Now()
 	for sequence := uint64(2); sequence <= 100; sequence++ {
 		runtime.broadcastEvent(piFrame{Kind: "event", Event: "pi", Body: makeBody(sequence)}, runtime.procGen)
@@ -139,17 +151,16 @@ func TestPiEventRestoreFailureBypassesSaturatedEventQueue(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("initial snapshot did not start subscriber")
+	}
 
 	runtime.mu.Lock()
 	subscriber := runtime.eventSubscribers[request.SubscriptionID]
 	runtime.eventRestoring[request.SubscriptionID] = subscriber.token
 	runtime.mu.Unlock()
-	subscriber.events <- protocol.Envelope{Event: "pi"}
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("subscriber did not start")
-	}
 	for range cap(subscriber.events) {
 		subscriber.events <- protocol.Envelope{Event: "pi"}
 	}
@@ -163,7 +174,7 @@ func TestPiEventRestoreFailureBypassesSaturatedEventQueue(t *testing.T) {
 
 	select {
 	case event := <-received:
-		if event.Event != "pi" {
+		if event.Event != "pi-approval-index" {
 			t.Fatalf("unexpected in-flight event: %#v", event)
 		}
 	case <-time.After(time.Second):

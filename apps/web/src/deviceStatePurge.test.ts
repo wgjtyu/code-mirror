@@ -139,32 +139,36 @@ describe("purgeSessionState", () => {
     expect(state.notificationUnreadCount).toBe(1);
   });
 
-  it("removes session-targeted inbox history but preserves unrelated deferred inbox keys", () => {
+  it("removes composite session state only for the target device", () => {
+    const targetDeferred = ["opencode", "dev_1", "/workspace/app", "ses_target", "permission", "p_1"].map(encodeURIComponent).join(":");
+    const keptDeferred = ["opencode", "dev_2", "/workspace/app", "ses_target", "permission", "p_2"].map(encodeURIComponent).join(":");
     const state = purgeSessionState(
       {
+        sessionProjectIndex: {
+          ses_target: { deviceId: "dev_2", projectPath: "/other" },
+          "dev_1:ses_target": { deviceId: "dev_1", projectPath: "/workspace/app" },
+          "dev_2:ses_target": { deviceId: "dev_2", projectPath: "/other" },
+        },
+        piApprovalCursors: { "dev_1:ses_target": { epoch: "a", sequence: 1 }, "dev_2:ses_target": { epoch: "b", sequence: 1 } },
+        piApprovalRetiredEpochs: { "dev_1:ses_target": ["old-a"], "dev_2:ses_target": ["old-b"] },
         inboxHistory: [
           { id: "perm", kind: "permission", item: { deviceId: "dev_1", sessionID: "ses_target", id: "p_1" }, response: "once", respondedAt: 1 },
           { id: "kept", kind: "permission", item: { deviceId: "dev_1", sessionID: "ses_kept", id: "p_2" }, response: "once", respondedAt: 2 },
         ],
-        deferredInboxKeys: [
-          `permission:${encodeURIComponent("dev_1")}:p_1`,
-          `permission:${encodeURIComponent("dev_2")}:p_3`,
-          `question:${encodeURIComponent("dev_1")}:q_other`,
-        ],
+        deferredInboxKeys: [targetDeferred, keptDeferred],
       },
       "dev_1",
       "ses_target",
     );
     expect(state.inboxHistory).toHaveLength(1);
     expect(state.inboxHistory[0].id).toBe("kept");
-    // Deferred inbox keys encode kind:deviceId:interactionId and do not
-    // carry session identity, so a session purge must not delete them. The
-    // existing inbox reconciliation handles their lifecycle.
-    expect(state.deferredInboxKeys).toEqual([
-      `permission:${encodeURIComponent("dev_1")}:p_1`,
-      `permission:${encodeURIComponent("dev_2")}:p_3`,
-      `question:${encodeURIComponent("dev_1")}:q_other`,
-    ]);
+    expect(state.sessionProjectIndex).toEqual({
+      ses_target: { deviceId: "dev_2", projectPath: "/other" },
+      "dev_2:ses_target": { deviceId: "dev_2", projectPath: "/other" },
+    });
+    expect(state.piApprovalCursors).toEqual({ "dev_2:ses_target": { epoch: "b", sequence: 1 } });
+    expect(state.piApprovalRetiredEpochs).toEqual({ "dev_2:ses_target": ["old-b"] });
+    expect(state.deferredInboxKeys).toEqual([keptDeferred]);
   });
 
   it("preserves unrelated state fields and other device data untouched", () => {

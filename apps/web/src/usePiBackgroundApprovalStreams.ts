@@ -3,9 +3,11 @@ import { isValidPiSessionId, listPiApprovals, listPiChatHistory, piEventsURL, ty
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
 import { parsePiChatReplacement } from "./piEvent";
-import { getDeviceSessionInfo } from "./pending";
+import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
 import { type PendingPiApproval, useWebStore } from "./store";
+import { interactionCompositeKeyForItem } from "./interactionIdentity";
+import { accountInteractionCovers } from "./accountInteractionCoverage";
 
 type UsePiBackgroundApprovalStreamsOptions = {
   auth: string;
@@ -65,27 +67,27 @@ export function usePiBackgroundApprovalStreams({
         notifyTaskCompletedRef.current(sessionId);
         store.replacePendingPiApprovals(deviceId, sessionId, []);
       };
-      const replaceApprovals = (approvals: PiApprovalEvent["approvals"], nextCursor: { epoch: string; sequence: number }) => {
-        if (!isCurrent() || retired || (cursor?.epoch === nextCursor.epoch && cursor.sequence >= nextCursor.sequence)) return;
-        cursor = nextCursor;
+      const replaceApprovals = (approvals: PiApprovalEvent["approvals"], nextCursor: { epoch: string; sequence: number }, expectedCursor?: { epoch: string; sequence: number } | null) => {
+        if (!isCurrent() || retired || (cursor?.epoch === nextCursor.epoch && cursor.sequence >= nextCursor.sequence)) return false;
         const store = useWebStore.getState();
-        const known = new Set(store.pendingPiApprovals
-          .filter((item) => item.deviceId === deviceId && item.sessionId === sessionId)
-          .map((item) => item.id));
+        const known = new Set(store.pendingPiApprovals.map((item) => interactionCompositeKeyForItem("pi-approval", item)));
         const projectPath = store.pendingTaskSessions[sessionId]?.projectPath
           || store.pendingPiApprovals.find((approval) => approval.deviceId === deviceId && approval.sessionId === sessionId)?.projectPath
-          || getDeviceSessionInfo(store.sessionProjectIndex[sessionId], deviceId)?.projectPath
+          || getSessionProjectInfo(store.sessionProjectIndex, sessionId, deviceId)?.projectPath
           || "";
         const pending = approvals.map((approval) => pendingPiApproval(approval, deviceId, projectPath));
-        for (const approval of pending) if (!known.has(approval.id)) onApprovalDiscoveredRef.current?.(approval);
-        store.replacePendingPiApprovals(deviceId, sessionId, pending);
+        if (!store.replacePendingPiApprovals(deviceId, sessionId, pending, nextCursor, expectedCursor)) return false;
+        cursor = nextCursor;
+        for (const approval of pending) if (!known.has(interactionCompositeKeyForItem("pi-approval", approval))) onApprovalDiscoveredRef.current?.(approval);
+        return true;
       };
       const refreshSnapshot = async (generation: number) => {
         try {
+          const expectedCursor = useWebStore.getState().piApprovalCursors[`${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionId)}`] || null;
           const snapshot = await listPiApprovals(deviceId, sessionId);
-          if (isCurrent() && !retired && generation === snapshotGeneration) replaceApprovals(snapshot.approvals, snapshot.cursor);
+          if (isCurrent() && !retired && !accountInteractionCovers("pi", deviceId) && generation === snapshotGeneration) replaceApprovals(snapshot.approvals, snapshot.cursor, expectedCursor);
         } catch (error) {
-          if (isCurrent() && !retired && generation === snapshotGeneration && isDefinitivePiApprovalError(error)) {
+          if (isCurrent() && !retired && !accountInteractionCovers("pi", deviceId) && generation === snapshotGeneration && isDefinitivePiApprovalError(error)) {
             useWebStore.getState().replacePendingPiApprovals(deviceId, sessionId, []);
           }
           // The realtime stream retries; approval details stay memory-only.
@@ -123,14 +125,17 @@ export function usePiBackgroundApprovalStreams({
         void refreshCompletion(snapshotGeneration);
       });
       source.addEventListener("pi-approval", (event) => {
-        if (!isCurrent() || retired || !(event instanceof MessageEvent)) return;
+        if (!isCurrent() || retired || accountInteractionCovers("pi", deviceId) || !(event instanceof MessageEvent)) return;
         const replacement = parsePiApprovalEvent(String(event.data));
         if (!replacement || replacement.sessionId !== sessionId || replacement.type === "approval.resync") {
           snapshotGeneration++;
           void refreshSnapshot(snapshotGeneration);
           return;
         }
-        replaceApprovals(replacement.approvals, replacement);
+        if (!replaceApprovals(replacement.approvals, replacement, cursor || null)) {
+          snapshotGeneration++;
+          void refreshSnapshot(snapshotGeneration);
+        }
       });
       source.addEventListener("pi", (event) => {
         if (!isCurrent() || retired || !(event instanceof MessageEvent)) return;

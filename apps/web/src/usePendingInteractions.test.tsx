@@ -607,6 +607,46 @@ describe("usePendingInteractions.refreshPendingQuestions", () => {
       .filter((body) => body.path === "/session/ses_1");
     expect(sessionCalls).toHaveLength(0);
   });
+
+  it("responds to a cross-device question using only its own target", async () => {
+    const fetchMock = mockFetch([
+      { path: "/api/log/frontend", body: { ok: true } },
+      { path: "/api/devices/dev_remote/opencode", requestBodyPath: "/question/q_remote/reply", body: { ok: true, status: 200, body: true } },
+    ], { matchByPath: true });
+    const question = {
+      id: "q_remote",
+      deviceId: "dev_remote",
+      projectPath: "/workspace/remote",
+      sessionID: "ses_remote",
+      questions: [{ question: "Continue?", header: "Confirm", options: [] }],
+      createdAt: 1,
+    };
+    useWebStore.setState({ pendingQuestions: [question] });
+    const { result } = renderHook(() => usePendingInteractions(baseOptions()));
+
+    await act(() => result.current.respondToQuestion(question, [["Yes"]]));
+
+    const request = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).find((body) => body.path === "/question/q_remote/reply");
+    expect(request).toMatchObject({ projectPath: "/workspace/remote", query: "directory=%2Fworkspace%2Fremote&sessionId=ses_remote", body: { answers: [["Yes"]] } });
+    expect(useWebStore.getState().pendingQuestions).toEqual([]);
+  });
+
+  it("does not answer a pathless question with the selected page project", async () => {
+    const options = baseOptions();
+    const question = {
+      id: "q_pathless",
+      deviceId: "dev_remote",
+      projectPath: "",
+      sessionID: "ses_remote",
+      questions: [{ question: "Continue?", header: "Confirm", options: [] }],
+      createdAt: 1,
+    };
+    const { result } = renderHook(() => usePendingInteractions(options));
+
+    await act(() => result.current.respondToQuestion(question, [["Yes"]]));
+
+    expect(options.setError).toHaveBeenCalledWith("This interaction is missing its response target.");
+  });
 });
 
 describe("usePendingInteractions.resolvePendingSessionProject", () => {

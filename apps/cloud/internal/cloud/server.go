@@ -273,6 +273,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/notifications/{id}", s.requireAuth(s.handleDeleteNotification))
 	s.mux.HandleFunc("DELETE /api/notifications", s.requireAuth(s.handleClearNotifications))
 	s.mux.HandleFunc("GET /api/notifications/events", s.requireAuth(s.handleNotificationEvents))
+	s.mux.HandleFunc("GET /api/interactions/events", s.requireAuth(s.handleAccountInteractionEvents))
 	s.mux.HandleFunc("GET /api/push/config", s.requireAuth(s.handleGetPushConfig))
 	s.mux.HandleFunc("PUT /api/push/subscriptions", s.requireAuth(s.handlePutPushSubscription))
 	s.mux.HandleFunc("DELETE /api/push/subscriptions", s.requireAuth(s.handleDeletePushSubscription))

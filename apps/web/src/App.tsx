@@ -120,10 +120,12 @@ import { useInboxPresentation } from "./useInboxPresentation";
 import { InboxInteractionModal } from "./InboxInteractionModal";
 import { effectiveAccessRole } from "./accessRoles";
 import { inboxInteractionKey, resolveInboxOperability } from "./inboxPresentation";
+import { interactionBusyKeyMatches } from "./interactionIdentity";
 import { DeviceLifecycleModal } from "./DeviceLifecycleModal";
 import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 import { useSessionDeletion } from "./useSessionDeletion";
 import { SessionDeletionModal } from "./SessionDeletionModal";
+import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -309,7 +311,9 @@ export function App() {
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const currentUserIdRef = useRef(currentUser?.id || "");
   currentUserIdRef.current = currentUser?.id || "";
-  setCurrentUserId(currentUser?.id || "");
+  useEffect(() => {
+    setCurrentUserId(currentUser?.id || "");
+  }, [currentUser?.id, setCurrentUserId]);
   const openNotificationTargetRef = useRef<
     (target: NotificationTarget) => void
   >(() => undefined);
@@ -397,12 +401,9 @@ export function App() {
     useSubAgentMessageListeners();
   const { approvingPermissionAction, respondToPermission } =
     usePermissionResponses({
-      activeDirectory,
       notifiedPermissionIdsRef,
-      projectPathInput,
       recordInboxPermissionResponse,
       removePendingPermission,
-      selectedDeviceId,
       setError,
     });
   const { approvingPiApprovalAction, refreshPiApprovals, respondToPiApproval } =
@@ -1412,7 +1413,7 @@ export function App() {
     sessionStatus,
     visibleSessions: derived.visibleSessions,
   });
-  const { applyOpencodeEvent } = useOpencodeEvents({
+  const { applyOpencodeEvent, applyOpencodeInteractionEvent } = useOpencodeEvents({
     activeOpencodeProjectIdRef,
     activeProjectPathRef: activeDirectoryRef,
     preferenceAwareProjectRef,
@@ -1515,6 +1516,12 @@ export function App() {
       onInboxInteractionDiscoveredRef.current("pi-approval", approval);
     },
   });
+  useAccountInteractionEvents({
+    auth,
+    applyOpencodeInteractionEvent,
+    notifyPiApprovalRequested,
+    onApprovalDiscovered: (approval) => onInboxInteractionDiscoveredRef.current("pi-approval", approval),
+  });
   useSessionStatusEffects({
     auth,
     pendingTaskSessionIds,
@@ -1557,6 +1564,8 @@ export function App() {
             currentRoute.kind,
             currentRoute.deviceId,
             currentRoute.interactionId,
+            new URLSearchParams(location.search).get("projectPath") || "",
+            new URLSearchParams(location.search).get("sessionId") || "",
           )
         : null;
     if (currentKey === inboxPresentation.activeKey) return;
@@ -1579,7 +1588,7 @@ export function App() {
         active.kind,
         active.item.id,
         active.item.projectPath,
-        active.kind === "pi-approval" ? active.item.sessionId : undefined,
+        active.kind === "pi-approval" ? active.item.sessionId : active.item.sessionID,
       ),
       { state: { returnTo }, replace: Boolean(currentKey) },
     );
@@ -1900,19 +1909,34 @@ export function App() {
     const deviceId = currentRoute.deviceId;
     const kind = currentRoute.kind;
     const interactionId = currentRoute.interactionId;
+    const routeInteractionKey = inboxInteractionKey(
+      kind,
+      deviceId,
+      interactionId,
+      new URLSearchParams(location.search).get("projectPath") || "",
+      new URLSearchParams(location.search).get("sessionId") || "",
+    );
     const returnToState = (location.state as { returnTo?: unknown } | null)
       ?.returnTo;
     onMobileBackHandler = () => {
       if (
-        (kind === "question" && answeringQuestionId === interactionId) ||
+        (kind === "question" && (answeringQuestionId === routeInteractionKey || answeringQuestionId === interactionId)) ||
         (kind === "permission" &&
-          approvingPermissionAction?.id === interactionId)
+          (approvingPermissionAction?.interactionKey === routeInteractionKey || (!approvingPermissionAction?.interactionKey && approvingPermissionAction?.id === interactionId))) ||
+        (kind === "pi-approval" &&
+          (approvingPiApprovalAction?.interactionKey === routeInteractionKey || (!approvingPiApprovalAction?.interactionKey && approvingPiApprovalAction?.id === interactionId)))
       )
         return;
       useWebStore
         .getState()
         .markInboxInteractionDeferred(
-          inboxInteractionKey(kind, deviceId, interactionId),
+          inboxInteractionKey(
+            kind,
+            deviceId,
+            interactionId,
+            new URLSearchParams(location.search).get("projectPath") || "",
+            new URLSearchParams(location.search).get("sessionId") || "",
+          ),
         );
       if (isTrustedReturnTo(returnToState)) {
         navigate(returnToState as string);
@@ -2129,14 +2153,11 @@ export function App() {
                   }}
                   dismissDisabled={Boolean(
                     (inboxPresentation.active?.kind === "question" &&
-                      answeringQuestionId ===
-                        inboxPresentation.active.item.id) ||
+                      interactionBusyKeyMatches(answeringQuestionId, "question", inboxPresentation.active.item)) ||
                     (inboxPresentation.active?.kind === "permission" &&
-                      approvingPermissionAction?.id ===
-                        inboxPresentation.active.item.id) ||
+                      interactionBusyKeyMatches(approvingPermissionAction?.interactionKey || approvingPermissionAction?.id, "permission", inboxPresentation.active.item)) ||
                     (inboxPresentation.active?.kind === "pi-approval" &&
-                      approvingPiApprovalAction?.id ===
-                        inboxPresentation.active.item.id),
+                      interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", inboxPresentation.active.item)),
                   )}
                 />
               );

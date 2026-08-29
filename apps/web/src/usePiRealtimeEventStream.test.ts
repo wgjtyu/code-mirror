@@ -53,7 +53,7 @@ describe("usePiRealtimeEventStream approvals", () => {
     vi.mocked(listPiApprovals)
       .mockReturnValueOnce(first.promise)
       .mockResolvedValueOnce({ approvals: [firstApproval], cursor: { epoch, sequence: 1 } })
-      .mockResolvedValueOnce({ approvals: [], cursor: { epoch, sequence: 2 } });
+      .mockResolvedValueOnce({ approvals: [], cursor: { epoch, sequence: 3 } });
     const discovered = vi.fn();
     const deviceRef = { current: "dev_1" };
     const sessionRef = { current: "pis_1" };

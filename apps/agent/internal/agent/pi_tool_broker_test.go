@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -110,6 +112,137 @@ func waitPiApproval(t *testing.T, rt *PiRuntime) protocol.PiApproval {
 	rt.approvalStoreMu.Unlock()
 	t.Fatalf("timed out waiting for approval (store error: %v)", storeErr)
 	return protocol.PiApproval{}
+}
+
+func nextPiApprovalIndex(t *testing.T, events <-chan protocol.Envelope) protocol.PiApprovalIndexEvent {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-events:
+			if event.Event != "pi-approval-index" {
+				continue
+			}
+			var index protocol.PiApprovalIndexEvent
+			if err := json.Unmarshal(event.Body, &index); err != nil {
+				t.Fatal("decode approval index replacement")
+			}
+			return index
+		case <-deadline:
+			t.Fatal("timed out waiting for approval index replacement")
+			return protocol.PiApprovalIndexEvent{}
+		}
+	}
+}
+
+func TestPiApprovalIndexSeparatesSameNativeSessionByCWD(t *testing.T) {
+	rt := NewPiRuntime(Config{}, zap.NewNop())
+	events := make(chan protocol.Envelope, 8)
+	rt.mu.Lock()
+	rt.eventSubscribers["test"] = piEventSubscriber{events: events}
+	createdAt := time.Now().UTC()
+	for id, cwd := range map[string]string{"pia_one": "/work/one", "pia_two": "/work/two"} {
+		rt.approvals[id] = &piPendingApproval{
+			approval: protocol.PiApproval{
+				ID: id, SessionID: "native-shared", Tool: protocol.PiApprovalToolRead, Path: "/outside/file",
+				CreatedAt: createdAt.Format(time.RFC3339Nano), ExpiresAt: createdAt.Add(time.Minute).Format(time.RFC3339Nano),
+			},
+			cwd: cwd,
+		}
+		rt.emitApprovalSnapshotLocked("native-shared", cwd)
+	}
+	rt.emitApprovalIndexSnapshotLocked()
+	if len(rt.approvalCursors) != 2 {
+		rt.mu.Unlock()
+		t.Fatal("approval cursors collided across cwd")
+	}
+	rt.mu.Unlock()
+
+	seenCWDs := map[string]bool{}
+	for range 2 {
+		event := <-events
+		if event.Event != "pi-approval" {
+			t.Fatal("missing per-session approval replacement")
+		}
+		var replacement protocol.PiApprovalEvent
+		if err := json.Unmarshal(event.Body, &replacement); err != nil || replacement.SessionID != "native-shared" || len(replacement.Approvals) != 1 {
+			t.Fatal("per-session replacement crossed cwd scope")
+		}
+		if replacement.Cwd != "" || strings.Contains(string(event.Body), `"cwd"`) {
+			t.Fatal("per-session replacement body broke compatibility with strict older Cloud decoders")
+		}
+		seenCWDs[event.ProjectPath] = true
+	}
+	if !seenCWDs["/work/one"] || !seenCWDs["/work/two"] {
+		t.Fatalf("per-session replacements omitted cwd identity: %#v", seenCWDs)
+	}
+	index := nextPiApprovalIndex(t, events)
+	if len(index.Refs) != 2 || index.Refs[0].PendingCount != 1 || index.Refs[1].PendingCount != 1 {
+		t.Fatal("approval index merged cwd scopes")
+	}
+}
+
+func TestPiApprovalIndexBackpressureKeepsLatestReplacement(t *testing.T) {
+	subscriber := piEventSubscriber{events: make(chan protocol.Envelope, 1), index: make(chan protocol.Envelope, 1)}
+	enqueueLatestPiIndex(subscriber, protocol.Envelope{Event: "pi-approval-index", Body: []byte(`{"sequence":1}`)})
+	for sequence := 2; sequence <= 100; sequence++ {
+		enqueuePiEvent(subscriber.events, protocol.Envelope{Event: "pi"})
+		enqueueLatestPiIndex(subscriber, protocol.Envelope{Event: "pi-approval-index", Body: []byte(fmt.Sprintf(`{"sequence":%d}`, sequence))})
+	}
+	if event := <-subscriber.index; !strings.Contains(string(event.Body), `"sequence":100`) {
+		t.Fatalf("latest approval index was not retained: %s", event.Body)
+	}
+}
+
+func TestPiApprovalIndexReplacesOnAddRespondAndExpire(t *testing.T) {
+	rt := NewPiRuntime(Config{}, zap.NewNop())
+	events := make(chan protocol.Envelope, 16)
+	rt.mu.Lock()
+	rt.eventSubscribers["test"] = piEventSubscriber{events: events}
+	rt.mu.Unlock()
+
+	request := piToolRequest{ID: "pitr_index", SessionID: "native-index", CWD: "/work/project", Tool: protocol.PiApprovalToolRead}
+	result := make(chan string, 1)
+	go func() {
+		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file")
+		result <- decision
+	}()
+	approval := waitPiApproval(t, rt)
+	added := nextPiApprovalIndex(t, events)
+	if len(added.Refs) != 1 || added.Refs[0].PendingCount != 1 {
+		t.Fatal("add replacement did not contain pending scope")
+	}
+	if status, err := rt.respondApproval(request.SessionID, request.CWD, approval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+		t.Fatal("approval response failed")
+	}
+	responded := nextPiApprovalIndex(t, events)
+	if len(responded.Refs) != 0 || responded.Sequence <= added.Sequence {
+		t.Fatal("response replacement did not clear pending scope")
+	}
+	if decision := <-result; decision != protocol.PiApprovalDecisionOnce {
+		t.Fatal("approval decision was not delivered")
+	}
+
+	request.ID = "pitr_expire"
+	go func() {
+		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file")
+		result <- decision
+	}()
+	expiring := waitPiApproval(t, rt)
+	createdAgain := nextPiApprovalIndex(t, events)
+	rt.mu.Lock()
+	pending := rt.approvals[expiring.ID]
+	pending.approval.CreatedAt = time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
+	pending.approval.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+	_ = rt.approvalListLocked(request.SessionID, request.CWD)
+	rt.mu.Unlock()
+	expired := nextPiApprovalIndex(t, events)
+	if len(expired.Refs) != 0 || expired.Sequence <= createdAgain.Sequence {
+		t.Fatal("expiration replacement did not clear pending scope")
+	}
+	if decision := <-result; decision != piApprovalDecisionExpired {
+		t.Fatal("expiration decision was not delivered")
+	}
 }
 
 func TestPiToolBrokerInsideWriteBypassesApproval(t *testing.T) {
@@ -456,7 +589,7 @@ func TestRegisterToolSessionClearsRulesWhenWorkspaceIdentityChanges(t *testing.T
 		t.Fatal(err)
 	}
 	rt.mu.Lock()
-	workspaceID := rt.sessionScopes["session-test"].identity
+	workspaceID := rt.sessionScopes[newPiApprovalSessionKey("session-test", cwd)].identity
 	rt.mu.Unlock()
 	if err := store.AllowSession("device-test", "session-test", cwd, workspaceID, protocol.PiApprovalToolBash, "pwd"); err != nil {
 		t.Fatal(err)

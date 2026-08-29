@@ -2,7 +2,7 @@ import { MutableRefObject } from "react";
 import { ProjectResource, SessionResource, logFrontend } from "./api";
 import { PendingPermission } from "./store";
 import { Session } from "./api";
-import { formatJSON, redactMessagePart, shortSessionID, truncateText } from "./messageUtils";
+import { shortSessionID } from "./messageUtils";
 import { projectName } from "./appHelpers";
 import { useWebStore } from "./store";
 
@@ -28,12 +28,9 @@ export function createSessionResolution(deps: SessionResolutionDeps) {
       messageID: permission.messageID,
       callID: permission.callID,
       type: permission.type,
-      title: permission.title,
-      pattern: permission.pattern,
       metadataKeys,
       hasMetadata: metadataKeys.length > 0,
       detailReason: metadataKeys.length > 0 ? "metadata_present" : "metadata_missing_permission_details_unavailable",
-      preview: permission.metadata ? truncateText(formatJSON(redactMessagePart(permission.metadata)), 3000) : undefined,
     });
   }
 

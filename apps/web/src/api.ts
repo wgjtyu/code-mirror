@@ -586,6 +586,10 @@ export function notificationEventsURL() {
   return "/api/notifications/events";
 }
 
+export function interactionEventsURL() {
+  return "/api/interactions/events";
+}
+
 export type PushConfig = {
   enabled: boolean;
   applicationServerKey?: string;
