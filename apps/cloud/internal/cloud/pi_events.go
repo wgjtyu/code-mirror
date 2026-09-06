@@ -164,10 +164,22 @@ func (s *Server) canonicalPiEvent(meta *piSessionRow, envelope protocol.Envelope
 	if err := decodeJSONStrict(&event, envelope.Body); err != nil || event.Validate() != nil || event.SessionID != meta.NativeID {
 		return protocol.PiChatEvent{}, false
 	}
-	if !s.uniquePiNativeSession(meta) {
+	cwd := event.Cwd
+	if cwd != "" && envelope.ProjectPath != "" && cwd != envelope.ProjectPath {
+		return protocol.PiChatEvent{}, false
+	}
+	if cwd == "" {
+		cwd = envelope.ProjectPath
+	}
+	if cwd != "" {
+		if cwd != meta.Cwd {
+			return protocol.PiChatEvent{}, false
+		}
+	} else if !s.uniquePiNativeSession(meta) {
 		return protocol.PiChatEvent{}, false
 	}
 	event.SessionID = meta.ID
+	event.Cwd = ""
 	return event, true
 }
 
@@ -214,8 +226,8 @@ func (s *Server) canonicalPiApprovalEvent(meta *piSessionRow, envelope protocol.
 	return event, true
 }
 
-// Agent Pi events carry only a native session ID. If persisted metadata makes
-// that ID ambiguous on the device, fail closed rather than cross session scope.
+// Legacy Agent Pi events carry only a native session ID. If persisted metadata
+// makes that ID ambiguous on the device, fail closed rather than cross scope.
 func (s *Server) uniquePiNativeSession(meta *piSessionRow) bool {
 	if meta == nil || s.resources == nil || s.resources.db == nil {
 		return false

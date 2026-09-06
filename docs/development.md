@@ -112,12 +112,13 @@ in standard macOS and Windows installation locations. On first Pi use it runs
 the pinned SDK dependencies. No Pi path settings are required.
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
-Code Mirror `pi-bridge.v8` JSONL protocol. Version 8 adds Agent-brokered
-`write`, `edit`, and `bash` tools with Pi-owned approvals; version 7 added
+Code Mirror `pi-bridge.v9` JSONL protocol. Version 9 adds tuple-scoped Pi
+session status replacements; version 8 added Agent-brokered `write`, `edit`,
+and `bash` tools with Pi-owned approvals; version 7 added
 bounded pre-ready startup-stage diagnostics, and version 6 added
 workspace-contained read-only tools. The protocol also supports the session
 catalog, text chat, bounded sequenced chat events, and native model catalog and
-selection operations. Agents still accept versions 4 through 7 with their
+selection operations. Agents still accept versions 4 through 8 with their
 reported capabilities disabled or reduced. Do not configure the npm `pi` CLI,
 `pi.cmd`, or another CLI wrapper as the bridge.
 

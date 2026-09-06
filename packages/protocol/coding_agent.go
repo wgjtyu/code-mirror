@@ -69,6 +69,8 @@ const (
 	MaxPiApprovalIndexCWDBytes = 4096
 	MaxPiApprovalIndexBytes    = 256 << 10
 	MaxPiApprovalIndexEntries  = 1000
+	MaxPiStatusIndexBytes      = 256 << 10
+	MaxPiStatusIndexEntries    = 1000
 )
 
 const (
@@ -444,6 +446,7 @@ func validPiToolNumber(key string, value any) bool {
 type PiChatEvent struct {
 	Type      string          `json:"type"`
 	SessionID string          `json:"sessionId"`
+	Cwd       string          `json:"cwd,omitempty"`
 	Epoch     string          `json:"epoch"`
 	Sequence  uint64          `json:"sequence"`
 	Status    string          `json:"status"`
@@ -453,6 +456,9 @@ type PiChatEvent struct {
 func (e PiChatEvent) Validate() error {
 	if (e.Type != "chat.replaced" && e.Type != "chat.resync") || e.SessionID == "" || len(e.SessionID) > MaxPiNativeIDBytes || e.Sequence == 0 || (e.Status != "busy" && e.Status != "idle") || len(e.Messages) > MaxPiHistoryMessages {
 		return fmt.Errorf("invalid pi chat event")
+	}
+	if e.Cwd != "" && (len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd)) {
+		return fmt.Errorf("invalid pi chat event cwd")
 	}
 	if err := (PiChatCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
 		return err
@@ -917,6 +923,114 @@ func (e *PiApprovalIndexEvent) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*e = PiApprovalIndexEvent(decoded)
+	return e.Validate()
+}
+
+const PiSessionStatusIndexEventReplaced = "session-status-index.replaced"
+
+// PiSessionStatusIndexRef contains only the routing identity and ephemeral run
+// state needed by account-level status presentation.
+type PiSessionStatusIndexRef struct {
+	SessionID string `json:"sessionId"`
+	Cwd       string `json:"cwd"`
+	Status    string `json:"status"`
+}
+
+func (e PiSessionStatusIndexRef) Validate() error {
+	if err := validatePiApprovalSessionID(e.SessionID); err != nil {
+		return err
+	}
+	if len(e.Cwd) > MaxPiApprovalIndexCWDBytes || !utf8.ValidString(e.Cwd) || strings.ContainsRune(e.Cwd, '\x00') || !isCleanWirePath(e.Cwd) {
+		return fmt.Errorf("invalid pi session status cwd")
+	}
+	if e.Status != "busy" && e.Status != "idle" {
+		return fmt.Errorf("invalid pi session status")
+	}
+	return nil
+}
+
+func (e *PiSessionStatusIndexRef) UnmarshalJSON(data []byte) error {
+	allowed := map[string]bool{"sessionId": true, "cwd": true, "status": true}
+	if err := checkExactObjectKeys(data, "PiSessionStatusIndexRef", allowed); err != nil {
+		return err
+	}
+	type plain PiSessionStatusIndexRef
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"sessionId", "cwd", "status"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiSessionStatusIndexRef missing or null required field %q", required)
+		}
+	}
+	*e = PiSessionStatusIndexRef(decoded)
+	return e.Validate()
+}
+
+type PiSessionStatusIndexEvent struct {
+	Type     string                    `json:"type"`
+	Epoch    string                    `json:"epoch"`
+	Sequence uint64                    `json:"sequence"`
+	Refs     []PiSessionStatusIndexRef `json:"refs"`
+}
+
+func (e PiSessionStatusIndexEvent) Validate() error {
+	if e.Type != PiSessionStatusIndexEventReplaced || e.Sequence == 0 || e.Refs == nil || len(e.Refs) > MaxPiStatusIndexEntries {
+		return fmt.Errorf("invalid pi session status index event")
+	}
+	if err := (PiChatCursor{Epoch: e.Epoch, Sequence: e.Sequence}).Validate(); err != nil {
+		return err
+	}
+	type indexKey struct {
+		nativeSessionID string
+		cwd             string
+	}
+	seen := make(map[indexKey]struct{}, len(e.Refs))
+	for _, ref := range e.Refs {
+		if err := ref.Validate(); err != nil {
+			return err
+		}
+		key := indexKey{nativeSessionID: ref.SessionID, cwd: ref.Cwd}
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("duplicate pi session status index entry")
+		}
+		seen[key] = struct{}{}
+	}
+	encoded, err := json.Marshal(e)
+	if err != nil || len(encoded) > MaxPiStatusIndexBytes {
+		return fmt.Errorf("pi session status index event too large")
+	}
+	return nil
+}
+
+func (e *PiSessionStatusIndexEvent) UnmarshalJSON(data []byte) error {
+	if len(data) > MaxPiStatusIndexBytes {
+		return fmt.Errorf("pi session status index event too large")
+	}
+	allowed := map[string]bool{"type": true, "epoch": true, "sequence": true, "refs": true}
+	if err := checkExactObjectKeys(data, "PiSessionStatusIndexEvent", allowed); err != nil {
+		return err
+	}
+	type plain PiSessionStatusIndexEvent
+	var decoded plain
+	if err := decodeExactJSONValue(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := decodeExactJSONValue(data, &fields); err != nil {
+		return err
+	}
+	for _, required := range []string{"type", "epoch", "sequence", "refs"} {
+		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
+			return fmt.Errorf("PiSessionStatusIndexEvent missing or null required field %q", required)
+		}
+	}
+	*e = PiSessionStatusIndexEvent(decoded)
 	return e.Validate()
 }
 

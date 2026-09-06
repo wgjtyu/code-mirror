@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	piProtocolVersion              = "pi-bridge.v8"
+	piProtocolVersion              = "pi-bridge.v9"
+	piBrokerProtocolVersion        = "pi-bridge.v8"
 	piDiagnosticsProtocolVersion   = "pi-bridge.v7"
 	piReadOnlyToolsProtocolVersion = "pi-bridge.v6"
 	piModelProtocolVersion         = "pi-bridge.v5"
@@ -252,7 +253,7 @@ func decodeFrameStrict(data []byte) (piFrame, error) {
 		if err := decodeJSONExact(&f, data); err != nil {
 			return piFrame{}, fmt.Errorf("event frame: %w", err)
 		}
-		if f.Event != "pi" || len(f.Body) == 0 {
+		if (f.Event != "pi" && f.Event != "pi-session-status-index" && f.Event != "pi.reset") || len(f.Body) == 0 {
 			return piFrame{}, errors.New("invalid event frame")
 		}
 		return piFrame{Kind: f.Kind, Event: f.Event, Body: f.Body}, nil
@@ -298,6 +299,7 @@ type piEventSubscriber struct {
 	sidecarID string
 	events    chan protocol.Envelope
 	index     chan protocol.Envelope
+	status    chan protocol.Envelope
 	reset     chan struct{}
 }
 
@@ -741,7 +743,7 @@ func (c *genChannels) readyFrameAllowed(protocolVersion string) bool {
 	if !c.readyStageSeen {
 		return true
 	}
-	return (protocolVersion == piProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
+	return (protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion) && c.readyStageActive && c.readyStage == protocol.AgentDiagnosticReadyStageReadyWrite
 }
 
 // finish sets the generation's terminal result exactly once and closes doneCh.
@@ -1317,13 +1319,36 @@ func (r *PiRuntime) handleReady(frame piFrame, pgen piGen) {
 }
 
 func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
-	var event protocol.PiChatEvent
-	if err := decodeJSONExact(&event, frame.Body); err != nil || event.Validate() != nil {
-		r.logger.Warn("pi event rejected", zap.Error(err))
-		return
-	}
-	if len(frame.Body) > protocol.MaxPiEventBytes {
-		r.logger.Warn("pi event rejected: too large")
+	var eventEnvelope protocol.Envelope
+	statusIndex := false
+	resetEvent := false
+	switch frame.Event {
+	case "pi":
+		var event protocol.PiChatEvent
+		if err := decodeJSONExact(&event, frame.Body); err != nil || event.Validate() != nil || len(frame.Body) > protocol.MaxPiEventBytes {
+			r.logger.Warn("pi event rejected")
+			return
+		}
+		eventEnvelope = protocol.Envelope{Event: "pi", ProjectPath: event.Cwd, Body: frame.Body}
+	case "pi-session-status-index":
+		var event protocol.PiSessionStatusIndexEvent
+		if err := decodeJSONExact(&event, frame.Body); err != nil || event.Validate() != nil || len(frame.Body) > protocol.MaxPiStatusIndexBytes {
+			r.logger.Warn("pi session status index rejected")
+			r.signalPiEventResetForGeneration(gen)
+			return
+		}
+		eventEnvelope = protocol.Envelope{Event: "pi-session-status-index", Body: frame.Body}
+		statusIndex = true
+	case "pi.reset":
+		var body map[string]json.RawMessage
+		if err := decodeJSONExact(&body, frame.Body); err != nil || body == nil || len(body) != 0 {
+			r.logger.Warn("pi reset event rejected")
+			return
+		}
+		eventEnvelope = protocol.Envelope{Event: "pi.reset"}
+		resetEvent = true
+	default:
+		r.logger.Warn("pi event rejected")
 		return
 	}
 	r.mu.Lock()
@@ -1331,26 +1356,58 @@ func (r *PiRuntime) broadcastEvent(frame piFrame, gen int64) {
 		r.mu.Unlock()
 		return
 	}
-	subscribers := make([]chan protocol.Envelope, 0, len(r.eventSubscribers))
-	for _, subscriber := range r.eventSubscribers {
-		subscribers = append(subscribers, subscriber.events)
-	}
+	subscribers := r.piEventSubscribersLocked()
 	r.mu.Unlock()
-	eventEnvelope := protocol.Envelope{Event: "pi", Body: frame.Body}
-	for _, events := range subscribers {
+	if resetEvent {
+		signalPiEventReset(subscribers)
+		return
+	}
+	for _, subscriber := range subscribers {
+		if statusIndex {
+			enqueueLatestPiStatus(subscriber, eventEnvelope)
+			continue
+		}
 		select {
-		case events <- eventEnvelope:
+		case subscriber.events <- eventEnvelope:
 		default:
 			// Keep the newest frame. The resulting sequence gap tells the Web
 			// client to repair from an authoritative history snapshot.
 			select {
-			case <-events:
+			case <-subscriber.events:
 			default:
 			}
 			select {
-			case events <- eventEnvelope:
+			case subscriber.events <- eventEnvelope:
 			default:
 			}
+		}
+	}
+}
+
+func (r *PiRuntime) signalPiEventResetForGeneration(gen int64) {
+	r.mu.Lock()
+	if r.procGen != gen || r.state != PiStateReady {
+		r.mu.Unlock()
+		return
+	}
+	subscribers := r.piEventSubscribersLocked()
+	r.mu.Unlock()
+	signalPiEventReset(subscribers)
+}
+
+func (r *PiRuntime) piEventSubscribersLocked() []piEventSubscriber {
+	subscribers := make([]piEventSubscriber, 0, len(r.eventSubscribers))
+	for _, subscriber := range r.eventSubscribers {
+		subscribers = append(subscribers, subscriber)
+	}
+	return subscribers
+}
+
+func signalPiEventReset(subscribers []piEventSubscriber) {
+	for _, subscriber := range subscribers {
+		select {
+		case subscriber.reset <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -1395,7 +1452,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	modelCatalog := false
 	modelSelection := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion || protocolVersion == piModelProtocolVersion {
 		modelCatalog, err = b("modelCatalog", rc.ModelCatalog)
 		if err != nil {
 			return nil, err
@@ -1419,7 +1476,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 		return nil, err
 	}
 	readOnlyTools := false
-	if protocolVersion == piProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion || protocolVersion == piDiagnosticsProtocolVersion || protocolVersion == piReadOnlyToolsProtocolVersion {
 		readOnlyTools, err = b("readOnlyTools", rc.ReadOnlyTools)
 		if err != nil {
 			return nil, err
@@ -1429,7 +1486,7 @@ func readyCapsToStrict(rc *piReadyCapabilities, protocolVersion string) (*PiRunt
 	}
 	workspaceMutationTools := false
 	toolApprovals := false
-	if protocolVersion == piProtocolVersion {
+	if protocolVersion == piProtocolVersion || protocolVersion == piBrokerProtocolVersion {
 		workspaceMutationTools, err = b("workspaceMutationTools", rc.WorkspaceMutationTools)
 		if err != nil {
 			return nil, err
@@ -1501,17 +1558,17 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if !nodeVersionSupported(frame.Version) {
 		return false
 	}
-	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
+	protocolOK := frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion || frame.ProtocolVersion == piLegacyChatProtocolVersion
 	modelCapsOK := !caps.ModelCatalog && !caps.ModelSelection
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion || frame.ProtocolVersion == piModelProtocolVersion {
 		modelCapsOK = caps.ModelCatalog && caps.ModelSelection
 	}
 	toolCapsOK := !caps.ReadOnlyTools
-	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion || frame.ProtocolVersion == piDiagnosticsProtocolVersion || frame.ProtocolVersion == piReadOnlyToolsProtocolVersion {
 		toolCapsOK = caps.ReadOnlyTools
 	}
 	brokerCapsOK := !caps.WorkspaceMutationTools && !caps.ToolApprovals
-	if frame.ProtocolVersion == piProtocolVersion {
+	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion {
 		brokerCapsOK = caps.WorkspaceMutationTools && caps.ToolApprovals
 	}
 	return protocolOK &&
@@ -2038,6 +2095,9 @@ func (r *PiRuntime) genReapedCh() chan struct{} {
 }
 
 func (r *PiRuntime) setStateLocked(state PiRuntimeState, errCat PiErrorCategory) {
+	if r.state == PiStateReady && state != PiStateReady {
+		signalPiEventReset(r.piEventSubscribersLocked())
+	}
 	r.state = state
 	if errCat == PiErrNone {
 		r.errCat = PiErrNone
@@ -2129,8 +2189,9 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 	sidecarSubscriptionID := fmt.Sprintf("sub.%d", token)
 	events := make(chan protocol.Envelope, 16)
 	index := make(chan protocol.Envelope, 1)
+	status := make(chan protocol.Envelope, 1)
 	reset := make(chan struct{}, 1)
-	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, events: events, index: index, reset: reset}
+	subscriber := piEventSubscriber{token: token, sidecarID: sidecarSubscriptionID, events: events, index: index, status: status, reset: reset}
 	r.eventSubscribers[request.SubscriptionID] = subscriber
 	initialIndex := r.approvalIndexSnapshotLocked(false)
 	r.mu.Unlock()
@@ -2172,6 +2233,8 @@ func (r *PiRuntime) SubscribeEvents(ctx context.Context, request protocol.Envelo
 				emitEvent(protocol.Envelope{Event: "pi.reset"})
 				resetCh = nil
 			case event := <-index:
+				emitEvent(event)
+			case event := <-status:
 				emitEvent(event)
 			case event := <-events:
 				emitEvent(event)
@@ -2241,7 +2304,6 @@ func (r *PiRuntime) restoreSidecarEventSubscription(gen int64, subscriptionID st
 	proc := r.proc
 	r.mu.Unlock()
 	if stillCurrent {
-		subscriber.reset <- struct{}{}
 		r.logger.Warn("pi event sidecar subscription restore failed", zap.String("subscriptionID", subscriptionID))
 		r.killProcess(proc)
 	}

@@ -211,6 +211,27 @@ func TestPiInteractionScopeAndIndexCanonicalization(t *testing.T) {
 			t.Fatalf("canonical index leaked %q: %s", secret, encoded)
 		}
 	}
+	statusEnvelope := piSessionStatusIndexEnvelope([]protocol.PiSessionStatusIndexRef{
+		{Cwd: projectSession.Cwd, SessionID: projectSession.NativeID, Status: "busy"},
+		{Cwd: privateSession.Cwd, SessionID: privateSession.NativeID, Status: "idle"},
+	})
+	canonicalStatus, unknown, ok := canonicalPiSessionStatusIndex(projectScope, device.ID, statusEnvelope)
+	if !ok || !unknown || len(canonicalStatus.Refs) != 1 || canonicalStatus.Refs[0].SessionID != projectSession.ID || canonicalStatus.Refs[0].Status != "busy" {
+		t.Fatalf("canonical status index = %#v unknown=%t ok=%t", canonicalStatus, unknown, ok)
+	}
+	statusJSON, _ := json.Marshal(canonicalStatus)
+	for _, secret := range []string{projectSession.Cwd, privateSession.Cwd, projectSession.NativeID, privateSession.NativeID} {
+		if strings.Contains(string(statusJSON), secret) {
+			t.Fatalf("canonical status index leaked %q: %s", secret, statusJSON)
+		}
+	}
+	statusRecorder := httptest.NewRecorder()
+	if !server.writeAccountInteractionEnvelope(statusRecorder, sessionViewer, accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}, statusEnvelope) {
+		t.Fatal("authorized Pi status index was not written")
+	}
+	if body := statusRecorder.Body.String(); !strings.Contains(body, "event: pi_session_status") || !strings.Contains(body, `"sessionId":"`+privateSession.ID+`"`) || strings.Contains(body, privateSession.Cwd) || strings.Contains(body, privateSession.NativeID) {
+		t.Fatalf("unsafe Pi status SSE: %s", body)
+	}
 
 	approval := piEventEnvelope("pi-approval", piApprovalReplacementEvent(privateSession.NativeID, "pia_private", "/approval/path"))
 	approval.ProjectPath = privateSession.Cwd
@@ -535,6 +556,13 @@ func piApprovalIndexEnvelope(refs []protocol.PiApprovalIndexRef) protocol.Envelo
 		Type: "approval-index.replaced", Epoch: "abcdefghijklmnop", Sequence: 1, Refs: refs,
 	})
 	return protocol.Envelope{Type: protocol.MessageTypeEvent, Event: "pi-approval-index", Body: body}
+}
+
+func piSessionStatusIndexEnvelope(refs []protocol.PiSessionStatusIndexRef) protocol.Envelope {
+	body, _ := json.Marshal(protocol.PiSessionStatusIndexEvent{
+		Type: protocol.PiSessionStatusIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1, Refs: refs,
+	})
+	return protocol.Envelope{Type: protocol.MessageTypeEvent, Event: "pi-session-status-index", Body: body}
 }
 
 func readAccountSSE(t *testing.T, reader *bufio.Reader, name string) string {

@@ -124,6 +124,12 @@ export function purgeDeviceState<T extends StateRecord>(
     sessionRuntimeStatusByProjectKey: removeDeviceKeys(
       state.sessionRuntimeStatusByProjectKey,
     ),
+    ...(state.piFallbackRuntimeStatusByProjectKey !== undefined
+      ? { piFallbackRuntimeStatusByProjectKey: removeDeviceKeys(state.piFallbackRuntimeStatusByProjectKey) }
+      : {}),
+    ...(state.piAccountStatusDeviceIds !== undefined
+      ? { piAccountStatusDeviceIds: array(state.piAccountStatusDeviceIds).filter((id) => id !== deviceId) }
+      : {}),
     mainSessionIDsByProjectKey: removeDeviceKeys(
       state.mainSessionIDsByProjectKey,
     ),
@@ -333,6 +339,9 @@ export function purgeSessionState<T extends StateRecord>(
     sessionRuntimeStatusByProjectKey: removeSessionIdFromMap(
       state.sessionRuntimeStatusByProjectKey,
     ),
+    ...(state.piFallbackRuntimeStatusByProjectKey !== undefined
+      ? { piFallbackRuntimeStatusByProjectKey: removeSessionIdFromMap(state.piFallbackRuntimeStatusByProjectKey) }
+      : {}),
     mainSessionIDsByProjectKey: removeSessionIdFromMainIDs(
       state.mainSessionIDsByProjectKey,
     ),

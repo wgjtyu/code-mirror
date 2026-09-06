@@ -92,7 +92,7 @@ test('real SDK catalog: project.list returns configured roots union', async () =
     const readyLine = await Promise.race([next(), failAfter(15000)])
     const ready = JSON.parse(readyLine)
     assert.equal(ready.kind, 'ready')
-    assert.equal(ready.protocolVersion, 'pi-bridge.v8')
+    assert.equal(ready.protocolVersion, 'pi-bridge.v9')
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.chat, true)
@@ -265,12 +265,18 @@ test('real SDK bridge reloads and emits externally appended session messages', a
 
     child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
     const { next } = readLines(child)
+    const nextMatching = async (matches: (frame: Record<string, any>) => boolean) => {
+      for (;;) {
+        const frame = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+        if (matches(frame)) return frame
+      }
+    }
     await Promise.race([next(), failAfter(15000)])
     writeOp(child, 'subscribe-external', 'chat.subscribe', { subscriptionId: 'external-test' })
-    const subscribed = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    const subscribed = await nextMatching((frame) => frame.kind === 'result' && frame.id === 'subscribe-external')
     assert.equal(subscribed.body.subscribed, true)
     writeOp(child, 'history-before-external', 'chat.history', { cwd: projectDir, sessionId: nativeId })
-    const before = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    const before = await nextMatching((frame) => frame.kind === 'result' && frame.id === 'history-before-external')
     assert.equal(before.body.messages.length, 2)
 
     manager.appendMessage({ role: 'user', content: 'external message', timestamp: 7 })
@@ -285,7 +291,7 @@ test('real SDK bridge reloads and emits externally appended session messages', a
       timestamp: 8,
     })
 
-    const event = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    const event = await nextMatching((frame) => frame.kind === 'event' && frame.event === 'pi')
     assert.equal(event.kind, 'event')
     assert.equal(event.event, 'pi')
     assert.equal(event.body.type, 'chat.replaced')
@@ -295,7 +301,7 @@ test('real SDK bridge reloads and emits externally appended session messages', a
     ])
 
     writeOp(child, 'history-after-external', 'chat.history', { cwd: projectDir, sessionId: nativeId })
-    const after = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    const after = await nextMatching((frame) => frame.kind === 'result' && frame.id === 'history-after-external')
     assert.equal(after.ok, true, JSON.stringify(after))
     assert.deepEqual(after.body.messages.map((message: { text: string }) => message.text), [
       'initial message', 'initial reply', 'external message', 'external reply',
@@ -598,7 +604,7 @@ test('real SDK catalog: malformed/unknown/oversized requests handled safely', as
   }
 })
 
-test('real SDK catalog: v8 capabilities report broker-backed tools without model invocation', async () => {
+test('real SDK catalog: v9 capabilities report broker-backed tools without model invocation', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)

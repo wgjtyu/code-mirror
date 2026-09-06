@@ -83,7 +83,7 @@ function failAfter(ms: number) {
   return new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))
 }
 
-test('real SDK bridge: startup diagnostics and ready handshake under PI_OFFLINE (v8)', async () => {
+test('real SDK bridge: startup diagnostics and ready handshake under PI_OFFLINE (v9)', async () => {
   const child = startRealBridge()
   try {
     const { nextRaw } = readLines(child)
@@ -108,7 +108,7 @@ test('real SDK bridge: startup diagnostics and ready handshake under PI_OFFLINE 
     }
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v8')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v9')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.modelCatalog, true)

@@ -37,14 +37,14 @@ function writeReq(child: import('node:child_process').ChildProcess, id: string, 
   child.stdin.write(JSON.stringify({ type: 'request', id, operation, params }) + '\n')
 }
 
-test('fixture bridge emits exact ready frame with v8 tool capabilities', async () => {
+test('fixture bridge emits exact ready frame with v9 tool capabilities', async () => {
   const bridge = await startBridge()
   try {
     const line = await bridge.readLine()
     const frame = JSON.parse(line)
     assert.equal(frame.kind, 'ready')
     assert.equal(frame.sdkVersion, '0.84.1')
-    assert.equal(frame.protocolVersion, 'pi-bridge.v8')
+    assert.equal(frame.protocolVersion, 'pi-bridge.v9')
     assert.equal(frame.capabilities.health, true)
     assert.equal(frame.capabilities.chat, true)
     assert.equal(frame.capabilities.events, true)

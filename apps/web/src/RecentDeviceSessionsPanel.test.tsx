@@ -195,6 +195,33 @@ describe("RecentDeviceSessionsPanel", () => {
     );
   });
 
+  it("shows account-synced Pi status for another online device", async () => {
+    const otherDevice = { ...onlineDevice, id: "dev_2", name: "Other" };
+    const otherProject = { ...project, id: "project-2", deviceId: "dev_2", directory: "pi-project:project-2" };
+    const otherSession = { ...session, id: "pis_session-2", deviceId: "dev_2", projectId: "project-2", directory: "pi-project:project-2" };
+    useWebStore.setState({
+      devices: [offlineDevice, otherDevice],
+      devicesLoaded: true,
+      sessionRuntimeStatusByProjectKey: { "dev_2:pi-project:project-2": { "pis_session-2": "busy" } },
+    });
+    getCachedSessionMessages.mockResolvedValue([]);
+    render(
+      <MantineProvider>
+        <MemoryRouter>
+          <RecentDeviceSessionsPanel
+            allDevices
+            deviceId="dev_1"
+            sessionResources={[otherSession]}
+            projectResources={[otherProject]}
+            eventState="offline"
+          />
+        </MemoryRouter>
+      </MantineProvider>,
+    );
+
+    expect(await screen.findByText("Busy")).toBeInTheDocument();
+  });
+
   it("uses a recent cached message when metadata is outside the activity window", async () => {
     const oldSession = {
       ...session,

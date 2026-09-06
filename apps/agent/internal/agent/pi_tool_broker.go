@@ -745,18 +745,26 @@ func (r *PiRuntime) emitApprovalIndexSnapshotLocked() {
 }
 
 func enqueueLatestPiIndex(subscriber piEventSubscriber, envelope protocol.Envelope) {
-	if subscriber.index == nil {
-		enqueuePiEvent(subscriber.events, envelope)
+	enqueueLatestPiSnapshot(subscriber.index, subscriber.events, envelope)
+}
+
+func enqueueLatestPiStatus(subscriber piEventSubscriber, envelope protocol.Envelope) {
+	enqueueLatestPiSnapshot(subscriber.status, subscriber.events, envelope)
+}
+
+func enqueueLatestPiSnapshot(snapshot, fallback chan protocol.Envelope, envelope protocol.Envelope) {
+	if snapshot == nil {
+		enqueuePiEvent(fallback, envelope)
 		return
 	}
 	select {
-	case subscriber.index <- envelope:
+	case snapshot <- envelope:
 	default:
 		select {
-		case <-subscriber.index:
+		case <-snapshot:
 		default:
 		}
-		subscriber.index <- envelope
+		snapshot <- envelope
 	}
 }
 

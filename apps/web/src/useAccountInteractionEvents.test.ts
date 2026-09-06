@@ -345,6 +345,101 @@ describe("useAccountInteractionEvents", () => {
         expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
         expect(notify).not.toHaveBeenCalled();
     });
+
+    it("atomically replaces authorized Pi runtime statuses and clears them on resync", () => {
+        useWebStore.setState({
+            sessionRuntimeStatusByProjectKey: {
+                "dev_pi:/workspace/opencode": { ses_open: "busy" },
+                "dev_pi:pi-project:proj_old": { pis_old: "busy" },
+                "dev_other:pi-project:proj_other": { pis_other: "idle" },
+            },
+        });
+        renderHook(() => useAccountInteractionEvents({
+            auth: "authenticated",
+            applyOpencodeInteractionEvent: vi.fn(),
+            notifyPiApprovalRequested: vi.fn(),
+        }));
+        act(() => sources[0].dispatchEvent(message("scope_replaced", {
+            scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }],
+        })));
+        useWebStore.setState((state) => ({
+            sessionRuntimeStatusByProjectKey: {
+                ...state.sessionRuntimeStatusByProjectKey,
+                "dev_other:pi-project:proj_other": { pis_other: "idle" },
+            },
+        }));
+        act(() => sources[0].dispatchEvent(message("pi_session_status", {
+            backend: "pi",
+            deviceId: "dev_other",
+            type: "session-status-index.replaced",
+            epoch,
+            sequence: 2,
+            refs: [],
+        })));
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_other:pi-project:proj_other"]).toEqual({ pis_other: "idle" });
+        useWebStore.setState((state) => {
+            const sessionRuntimeStatusByProjectKey = { ...state.sessionRuntimeStatusByProjectKey };
+            delete sessionRuntimeStatusByProjectKey["dev_other:pi-project:proj_other"];
+            return { sessionRuntimeStatusByProjectKey };
+        });
+        useWebStore.getState().setPiSessionRuntimeStatus("dev_pi", "pi-project:proj_a", "pis_a", "idle");
+        useWebStore.getState().setPiSessionRuntimeStatus("dev_pi", "pi-project:proj_stale", "pis_stale", "busy");
+        act(() => sources[0].dispatchEvent(message("pi_session_status", {
+            backend: "pi",
+            deviceId: "dev_pi",
+            type: "session-status-index.replaced",
+            epoch,
+            sequence: 2,
+            refs: [
+                { backend: "pi", deviceId: "dev_pi", projectId: "proj_a", projectPath: "pi-project:proj_a", sessionId: "pis_a", status: "busy" },
+                { backend: "pi", deviceId: "dev_pi", projectId: "proj_b", projectPath: "pi-project:proj_b", sessionId: "pis_b", status: "idle" },
+            ],
+        })));
+
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey).toEqual({
+            "dev_pi:/workspace/opencode": { ses_open: "busy" },
+            "dev_pi:pi-project:proj_a": { pis_a: "busy" },
+            "dev_pi:pi-project:proj_b": { pis_b: "idle" },
+        });
+        expect(useWebStore.getState().sessionProjectIndex["dev_pi:pis_a"]).toMatchObject({
+            deviceId: "dev_pi",
+            projectID: "proj_a",
+            projectPath: "pi-project:proj_a",
+        });
+
+        act(() => sources[0].dispatchEvent(message("pi_session_status", {
+            backend: "pi", deviceId: "dev_pi", type: "session-status-index.replaced", epoch, sequence: 1, refs: [],
+        })));
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_pi:pi-project:proj_a"]).toEqual({ pis_a: "busy" });
+
+        useWebStore.getState().setPiSessionRuntimeStatus("dev_pi", "pi-project:proj_a", "pis_a", "idle");
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_pi:pi-project:proj_a"]).toEqual({ pis_a: "busy" });
+
+        act(() => sources[0].dispatchEvent(message("scope_replaced", {
+            scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }],
+        })));
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_pi:pi-project:proj_a"]).toEqual({ pis_a: "idle" });
+        act(() => sources[0].dispatchEvent(message("pi_session_status", {
+            backend: "pi",
+            deviceId: "dev_pi",
+            type: "session-status-index.replaced",
+            epoch,
+            sequence: 2,
+            refs: [
+                { backend: "pi", deviceId: "dev_pi", projectId: "proj_a", projectPath: "pi-project:proj_a", sessionId: "pis_a", status: "busy" },
+                { backend: "pi", deviceId: "dev_pi", projectId: "proj_b", projectPath: "pi-project:proj_b", sessionId: "pis_b", status: "idle" },
+            ],
+        })));
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_pi:pi-project:proj_a"]).toEqual({ pis_a: "busy" });
+
+        useWebStore.getState().setPiSessionRuntimeStatus("dev_pi", "pi-project:proj_a", "pis_a", "idle");
+        act(() => sources[0].dispatchEvent(message("source_resync", { backend: "pi", deviceId: "dev_pi" })));
+        expect(useWebStore.getState().sessionRuntimeStatusByProjectKey).toEqual({
+            "dev_pi:/workspace/opencode": { ses_open: "busy" },
+            "dev_pi:pi-project:proj_a": { pis_a: "idle" },
+            "dev_pi:pi-project:proj_b": { pis_b: "idle" },
+        });
+    });
 });
 
 function message(type: string, data: Record<string, unknown>) {

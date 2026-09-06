@@ -593,6 +593,42 @@ test('bridge event subscriptions are explicit and idempotent', async () => {
   assert.equal((await bridge.handle('chat.subscribe', { subscriptionId: '../bad' })).status, 400)
 })
 
+test('session status snapshots keep reused native ids isolated by cwd', async () => {
+  const catalog = new SidecarSessionCatalog()
+  let settleRun!: () => void
+  catalog.setSessionManager({ create: () => makeManager(), open: () => makeManager(), list: async () => [], listAll: async () => [] } as never)
+  catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
+  catalog.setChatRuntimeFactory(async () => ({
+    session: {
+      abort: async () => {},
+      state: { messages: [] },
+      prompt: async (_text, options) => {
+        options?.preflightResult?.(true)
+        await new Promise<void>((resolve) => { settleRun = resolve })
+      },
+    },
+    dispose: async () => {},
+  }))
+  await catalog.createSession({ cwd: '/work/a' })
+  await catalog.createSession({ cwd: '/work/b' })
+  assert.deepEqual(catalog.sessionStatuses(), [
+    { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle' },
+    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle' },
+  ])
+
+  await catalog.chatPrompt({ cwd: '/work/a', sessionId: 'pi_chat', prompt: 'run' })
+  assert.deepEqual(catalog.sessionStatuses(), [
+    { sessionId: 'pi_chat', cwd: '/work/a', status: 'busy' },
+    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle' },
+  ])
+  settleRun()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(catalog.sessionStatuses(), [
+    { sessionId: 'pi_chat', cwd: '/work/a', status: 'idle' },
+    { sessionId: 'pi_chat', cwd: '/work/b', status: 'idle' },
+  ])
+})
+
 test('model sanitizer exposes only bounded public fields', () => {
   const models = sanitizeModels([{
     provider: 'local', providerName: 'Local Provider', id: 'model-1', name: 'Model One',

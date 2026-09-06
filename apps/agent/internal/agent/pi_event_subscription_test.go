@@ -49,18 +49,54 @@ func TestPiSubscribeEventsAcknowledgesAndCleansUp(t *testing.T) {
 	}
 
 	body, _ := json.Marshal(protocol.PiChatEvent{
-		Type: "chat.replaced", SessionID: "native", Epoch: "abcdefghijklmnop", Sequence: 1,
+		Type: "chat.replaced", SessionID: "native", Cwd: "/work/project", Epoch: "abcdefghijklmnop", Sequence: 1,
 		Status:   "idle",
 		Messages: []protocol.PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: "2026-01-01T00:00:00Z"}},
 	})
 	runtime.broadcastEvent(piFrame{Kind: "event", Event: "pi", Body: body}, runtime.procGen)
 	select {
 	case event := <-received:
-		if event.Event != "pi" || string(event.Body) != string(body) {
+		if event.Event != "pi" || event.ProjectPath != "/work/project" || string(event.Body) != string(body) {
 			t.Fatalf("unexpected event: %#v", event)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Pi event subscriber did not receive event")
+	}
+
+	statusBody, _ := json.Marshal(protocol.PiSessionStatusIndexEvent{
+		Type: protocol.PiSessionStatusIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1,
+		Refs: []protocol.PiSessionStatusIndexRef{
+			{SessionID: "native", Cwd: "/work/project", Status: "busy"},
+			{SessionID: "native", Cwd: "/work/other", Status: "idle"},
+		},
+	})
+	statusFrameBody, _ := json.Marshal(map[string]any{"kind": "event", "event": "pi-session-status-index", "body": json.RawMessage(statusBody)})
+	statusFrame, err := decodeFrameStrict(statusFrameBody)
+	if err != nil {
+		t.Fatalf("decode Pi status frame: %v", err)
+	}
+	runtime.broadcastEvent(statusFrame, runtime.procGen)
+	select {
+	case event := <-received:
+		if event.Event != "pi-session-status-index" || string(event.Body) != string(statusBody) {
+			t.Fatalf("unexpected status event: %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Pi event subscriber did not receive status index")
+	}
+
+	resetFrame, err := decodeFrameStrict([]byte(`{"kind":"event","event":"pi.reset","body":{}}`))
+	if err != nil {
+		t.Fatalf("decode Pi reset frame: %v", err)
+	}
+	runtime.broadcastEvent(resetFrame, runtime.procGen)
+	select {
+	case event := <-received:
+		if event.Event != "pi.reset" {
+			t.Fatalf("unexpected reset event: %#v", event)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Pi event subscriber did not receive reset")
 	}
 
 	cancel()
@@ -75,6 +111,50 @@ func TestPiSubscribeEventsAcknowledgesAndCleansUp(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("Pi event subscriber was not removed after cancellation")
+}
+
+func TestPiInvalidStatusIndexResetsSubscribers(t *testing.T) {
+	runtime := newTestRuntime(t, Config{})
+	reset := make(chan struct{}, 1)
+	runtime.mu.Lock()
+	runtime.procGen = 1
+	runtime.eventSubscribers["test"] = piEventSubscriber{reset: reset}
+	runtime.setStateLocked(PiStateReady, PiErrNone)
+	runtime.mu.Unlock()
+
+	runtime.broadcastEvent(piFrame{
+		Kind:  "event",
+		Event: "pi-session-status-index",
+		Body:  []byte(`{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"invalid id","cwd":"/work/project","status":"busy"}]}`),
+	}, 1)
+
+	select {
+	case <-reset:
+	case <-time.After(time.Second):
+		t.Fatal("invalid Pi status index did not reset subscribers")
+	}
+}
+
+func TestPiResetRejectsNullBody(t *testing.T) {
+	runtime := newTestRuntime(t, Config{})
+	reset := make(chan struct{}, 1)
+	runtime.mu.Lock()
+	runtime.procGen = 1
+	runtime.eventSubscribers["test"] = piEventSubscriber{reset: reset}
+	runtime.setStateLocked(PiStateReady, PiErrNone)
+	runtime.mu.Unlock()
+
+	frame, err := decodeFrameStrict([]byte(`{"kind":"event","event":"pi.reset","body":null}`))
+	if err != nil {
+		t.Fatalf("decode Pi reset frame: %v", err)
+	}
+	runtime.broadcastEvent(frame, 1)
+
+	select {
+	case <-reset:
+		t.Fatal("Pi reset accepted a null body")
+	default:
+	}
 }
 
 func TestPiEventBackpressureDoesNotBlockSidecarReadLoop(t *testing.T) {

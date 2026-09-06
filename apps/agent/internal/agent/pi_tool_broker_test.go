@@ -631,12 +631,17 @@ func TestPiToolReverseFrameStrictness(t *testing.T) {
 	}
 }
 
-func TestPiRuntimeV8AndV7BrokerCapabilities(t *testing.T) {
-	v8, err := decodeFrameStrict([]byte(readyFrame()))
-	if err != nil || !v8.Capabilities.WorkspaceMutationTools || !v8.Capabilities.ToolApprovals {
+func TestPiRuntimeV9V8AndV7BrokerCapabilities(t *testing.T) {
+	v9, err := decodeFrameStrict([]byte(readyFrame()))
+	if err != nil || !v9.Capabilities.WorkspaceMutationTools || !v9.Capabilities.ToolApprovals {
+		t.Fatalf("v9 capabilities = %#v, %v", v9.Capabilities, err)
+	}
+	v8Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v8")
+	v8, err := decodeFrameStrict([]byte(v8Raw))
+	if err != nil || !v8.Capabilities.WorkspaceMutationTools || !v8.Capabilities.ToolApprovals || !newTestRuntime(t, Config{}).validateReadyLocked(v8) {
 		t.Fatalf("v8 capabilities = %#v, %v", v8.Capabilities, err)
 	}
-	v7Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v8", "pi-bridge.v7")
+	v7Raw := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v7")
 	v7Raw = strings.ReplaceAll(v7Raw, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	v7, err := decodeFrameStrict([]byte(v7Raw))
 	if err != nil || v7.Capabilities.WorkspaceMutationTools || v7.Capabilities.ToolApprovals {

@@ -292,7 +292,7 @@ func TestPiChatCursorAndEventValidate(t *testing.T) {
 		t.Fatalf("valid cursor rejected: %v", err)
 	}
 	event := PiChatEvent{
-		Type: "chat.replaced", SessionID: "native_1", Epoch: cursor.Epoch, Sequence: 1, Status: "idle",
+		Type: "chat.replaced", SessionID: "native_1", Cwd: "/work/project", Epoch: cursor.Epoch, Sequence: 1, Status: "idle",
 		Messages: []PiChatMessage{{ID: "pim_1", Role: "assistant", Text: "hello", CreatedAt: testNow}},
 	}
 	if err := event.Validate(); err != nil {
@@ -313,6 +313,47 @@ func TestPiChatCursorAndEventValidate(t *testing.T) {
 	}
 	if err := (PiChatCursor{Epoch: "bad epoch"}).Validate(); err == nil {
 		t.Fatal("invalid cursor epoch accepted")
+	}
+	event.Cwd = "relative"
+	if err := event.Validate(); err == nil {
+		t.Fatal("relative event cwd accepted")
+	}
+}
+
+func TestPiSessionStatusIndexIsStrictAndTupleScoped(t *testing.T) {
+	event := PiSessionStatusIndexEvent{
+		Type: PiSessionStatusIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 1,
+		Refs: []PiSessionStatusIndexRef{
+			{SessionID: "native_1", Cwd: "/work/a", Status: "busy"},
+			{SessionID: "native_1", Cwd: "/work/b", Status: "idle"},
+		},
+	}
+	if err := event.Validate(); err != nil {
+		t.Fatalf("valid status index rejected: %v", err)
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal status index: %v", err)
+	}
+	var decoded PiSessionStatusIndexEvent
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("strict status index decode: %v", err)
+	}
+
+	duplicate := event
+	duplicate.Refs = append(append([]PiSessionStatusIndexRef(nil), event.Refs...), event.Refs[0])
+	if err := duplicate.Validate(); err == nil {
+		t.Fatal("duplicate tuple accepted")
+	}
+	for name, body := range map[string]string{
+		"missing cwd":   `{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","status":"busy"}]}`,
+		"unknown ref":   `{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/a","status":"busy","messages":[]}]}`,
+		"unknown event": `{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[],"message":"secret"}`,
+		"bad status":    `{"type":"session-status-index.replaced","epoch":"abcdefghijklmnop","sequence":1,"refs":[{"sessionId":"native_1","cwd":"/work/a","status":"unknown"}]}`,
+	} {
+		if err := json.Unmarshal([]byte(body), &decoded); err == nil {
+			t.Errorf("%s: expected decode error", name)
+		}
 	}
 }
 

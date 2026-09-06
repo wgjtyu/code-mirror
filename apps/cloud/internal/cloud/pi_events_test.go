@@ -119,28 +119,66 @@ func TestCanonicalPiApprovalEventIsStrictAndSessionScoped(t *testing.T) {
 	}
 }
 
-func TestPiEventBridgeReplaysLatestApprovalIndexToNewSubscriber(t *testing.T) {
+func TestCanonicalPiChatEventUsesTupleScope(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	adminCookie := login(t, server)
+	admin := currentUser(t, server, adminCookie)
+	device := createDeviceForTestBackend(t, server, adminCookie, "pi-device", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, admin.ID, "/workspace/pi", "native_session")
+	insertPiEventSession(t, server, device, admin.ID, "/workspace/pi-other", meta.NativeID)
+
+	legacy := piEventEnvelope("pi", piReplacementEvent(meta.NativeID, "legacy"))
+	if event, ok := server.canonicalPiEvent(meta, legacy); ok {
+		t.Fatalf("ambiguous legacy chat event accepted: %#v", event)
+	}
+	scoped := piReplacementEvent(meta.NativeID, "scoped")
+	scoped.Cwd = meta.Cwd
+	if event, ok := server.canonicalPiEvent(meta, piEventEnvelope("pi", scoped)); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+		t.Fatalf("tuple-scoped chat event rejected: %#v ok=%t", event, ok)
+	}
+	envelopeScoped := legacy
+	envelopeScoped.ProjectPath = meta.Cwd
+	if event, ok := server.canonicalPiEvent(meta, envelopeScoped); !ok || event.SessionID != meta.ID || event.Cwd != "" {
+		t.Fatalf("envelope-scoped chat event rejected: %#v ok=%t", event, ok)
+	}
+	conflicting := piEventEnvelope("pi", scoped)
+	conflicting.ProjectPath = "/workspace/pi-other"
+	if event, ok := server.canonicalPiEvent(meta, conflicting); ok {
+		t.Fatalf("conflicting chat cwd accepted: %#v", event)
+	}
+}
+
+func TestPiEventBridgeReplaysLatestIndexesToNewSubscriber(t *testing.T) {
 	index := protocol.PiApprovalIndexEvent{Type: protocol.PiApprovalIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 3, Refs: []protocol.PiApprovalIndexRef{}}
 	body, _ := json.Marshal(index)
-	snapshot := protocol.Envelope{Event: "pi-approval-index", Body: body}
+	approvalSnapshot := protocol.Envelope{Event: "pi-approval-index", Body: body}
+	statusIndex := protocol.PiSessionStatusIndexEvent{Type: protocol.PiSessionStatusIndexEventReplaced, Epoch: "abcdefghijklmnop", Sequence: 4, Refs: []protocol.PiSessionStatusIndexRef{}}
+	statusBody, _ := json.Marshal(statusIndex)
+	statusSnapshot := protocol.Envelope{Event: "pi-session-status-index", Body: statusBody}
 	bridges := newPiEventBridges()
 	tunnel := &agentTunnel{}
 	bridge := &deviceEventBridge{
 		deviceID: "dev_replay", tunnel: tunnel, target: protocol.RouteTargetPi, name: "pi",
-		subscribers: map[string]deviceEventSubscriber{}, latestSnapshot: &snapshot,
+		subscribers: map[string]deviceEventSubscriber{},
+		latestSnapshots: map[string]protocol.Envelope{
+			approvalSnapshot.Event: approvalSnapshot,
+			statusSnapshot.Event:   statusSnapshot,
+		},
 	}
 	bridges.bridges[bridge.deviceID] = bridge
 	ch, _, err := bridges.subscribe(context.Background(), bridge.deviceID, tunnel, newEventHub())
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case replayed := <-ch:
-		if replayed.Event != snapshot.Event || string(replayed.Body) != string(snapshot.Body) {
-			t.Fatalf("unexpected replayed snapshot: %#v", replayed)
+	for _, snapshot := range []protocol.Envelope{approvalSnapshot, statusSnapshot} {
+		select {
+		case replayed := <-ch:
+			if replayed.Event != snapshot.Event || string(replayed.Body) != string(snapshot.Body) {
+				t.Fatalf("unexpected replayed snapshot: %#v", replayed)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("latest Pi snapshot %q was not replayed", snapshot.Event)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("latest Pi approval index was not replayed")
 	}
 }
 

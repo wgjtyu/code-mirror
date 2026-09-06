@@ -2197,6 +2197,7 @@ export function useProjectSessions({
         setMessages(nextMessages);
         setOlderMessagesAvailable(sessionId, false);
         setSessionStatus(history.status);
+        useWebStore.getState().setPiSessionRuntimeStatus(requestDeviceId, requestDirectory, sessionId, history.status);
         if (options.scrollToEnd !== false) scrollMessagesToEnd();
         if (options.realtimeSnapshot) return { ...history.cursor, status: history.status };
         return;

@@ -107,6 +107,24 @@ type canonicalPiApprovalIndexRef struct {
 	PendingCount int    `json:"pendingCount"`
 }
 
+type canonicalPiSessionStatusIndexReplacement struct {
+	Backend  string                             `json:"backend"`
+	DeviceID string                             `json:"deviceId"`
+	Type     string                             `json:"type"`
+	Epoch    string                             `json:"epoch"`
+	Sequence uint64                             `json:"sequence"`
+	Refs     []canonicalPiSessionStatusIndexRef `json:"refs"`
+}
+
+type canonicalPiSessionStatusIndexRef struct {
+	Backend     string `json:"backend"`
+	DeviceID    string `json:"deviceId"`
+	ProjectID   string `json:"projectId"`
+	ProjectPath string `json:"projectPath"`
+	SessionID   string `json:"sessionId"`
+	Status      string `json:"status"`
+}
+
 func (s *Server) handleAccountInteractionEvents(w http.ResponseWriter, r *http.Request) {
 	user, ok := s.currentUser(r)
 	if !ok {
@@ -710,7 +728,7 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 		switch envelope.Event {
 		case "pi-approval-index":
 			if event, ok := decodePiApprovalIndex(envelope.Body); ok {
-				s.materializePiApprovalIndexSessions(source.DeviceID, event, scope)
+				s.materializePiIndexSessions(source.DeviceID, piApprovalIndexKeys(event), scope)
 				scope, err = s.piInteractionScope(user, source.DeviceID)
 				if err != nil {
 					return false
@@ -726,6 +744,23 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 			})
 			if unknown && scope.FullDevice {
 				writeAccountInteractionSSE(w, "source_resync", accountInteractionSourceStatus(source, "unknown_pi_session"))
+			}
+			return true
+		case "pi-session-status-index":
+			if event, ok := decodePiSessionStatusIndex(envelope.Body); ok {
+				s.materializePiIndexSessions(source.DeviceID, piSessionStatusIndexKeys(event), scope)
+				scope, err = s.piInteractionScope(user, source.DeviceID)
+				if err != nil {
+					return false
+				}
+			}
+			event, unknown, ok := canonicalPiSessionStatusIndex(scope, source.DeviceID, envelope)
+			if !ok {
+				return false
+			}
+			writeAccountInteractionSSE(w, "pi_session_status", event)
+			if unknown && scope.FullDevice {
+				writeAccountInteractionSSE(w, "source_resync", accountInteractionSourceStatus(source, "unknown_pi_session_status"))
 			}
 			return true
 		case "pi-approval":
@@ -1018,6 +1053,14 @@ func decodePiApprovalIndex(body []byte) (protocol.PiApprovalIndexEvent, bool) {
 	return event, true
 }
 
+func decodePiSessionStatusIndex(body []byte) (protocol.PiSessionStatusIndexEvent, bool) {
+	var event protocol.PiSessionStatusIndexEvent
+	if len(body) == 0 || len(body) > protocol.MaxPiStatusIndexBytes || hasDuplicateJSONKeys(body) || decodeJSONStrict(&event, body) != nil || event.Validate() != nil {
+		return event, false
+	}
+	return event, true
+}
+
 func canonicalPiApprovalIndex(scope piInteractionScope, deviceID string, envelope protocol.Envelope) (canonicalPiApprovalIndexReplacement, bool, bool) {
 	result := canonicalPiApprovalIndexReplacement{Refs: []canonicalPiApprovalIndexRef{}}
 	if envelope.Event != "pi-approval-index" {
@@ -1045,15 +1088,58 @@ func canonicalPiApprovalIndex(scope piInteractionScope, deviceID string, envelop
 	return result, unknown, true
 }
 
-func (s *Server) materializePiApprovalIndexSessions(deviceID string, event protocol.PiApprovalIndexEvent, scope piInteractionScope) {
+func canonicalPiSessionStatusIndex(scope piInteractionScope, deviceID string, envelope protocol.Envelope) (canonicalPiSessionStatusIndexReplacement, bool, bool) {
+	result := canonicalPiSessionStatusIndexReplacement{Backend: string(accountInteractionPi), DeviceID: deviceID, Refs: []canonicalPiSessionStatusIndexRef{}}
+	if envelope.Event != "pi-session-status-index" {
+		return result, false, false
+	}
+	raw, ok := decodePiSessionStatusIndex(envelope.Body)
+	if !ok {
+		return result, false, false
+	}
+	result.Type = raw.Type
+	result.Epoch = raw.Epoch
+	result.Sequence = raw.Sequence
+	unknown := false
+	for _, ref := range raw.Refs {
+		meta := scope.ByExact[piInteractionExactKey{Cwd: ref.Cwd, NativeID: ref.SessionID}]
+		if meta == nil {
+			unknown = true
+			continue
+		}
+		result.Refs = append(result.Refs, canonicalPiSessionStatusIndexRef{
+			Backend: string(accountInteractionPi), DeviceID: deviceID, ProjectID: meta.ProjectID,
+			ProjectPath: "pi-project:" + meta.ProjectID, SessionID: meta.ID, Status: ref.Status,
+		})
+	}
+	return result, unknown, true
+}
+
+func piApprovalIndexKeys(event protocol.PiApprovalIndexEvent) []piInteractionExactKey {
+	keys := make([]piInteractionExactKey, 0, len(event.Refs))
+	for _, ref := range event.Refs {
+		keys = append(keys, piInteractionExactKey{Cwd: ref.Cwd, NativeID: ref.SessionID})
+	}
+	return keys
+}
+
+func piSessionStatusIndexKeys(event protocol.PiSessionStatusIndexEvent) []piInteractionExactKey {
+	keys := make([]piInteractionExactKey, 0, len(event.Refs))
+	for _, ref := range event.Refs {
+		keys = append(keys, piInteractionExactKey{Cwd: ref.Cwd, NativeID: ref.SessionID})
+	}
+	return keys
+}
+
+func (s *Server) materializePiIndexSessions(deviceID string, refs []piInteractionExactKey, scope piInteractionScope) {
 	deviceBackend := string(s.devices.backendKind(deviceID))
 	ownerUserID := s.devices.ownerUserID(deviceID)
 	if ownerUserID == "" {
 		return
 	}
-	for _, ref := range event.Refs {
+	for _, ref := range refs {
 		var existing int
-		err := s.resources.db.QueryRow("SELECT 1 FROM pi_sessions WHERE device_id = ? AND cwd = ? AND native_id = ?", deviceID, ref.Cwd, ref.SessionID).Scan(&existing)
+		err := s.resources.db.QueryRow("SELECT 1 FROM pi_sessions WHERE device_id = ? AND cwd = ? AND native_id = ?", deviceID, ref.Cwd, ref.NativeID).Scan(&existing)
 		if err == nil {
 			continue
 		}
@@ -1079,8 +1165,8 @@ func (s *Server) materializePiApprovalIndexSessions(deviceID string, event proto
 		}
 		now := time.Now().UTC()
 		_ = s.upsertPiSession(&piSessionRow{
-			ID: PiSessionID(deviceID, ref.Cwd, ref.SessionID, s.resources.hmacSecret), DeviceID: deviceID,
-			ProjectID: project.ID, OwnerUserID: ownerUserID, NativeID: ref.SessionID, Cwd: ref.Cwd,
+			ID: PiSessionID(deviceID, ref.Cwd, ref.NativeID, s.resources.hmacSecret), DeviceID: deviceID,
+			ProjectID: project.ID, OwnerUserID: ownerUserID, NativeID: ref.NativeID, Cwd: ref.Cwd,
 			Active: true, CreatedAt: now, ModifiedAt: now, SeenAt: now,
 		})
 	}

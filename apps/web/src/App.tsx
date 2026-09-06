@@ -944,16 +944,20 @@ export function App() {
     sessionStatus,
   });
   const runtimeStatusVisible = eventState === "live" && devicesLoaded && Boolean(derived.selectedDevice?.online);
+  const piRuntimeStatusVisible = devicesLoaded && Boolean(derived.selectedDevice?.online);
   const projectStatusByPath: Record<string, ProjectCardStatus> =
     buildProjectStatusByPath(
       derived.visibleProjects,
       selectedDeviceId,
-      runtimeStatusVisible ? sessionRuntimeStatusByProjectKey : {},
+      sessionRuntimeStatusByProjectKey,
       devicePendingPermissions,
       devicePendingQuestions,
       runtimeStatusVisible,
+      piRuntimeStatusVisible,
     );
-  const sessionRuntimeStatuses = runtimeStatusVisible
+  const activeRuntimeStatusVisible = runtimeStatusVisible
+    || (piRuntimeStatusVisible && isPiProjectWorkspaceKey(activeDirectory || projectPathInput.trim()));
+  const sessionRuntimeStatuses = activeRuntimeStatusVisible
     ? sessionRuntimeStatusByProjectKey[
         `${selectedDeviceId}:${activeDirectory || projectPathInput.trim()}`
       ] || {}
@@ -2190,6 +2194,7 @@ function buildProjectStatusByPath(
   pendingPermissions: import("./store").PendingPermission[],
   pendingQuestions: import("./store").PendingQuestion[],
   runtimeStatusVisible: boolean,
+  piRuntimeStatusVisible: boolean,
 ): Record<string, ProjectCardStatus> {
   const result: Record<string, ProjectCardStatus> = {};
   for (const project of projects) {
@@ -2199,7 +2204,8 @@ function buildProjectStatusByPath(
       runtimeStatuses,
       pendingPermissions,
       pendingQuestions,
-      runtimeStatusVisible,
+      runtimeStatusVisible: runtimeStatusVisible
+        || (piRuntimeStatusVisible && isPiProjectWorkspaceKey(project.worktree)),
     });
     if (status) result[project.worktree] = status;
   }

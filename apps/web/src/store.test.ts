@@ -1973,6 +1973,30 @@ describe("web store", () => {
     });
   });
 
+  it("preserves account Pi runtime statuses across project and session snapshots", () => {
+    const projectKey = "dev_1:pi-project:proj_pi";
+    useWebStore.setState({
+      projectsByDeviceId: {
+        dev_1: [{ id: "proj_pi", worktree: "pi-project:proj_pi" }],
+      },
+      sessionRuntimeStatusByProjectKey: {
+        [projectKey]: { pis_busy: "busy", pis_unlisted: "idle" },
+      },
+    });
+
+    useWebStore.getState().setDeviceProjects("dev_1", [
+      { id: "proj_pi", worktree: "pi-project:proj_pi" },
+    ]);
+    useWebStore.getState().setProjectSessionCache(projectKey, [
+      { id: "pis_busy", directory: "pi-project:proj_pi" } as import("./api").Session,
+    ]);
+
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey[projectKey]).toEqual({
+      pis_busy: "busy",
+      pis_unlisted: "idle",
+    });
+  });
+
   it("prunes manual workspace runtime statuses to surviving sessions on setProjectSessionCache", () => {
     useWebStore.setState({
       mainSessionIDsByProjectKey: {},
@@ -2070,6 +2094,23 @@ describe("web store", () => {
     ).toEqual(["ses_3"]);
     expect(useWebStore.getState().pendingPermissions).toHaveLength(1);
     expect(useWebStore.getState().pendingQuestions).toHaveLength(1);
+  });
+
+  it("clearDeviceRuntimeStatus can preserve Pi statuses during OpenCode transport transitions", () => {
+    useWebStore.setState({
+      sessionRuntimeStatusByProjectKey: {
+        "dev_1:/workspace/a": { ses_open: "busy" },
+        "dev_1:pi-project:proj_pi": { pis_1: "busy" },
+        "dev_2:/workspace/b": { ses_other: "idle" },
+      },
+    });
+
+    useWebStore.getState().clearDeviceRuntimeStatus("dev_1", true);
+
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey).toEqual({
+      "dev_1:pi-project:proj_pi": { pis_1: "busy" },
+      "dev_2:/workspace/b": { ses_other: "idle" },
+    });
   });
 
   it("reorders existing projects without replacing project data or runtime maps", () => {

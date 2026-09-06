@@ -64,6 +64,7 @@ describe("usePiRealtimeEventStream approvals", () => {
       selectedSessionId: "pis_1",
       selectedDeviceIdRef: deviceRef,
       selectedSessionIdRef: sessionRef,
+      activeProjectPathRef: { current: "pi-project:proj_1" },
       setEventState: vi.fn(),
       setSessionStatus: vi.fn(),
       refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),
@@ -108,6 +109,7 @@ describe("usePiRealtimeEventStream approvals", () => {
       selectedSessionId: "pis_1",
       selectedDeviceIdRef: { current: "dev_1" },
       selectedSessionIdRef: { current: "pis_1" },
+      activeProjectPathRef: { current: "pi-project:proj_1" },
       setEventState: vi.fn(),
       setSessionStatus: vi.fn(),
       refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),
@@ -126,6 +128,7 @@ describe("usePiRealtimeEventStream approvals", () => {
       messages: [],
     } }) }));
     expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_1");
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:pi-project:proj_1"]).toEqual({ pis_1: "idle" });
   });
 
   it("does not complete a task from idle frames predating prompt acceptance", () => {
@@ -139,6 +142,7 @@ describe("usePiRealtimeEventStream approvals", () => {
       selectedSessionId: "pis_1",
       selectedDeviceIdRef: { current: "dev_1" },
       selectedSessionIdRef: { current: "pis_1" },
+      activeProjectPathRef: { current: "pi-project:proj_1" },
       setEventState: vi.fn(),
       setSessionStatus: vi.fn(),
       refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),

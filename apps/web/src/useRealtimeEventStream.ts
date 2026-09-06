@@ -177,6 +177,7 @@ export function useRealtimeEventStream({
     selectedSessionId,
     selectedDeviceIdRef,
     selectedSessionIdRef,
+    activeProjectPathRef: activeDirectoryRef,
     setEventState,
     setSessionStatus,
     refreshSnapshot: refreshSelectedSessionSnapshot,
@@ -226,13 +227,13 @@ export function useRealtimeEventStream({
     let currentEventState: "offline" | "connecting" | "live" | "reconnecting" = "offline";
     const transitionToNonLive = (nextState: "offline" | "connecting" | "reconnecting") => {
       if (currentEventState === nextState) return;
-      useWebStore.getState().clearDeviceRuntimeStatus(trustedDeviceId);
+      useWebStore.getState().clearDeviceRuntimeStatus(trustedDeviceId, true);
       currentEventState = nextState;
       setEventState(nextState);
     };
     const transitionToLive = () => {
       if (currentEventState === "live") return;
-      useWebStore.getState().clearDeviceRuntimeStatus(trustedDeviceId);
+      useWebStore.getState().clearDeviceRuntimeStatus(trustedDeviceId, true);
       currentEventState = "live";
       setEventState("live");
     };

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
   Device,
+  isPiProjectWorkspaceKey,
   logFrontend,
   MessageBundle,
   ModelLimits,
@@ -178,6 +179,11 @@ type WebState = {
     string,
     Record<string, SessionStatusType>
   >;
+  piFallbackRuntimeStatusByProjectKey: Record<
+    string,
+    Record<string, SessionStatusType>
+  >;
+  piAccountStatusDeviceIds: string[];
   mainSessionIDsByProjectKey: Record<string, string[]>;
   selectedSessionId: string;
   currentUserId: string;
@@ -249,7 +255,13 @@ type WebState = {
     sessionId: string,
     status: SessionStatusType,
   ) => void;
-  clearDeviceRuntimeStatus: (deviceId: string) => void;
+  setPiSessionRuntimeStatus: (
+    deviceId: string,
+    projectPath: string,
+    sessionId: string,
+    status: "busy" | "idle",
+  ) => void;
+  clearDeviceRuntimeStatus: (deviceId: string, preservePi?: boolean) => void;
   setSelectedSessionId: (value: string) => void;
   setCurrentUserId: (value: string) => void;
   bindSelectedSession: (deviceId: string, sessionId: string) => void;
@@ -415,6 +427,8 @@ export const useWebStore = create<WebState>()(
       sessionProjectIndex: {},
       projectsByDeviceId: {},
       sessionRuntimeStatusByProjectKey: {},
+      piFallbackRuntimeStatusByProjectKey: {},
+      piAccountStatusDeviceIds: [],
       mainSessionIDsByProjectKey: {},
       selectedSessionId: "",
       currentUserId: "",
@@ -507,7 +521,8 @@ export const useWebStore = create<WebState>()(
             state.mainSessionIDsByProjectKey[projectKey],
           );
           const cacheIsPartial = hasOlder || displayableSessions.length > SESSION_CACHE_LIMIT;
-          if (!hasMainSessionSnapshot && !cacheIsPartial) {
+          const projectPath = projectKey.slice(projectKey.indexOf(":") + 1);
+          if (!hasMainSessionSnapshot && !cacheIsPartial && !isPiProjectWorkspaceKey(projectPath)) {
             const currentStatuses =
               state.sessionRuntimeStatusByProjectKey[projectKey];
             if (currentStatuses) {
@@ -560,6 +575,9 @@ export const useWebStore = create<WebState>()(
           const sessionRuntimeStatusByProjectKey = {
             ...state.sessionRuntimeStatusByProjectKey,
           };
+          const piFallbackRuntimeStatusByProjectKey = {
+            ...state.piFallbackRuntimeStatusByProjectKey,
+          };
           const mainSessionIDsByProjectKey = {
             ...state.mainSessionIDsByProjectKey,
           };
@@ -569,9 +587,18 @@ export const useWebStore = create<WebState>()(
               .filter(Boolean)
               .map((worktree) => `${deviceId}:${worktree}`),
           );
+          const retainedPiProjectKeys = new Set(
+            nextProjects
+              .map((project) => project.worktree)
+              .filter(isPiProjectWorkspaceKey)
+              .map((worktree) => `${deviceId}:${worktree}`),
+          );
           for (const key of snapshotProjectKeys) {
-            delete sessionRuntimeStatusByProjectKey[key];
-            delete mainSessionIDsByProjectKey[key];
+            if (!retainedPiProjectKeys.has(key)) {
+              delete sessionRuntimeStatusByProjectKey[key];
+              delete piFallbackRuntimeStatusByProjectKey[key];
+              delete mainSessionIDsByProjectKey[key];
+            }
           }
           const storedProjects: OpencodeProject[] = [];
           for (const project of nextProjects) {
@@ -595,6 +622,7 @@ export const useWebStore = create<WebState>()(
               [deviceId]: storedProjects,
             },
             sessionRuntimeStatusByProjectKey,
+            piFallbackRuntimeStatusByProjectKey,
             mainSessionIDsByProjectKey,
           };
         }),
@@ -653,15 +681,50 @@ export const useWebStore = create<WebState>()(
           }
           return { sessionRuntimeStatusByProjectKey };
         }),
-      clearDeviceRuntimeStatus: (deviceId) =>
+      setPiSessionRuntimeStatus: (deviceId, projectPath, sessionId, status) =>
+        set((state) => {
+          if (!deviceId || !isPiProjectWorkspaceKey(projectPath) || !sessionId) return {};
+          const projectKey = `${deviceId}:${projectPath}`;
+          const fallbackStatuses = {
+            ...(state.piFallbackRuntimeStatusByProjectKey[projectKey] || {}),
+            [sessionId]: status,
+          };
+          const piFallbackRuntimeStatusByProjectKey = {
+            ...state.piFallbackRuntimeStatusByProjectKey,
+            [projectKey]: fallbackStatuses,
+          };
+          if (state.piAccountStatusDeviceIds.includes(deviceId)) {
+            return { piFallbackRuntimeStatusByProjectKey };
+          }
+          return {
+            piFallbackRuntimeStatusByProjectKey,
+            sessionRuntimeStatusByProjectKey: {
+              ...state.sessionRuntimeStatusByProjectKey,
+              [projectKey]: {
+                ...(state.sessionRuntimeStatusByProjectKey[projectKey] || {}),
+                [sessionId]: status,
+              },
+            },
+          };
+        }),
+      clearDeviceRuntimeStatus: (deviceId, preservePi = false) =>
         set((state) => {
           if (!deviceId) return {};
           const prefix = `${deviceId}:`;
+          const piPrefix = `${deviceId}:pi-project:`;
           const next: Record<string, Record<string, SessionStatusType>> = {};
           for (const [key, value] of Object.entries(state.sessionRuntimeStatusByProjectKey)) {
-            if (!key.startsWith(prefix)) next[key] = value;
+            if (!key.startsWith(prefix) || (preservePi && key.startsWith(piPrefix))) next[key] = value;
           }
-          return { sessionRuntimeStatusByProjectKey: next };
+          if (preservePi) return { sessionRuntimeStatusByProjectKey: next };
+          const piFallbackRuntimeStatusByProjectKey = Object.fromEntries(
+            Object.entries(state.piFallbackRuntimeStatusByProjectKey).filter(([key]) => !key.startsWith(prefix)),
+          );
+          return {
+            sessionRuntimeStatusByProjectKey: next,
+            piFallbackRuntimeStatusByProjectKey,
+            piAccountStatusDeviceIds: state.piAccountStatusDeviceIds.filter((id) => id !== deviceId),
+          };
         }),
       setSelectedSessionId: (selectedSessionId) => set({ selectedSessionId }),
       setCurrentUserId: (currentUserId) => set({ currentUserId }),
@@ -1457,6 +1520,8 @@ export const useWebStore = create<WebState>()(
           sessionProjectIndex: {},
           projectsByDeviceId: {},
           sessionRuntimeStatusByProjectKey: {},
+          piFallbackRuntimeStatusByProjectKey: {},
+          piAccountStatusDeviceIds: [],
           mainSessionIDsByProjectKey: {},
           selectedSessionId: "",
           currentUserId: "",

@@ -1,11 +1,11 @@
 import { useEffect, useRef } from "react";
-import { interactionEventsURL, listPiApprovals } from "./api";
+import { interactionEventsURL, isPiProjectWorkspaceKey, listPiApprovals, piProjectIdFromWorkspaceKey } from "./api";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey } from "./interactionIdentity";
 import { parseOpencodeEvent } from "./opencodeEventParser";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { getSessionProjectInfo, sessionProjectIndexKey } from "./pending";
 import { type PendingPiApproval, useWebStore } from "./store";
-import type { OpencodeEvent } from "./useOpencodeEvents";
+import type { OpencodeEvent, SessionStatusType } from "./useOpencodeEvents";
 import { addAccountInteractionCoverage, clearAccountInteractionCoverage, removeAccountInteractionCoverage } from "./accountInteractionCoverage";
 
 type AccountInteractionBackend = "opencode" | "pi";
@@ -33,6 +33,7 @@ const eventTypes = [
     "opencode_interaction_snapshot",
     "pi_approval_index",
     "pi_approval",
+    "pi_session_status",
     "source_ready",
     "source_offline",
     "source_resync",
@@ -61,6 +62,7 @@ export function useAccountInteractionEvents({
         const refreshControllers = new Map<string, AbortController>();
         const refVersions = new Map<string, number>();
         const piIndexVersions = new Map<string, number>();
+        const piStatusVersions = new Map<string, { epoch: string; sequence: number }>();
         const piReadyDevices = new Set<string>();
         const piBaselineDevices = new Set<string>();
         const retryAttempts = new Map<string, number>();
@@ -190,10 +192,13 @@ export function useAccountInteractionEvents({
             const nextScopes = parseScopes(frame);
             if (!nextScopes) return;
             invalidatePiRefreshes();
+            piStatusVersions.clear();
+            clearPiAccountRuntimeStatuses();
             scopes = nextScopes;
             scopeRevision++;
             clearAccountInteractionCoverage();
             replaceScope(scopes);
+            prunePiRuntimeStatuses(scopes);
             for (const [key, ref] of refs) {
                 if (scopes.some((scope) => scopeContains(scope, ref))) continue;
                 refreshControllers.get(key)?.abort();
@@ -332,6 +337,17 @@ export function useAccountInteractionEvents({
                 }
             }
         });
+        listen("pi_session_status", (frame) => {
+            const snapshot = parsePiSessionStatusSnapshot(frame);
+            if (!snapshot) return;
+            const authorized = scopes.some((scope) => scope.backend === "pi" && scope.deviceId === snapshot.deviceId)
+                && snapshot.refs.every((ref) => scopes.some((scope) => scopeContains(scope, ref)));
+            if (!authorized) return;
+            const previous = piStatusVersions.get(snapshot.deviceId);
+            if (previous?.epoch === snapshot.epoch && previous.sequence >= snapshot.sequence) return;
+            piStatusVersions.set(snapshot.deviceId, { epoch: snapshot.epoch, sequence: snapshot.sequence });
+            replacePiRuntimeStatusSnapshot(snapshot.deviceId, snapshot.refs, scopes);
+        });
         listen("source_ready", (frame) => {
             const target = parseSource(frame);
             if (target?.backend === "opencode") addAccountInteractionCoverage("opencode", target.deviceId);
@@ -342,6 +358,8 @@ export function useAccountInteractionEvents({
                 removeAccountInteractionCoverage(target.backend, target.deviceId);
                 if (target.backend === "pi") {
                     invalidatePiRefreshes(target.deviceId);
+                    piStatusVersions.delete(target.deviceId);
+                    clearPiAccountRuntimeStatuses(target.deviceId);
                 }
             }
         });
@@ -351,17 +369,22 @@ export function useAccountInteractionEvents({
                 removeAccountInteractionCoverage(target.backend, target.deviceId);
                 if (target.backend === "pi") {
                     invalidatePiRefreshes(target.deviceId);
+                    piStatusVersions.delete(target.deviceId);
+                    clearPiAccountRuntimeStatuses(target.deviceId);
                 }
             }
         });
         source.onerror = () => {
             clearAccountInteractionCoverage();
             invalidatePiRefreshes();
+            piStatusVersions.clear();
+            clearPiAccountRuntimeStatuses();
         };
 
         return () => {
             cancelled = true;
             clearAccountInteractionCoverage();
+            clearPiAccountRuntimeStatuses();
             for (const controller of refreshControllers.values()) controller.abort();
             for (const timer of retryTimers.values()) window.clearTimeout(timer);
             for (const [type, listener] of listeners) source.removeEventListener(type, listener);
@@ -407,6 +430,138 @@ function replaceScope(scopes: InteractionSource[]) {
         return matchingSources.some((scope) => scope.projectId === projectID);
     });
     useWebStore.setState({ pendingPermissions, pendingQuestions, pendingPiApprovals, deferredInboxKeys });
+}
+
+type PiSessionStatusSource = InteractionSource & { status: "busy" | "idle" };
+
+function parsePiSessionStatusSnapshot(frame: Record<string, unknown>): {
+    deviceId: string;
+    epoch: string;
+    sequence: number;
+    refs: PiSessionStatusSource[];
+} | null {
+    const deviceId = frameString(frame, "deviceId");
+    const epoch = frameString(frame, "epoch");
+    const sequence = frame.sequence;
+    const values = Array.isArray(frame.refs) ? frame.refs : null;
+    if (frame.backend !== "pi" || frame.type !== "session-status-index.replaced" || !deviceId
+        || !/^[A-Za-z0-9_-]{16,128}$/.test(epoch) || !Number.isSafeInteger(sequence) || (sequence as number) <= 0
+        || !values || values.length > 1000) return null;
+    const refs: PiSessionStatusSource[] = [];
+    const seen = new Set<string>();
+    for (const value of values) {
+        if (!isRecord(value)) return null;
+        const source = parseSource(value, "pi");
+        const status = value.status;
+        if (!source || source.deviceId !== deviceId || !source.projectId || !isPiProjectWorkspaceKey(source.projectPath)
+            || piProjectIdFromWorkspaceKey(source.projectPath) !== source.projectId || !source.sessionId
+            || (status !== "busy" && status !== "idle")) return null;
+        const key = sourceKey(source);
+        if (seen.has(key)) return null;
+        seen.add(key);
+        refs.push({ ...source, status });
+    }
+    return { deviceId, epoch, sequence: sequence as number, refs };
+}
+
+function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusSource[], scopes: InteractionSource[]) {
+    useWebStore.setState((store) => {
+        const sessionRuntimeStatusByProjectKey = { ...store.sessionRuntimeStatusByProjectKey };
+        const piFallbackRuntimeStatusByProjectKey = { ...store.piFallbackRuntimeStatusByProjectKey };
+        for (const [projectKey, statuses] of Object.entries(sessionRuntimeStatusByProjectKey)) {
+            const target = piRuntimeProjectTarget(projectKey);
+            if (!target || target.deviceId !== deviceId) continue;
+            const next = { ...statuses };
+            for (const sessionId of Object.keys(next)) {
+                if (scopes.some((scope) => scopeContains(scope, { ...target, sessionId }))) delete next[sessionId];
+            }
+            if (Object.keys(next).length > 0) sessionRuntimeStatusByProjectKey[projectKey] = next;
+            else delete sessionRuntimeStatusByProjectKey[projectKey];
+        }
+        for (const [projectKey, statuses] of Object.entries(piFallbackRuntimeStatusByProjectKey)) {
+            const target = piRuntimeProjectTarget(projectKey);
+            if (!target || target.deviceId !== deviceId) continue;
+            const next = { ...statuses };
+            for (const sessionId of Object.keys(next)) {
+                if (scopes.some((scope) => scopeContains(scope, { ...target, sessionId }))) delete next[sessionId];
+            }
+            if (Object.keys(next).length > 0) piFallbackRuntimeStatusByProjectKey[projectKey] = next;
+            else delete piFallbackRuntimeStatusByProjectKey[projectKey];
+        }
+        const sessionProjectIndex = { ...store.sessionProjectIndex };
+        for (const ref of refs) {
+            const projectKey = `${deviceId}:${ref.projectPath}`;
+            sessionRuntimeStatusByProjectKey[projectKey] = {
+                ...(sessionRuntimeStatusByProjectKey[projectKey] || {}),
+                [ref.sessionId]: ref.status,
+            };
+            piFallbackRuntimeStatusByProjectKey[projectKey] = {
+                ...(piFallbackRuntimeStatusByProjectKey[projectKey] || {}),
+                [ref.sessionId]: ref.status,
+            };
+            const info = { deviceId, projectID: ref.projectId, projectPath: ref.projectPath };
+            sessionProjectIndex[sessionProjectIndexKey(deviceId, ref.sessionId)] = info;
+            if (!sessionProjectIndex[ref.sessionId] || sessionProjectIndex[ref.sessionId].deviceId === deviceId) sessionProjectIndex[ref.sessionId] = info;
+        }
+        return {
+            sessionRuntimeStatusByProjectKey,
+            piFallbackRuntimeStatusByProjectKey,
+            sessionProjectIndex,
+            piAccountStatusDeviceIds: store.piAccountStatusDeviceIds.includes(deviceId)
+                ? store.piAccountStatusDeviceIds
+                : [...store.piAccountStatusDeviceIds, deviceId],
+        };
+    });
+}
+
+function prunePiRuntimeStatuses(scopes: InteractionSource[]) {
+    useWebStore.setState((store) => {
+        const prune = (source: Record<string, Record<string, SessionStatusType>>) => {
+            const nextSource = { ...source };
+            for (const [projectKey, statuses] of Object.entries(nextSource)) {
+                const target = piRuntimeProjectTarget(projectKey);
+                if (!target) continue;
+                const next = Object.fromEntries(Object.entries(statuses).filter(([sessionId]) =>
+                    scopes.some((scope) => scopeContains(scope, { ...target, sessionId }))));
+                if (Object.keys(next).length > 0) nextSource[projectKey] = next;
+                else delete nextSource[projectKey];
+            }
+            return nextSource;
+        };
+        return {
+            sessionRuntimeStatusByProjectKey: prune(store.sessionRuntimeStatusByProjectKey),
+            piFallbackRuntimeStatusByProjectKey: prune(store.piFallbackRuntimeStatusByProjectKey),
+        };
+    });
+}
+
+function clearPiAccountRuntimeStatuses(deviceId?: string) {
+    useWebStore.setState((store) => {
+        const sessionRuntimeStatusByProjectKey = { ...store.sessionRuntimeStatusByProjectKey };
+        for (const projectKey of Object.keys(sessionRuntimeStatusByProjectKey)) {
+            const target = piRuntimeProjectTarget(projectKey);
+            if (target && (!deviceId || target.deviceId === deviceId)) delete sessionRuntimeStatusByProjectKey[projectKey];
+        }
+        for (const [projectKey, statuses] of Object.entries(store.piFallbackRuntimeStatusByProjectKey)) {
+            const target = piRuntimeProjectTarget(projectKey);
+            if (target && (!deviceId || target.deviceId === deviceId)) sessionRuntimeStatusByProjectKey[projectKey] = statuses;
+        }
+        return {
+            sessionRuntimeStatusByProjectKey,
+            piAccountStatusDeviceIds: store.piAccountStatusDeviceIds.filter((id) => deviceId ? id !== deviceId : false),
+        };
+    });
+}
+
+function piRuntimeProjectTarget(projectKey: string): InteractionSource | undefined {
+    const marker = ":pi-project:";
+    const separator = projectKey.indexOf(marker);
+    if (separator <= 0) return undefined;
+    const deviceId = projectKey.slice(0, separator);
+    const projectPath = projectKey.slice(separator + 1);
+    const projectId = piProjectIdFromWorkspaceKey(projectPath);
+    if (!deviceId || !projectId) return undefined;
+    return { backend: "pi", deviceId, projectId, projectPath, sessionId: "", fullDevice: false };
 }
 
 function piApprovalCursorKey(deviceId: string, sessionId: string) {

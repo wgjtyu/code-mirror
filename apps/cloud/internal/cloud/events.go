@@ -134,15 +134,15 @@ type deviceEventBridges struct {
 }
 
 type deviceEventBridge struct {
-	deviceID       string
-	subscriptionID string
-	tunnel         *agentTunnel
-	hub            *eventHub
-	target         protocol.RouteTarget
-	name           string
-	events         chan protocol.Envelope
-	subscribers    map[string]deviceEventSubscriber
-	latestSnapshot *protocol.Envelope
+	deviceID        string
+	subscriptionID  string
+	tunnel          *agentTunnel
+	hub             *eventHub
+	target          protocol.RouteTarget
+	name            string
+	events          chan protocol.Envelope
+	subscribers     map[string]deviceEventSubscriber
+	latestSnapshots map[string]protocol.Envelope
 }
 
 type deviceEventSubscriber struct {
@@ -256,14 +256,15 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 		subscriptionID := "devsub_" + subscriptionToken[:16]
 		eventCh := events.subscribe(subscriptionID)
 		bridge = &deviceEventBridge{
-			deviceID:       deviceID,
-			subscriptionID: subscriptionID,
-			tunnel:         tunnel,
-			hub:            events,
-			target:         b.target,
-			name:           b.name,
-			events:         eventCh,
-			subscribers:    map[string]deviceEventSubscriber{},
+			deviceID:        deviceID,
+			subscriptionID:  subscriptionID,
+			tunnel:          tunnel,
+			hub:             events,
+			target:          b.target,
+			name:            b.name,
+			events:          eventCh,
+			subscribers:     map[string]deviceEventSubscriber{},
+			latestSnapshots: map[string]protocol.Envelope{},
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		b.mu.Unlock()
@@ -286,8 +287,10 @@ func (b *deviceEventBridges) subscribe(ctx context.Context, deviceID string, tun
 	}
 
 	ch := make(chan protocol.Envelope, 64)
-	if bridge.latestSnapshot != nil {
-		ch <- *bridge.latestSnapshot
+	for _, eventName := range []string{"pi-approval-index", "pi-session-status-index"} {
+		if snapshot, ok := bridge.latestSnapshots[eventName]; ok {
+			ch <- snapshot
+		}
 	}
 	bridge.subscribers[subscriberID] = deviceEventSubscriber{ch: ch}
 	b.mu.Unlock()
@@ -313,9 +316,11 @@ func (b *deviceEventBridges) runBridge(deviceID string, bridge *deviceEventBridg
 			b.closeBridge(bridge)
 			return
 		}
-		if b.target == protocol.RouteTargetPi && validPiApprovalIndexEnvelope(event) {
-			snapshot := event
-			bridge.latestSnapshot = &snapshot
+		if b.target == protocol.RouteTargetPi && (validPiApprovalIndexEnvelope(event) || validPiSessionStatusIndexEnvelope(event)) {
+			if bridge.latestSnapshots == nil {
+				bridge.latestSnapshots = map[string]protocol.Envelope{}
+			}
+			bridge.latestSnapshots[event.Event] = event
 		}
 		for id, subscriber := range bridge.subscribers {
 			select {
@@ -338,6 +343,14 @@ func validPiApprovalIndexEnvelope(envelope protocol.Envelope) bool {
 		return false
 	}
 	var event protocol.PiApprovalIndexEvent
+	return decodeJSONStrict(&event, envelope.Body) == nil && event.Validate() == nil
+}
+
+func validPiSessionStatusIndexEnvelope(envelope protocol.Envelope) bool {
+	if envelope.Event != "pi-session-status-index" || len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiStatusIndexBytes || hasDuplicateJSONKeys(envelope.Body) {
+		return false
+	}
+	var event protocol.PiSessionStatusIndexEvent
 	return decodeJSONStrict(&event, envelope.Body) == nil && event.Validate() == nil
 }
 

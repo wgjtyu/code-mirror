@@ -51,6 +51,14 @@ export function usePiBackgroundApprovalStreams({
     const sources: EventSource[] = [];
     let cancelled = false;
     const isCurrent = () => !cancelled && useWebStore.getState().currentUserId === trustedUserId;
+    const setRuntimeStatus = (deviceId: string, sessionId: string, status: "busy" | "idle") => {
+      const store = useWebStore.getState();
+      const projectPath = store.pendingTaskSessions[sessionId]?.projectPath
+        || store.pendingPiApprovals.find((approval) => approval.deviceId === deviceId && approval.sessionId === sessionId)?.projectPath
+        || getSessionProjectInfo(store.sessionProjectIndex, sessionId, deviceId)?.projectPath
+        || "";
+      if (projectPath) store.setPiSessionRuntimeStatus(deviceId, projectPath, sessionId, status);
+    };
 
     for (const [deviceId, sessionId] of sessions) {
       let cursor: { epoch: string; sequence: number } | undefined;
@@ -64,6 +72,7 @@ export function usePiBackgroundApprovalStreams({
         snapshotGeneration++;
         source?.close();
         const store = useWebStore.getState();
+        setRuntimeStatus(deviceId, sessionId, "idle");
         notifyTaskCompletedRef.current(sessionId);
         store.replacePendingPiApprovals(deviceId, sessionId, []);
       };
@@ -110,6 +119,7 @@ export function usePiBackgroundApprovalStreams({
             return;
           }
           chatCursor = history.cursor;
+          setRuntimeStatus(deviceId, sessionId, history.status);
           if (history.status === "idle") retire();
         } catch {
           // Chat events remain authoritative while a transient snapshot fails.
@@ -143,6 +153,7 @@ export function usePiBackgroundApprovalStreams({
         if (!replacement || replacement.sessionId !== sessionId) return;
         if (chatCursor?.epoch === replacement.epoch && chatCursor.sequence >= replacement.sequence) return;
         chatCursor = replacement;
+        setRuntimeStatus(deviceId, sessionId, replacement.status);
         const promptSubmission = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
         if (replacement.status === "busy" && promptSubmission) {
           settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, replacement);

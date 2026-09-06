@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
-export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v8'
+export const SIDE_PROTOCOL_VERSION = 'pi-bridge.v9'
 export const EXPECTED_SDK_VERSION = '0.84.1'
 export const EXPECTED_SDK_PACKAGE = '@earendil-works/pi-coding-agent'
 // MAX_LINE_BYTES bounds an input line read from stdin. It mirrors the Go side's
@@ -40,6 +40,7 @@ const BROKER_TOOL_NAMES = ['read', 'write', 'edit', 'bash'] as const
 const MAX_PENDING_TOOL_REQUESTS = 32
 const MAX_TOOL_CONTENT_BYTES = 1 << 20
 export const EXTERNAL_SESSION_POLL_MS = 1000
+export const MAX_SESSION_STATUS_INDEX_ENTRIES = 1000
 
 export interface SidecarCapabilities {
   health: boolean
@@ -92,6 +93,12 @@ export interface PiSessionResult {
   modifiedAt: string
   persisted: boolean
   active: boolean
+}
+
+export interface PiSessionStatusRef {
+  sessionId: string
+  cwd: string
+  status: 'busy' | 'idle'
 }
 
 export type Frame =
@@ -577,6 +584,20 @@ export class SidecarSessionCatalog {
 
   activeEntry(cwd: string, sessionId: string): ActiveEntry | undefined {
     return this.active.get(activeKey(cwd, sessionId))
+  }
+
+  sessionStatuses(override?: PiSessionStatusRef): PiSessionStatusRef[] {
+    const statuses = new Map<string, PiSessionStatusRef>()
+    for (const entry of this.active.values()) {
+      const ref: PiSessionStatusRef = {
+        sessionId: entry.nativeId,
+        cwd: entry.cwd,
+        status: entry.chatRun ? 'busy' : 'idle',
+      }
+      statuses.set(activeKey(ref.cwd, ref.sessionId), ref)
+    }
+    if (override) statuses.set(activeKey(override.cwd, override.sessionId), override)
+    return [...statuses.values()].sort((left, right) => left.cwd.localeCompare(right.cwd) || left.sessionId.localeCompare(right.sessionId))
   }
 
   async createSession(params: { cwd: string; projectId?: string; title?: string; signal?: AbortSignal }): Promise<PiSessionResult> {
@@ -1463,6 +1484,7 @@ export class PiBridge {
   private readonly eventSubscriptions = new Set<string>()
   private readonly sessionEventGenerations = new Map<string, number>()
   private readonly closedSessions = new Set<string>()
+  private statusIndexSequence = 0
   private eventTail = Promise.resolve()
   private externalSessionPoll: ReturnType<typeof setInterval> | undefined
   private externalSessionPollRun: Promise<void> | undefined
@@ -1524,6 +1546,7 @@ export class PiBridge {
           const title = typeof params.title === 'string' ? params.title : ''
           const summary = await this.catalog.createSession({ cwd, projectId, title, signal })
           this.closedSessions.delete(activeKey(cwd, summary.nativeId))
+          this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.get': {
@@ -1537,6 +1560,7 @@ export class PiBridge {
           }
           const summary = await this.catalog.getSession({ sessionId, cwd, signal })
           this.closedSessions.delete(activeKey(cwd, sessionId))
+          this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: { session: summary } }
         }
         case 'session.close': {
@@ -1556,8 +1580,10 @@ export class PiBridge {
             result = await this.catalog.closeSession({ sessionId, cwd })
           } catch (err) {
             this.closedSessions.delete(key)
+            this.queueStatusIndexReplacement()
             throw err
           }
+          this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: result }
         }
         case 'chat.history': {
@@ -1567,7 +1593,8 @@ export class PiBridge {
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
           this.closedSessions.delete(activeKey(cwd, sessionId))
           const history = await this.catalog.chatHistory({ sessionId, cwd, signal })
-          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence: this.eventSequences.get(sessionId) || 0 } } }
+          this.queueStatusIndexReplacement({ sessionId, cwd, status: history.status })
+          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence: this.eventSequences.get(activeKey(cwd, sessionId)) || 0 } } }
         }
         case 'chat.prompt': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
@@ -1622,6 +1649,7 @@ export class PiBridge {
           const startPolling = this.eventSubscriptions.size === 0
           this.eventSubscriptions.add(subscriptionId)
           if (startPolling) this.startExternalSessionPoll()
+          this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: { subscribed: true } }
         }
         case 'chat.unsubscribe': {
@@ -1650,23 +1678,50 @@ export class PiBridge {
     if (this.eventSubscriptions.size === 0) return
     const key = activeKey(cwd, sessionId)
     if (this.closedSessions.has(key)) return
+    this.queueStatusIndexReplacement({ sessionId, cwd, status })
     const generation = this.sessionEventGenerations.get(key) || 0
-    const sequence = (this.eventSequences.get(sessionId) || 0) + 1
-    this.eventSequences.set(sessionId, sequence)
+    const sequence = (this.eventSequences.get(key) || 0) + 1
+    this.eventSequences.set(key, sequence)
     this.eventTail = this.eventTail.then(async () => {
       if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
       try {
         const { messages } = await this.catalog.chatHistory({ sessionId, cwd })
         if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
-        const body = { type: 'chat.replaced', sessionId, epoch: this.eventEpoch, sequence, status, messages }
+        const body = { type: 'chat.replaced', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages }
         let encoded = JSON.stringify({ kind: 'event', event: 'pi', body })
         if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {
-          encoded = JSON.stringify({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, epoch: this.eventEpoch, sequence, status, messages: [] } })
+          encoded = JSON.stringify({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } })
         }
         stdout.write(encoded + '\n')
       } catch {
         // A later snapshot repairs any advisory event failure.
       }
+    })
+  }
+
+  private queueStatusIndexReplacement(override?: PiSessionStatusRef): void {
+    if (this.eventSubscriptions.size === 0) return
+    const refs = this.catalog.sessionStatuses(override)
+    if (refs.length > MAX_SESSION_STATUS_INDEX_ENTRIES) {
+      this.queueEventReset()
+      return
+    }
+    const sequence = ++this.statusIndexSequence
+    const body = { type: 'session-status-index.replaced', epoch: this.eventEpoch, sequence, refs }
+    const encoded = JSON.stringify({ kind: 'event', event: 'pi-session-status-index', body })
+    if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {
+      this.queueEventReset()
+      return
+    }
+    this.eventTail = this.eventTail.then(() => {
+      if (this.eventSubscriptions.size > 0) stdout.write(encoded + '\n')
+    })
+  }
+
+  private queueEventReset(): void {
+    const encoded = JSON.stringify({ kind: 'event', event: 'pi.reset', body: {} })
+    this.eventTail = this.eventTail.then(() => {
+      if (this.eventSubscriptions.size > 0) stdout.write(encoded + '\n')
     })
   }
 

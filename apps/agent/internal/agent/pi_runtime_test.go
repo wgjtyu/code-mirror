@@ -153,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v8","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v8"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v9","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v9"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -665,7 +665,7 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 }
 
 func TestPiRuntimeAcceptsV6WithoutStartupStageFrames(t *testing.T) {
-	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v8", "pi-bridge.v6")
+	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v6")
 	legacy = strings.ReplaceAll(legacy, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	frame, err := decodeFrameStrict([]byte(legacy))
 	if err != nil {
@@ -770,9 +770,11 @@ func TestPiMalformedReadyFrameMarksAgentInitiatedExitExpected(t *testing.T) {
 	core, logs := observer.New(zapcore.WarnLevel)
 	rt.logger = zap.New(core)
 	ch := &genChannels{}
+	reset := make(chan struct{}, 1)
 	rt.mu.Lock()
 	rt.procGen = 1
 	rt.gen = ch
+	rt.eventSubscribers["test"] = piEventSubscriber{reset: reset}
 	rt.setStateLocked(PiStateReady, PiErrNone)
 	rt.mu.Unlock()
 	rt.handleFrame([]byte(`{"kind":"diagnostic","event":"ready_stage","readyStage":"sdk_import","outcome":"started","SENSITIVE_CREDENTIAL_FIELD":"SENSITIVE_VALUE"}`), piGen{gen: 1, ch: ch})
@@ -781,6 +783,11 @@ func TestPiMalformedReadyFrameMarksAgentInitiatedExitExpected(t *testing.T) {
 	}
 	if status := rt.Status(); status.State != PiStateUnhealthy || status.ErrorCategory != PiErrUnavailable {
 		t.Fatalf("status after malformed frame = %#v", status)
+	}
+	select {
+	case <-reset:
+	default:
+		t.Fatal("malformed post-ready frame did not reset event subscribers")
 	}
 	if entries := logs.FilterMessage("pi malformed frame").All(); len(entries) != 1 || strings.Contains(fmt.Sprintf("%#v", entries[0]), "SENSITIVE") {
 		t.Fatalf("malformed-frame logs exposed sidecar data: %#v", entries)
@@ -801,6 +808,26 @@ func TestPiPostReadyStartupStageIsRejected(t *testing.T) {
 	}
 	if status := rt.Status(); status.State != PiStateUnhealthy || status.ErrorCategory != PiErrUnavailable {
 		t.Fatalf("status after post-ready startup stage = %#v", status)
+	}
+}
+
+func TestPiReadyRuntimeEOFResetsEventSubscribers(t *testing.T) {
+	rt := newTestRuntime(t, Config{})
+	reset := make(chan struct{}, 1)
+	ch := &genChannels{}
+	rt.mu.Lock()
+	rt.procGen = 1
+	rt.gen = ch
+	rt.eventSubscribers["test"] = piEventSubscriber{reset: reset}
+	rt.setStateLocked(PiStateReady, PiErrNone)
+	rt.mu.Unlock()
+
+	rt.readLoop(io.NopCloser(strings.NewReader("")), piGen{gen: 1, ch: ch})
+
+	select {
+	case <-reset:
+	case <-time.After(time.Second):
+		t.Fatal("Pi runtime EOF did not reset event subscribers")
 	}
 }
 

@@ -6,6 +6,7 @@ import {
   ProjectResource,
   Session,
   SessionResource,
+  isValidPiSessionId,
 } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import { chatPath, recentSessionsPath } from "./routes";
@@ -115,10 +116,6 @@ export function RecentDeviceSessionsPanel({
     projectResources.map((project) => [project.id, project]),
   );
   const deviceNames = new Map(devices.map((device) => [device.id, device.name]));
-  const deviceIsOnline = devices.some(
-    (device) => device.id === deviceId && device.online,
-  );
-  const statusVisible = devicesLoaded && deviceIsOnline && eventState === "live";
   return (
     <Box className="recent-sessions-panel">
       <Title order={2}>Recent sessions</Title>
@@ -156,6 +153,9 @@ export function RecentDeviceSessionsPanel({
                 session.directory ||
                 "";
               const projectKey = projectPath ? `${sessionDeviceId}:${projectPath}` : "";
+              const sessionDeviceOnline = devices.some((device) => device.id === sessionDeviceId && device.online);
+              const statusVisible = devicesLoaded && sessionDeviceOnline
+                && (isValidPiSessionId(session.id) || (sessionDeviceId === deviceId && eventState === "live"));
               const runtimeStatus = statusVisible
                 ? projectKey
                   ? runtimeStatusByProjectKey[projectKey]?.[session.id]

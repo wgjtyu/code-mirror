@@ -19,6 +19,7 @@ type UsePiRealtimeEventStreamOptions = {
   selectedSessionId: string;
   selectedDeviceIdRef: MutableRefObject<string>;
   selectedSessionIdRef: MutableRefObject<string>;
+  activeProjectPathRef: MutableRefObject<string>;
   setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
   refreshSnapshot: () => Promise<EventCursor>;
@@ -37,6 +38,7 @@ export function usePiRealtimeEventStream({
   selectedSessionId,
   selectedDeviceIdRef,
   selectedSessionIdRef,
+  activeProjectPathRef,
   setEventState,
   setSessionStatus,
   refreshSnapshot,
@@ -78,6 +80,12 @@ export function usePiRealtimeEventStream({
       && selectedDeviceIdRef.current === trustedDeviceId
       && selectedSessionIdRef.current === trustedSessionId
       && useWebStore.getState().currentUserId === trustedUserId;
+    const setRuntimeStatus = (status: "busy" | "idle") => {
+      const store = useWebStore.getState();
+      const projectPath = getSessionProjectInfo(store.sessionProjectIndex, trustedSessionId, trustedDeviceId)?.projectPath
+        || activeProjectPathRef.current;
+      if (projectPath) store.setPiSessionRuntimeStatus(trustedDeviceId, projectPath, trustedSessionId, status);
+    };
     const applyReplacement = (replacement: PiChatReplacement) => {
       if (!isCurrent() || !cursor || replacement.epoch !== cursor.epoch || replacement.sequence !== cursor.sequence + 1) return false;
       cursor = { epoch: replacement.epoch, sequence: replacement.sequence };
@@ -86,6 +94,7 @@ export function usePiRealtimeEventStream({
       store.setSessionMessageCache(sessionKey(trustedDeviceId, trustedSessionId), messages);
       store.setMessages(messages);
       setSessionStatusRef.current(replacement.status);
+      setRuntimeStatus(replacement.status);
       const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
       if (replacement.status === "busy" && promptSubmission) {
         settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, replacement);
@@ -258,6 +267,7 @@ export function usePiRealtimeEventStream({
       }
       const bytes = new TextEncoder().encode(data).byteLength;
       if (replacement.type === "chat.resync") {
+        setRuntimeStatus(replacement.status);
         const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
         if (replacement.status === "busy" && promptSubmission) {
           settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, replacement);
