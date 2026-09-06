@@ -59,6 +59,7 @@ export function SessionList({
   onPreferenceChange,
   preferencePendingSessionIds = new Set(),
   onBack,
+    backLabel = "Back to projects",
   onLoadMessages,
   onCreateSession,
   onShareSession,
@@ -100,6 +101,7 @@ export function SessionList({
   ) => void;
   preferencePendingSessionIds?: Set<string>;
   onBack?: () => void;
+    backLabel?: string;
   onLoadMessages: (session: Session) => void;
   onCreateSession?: () => void;
   onShareSession: (session: Session) => void;
@@ -278,9 +280,9 @@ export function SessionList({
       <Group justify="space-between" mb="sm">
         <Group gap="xs" wrap="nowrap">
           {onBack && (
-            <Tooltip label="Back to projects" openDelay={300} withArrow>
+            <Tooltip label={backLabel} openDelay={300} withArrow>
               <ActionIcon
-                aria-label="Back to projects"
+                aria-label={backLabel}
                 variant="subtle"
                 onClick={onBack}
               >

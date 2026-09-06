@@ -294,6 +294,8 @@ export function isTrustedReturnTo(returnTo: unknown): returnTo is string {
 }
 
 export function trustedRecentReturnToForChat(route: ChatRoute, returnTo: unknown): string | null {
+    const origin = trustedReturnToForRecent(route.deviceId, returnTo);
+    if (origin) return origin;
   if (typeof returnTo !== "string" || !returnTo.startsWith("/") || returnTo.startsWith("//")) return null;
   const path = returnTo.split(/[?#]/, 1)[0];
   const parsed = parseRoute(path);

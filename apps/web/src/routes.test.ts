@@ -5,6 +5,7 @@ import {
   parentRoute,
   mobileBackRoute,
     trustedReturnToForRecent,
+    trustedRecentReturnToForChat,
   routeTitle,
   projectDirectoryName,
   projectListPath,
@@ -217,6 +218,16 @@ describe("route codecs", () => {
         }
         expect(mobileBackRoute(route, 1)).toBeNull();
         expect(mobileBackRoute(route, 2)).toEqual({ name: "devices" });
+    });
+
+    it("accepts only device list and same-device Recent hosts as chat return targets", () => {
+        const route = { name: "chat" as const, deviceId: "dev_1", projectId: "proj_1", sessionId: "ses_1" };
+        for (const path of ["/", "/devices/dev_1/projects", "/devices/dev_1/recent"]) {
+            expect(trustedRecentReturnToForChat(route, path)).toBe(path);
+        }
+        for (const value of [undefined, null, {}, "//evil.test", "https://evil.test", "/devices/dev_2/projects", "/devices/dev_2/recent", "/inbox", "/devices/dev_1/projects/proj_1/sessions"]) {
+            expect(trustedRecentReturnToForChat(route, value)).toBeNull();
+        }
     });
 
     it.each([undefined, null, {}, "//evil.test", "https://evil.test", "/devices/dev_2/projects", "/devices/dev_1/recent", "/inbox"])("rejects an invalid Recent origin: %s", (origin) => {

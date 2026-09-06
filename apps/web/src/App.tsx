@@ -1644,17 +1644,27 @@ export function App() {
       : "";
 
   const canReturnToDevices = devices.length > 1;
+    const recentChatReturnTo = currentRoute?.name === "chat"
+        ? trustedRecentReturnToForChat(currentRoute, location.state?.returnTo)
+        : null;
+    const onRecentChatBack = recentChatReturnTo && currentRoute?.name === "chat"
+        ? () => navigate(recentChatReturnTo, {
+            state: recentChatReturnTo === "/"
+                ? { showDeviceList: true }
+                : { returnTo: trustedReturnToForRecent(currentRoute.deviceId, location.state?.recentReturnTo) },
+        })
+        : undefined;
   const onProjectBack =
     canReturnToDevices &&
     (currentRoute?.name === "projects" ||
       currentRoute?.name === "recentSessions")
       ? openDeviceList
       : undefined;
-  const onSessionBack =
+  const onSessionBack = onRecentChatBack || (
     canReturnToDevices &&
     (currentRoute?.name === "sessions" || currentRoute?.name === "chat")
       ? () => openProjectList(currentRoute.deviceId)
-      : undefined;
+      : undefined);
 
   const consoleLayoutProps = buildConsoleLayoutProps({
     abortSelectedSession,
@@ -1690,6 +1700,9 @@ export function App() {
     },
     onProjectBack,
     onSessionBack,
+    sessionBackLabel: recentChatReturnTo === "/" ? "Back to devices"
+        : recentChatReturnTo && parseRoute(recentChatReturnTo.split(/[?#]/, 1)[0])?.name === "recentSessions"
+            ? "Back to recent sessions" : "Back to projects",
     handleProjectListMetricsChange,
     handlePromptChange,
     handlePromptKeyDown,
@@ -1958,11 +1971,7 @@ export function App() {
       onMobileBackHandler = () => navigate("/");
     }
   } else if (currentRoute?.name === "chat") {
-    const returnTo = trustedRecentReturnToForChat(currentRoute, (location.state as { returnTo?: unknown } | null)?.returnTo);
-    const recentReturnTo = trustedReturnToForRecent(currentRoute.deviceId, location.state?.recentReturnTo);
-    onMobileBackHandler = () => navigate(returnTo || routeToPath(backRoute as AppRoute), {
-        state: returnTo && recentReturnTo ? { returnTo: recentReturnTo } : null,
-    });
+    onMobileBackHandler = onRecentChatBack || (() => navigate(routeToPath(backRoute as AppRoute)));
   } else if (currentRoute?.name === "recentSessions" && backRoute?.name === "devices") {
     onMobileBackHandler = () => navigate("/", { state: { showDeviceList: true } });
   } else if (backRoute) {

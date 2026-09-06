@@ -58,6 +58,7 @@ type UseConsoleLayoutPropsOptions = {
   handleOpenProject: (path: string) => void;
   onProjectBack?: () => void;
   onSessionBack?: () => void;
+    sessionBackLabel?: string;
   handleProjectListMetricsChange: (metrics: ProjectListMetrics) => void;
   handlePromptChange: (prompt: string) => void;
   handlePromptKeyDown: (
@@ -173,6 +174,7 @@ export function buildConsoleLayoutProps({
   handleOpenProject,
   onProjectBack,
   onSessionBack,
+    sessionBackLabel,
   handleProjectListMetricsChange,
   handlePromptChange,
   handlePromptKeyDown,
@@ -344,6 +346,7 @@ export function buildConsoleLayoutProps({
       onPreferenceChange,
       preferencePendingSessionIds,
       onBack: onSessionBack,
+        backLabel: sessionBackLabel,
       onLoadMessages: loadSessionMessages,
       onCreateSession: () => void createSession(),
       onShareSession: openSessionShare,
