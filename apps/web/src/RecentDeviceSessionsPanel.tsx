@@ -1,5 +1,5 @@
 import { Badge, Box, Group, Paper, ScrollArea, Text, Title } from "@mantine/core";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import { useEffect, useState } from "react";
 import {
   MessageBundle,
@@ -9,7 +9,7 @@ import {
   isValidPiSessionId,
 } from "./api";
 import { getCachedSessionMessages } from "./messageCacheDb";
-import { chatPath, recentSessionsPath } from "./routes";
+import { chatPath, recentSessionsPath, trustedReturnToForRecent } from "./routes";
 import {
   messageActivityTime,
   previewMessage,
@@ -44,6 +44,7 @@ export function RecentDeviceSessionsPanel({
   projectResources,
   eventState,
 }: RecentDeviceSessionsPanelProps) {
+    const location = useLocation();
   const runtime = useWebStore((state) => state.messagesBySessionKey);
   const observedActivity = useWebStore(
     (state) => state.observedSessionActivityByKey,
@@ -189,6 +190,8 @@ export function RecentDeviceSessionsPanel({
                   to={chatPath(sessionDeviceId, session.projectId, session.id)}
                   state={{
                      returnTo: recentSessionsPath(sessionDeviceId),
+                        recentReturnTo: trustedReturnToForRecent(sessionDeviceId, location.pathname)
+                            || trustedReturnToForRecent(sessionDeviceId, location.state?.returnTo),
                   }}
                   withBorder
                   p="sm"

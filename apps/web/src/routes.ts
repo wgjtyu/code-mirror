@@ -215,7 +215,7 @@ export function parentRoute(route: WorkspaceRoute): AppRoute {
   }
 }
 
-export function mobileBackRoute(route: AppRoute, deviceCount?: number): AppRoute | null {
+export function mobileBackRoute(route: AppRoute, deviceCount?: number, returnTo?: unknown): AppRoute | null {
   switch (route.name) {
     case "devices":
     case "admin":
@@ -223,9 +223,12 @@ export function mobileBackRoute(route: AppRoute, deviceCount?: number): AppRoute
     case "projects":
       if (deviceCount === 1) return null;
       return { name: "devices" };
-    case "recentSessions":
-      if (deviceCount === 1) return null;
-      return { name: "devices" };
+    case "recentSessions": {
+        const origin = trustedReturnToForRecent(route.deviceId, returnTo);
+        if (origin) return parseRoute(origin);
+        if (deviceCount === 1) return null;
+        return { name: "devices" };
+    }
     case "sessions":
       if (deviceCount === 1) return null;
       return { name: "projects", deviceId: route.deviceId };
@@ -295,6 +298,15 @@ export function trustedRecentReturnToForChat(route: ChatRoute, returnTo: unknown
   const path = returnTo.split(/[?#]/, 1)[0];
   const parsed = parseRoute(path);
   return parsed?.name === "recentSessions" && parsed.deviceId === route.deviceId ? returnTo : null;
+}
+
+export function trustedReturnToForRecent(deviceId: string, returnTo: unknown): string | null {
+    if (!isTrustedReturnTo(returnTo)) return null;
+    const parsed = parseRoute(returnTo.split(/[?#]/, 1)[0]);
+    if (parsed?.name === "devices" || (parsed?.name === "projects" && parsed.deviceId === deviceId)) {
+        return routeToPath(parsed);
+    }
+    return null;
 }
 
 export function projectDirectoryName(directory: string): string {

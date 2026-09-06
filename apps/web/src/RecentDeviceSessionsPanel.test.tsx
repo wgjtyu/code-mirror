@@ -71,7 +71,7 @@ function LocationDetails() {
   const location = useLocation();
   return (
     <output>
-      {location.pathname}|{location.state?.returnTo}
+      {location.pathname}|{location.state?.returnTo}|{location.state?.recentReturnTo}
     </output>
   );
 }
@@ -135,12 +135,12 @@ describe("RecentDeviceSessionsPanel", () => {
     );
   });
 
-  it("navigates with the recent page as return state", async () => {
+  it.each([undefined, "/", "/devices/dev_1/projects"])("navigates with the recent page and its origin %s as return state", async (origin) => {
     const user = userEvent.setup();
     getCachedSessionMessages.mockResolvedValue([message("cached")]);
     render(
       <MantineProvider>
-        <MemoryRouter initialEntries={["/devices/dev_1/recent"]}>
+        <MemoryRouter initialEntries={[{ pathname: "/devices/dev_1/recent", state: { returnTo: origin } }]}>
           <Routes>
             <Route
               path="/devices/dev_1/recent"
@@ -164,7 +164,7 @@ describe("RecentDeviceSessionsPanel", () => {
     await user.click(await screen.findByRole("link", { name: "Open Work" }));
     expect(
       await screen.findByText(
-        "/devices/dev_1/projects/project/sessions/session|/devices/dev_1/recent",
+        `/devices/dev_1/projects/project/sessions/session|/devices/dev_1/recent|${origin || ""}`,
       ),
     ).toBeInTheDocument();
   });

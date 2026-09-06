@@ -4,6 +4,7 @@ import {
   routeToPath,
   parentRoute,
   mobileBackRoute,
+    trustedReturnToForRecent,
   routeTitle,
   projectDirectoryName,
   projectListPath,
@@ -207,6 +208,21 @@ describe("route codecs", () => {
     expect(projectDirectoryName("/")).toBe("project");
     expect(projectDirectoryName("")).toBe("project");
   });
+
+    it("returns Recent to its trusted origin regardless of device count", () => {
+        const route = { name: "recentSessions" as const, deviceId: "dev_1" };
+        for (const count of [1, 2]) {
+            expect(mobileBackRoute(route, count, "/")).toEqual({ name: "devices" });
+            expect(mobileBackRoute(route, count, "/devices/dev_1/projects")).toEqual({ name: "projects", deviceId: "dev_1" });
+        }
+        expect(mobileBackRoute(route, 1)).toBeNull();
+        expect(mobileBackRoute(route, 2)).toEqual({ name: "devices" });
+    });
+
+    it.each([undefined, null, {}, "//evil.test", "https://evil.test", "/devices/dev_2/projects", "/devices/dev_1/recent", "/inbox"])("rejects an invalid Recent origin: %s", (origin) => {
+        expect(trustedReturnToForRecent("dev_1", origin)).toBeNull();
+        expect(mobileBackRoute({ name: "recentSessions", deviceId: "dev_1" }, 1, origin)).toBeNull();
+    });
 
   describe("legacy session suffix parsing", () => {
     it("parses empty suffix as chat", () => {

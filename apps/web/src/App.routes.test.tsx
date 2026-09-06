@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockFetch, renderApp, renderAppWithHistory, resetStore, user } from "./App.testUtils";
@@ -291,6 +291,54 @@ describe("Mobile unified header: titles", () => {
     expect(await screen.findByRole("heading", { name: "Mac", level: 1 })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
   });
+
+    it.each([1, 2])("returns Recent to Projects with %i devices and retains origin on repeated tab clicks", async (count) => {
+        mockFetch(count === 1 ? mobileAuthenticatedMocks : mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
+        const { getPathname } = renderApp("/devices/dev_1/projects");
+        await userEvent.click(await screen.findByRole("link", { name: "Recent" }));
+        await waitFor(() => expect(getPathname()).toBe("/devices/dev_1/recent"));
+        await userEvent.click(screen.getByRole("link", { name: "Recent" }));
+        await userEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(getPathname()).toBe("/devices/dev_1/projects"));
+    });
+
+    it("returns Recent to Devices when entered from the device list", async () => {
+        mockFetch(mobileMultiDeviceAuthenticatedMocks, { matchByPath: true });
+        const { getPathname } = renderApp("/");
+        await userEvent.click(await screen.findByRole("button", { name: /Mac/ }));
+        await waitFor(() => expect(getPathname()).toBe("/devices/dev_1/recent"));
+        await userEvent.click(screen.getByRole("button", { name: "Back" }));
+        await waitFor(() => expect(getPathname()).toBe("/"));
+        expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+    });
+
+    it("does not auto-redirect an explicit return to Devices when only one device remains", async () => {
+        mockFetch(mobileAuthenticatedMocks, { matchByPath: true });
+        const { getPathname } = renderApp({ pathname: "/devices/dev_1/recent", state: { returnTo: "/" } });
+        await userEvent.click(await screen.findByRole("button", { name: "Back" }));
+        expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
+        expect(getPathname()).toBe("/");
+        expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    });
+
+    it.each(["/", "/devices/dev_1/projects"])("retains Recent origin %s when returning from chat", async (origin) => {
+        const project = { id: "projmeta_dev_1_app", deviceId: "dev_1", ownerUserId: "usr_test", directory: "/app", createdAt: "", updatedAt: "" };
+        const session = { id: "ses_1", deviceId: "dev_1", projectId: project.id, ownerUserId: "usr_test", directory: "/app", title: "Build", seenAt: "" };
+        mockFetch([
+            ...mobileMultiDeviceAuthenticatedMocks,
+            { path: `/api/resources/projects/${project.id}`, body: project },
+            { path: `/api/resources/sessions/${session.id}`, body: session },
+        ], { matchByPath: true });
+        const { getPathname } = renderApp({
+            pathname: "/devices/dev_1/projects/projmeta_dev_1_app/sessions/ses_1",
+            state: { returnTo: "/devices/dev_1/recent", recentReturnTo: origin },
+        });
+        await screen.findByRole("heading", { name: "Build", level: 1 });
+        await userEvent.click(await screen.findByRole("button", { name: "Back" }));
+        await waitFor(() => expect(getPathname()).toBe("/devices/dev_1/recent"));
+        await userEvent.click(await screen.findByRole("button", { name: "Back" }));
+        await waitFor(() => expect(getPathname()).toBe(origin));
+    });
 
   it("Inbox page shows Inbox title and exactly one back button (in header)", async () => {
     mockFetch(mobileAuthenticatedMocks, { matchByPath: true });

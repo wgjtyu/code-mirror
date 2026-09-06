@@ -153,7 +153,7 @@ export function ConsoleHeader({
           <Title order={1} className="navbar-title">{headerTitle}</Title>
         </Box>
         {showWorkspaceTabs && <Box component="nav" aria-label="Workspace view" className="mobile-workspace-tabs">
-          <Button component={Link} aria-current={route.name === "recentSessions" ? "page" : undefined} variant={route.name === "recentSessions" ? "filled" : "light"} to={recentSessionsPath(route.deviceId)}>Recent</Button>
+            <Button component={Link} aria-current={route.name === "recentSessions" ? "page" : undefined} variant={route.name === "recentSessions" ? "filled" : "light"} to={recentSessionsPath(route.deviceId)} state={route.name === "projects" ? { returnTo: location.pathname } : location.state}>Recent</Button>
           <Button component={Link} aria-current={route.name === "projects" ? "page" : undefined} variant={route.name === "projects" ? "filled" : "light"} to={projectListPath(route.deviceId)}>Projects</Button>
         </Box>}
         {mobile ? (

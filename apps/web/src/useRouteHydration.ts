@@ -213,7 +213,8 @@ export function useRouteHydration({
   const route = parseRoute(location.pathname);
   const routedDeviceId = route && "deviceId" in route ? route.deviceId : "";
   const routedDevicePresent = routedDeviceId ? devices.some((device) => device.id === routedDeviceId) : false;
-  const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}|${isMobileConsole ? "mobile" : "desktop"}|hydration:${hydrationRetryRevision}`;
+    const showDeviceList = location.state?.showDeviceList === true;
+    const hydrationKey = `${location.pathname}|${devicesLoaded ? "ready" : "loading"}|${routedDevicePresent ? "present" : "missing"}|${isMobileConsole ? "mobile" : "desktop"}|device-list:${showDeviceList}|hydration:${hydrationRetryRevision}`;
 
   // Purges every locally-known session of a project that just lost
   // authorization (or a never-authorized project resolved as definitively
@@ -596,7 +597,7 @@ export function useRouteHydration({
         }
 
         if (route.name === "devices") {
-          if (isMobileConsole && devices.length === 1) {
+          if (isMobileConsole && devices.length === 1 && !showDeviceList) {
             navigate(routeToPath({ name: "recentSessions", deviceId: devices[0].id }), { replace: true });
             return;
           }

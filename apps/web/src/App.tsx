@@ -113,6 +113,7 @@ import {
   inboxPath,
   recentSessionsPath,
   trustedRecentReturnToForChat,
+    trustedReturnToForRecent,
 } from "./routes";
 import { useRouteHydration } from "./useRouteHydration";
 import { ConsoleLayout } from "./ConsoleLayout";
@@ -1783,7 +1784,7 @@ export function App() {
     registerSubAgentMessageListener,
     restartCurrentServe,
     scrollMessagesToEnd,
-    selectDevice: (deviceId: string) => navigate(recentSessionsPath(deviceId)),
+    selectDevice: (deviceId: string) => navigate(recentSessionsPath(deviceId), { state: { returnTo: "/" } }),
     selectedDevice: derived.selectedDevice,
     selectedDeviceId,
     selectedContextUsage: derived.selectedContextUsage,
@@ -1905,7 +1906,7 @@ export function App() {
   });
 
   const backRoute = currentRoute
-    ? mobileBackRoute(currentRoute, devices.length)
+    ? mobileBackRoute(currentRoute, devices.length, location.state?.returnTo)
     : null;
 
   let onMobileBackHandler: (() => void) | undefined;
@@ -1958,7 +1959,12 @@ export function App() {
     }
   } else if (currentRoute?.name === "chat") {
     const returnTo = trustedRecentReturnToForChat(currentRoute, (location.state as { returnTo?: unknown } | null)?.returnTo);
-    onMobileBackHandler = () => navigate(returnTo || routeToPath(backRoute as AppRoute));
+    const recentReturnTo = trustedReturnToForRecent(currentRoute.deviceId, location.state?.recentReturnTo);
+    onMobileBackHandler = () => navigate(returnTo || routeToPath(backRoute as AppRoute), {
+        state: returnTo && recentReturnTo ? { returnTo: recentReturnTo } : null,
+    });
+  } else if (currentRoute?.name === "recentSessions" && backRoute?.name === "devices") {
+    onMobileBackHandler = () => navigate("/", { state: { showDeviceList: true } });
   } else if (backRoute) {
     onMobileBackHandler = () => navigate(routeToPath(backRoute as AppRoute));
   }
