@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
+import type { Readable, Writable } from 'node:stream'
 
 const sepAlt = sep === '/' ? '\\' : '/'
 
@@ -20,6 +21,8 @@ export const MAX_LINE_BYTES = (8 << 20) + (64 << 10)
 // result frame exceeding this is replaced with a small correlated error frame
 // rather than emitting a line the reader's scanner would reject.
 export const MAX_RESULT_LINE_BYTES = (8 << 20) + (64 << 10)
+export const MAX_PENDING_OUTPUT_BYTES = 64 << 20
+export const MAX_PENDING_OUTPUT_FRAMES = 128
 export const MAX_CHAT_TEXT_BYTES = 32 << 10
 const MAX_TOOL_FILE_BYTES = 4 << 20
 const MAX_TOOL_TRANSCRIPT_BYTES = 128 << 10
@@ -40,6 +43,7 @@ const BROKER_TOOL_NAMES = ['read', 'write', 'edit', 'bash'] as const
 const MAX_PENDING_TOOL_REQUESTS = 32
 const MAX_TOOL_CONTENT_BYTES = 1 << 20
 export const EXTERNAL_SESSION_POLL_MS = 1000
+export const CHAT_UPDATE_THROTTLE_MS = 100
 export const MAX_SESSION_STATUS_INDEX_ENTRIES = 1000
 
 export interface SidecarCapabilities {
@@ -115,7 +119,8 @@ interface AgentSessionRuntimeLike {
   session: {
     id?: string
     sessionId?: string
-    state?: { messages?: unknown[] }
+    state?: { messages?: unknown[]; streamingMessage?: unknown }
+    subscribe?(listener: (event: { type: string }) => void): () => void
     model?: unknown
     modelRuntime?: { getAvailableSnapshot(): readonly unknown[] }
     setModel?(model: unknown): Promise<void>
@@ -172,6 +177,13 @@ interface ActiveEntry {
   refreshRun?: Promise<boolean>
   runtimeTransition?: Promise<void>
   closing: boolean
+    unsubscribeChat?: () => void
+}
+
+interface ChatSnapshot {
+    messages: PiChatMessage[]
+    status: 'busy' | 'idle'
+    sequence: number
 }
 
 export function activeKey(cwd: string, nativeId: string): string {
@@ -260,7 +272,7 @@ export class ToolBroker {
   private readonly pending = new Map<string, PendingToolRequest>()
   private closed = false
 
-  constructor(private readonly write: (frame: ToolRequestFrame | ToolCancelFrame) => void = writeFrame) {}
+    constructor(private readonly write: (frame: ToolRequestFrame | ToolCancelFrame) => void | Promise<void> = writeFrame) {}
 
   get pendingCount(): number {
     return this.pending.size
@@ -294,7 +306,7 @@ export class ToolBroker {
       }
       const onAbort = () => settle(() => {
         try {
-          this.write({ type: 'tool_cancel', id })
+            void Promise.resolve(this.write({ type: 'tool_cancel', id })).catch(() => undefined)
         } catch {
           // Cancellation still settles locally if the peer has already gone away.
         }
@@ -302,7 +314,9 @@ export class ToolBroker {
       })
       this.pending.set(id, { resolve, reject, removeAbortListener })
       try {
-        this.write({ kind: 'tool_request', id, sessionId, cwd, tool, input })
+        void Promise.resolve(this.write({ kind: 'tool_request', id, sessionId, cwd, tool, input })).catch(() => {
+            settle(() => reject(fixedToolError('tool_broker_unavailable')))
+        })
         if (!this.pending.has(id)) return
         abortListener = onAbort
         signal?.addEventListener('abort', abortListener, { once: true })
@@ -416,6 +430,48 @@ function sessionFileSnapshot(path: string): SessionFileSnapshot | null {
 }
 
 export class SidecarSessionCatalog {
+    private chatUpdateListener?: (sessionId: string, cwd: string) => void
+    private readonly chatRevisions = new Map<string, { fingerprint: string; sequence: number }>()
+
+    setChatUpdateListener(listener?: (sessionId: string, cwd: string) => void): void {
+        this.chatUpdateListener = listener
+        for (const entry of this.active.values()) {
+            if (listener) this.bindChatUpdates(entry)
+            else entry.unsubscribeChat?.()
+        }
+    }
+
+    private bindChatUpdates(entry: ActiveEntry): void {
+        if (!entry.chatReady || entry.unsubscribeChat || !this.chatUpdateListener) return
+        const runtime = entry.runtime
+        let listening = true
+        const unsubscribe = runtime.session.subscribe?.((event) => {
+            if (!listening || entry.closing || entry.runtime !== runtime || this.activeEntry(entry.cwd, entry.nativeId) !== entry) return
+            if (!entry.chatRun) return
+            if (!['message_start', 'message_update', 'message_end', 'tool_execution_end'].includes(event.type)) return
+            this.updateChatMetadata(entry)
+            this.chatUpdateListener?.(entry.nativeId, entry.cwd)
+        })
+        if (unsubscribe) entry.unsubscribeChat = () => {
+            listening = false
+            entry.unsubscribeChat = undefined
+            unsubscribe()
+        }
+    }
+
+    private updateChatMetadata(entry: ActiveEntry): void {
+        const state = entry.runtime.session.state
+        entry.modifiedAt = nowIso()
+        entry.messageCount = (state?.messages?.length ?? 0) + (state?.streamingMessage ? 1 : 0)
+    }
+
+    invalidateChatSnapshot(cwd: string, sessionId: string): number {
+        const key = activeKey(cwd, sessionId)
+        const sequence = (this.chatRevisions.get(key)?.sequence ?? 0) + 1
+        this.chatRevisions.set(key, { fingerprint: '', sequence })
+        return sequence
+    }
+
   private readonly active = new Map<string, ActiveEntry>()
   private readonly closing = new Map<string, Promise<void>>()
   private readonly cleanupFailures = new Map<string, ActiveEntry>()
@@ -458,6 +514,14 @@ export class SidecarSessionCatalog {
         }
         seen.add(resolved)
       }
+    }
+    for (const entry of this.active.values()) {
+        const cwd = this.realpathOrNull(entry.cwd)
+        if (!cwd || !this.underAnyRoot(cwd, resolvedRoots)) continue
+        if (!modifiedAtByCwd.has(cwd) || entry.modifiedAt > modifiedAtByCwd.get(cwd)!) {
+            modifiedAtByCwd.set(cwd, entry.modifiedAt)
+        }
+        seen.add(cwd)
     }
     return resolvedRoots.map((cwd) => ({ cwd, ...(modifiedAtByCwd.has(cwd) ? { modifiedAt: modifiedAtByCwd.get(cwd) } : {}) }))
       .concat([...seen].filter((cwd) => !resolvedRoots.includes(cwd)).map((cwd) => ({ cwd, ...(modifiedAtByCwd.has(cwd) ? { modifiedAt: modifiedAtByCwd.get(cwd) } : {}) })))
@@ -814,6 +878,7 @@ export class SidecarSessionCatalog {
     }
     const entry = active
     entry.closing = true
+    entry.unsubscribeChat?.()
     if (entry.refreshRun) await entry.refreshRun.catch(() => undefined)
     if (entry.runtimeTransition) await entry.runtimeTransition.catch(() => undefined)
     if (this.active.get(key) !== entry) return this.closeSession(params)
@@ -823,7 +888,12 @@ export class SidecarSessionCatalog {
     this.active.delete(key)
     const closing = Promise.resolve()
       .then(() => this.disposeEntry(entry))
-      .catch((err) => { entry.closing = false; this.active.set(key, entry); throw err })
+        .catch((err) => {
+            entry.closing = false
+            this.active.set(key, entry)
+            this.bindChatUpdates(entry)
+            throw err
+        })
       .finally(() => { this.closing.delete(key) })
     this.closing.set(key, closing)
     await closing
@@ -834,6 +904,7 @@ export class SidecarSessionCatalog {
   // either fails. It never swallows failures so callers can retain tracking and
   // retry.
   private async disposeEntry(entry: ActiveEntry): Promise<void> {
+    entry.unsubscribeChat?.()
     await this.disposeRuntime(entry.runtime)
   }
 
@@ -867,7 +938,10 @@ export class SidecarSessionCatalog {
   // fails it throws an aggregate describing all rejected entries.
   async disposeAll(): Promise<void> {
     const entries = [...this.active.entries()]
-    for (const [, entry] of entries) entry.closing = true
+    for (const [, entry] of entries) {
+        entry.closing = true
+        entry.unsubscribeChat?.()
+    }
     await Promise.allSettled(entries.flatMap(([, entry]) => {
       const runs: Promise<unknown>[] = []
       if (entry.refreshRun) runs.push(entry.refreshRun)
@@ -907,10 +981,21 @@ export class SidecarSessionCatalog {
     }
   }
 
-  async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ messages: PiChatMessage[]; status: 'busy' | 'idle' }> {
-    const entry = await this.chatEntry(params)
-    return { messages: normalizeTextMessages(entry.runtime.session.state?.messages || [], entry.cwd), status: entry.chatRun ? 'busy' : 'idle' }
-  }
+    async chatHistory(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ChatSnapshot> {
+        const entry = await this.chatEntry(params)
+        const state = entry.runtime.session.state
+        const source = state?.messages || []
+        const partial = entry.chatRun ? state?.streamingMessage : undefined
+        const messages = normalizeTextMessages(source, entry.cwd, source.at(-1) !== partial ? partial : undefined)
+        const status = entry.chatRun ? 'busy' : 'idle'
+        // Capture content and revision synchronously; never reserve a cursor for queued work.
+        const fingerprint = createHash('sha256').update(JSON.stringify({ messages, status })).digest('hex')
+        const key = activeKey(params.cwd, params.sessionId)
+        const previous = this.chatRevisions.get(key)
+        const sequence = previous?.fingerprint === fingerprint ? previous.sequence : (previous?.sequence ?? 0) + 1
+        this.chatRevisions.set(key, { fingerprint, sequence })
+        return { messages, status, sequence }
+    }
 
   async refreshExternallyModifiedSessions(): Promise<Array<{ sessionId: string; cwd: string }>> {
     const changed: Array<{ sessionId: string; cwd: string }> = []
@@ -963,12 +1048,14 @@ export class SidecarSessionCatalog {
       return false
     }
     const previousRuntime = entry.runtime
+    entry.unsubscribeChat?.()
     entry.manager = manager
     entry.runtime = runtime
     entry.sessionVersion = loaded.version
     entry.modifiedAt = loaded.modifiedAt
     entry.messageCount = runtime.session.state?.messages?.length ?? entry.messageCount
     entry.persisted = true
+    this.bindChatUpdates(entry)
     try {
       await this.disposeRuntime(previousRuntime)
     } catch {
@@ -990,21 +1077,21 @@ export class SidecarSessionCatalog {
     let resolveAccepted!: () => void
     let rejectAccepted!: (err: Error) => void
     const accepted = new Promise<void>((resolve, reject) => { resolveAccepted = resolve; rejectAccepted = reject })
-    const run = prompt.call(entry.runtime.session, params.prompt, {
+    const runtime = entry.runtime
+    const run = Promise.resolve().then(() => prompt.call(runtime.session, params.prompt, {
       expandPromptTemplates: false,
       preflightResult: (ok) => {
         if (!ok) {
           rejectAccepted(new Error('chat prompt rejected'))
           return
         }
+        this.updateChatMetadata(entry)
         params.onAccepted?.()
         resolveAccepted()
       },
-    })
-    entry.chatRun = run.then(() => {
-      entry.modifiedAt = nowIso()
-      entry.messageCount = entry.runtime.session.state?.messages?.length || entry.messageCount
-    }, () => {}).finally(async () => {
+    }))
+    entry.chatRun = run.catch(() => {}).finally(async () => {
+      this.updateChatMetadata(entry)
       entry.chatRun = undefined
       try {
         await this.refreshEntryIfChanged(entry)
@@ -1018,7 +1105,7 @@ export class SidecarSessionCatalog {
     const canceled = new Promise<void>((_, reject) => {
       if (!params.signal) return
       const onAbort = () => {
-        void entry.runtime.session.abort().then(
+        void runtime.session.abort().then(
           () => reject(new Error('chat prompt canceled')),
           () => undefined,
         )
@@ -1139,8 +1226,11 @@ export class SidecarSessionCatalog {
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (!entry) throw new Error('session not active')
     await this.refreshEntryIfChanged(entry)
-    if (this.activeEntry(params.cwd, params.sessionId) !== entry) throw new Error('session is closing')
-    if (entry.chatReady) return entry
+    if (entry.closing || this.activeEntry(params.cwd, params.sessionId) !== entry) throw new Error('session is closing')
+    if (entry.chatReady) {
+        this.bindChatUpdates(entry)
+        return entry
+    }
     if (entry.runtimeTransition) {
       await entry.runtimeTransition
       if (entry.chatReady && this.activeEntry(params.cwd, params.sessionId) === entry) return entry
@@ -1171,6 +1261,7 @@ export class SidecarSessionCatalog {
       }
       entry.runtime = runtime
       entry.chatReady = true
+      this.bindChatUpdates(entry)
     })
     entry.runtimeTransition = transition
     try {
@@ -1207,8 +1298,8 @@ export interface PiChatMessage {
 
 // normalizeTextMessages exposes bounded text and redacted tool records. Raw SDK
 // messages, native call ids, mutation contents, commands, thinking, and images stay local.
-export function normalizeTextMessages(messages: unknown[], cwd = ''): PiChatMessage[] {
-  const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages)
+export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: unknown): PiChatMessage[] {
+    const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages, partial)
   const toolResults = new Map<string, { output?: string; isError: boolean }>()
   let remainingToolOutputBytes = MAX_TOOL_TRANSCRIPT_BYTES
   for (const message of visibleMessages) {
@@ -1243,22 +1334,25 @@ export function normalizeTextMessages(messages: unknown[], cwd = ''): PiChatMess
   return normalized
 }
 
-function visibleHistoryWindow(messages: unknown[]): { sourceOffset: number; visibleMessages: unknown[] } {
-  let visibleCount = 0
-  const minimumOffset = Math.max(0, messages.length - MAX_CHAT_HISTORY_SOURCE_RECORDS)
-  let sourceOffset = messages.length
-  for (let index = messages.length - 1; index >= minimumOffset; index -= 1) {
-    const message = messages[index]
-    if (message && typeof message === 'object') {
-      const role = (message as { role?: unknown }).role
-      if (role === 'user' || role === 'assistant') {
-        visibleCount += 1
-        if (visibleCount > MAX_CHAT_HISTORY_MESSAGES) break
-      }
+function visibleHistoryWindow(messages: unknown[], partial?: unknown): { sourceOffset: number; visibleMessages: unknown[] } {
+    let visibleCount = 0
+    const length = messages.length + (partial ? 1 : 0)
+    const minimumOffset = Math.max(0, length - MAX_CHAT_HISTORY_SOURCE_RECORDS)
+    let sourceOffset = length
+    for (let index = length - 1; index >= minimumOffset; index -= 1) {
+        const message = index === messages.length ? partial : messages[index]
+        if (message && typeof message === 'object') {
+            const role = (message as { role?: unknown }).role
+            if (role === 'user' || role === 'assistant') {
+                visibleCount += 1
+                if (visibleCount > MAX_CHAT_HISTORY_MESSAGES) break
+            }
+        }
+        sourceOffset = index
     }
-    sourceOffset = index
-  }
-  return { sourceOffset, visibleMessages: messages.slice(sourceOffset) }
+    const visibleMessages = messages.slice(sourceOffset)
+    if (partial) visibleMessages.push(partial)
+    return { sourceOffset, visibleMessages }
 }
 
 function normalizeToolCalls(content: unknown[], results: Map<string, { output?: string; isError: boolean }>, cwd: string, sourceIndex: number): PiToolCallResult[] {
@@ -1480,17 +1574,25 @@ export class PiBridge {
   private readonly caps: SidecarCapabilities
   private readonly catalog: SidecarSessionCatalog
   private readonly eventEpoch = randomBytes(24).toString('base64url')
-  private readonly eventSequences = new Map<string, number>()
+    private readonly pendingChatUpdates = new Map<string, {
+        timer?: ReturnType<typeof setTimeout>
+        queued: boolean
+        dirty: boolean
+        status: 'busy' | 'idle'
+    }>()
   private readonly eventSubscriptions = new Set<string>()
   private readonly sessionEventGenerations = new Map<string, number>()
   private readonly closedSessions = new Set<string>()
   private statusIndexSequence = 0
   private eventTail = Promise.resolve()
+    private statusUpdateQueued = false
+    private statusUpdateDirty = false
   private externalSessionPoll: ReturnType<typeof setInterval> | undefined
   private externalSessionPollRun: Promise<void> | undefined
 
-  constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false) {
+    constructor(sdkVersion: string, sdkPackage: string, catalog: SidecarSessionCatalog, chat = false, private readonly writeEvent: (frame: Frame) => void | Promise<void> = writeFrame) {
     this.catalog = catalog
+    this.catalog.setChatUpdateListener((sessionId, cwd) => this.queueChatReplacement(sessionId, cwd, 'busy', false))
     this.caps = {
       health: true,
       chat,
@@ -1520,6 +1622,9 @@ export class PiBridge {
   async dispose(): Promise<void> {
     this.stopExternalSessionPoll()
     this.eventSubscriptions.clear()
+    this.catalog.setChatUpdateListener(undefined)
+    for (const pending of this.pendingChatUpdates.values()) clearTimeout(pending.timer)
+    this.pendingChatUpdates.clear()
     await this.externalSessionPollRun
     await this.eventTail
   }
@@ -1575,6 +1680,8 @@ export class PiBridge {
           const key = activeKey(cwd, sessionId)
           this.sessionEventGenerations.set(key, (this.sessionEventGenerations.get(key) || 0) + 1)
           this.closedSessions.add(key)
+            clearTimeout(this.pendingChatUpdates.get(key)?.timer)
+            this.pendingChatUpdates.delete(key)
           let result: { ok: true; sessionId: string }
           try {
             result = await this.catalog.closeSession({ sessionId, cwd })
@@ -1592,9 +1699,9 @@ export class PiBridge {
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           if (!this.caps.chat) return { status: 501, ok: false, body: { error: 'chat unavailable' } }
           this.closedSessions.delete(activeKey(cwd, sessionId))
-          const history = await this.catalog.chatHistory({ sessionId, cwd, signal })
-          this.queueStatusIndexReplacement({ sessionId, cwd, status: history.status })
-          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence: this.eventSequences.get(activeKey(cwd, sessionId)) || 0 } } }
+          const { sequence, ...history } = await this.catalog.chatHistory({ sessionId, cwd, signal })
+            this.queueStatusIndexReplacement()
+          return { status: 200, ok: true, body: { ...history, cursor: { epoch: this.eventEpoch, sequence } } }
         }
         case 'chat.prompt': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
@@ -1658,7 +1765,11 @@ export class PiBridge {
             return { status: 400, ok: false, body: { error: 'valid subscriptionId is required' } }
           }
           this.eventSubscriptions.delete(subscriptionId)
-          if (this.eventSubscriptions.size === 0) this.stopExternalSessionPoll()
+          if (this.eventSubscriptions.size === 0) {
+              this.stopExternalSessionPoll()
+              for (const pending of this.pendingChatUpdates.values()) clearTimeout(pending.timer)
+              this.pendingChatUpdates.clear()
+          }
           return { status: 200, ok: true, body: { unsubscribed: true } }
         }
         case 'diagnostics.capabilities':
@@ -1674,56 +1785,82 @@ export class PiBridge {
     }
   }
 
-  private queueChatReplacement(sessionId: string, cwd: string, status: 'busy' | 'idle'): void {
-    if (this.eventSubscriptions.size === 0) return
-    const key = activeKey(cwd, sessionId)
-    if (this.closedSessions.has(key)) return
-    this.queueStatusIndexReplacement({ sessionId, cwd, status })
-    const generation = this.sessionEventGenerations.get(key) || 0
-    const sequence = (this.eventSequences.get(key) || 0) + 1
-    this.eventSequences.set(key, sequence)
-    this.eventTail = this.eventTail.then(async () => {
-      if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
-      try {
-        const { messages } = await this.catalog.chatHistory({ sessionId, cwd })
-        if (this.eventSubscriptions.size === 0 || this.closedSessions.has(key) || (this.sessionEventGenerations.get(key) || 0) !== generation) return
-        const body = { type: 'chat.replaced', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages }
-        let encoded = JSON.stringify({ kind: 'event', event: 'pi', body })
-        if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {
-          encoded = JSON.stringify({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } })
+    private queueChatReplacement(sessionId: string, cwd: string, status: 'busy' | 'idle', immediate = true): void {
+        if (this.eventSubscriptions.size === 0) return
+        const key = activeKey(cwd, sessionId)
+        if (this.closedSessions.has(key)) return
+        let pending = this.pendingChatUpdates.get(key)
+        if (!pending) {
+            pending = { queued: false, dirty: false, status }
+            this.pendingChatUpdates.set(key, pending)
         }
-        stdout.write(encoded + '\n')
-      } catch {
-        // A later snapshot repairs any advisory event failure.
-      }
-    })
-  }
-
-  private queueStatusIndexReplacement(override?: PiSessionStatusRef): void {
-    if (this.eventSubscriptions.size === 0) return
-    const refs = this.catalog.sessionStatuses(override)
-    if (refs.length > MAX_SESSION_STATUS_INDEX_ENTRIES) {
-      this.queueEventReset()
-      return
+        pending.status = status
+        pending.dirty = true
+        if (pending.queued) return
+        if (pending.timer && !immediate) return
+        clearTimeout(pending.timer)
+        pending.timer = undefined
+        if (!immediate) {
+            pending.timer = setTimeout(() => this.queueChatReplacement(sessionId, cwd, pending.status), CHAT_UPDATE_THROTTLE_MS)
+            pending.timer.unref()
+            return
+        }
+        pending.queued = true
+        const update = pending
+        const generation = this.sessionEventGenerations.get(key) || 0
+        const current = () => this.eventSubscriptions.size > 0 && !this.closedSessions.has(key)
+            && (this.sessionEventGenerations.get(key) || 0) === generation && this.pendingChatUpdates.get(key) === update
+        this.eventTail = this.eventTail.catch(() => undefined).then(async () => {
+            if (!current()) return
+            update.dirty = false
+            try {
+                const { messages, status, sequence } = await this.catalog.chatHistory({ sessionId, cwd })
+                let frame: Frame = { kind: 'event', event: 'pi', body: { type: 'chat.replaced', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages } }
+                if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > 256 << 10) {
+                    frame = { kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } }
+                }
+                if (!current()) return
+                await this.writeEvent(frame)
+            } catch {
+                if (!current()) return
+                const sequence = this.catalog.invalidateChatSnapshot(cwd, sessionId)
+                const status = this.catalog.activeEntry(cwd, sessionId)?.chatRun ? 'busy' : 'idle'
+                await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } })
+            }
+            this.queueStatusIndexReplacement()
+        }).catch(() => {
+            // A broken transport cannot deliver content; keep later queue work usable.
+        }).finally(() => {
+            if (!current()) return
+            update.queued = false
+            if (update.dirty) this.queueChatReplacement(sessionId, cwd, update.status, update.status === 'idle')
+            else this.pendingChatUpdates.delete(key)
+        })
     }
-    const sequence = ++this.statusIndexSequence
-    const body = { type: 'session-status-index.replaced', epoch: this.eventEpoch, sequence, refs }
-    const encoded = JSON.stringify({ kind: 'event', event: 'pi-session-status-index', body })
-    if (Buffer.byteLength(encoded, 'utf8') > 256 << 10) {
-      this.queueEventReset()
-      return
-    }
-    this.eventTail = this.eventTail.then(() => {
-      if (this.eventSubscriptions.size > 0) stdout.write(encoded + '\n')
-    })
-  }
 
-  private queueEventReset(): void {
-    const encoded = JSON.stringify({ kind: 'event', event: 'pi.reset', body: {} })
-    this.eventTail = this.eventTail.then(() => {
-      if (this.eventSubscriptions.size > 0) stdout.write(encoded + '\n')
-    })
-  }
+    private queueStatusIndexReplacement(): void {
+        if (this.eventSubscriptions.size === 0) return
+        this.statusUpdateDirty = true
+        if (this.statusUpdateQueued) return
+        this.statusUpdateQueued = true
+        this.eventTail = this.eventTail.catch(() => undefined).then(async () => {
+            this.statusUpdateDirty = false
+            if (this.eventSubscriptions.size === 0) return
+            const refs = this.catalog.sessionStatuses()
+            let frame: Frame = { kind: 'event', event: 'pi.reset', body: {} }
+            if (refs.length <= MAX_SESSION_STATUS_INDEX_ENTRIES) {
+                const body = { type: 'session-status-index.replaced', epoch: this.eventEpoch, sequence: ++this.statusIndexSequence, refs }
+                const replacement: Frame = { kind: 'event', event: 'pi-session-status-index', body }
+                if (Buffer.byteLength(JSON.stringify(replacement), 'utf8') <= 256 << 10) frame = replacement
+            }
+            await this.writeEvent(frame)
+        }).catch(() => {
+            // Transport recovery must not leave the coalesced status slot stuck.
+        }).finally(() => {
+            this.statusUpdateQueued = false
+            if (this.statusUpdateDirty) this.queueStatusIndexReplacement()
+        })
+    }
 
   private startExternalSessionPoll(): void {
     if (this.externalSessionPoll) return
@@ -1978,37 +2115,37 @@ function pathContained(root: string, candidate: string): boolean {
 }
 
 async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createModelRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
-  startReadyStage('sdk_import')
+    await startReadyStage('sdk_import')
   let mod: unknown
   try {
     mod = await import(EXPECTED_SDK_PACKAGE)
   } catch (err) {
-    finishReadyStage('sdk_import', 'failed')
+    await finishReadyStage('sdk_import', 'failed')
     fatal(`failed to import SDK: ${(err as Error).message}`)
   }
-  finishReadyStage('sdk_import', 'succeeded')
+    await finishReadyStage('sdk_import', 'succeeded')
 
-  startReadyStage('sdk_validate')
+    await startReadyStage('sdk_validate')
   const sdk = mod as SdkModule
   const required = ['createAgentSession', 'createAgentSessionRuntime', 'createAgentSessionServices', 'createAgentSessionFromServices', 'createReadTool', 'createGrepTool', 'createFindTool', 'createLsTool', 'createWriteTool', 'createEditTool', 'createBashTool', 'ModelRuntime', 'SessionManager', 'getAgentDir']
   for (const name of required) {
     const value = (mod as Record<string, unknown>)[name]
     if (typeof value !== 'function') {
-      finishReadyStage('sdk_validate', 'failed')
+        await finishReadyStage('sdk_validate', 'failed')
       fatal(`SDK export missing or not a function: ${name}`)
     }
   }
   const rawVersion = (mod as Record<string, unknown>).VERSION
   if (typeof rawVersion !== 'string') {
-    finishReadyStage('sdk_validate', 'failed')
+    await finishReadyStage('sdk_validate', 'failed')
     fatal('SDK VERSION is not a string')
   }
   const version: string = rawVersion
   if (version !== EXPECTED_SDK_VERSION) {
-    finishReadyStage('sdk_validate', 'failed')
+    await finishReadyStage('sdk_validate', 'failed')
     fatal(`SDK version mismatch: expected ${EXPECTED_SDK_VERSION}, got ${version}`)
   }
-  finishReadyStage('sdk_validate', 'succeeded')
+    await finishReadyStage('sdk_validate', 'succeeded')
   const SessionManager = sdk.SessionManager
   // buildCredentialStore returns a minimal in-memory CredentialStore that never
   // reads auth.json and never executes command-backed API keys. Catalog-only
@@ -2031,7 +2168,7 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
   // initial catalog/availability refresh, then reused for every session. Because
   // it never opens auth.json, command-backed keys cannot be executed by
   // catalog-only request paths.
-  startReadyStage('model_runtime_create')
+    await startReadyStage('model_runtime_create')
   let sharedModelRuntime: unknown
   try {
     sharedModelRuntime = await (sdk.ModelRuntime as {
@@ -2047,7 +2184,7 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
       modelsPath: null,
     })
   } catch (err) {
-    finishReadyStage('model_runtime_create', 'failed')
+    await finishReadyStage('model_runtime_create', 'failed')
     throw err
   }
 
@@ -2103,10 +2240,10 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
       modelsPath: staticChatModelsPath(join(sdk.getAgentDir(), 'models.json')),
     })
   } catch (err) {
-    finishReadyStage('model_runtime_create', 'failed')
+    await finishReadyStage('model_runtime_create', 'failed')
     throw err
   }
-  finishReadyStage('model_runtime_create', 'succeeded')
+    await finishReadyStage('model_runtime_create', 'succeeded')
   return {
     version,
     pkg: EXPECTED_SDK_PACKAGE,
@@ -2196,28 +2333,81 @@ export function createStaticCredentialStore(authPath: string): {
   }
 }
 
-function writeFrame(frame: Frame | ToolRequestFrame | ToolCancelFrame): void {
-  stdout.write(JSON.stringify(frame) + '\n')
+export function createFrameWriter(output: Writable): (frame: Frame | ToolRequestFrame | ToolCancelFrame) => Promise<void> {
+    let tail = Promise.resolve()
+    let pendingBytes = 0
+    let pendingFrames = 0
+    return (frame) => {
+        const line = JSON.stringify(frame) + '\n'
+        const bytes = Buffer.byteLength(line, 'utf8')
+        if (pendingFrames >= MAX_PENDING_OUTPUT_FRAMES || pendingBytes + bytes > MAX_PENDING_OUTPUT_BYTES) {
+            return Promise.reject(new Error('output_queue_full'))
+        }
+        pendingBytes += bytes
+        pendingFrames++
+        // Every producer shares this FIFO, including results and reverse tool frames.
+        const run = tail.then(() => new Promise<void>((resolve, reject) => {
+            let written = false
+            let drained = false
+            const cleanup = () => {
+                output.off('drain', onDrain)
+                output.off('error', onError)
+                output.off('close', onClose)
+            }
+            const finish = () => {
+                if (!written || !drained) return
+                cleanup()
+                resolve()
+            }
+            const onDrain = () => { drained = true; finish() }
+            const onError = () => { cleanup(); reject(new Error('output_unavailable')) }
+            const onClose = () => { cleanup(); reject(new Error('output_closed')) }
+            if (output.destroyed || output.writableEnded) {
+                onClose()
+                return
+            }
+            output.on('drain', onDrain)
+            output.on('error', onError)
+            output.on('close', onClose)
+            try {
+                drained = output.write(line, (error) => {
+                    // Writable emits 'error' after an unsuccessful write callback.
+                    if (error) return
+                    written = true
+                    finish()
+                })
+                finish()
+            } catch {
+                onError()
+            }
+        })).finally(() => {
+            pendingBytes -= bytes
+            pendingFrames--
+        })
+        tail = run.catch(() => undefined)
+        return run
+    }
 }
 
-function startReadyStage(readyStage: ReadyStage): void {
-  writeFrame({ kind: 'diagnostic', event: 'ready_stage', readyStage, outcome: 'started' })
+const writeFrame = createFrameWriter(stdout)
+
+function startReadyStage(readyStage: ReadyStage): Promise<void> {
+    return writeFrame({ kind: 'diagnostic', event: 'ready_stage', readyStage, outcome: 'started' })
 }
 
-function finishReadyStage(readyStage: ReadyStage, outcome: Exclude<ReadyStageOutcome, 'started'>): void {
-  writeFrame({ kind: 'diagnostic', event: 'ready_stage', readyStage, outcome })
+function finishReadyStage(readyStage: ReadyStage, outcome: Exclude<ReadyStageOutcome, 'started'>): Promise<void> {
+    return writeFrame({ kind: 'diagnostic', event: 'ready_stage', readyStage, outcome })
 }
 
 // writeResultFrame writes a result frame, bounding the serialized line. If the
 // result body is too large to emit safely, it emits a small correlated error
 // frame instead (E10).
-function writeResultFrame(id: string, ok: boolean, status: number, body: unknown): void {
+function writeResultFrame(id: string, ok: boolean, status: number, body: unknown, write: (frame: Frame) => Promise<void> = writeFrame): Promise<void> {
   const frame: Frame = { kind: 'result', id, ok, status, body }
   if (Buffer.byteLength(JSON.stringify(frame), 'utf8') > MAX_RESULT_LINE_BYTES) {
-    writeFrame({ kind: 'error', id, error: 'result too large' })
-    return
+    return write({ kind: 'error', id, error: 'result too large' })
   }
-  writeFrame(frame)
+    return write(frame)
 }
 
 interface RequestFrame {
@@ -2266,29 +2456,31 @@ const MAX_PENDING_REQUESTS = 64
 // the matching controller immediately, without waiting for the queue. The
 // returned promise resolves only after the queue drains, so callers awaiting it
 // (before EOF disposeAll) see all in-flight work settle.
-async function readLines(bridge: PiBridge, broker: ToolBroker): Promise<void> {
-  const rl = createInterface({ input: stdin, terminal: false, crlfDelay: Infinity })
+export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBroker, input: Readable = stdin, write: (frame: Frame) => Promise<void> = writeFrame): Promise<void> {
+    const rl = createInterface({ input, terminal: false, crlfDelay: Infinity })
   const controllers = new Map<string, AbortController>()
   let queue: Promise<void> = Promise.resolve()
   const running = new AbortController()
   const pending = { count: 0 }
+    let readFailed = false
+    try {
   for await (const line of rl) {
     if (running.signal.aborted) break
     if (line.length === 0) continue
     if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
-      writeFrame({ kind: 'error', error: 'line too long' })
+        await write({ kind: 'error', error: 'line too long' })
       continue
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
     } catch {
-      writeFrame({ kind: 'error', id: undefined, error: 'malformed request' })
+        await write({ kind: 'error', id: undefined, error: 'malformed request' })
       continue
     }
     if (asRecord(parsed)?.type === 'tool_result') {
       const outcome = broker.handleResult(parsed)
-      if (outcome !== 'settled') writeFrame({ kind: 'error', error: outcome === 'unknown' ? 'unknown tool result' : 'malformed tool result' })
+        if (outcome !== 'settled') await write({ kind: 'error', error: outcome === 'unknown' ? 'unknown tool result' : 'malformed tool result' })
       continue
     }
     if (isCancelFrame(parsed)) {
@@ -2306,22 +2498,22 @@ async function readLines(bridge: PiBridge, broker: ToolBroker): Promise<void> {
     }
     if (!isRequestFrame(parsed)) {
       const id = asRecord(parsed)?.id as string | undefined
-      writeFrame({ kind: 'error', id, error: 'malformed request' })
+        await write({ kind: 'error', id, error: 'malformed request' })
       continue
     }
     if (typeof parsed.operation !== 'string' || parsed.operation === '') {
-      writeFrame({ kind: 'error', id: parsed.id, error: 'malformed request' })
+        await write({ kind: 'error', id: parsed.id, error: 'malformed request' })
       continue
     }
     if (controllers.has(parsed.id)) {
       // A request with this id is already in flight; reject the duplicate so a
       // stale controller is never silently overwritten.
-      writeFrame({ kind: 'error', id: parsed.id, error: 'duplicate request id' })
+        await write({ kind: 'error', id: parsed.id, error: 'duplicate request id' })
       continue
     }
     if (pending.count >= MAX_PENDING_REQUESTS) {
       // Bounded queue: refuse rather than accumulate unbounded in-flight state.
-      writeFrame({ kind: 'error', id: parsed.id, error: 'too many pending requests' })
+        await write({ kind: 'error', id: parsed.id, error: 'too many pending requests' })
       continue
     }
     const controller = new AbortController()
@@ -2338,17 +2530,17 @@ async function readLines(bridge: PiBridge, broker: ToolBroker): Promise<void> {
           // Canceled before dispatch: emit one correlated terminal canceled
           // frame (status 499 / code "canceled") instead of returning
           // silently, so the reader's cancel bookkeeping can settle.
-          writeFrame({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+            await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
           return
         }
         const { status, body, ok } = await bridge.handle(op, params, controller.signal)
         if (controller.signal.aborted) {
           // Canceled during/after handling: the operation was aborted; emit one
           // correlated terminal canceled frame so the reader can settle.
-          writeFrame({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
+            await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
           return
         }
-        writeResultFrame(id, ok, status, body)
+        await writeResultFrame(id, ok, status, body, write)
       } finally {
         // Release the reservation exactly once, and only if this exact
         // controller still owns the id (a newer duplicate must not be
@@ -2360,14 +2552,25 @@ async function readLines(bridge: PiBridge, broker: ToolBroker): Promise<void> {
         }
       }
     })
+    void queue.catch(() => {
+        running.abort()
+        rl.close()
+    })
   }
-  running.abort()
-  controllers.forEach((ctl) => ctl.abort())
-  controllers.clear()
-  broker.shutdown()
-  // Await the serialized queue so in-flight request handling settles before the
-  // caller disposes the catalog on EOF.
-  await queue
+    } catch (error) {
+        readFailed = true
+        throw error
+    } finally {
+        running.abort()
+        controllers.forEach((ctl) => ctl.abort())
+        controllers.clear()
+        broker.shutdown()
+        rl.close()
+        // Drain on every exit, without replacing a read/write error with a later
+        // cancellation-result write failure from the execution queue.
+        if (readFailed) await queue.catch(() => undefined)
+        else await queue
+    }
 }
 
 async function main(): Promise<void> {
@@ -2380,18 +2583,18 @@ async function main(): Promise<void> {
   catalog.setModelRuntimeFactory(createModelRuntimeFactory)
   const bridge = new PiBridge(version, pkg, catalog, true)
 
-  startReadyStage('ready_write')
+    await startReadyStage('ready_write')
   try {
-    writeFrame({
+    await writeFrame({
       kind: 'ready',
       version: process.version,
       sdkVersion: version,
       capabilities: bridge.capabilities,
       protocolVersion: SIDE_PROTOCOL_VERSION,
     })
-    finishReadyStage('ready_write', 'succeeded')
+    await finishReadyStage('ready_write', 'succeeded')
   } catch (err) {
-    finishReadyStage('ready_write', 'failed')
+    await finishReadyStage('ready_write', 'failed')
     throw err
   }
 

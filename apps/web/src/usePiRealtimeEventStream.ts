@@ -2,10 +2,10 @@ import { useEffect, useRef, type MutableRefObject } from "react";
 import { isValidPiSessionId, listPiApprovals, piEventsURL, supportsPi, type BackendKind, type PiApprovalEvent } from "./api";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { isDefinitivePiApprovalError } from "./piApprovalErrors";
-import { parsePiChatReplacement, piChatMessagesToBundles, type PiChatReplacement } from "./piEvent";
+import { parsePiChatReplacement, type PiChatReplacement } from "./piEvent";
+import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 import { getSessionProjectInfo } from "./pending";
 import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmissionInFlight, piPromptGeneration, settlePiPromptSubmission } from "./piPromptTracking";
-import { sessionKey } from "./sessionKeys";
 import { type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
@@ -22,7 +22,7 @@ type UsePiRealtimeEventStreamOptions = {
   activeProjectPathRef: MutableRefObject<string>;
   setEventState: (state: "offline" | "connecting" | "live" | "reconnecting") => void;
   setSessionStatus: (status: "unknown" | "idle" | "busy" | "retry" | "attention") => void;
-  refreshSnapshot: () => Promise<EventCursor>;
+   refreshSnapshot: () => Promise<EventCursor | undefined | void>;
   scrollMessagesToEndIfNearBottom: () => void;
   notifyTaskCompleted: (sessionId: string) => void;
   onApprovalDiscovered?: (approval: PendingPiApproval) => void;
@@ -67,6 +67,10 @@ export function usePiRealtimeEventStream({
     let bufferedBytes = 0;
     let snapshotInFlight = false;
     let snapshotQueued = false;
+    let snapshotRequired: EventCursor | undefined;
+    let connectionGeneration = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 250;
     let approvalCursor: EventCursor | undefined;
     let approvalBuffered: Array<{ replacement: PiApprovalEvent; bytes: number }> = [];
     let approvalBufferedBytes = 0;
@@ -76,10 +80,13 @@ export function usePiRealtimeEventStream({
     const trustedDeviceId = selectedDeviceId;
     const trustedSessionId = selectedSessionId;
     const trustedUserId = currentUserId;
+    const scope = capturePiChatRequest(trustedUserId, trustedDeviceId, trustedSessionId);
+    if (!isPiChatScopeCurrent(scope)) return;
     const isCurrent = () => !cancelled
       && selectedDeviceIdRef.current === trustedDeviceId
       && selectedSessionIdRef.current === trustedSessionId
-      && useWebStore.getState().currentUserId === trustedUserId;
+      && useWebStore.getState().currentUserId === trustedUserId
+      && isPiChatScopeCurrent(scope);
     const setRuntimeStatus = (status: "busy" | "idle") => {
       const store = useWebStore.getState();
       const projectPath = getSessionProjectInfo(store.sessionProjectIndex, trustedSessionId, trustedDeviceId)?.projectPath
@@ -88,20 +95,24 @@ export function usePiRealtimeEventStream({
     };
     const applyReplacement = (replacement: PiChatReplacement) => {
       if (!isCurrent() || !cursor || replacement.epoch !== cursor.epoch || replacement.sequence !== cursor.sequence + 1) return false;
-      cursor = { epoch: replacement.epoch, sequence: replacement.sequence };
-      const messages = piChatMessagesToBundles(replacement.messages);
-      const store = useWebStore.getState();
-      store.setSessionMessageCache(sessionKey(trustedDeviceId, trustedSessionId), messages);
-      store.setMessages(messages);
-      setSessionStatusRef.current(replacement.status);
-      setRuntimeStatus(replacement.status);
-      const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
-      if (replacement.status === "busy" && promptSubmission) {
-        settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, replacement);
+      if (!commitPiChatSnapshot(trustedUserId, trustedDeviceId, trustedSessionId, replacement, { select: true })) {
+          cursor = getPiChatCursor(trustedUserId, trustedDeviceId, trustedSessionId);
+          if (cursor?.status) setSessionStatusRef.current(cursor.status);
+          if (!cursor || cursor.epoch !== replacement.epoch || cursor.sequence < replacement.sequence) return false;
+      } else {
+          cursor = replacement;
       }
-      if (replacement.status === "idle"
+      const status = cursor.status;
+      if (!status) return false;
+      setSessionStatusRef.current(status);
+      setRuntimeStatus(status);
+      const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
+      if (status === "busy" && promptSubmission) {
+        settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, cursor);
+      }
+      if (status === "idle"
         && !isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId)
-        && isPiCompletionAfterFloor(trustedUserId, trustedDeviceId, trustedSessionId, replacement)) {
+        && isPiCompletionAfterFloor(trustedUserId, trustedDeviceId, trustedSessionId, cursor)) {
         notifyTaskCompletedRef.current(trustedSessionId);
       }
       scrollMessagesRef.current();
@@ -201,14 +212,30 @@ export function usePiRealtimeEventStream({
         snapshotQueued = true;
         return;
       }
+      if (retryTimer !== undefined) return;
       snapshotInFlight = true;
       snapshotQueued = false;
+      const generation = connectionGeneration;
+      const bufferedAtStart = new Set(buffered);
+      const requiredAtStart = snapshotRequired;
       const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
       const protectedAtStart = isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId);
       const promptGeneration = piPromptGeneration(trustedUserId, trustedDeviceId, trustedSessionId);
       try {
         const boundary = await refreshSnapshotRef.current();
-        if (!isCurrent() || !boundary.epoch || boundary.sequence < 0) return;
+        if (!isCurrent()) return;
+        if (generation !== connectionGeneration || !boundary || !/^[A-Za-z0-9_-]{16,128}$/.test(boundary.epoch) || !Number.isSafeInteger(boundary.sequence) || boundary.sequence < 0) {
+            snapshotQueued = true;
+            setEventState("reconnecting");
+            return;
+        }
+        if (snapshotRequired && (requiredAtStart !== snapshotRequired
+            || (boundary.epoch === snapshotRequired.epoch && boundary.sequence < snapshotRequired.sequence))) {
+            snapshotQueued = true;
+            setEventState("reconnecting");
+            return;
+        }
+        snapshotRequired = undefined;
         cursor = boundary;
         let settledPrompt = false;
         if (promptSubmission) {
@@ -216,28 +243,42 @@ export function usePiRealtimeEventStream({
         }
         const generationStable = piPromptGeneration(trustedUserId, trustedDeviceId, trustedSessionId) === promptGeneration;
         const unprotected = !isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId);
-        if (boundary.status === "idle" && (settledPrompt
-          || (unprotected && generationStable && (!protectedAtStart || Boolean(promptSubmission))))) {
-          notifyTaskCompletedRef.current(trustedSessionId);
-        }
         const replay = buffered;
         buffered = [];
         bufferedBytes = 0;
-        for (const { replacement, bytes } of replay) {
-          if (replacement.epoch !== cursor.epoch || replacement.sequence <= cursor.sequence) continue;
+        for (const [index, item] of replay.entries()) {
+          const { replacement } = item;
+          if (replacement.epoch === cursor.epoch && replacement.sequence <= cursor.sequence) continue;
+          if (replacement.epoch !== cursor.epoch && bufferedAtStart.has(item)) continue;
           if (!applyReplacement(replacement)) {
-            queueReplacement(replacement, bytes);
+            for (const pending of replay.slice(index)) queueReplacement(pending.replacement, pending.bytes);
             cursor = undefined;
             snapshotQueued = true;
             break;
           }
         }
-        if (cursor) setEventState("live");
+        if (cursor && !snapshotQueued) {
+            retryDelay = 250;
+            setEventState("live");
+            if (cursor === boundary && boundary.status === "idle" && (settledPrompt
+                || (unprotected && generationStable && (!protectedAtStart || Boolean(promptSubmission))))) {
+                notifyTaskCompletedRef.current(trustedSessionId);
+            }
+        }
       } catch {
-        if (isCurrent()) setEventState("reconnecting");
+        if (isCurrent()) {
+            snapshotQueued = true;
+            setEventState("reconnecting");
+        }
       } finally {
         snapshotInFlight = false;
-        if (snapshotQueued && isCurrent()) void refreshAuthoritativeSnapshot();
+        if (snapshotQueued && isCurrent() && retryTimer === undefined) {
+            retryTimer = setTimeout(() => {
+                retryTimer = undefined;
+                void refreshAuthoritativeSnapshot();
+            }, retryDelay);
+            retryDelay = Math.min(retryDelay * 2, 8000);
+        }
       }
     };
 
@@ -245,6 +286,9 @@ export function usePiRealtimeEventStream({
     const source = new EventSource(piEventsURL(trustedDeviceId, trustedSessionId), { withCredentials: true });
     source.addEventListener("connected", () => {
       if (!isCurrent()) return;
+      connectionGeneration++;
+      invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
+      snapshotRequired = undefined;
       cursor = undefined;
       buffered = [];
       bufferedBytes = 0;
@@ -266,16 +310,16 @@ export function usePiRealtimeEventStream({
         return;
       }
       const bytes = new TextEncoder().encode(data).byteLength;
+      if (cursor?.epoch === replacement.epoch && (replacement.sequence < cursor.sequence
+          || (replacement.sequence === cursor.sequence && replacement.type === "chat.replaced"))) return;
       if (replacement.type === "chat.resync") {
+        if (snapshotRequired?.epoch === replacement.epoch && replacement.sequence <= snapshotRequired.sequence) return;
+        snapshotRequired = replacement;
+        invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
         setRuntimeStatus(replacement.status);
         const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);
         if (replacement.status === "busy" && promptSubmission) {
           settlePiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId, promptSubmission, replacement);
-        }
-        if (replacement.status === "idle"
-          && !isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId)
-          && isPiCompletionAfterFloor(trustedUserId, trustedDeviceId, trustedSessionId, replacement)) {
-          notifyTaskCompletedRef.current(trustedSessionId);
         }
         cursor = undefined;
         buffered = [];
@@ -285,6 +329,7 @@ export function usePiRealtimeEventStream({
       }
       if (snapshotInFlight || !cursor) {
         queueReplacement(replacement, bytes);
+        if (!snapshotInFlight) void refreshAuthoritativeSnapshot();
         return;
       }
       if (!applyReplacement(replacement)) {
@@ -324,6 +369,8 @@ export function usePiRealtimeEventStream({
     });
     source.onerror = () => {
       if (!isCurrent()) return;
+      connectionGeneration++;
+      invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       cursor = undefined;
       buffered = [];
       bufferedBytes = 0;
@@ -333,9 +380,12 @@ export function usePiRealtimeEventStream({
       approvalSnapshotGeneration++;
       void refreshApprovalSnapshot();
       setEventState("reconnecting");
+      void refreshAuthoritativeSnapshot();
     };
     return () => {
       cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+      invalidatePiChatRequests(trustedUserId, trustedDeviceId, trustedSessionId);
       source.close();
     };
   }, [auth, backendKind, currentUserId, selectedDeviceId, selectedSessionId, selectedDeviceIdRef, selectedSessionIdRef, setEventState]);

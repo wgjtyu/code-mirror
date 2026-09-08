@@ -145,6 +145,7 @@ export function RecentDeviceSessionsPanel({
                 : cached[key];
               const latest = messages
                 ?.slice()
+                .reverse()
                 .sort(
                   (a, b) => messageActivityTime(b) - messageActivityTime(a),
                 )[0];

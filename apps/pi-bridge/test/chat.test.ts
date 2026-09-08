@@ -329,7 +329,7 @@ test('bridge chat operations use prompt preflight and abort the chat runtime', a
   const history = await bridge.handle('chat.history', { cwd: '/work/proj', sessionId: 'pi_chat' })
   assert.deepEqual((history.body as { messages: Array<{ id: string; role: string; text: string; createdAt: string }> }).messages.map(({ id: _id, ...message }) => message), [{ role: 'user', text: 'earlier', createdAt: '1970-01-01T00:00:00.005Z' }])
   assert.match((history.body as { cursor: { epoch: string } }).cursor.epoch, /^[A-Za-z0-9_-]{16,128}$/)
-  assert.equal((history.body as { cursor: { sequence: number } }).cursor.sequence, 0)
+    assert.equal((history.body as { cursor: { sequence: number } }).cursor.sequence, 1)
 
   const prompt = await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: '/literal prompt' })
   assert.deepEqual(prompt.body, { accepted: true })
@@ -548,6 +548,8 @@ test('close invalidates delayed bridge settlement events', async () => {
   let settleRun!: () => void
   let releaseHistory!: () => void
   let historyCalls = 0
+    let snapshotStarted!: () => void
+    const started = new Promise<void>((resolve) => { snapshotStarted = resolve })
   catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
   catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
   catalog.setChatRuntimeFactory(async () => ({
@@ -564,13 +566,17 @@ test('close invalidates delayed bridge settlement events', async () => {
   const originalHistory = catalog.chatHistory.bind(catalog)
   catalog.chatHistory = async (params) => {
     historyCalls++
-    if (historyCalls === 1) await new Promise<void>((resolve) => { releaseHistory = resolve })
+    if (historyCalls === 1) {
+        snapshotStarted()
+        await new Promise<void>((resolve) => { releaseHistory = resolve })
+    }
     return originalHistory(params)
   }
   const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
   await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })
   await bridge.handle('session.create', { cwd: '/work/proj' })
   await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'hello' })
+    await started
   const acceptedHistory = await bridge.handle('chat.history', { cwd: '/work/proj', sessionId: 'pi_chat' })
   assert.equal((acceptedHistory.body as { status: string }).status, 'busy')
   assert.equal((acceptedHistory.body as { cursor: { sequence: number } }).cursor.sequence, 1)

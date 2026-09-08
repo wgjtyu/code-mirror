@@ -4,6 +4,8 @@ import { listPiApprovals } from "./api";
 import { type PendingPermission, useWebStore } from "./store";
 import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
+import { subscribePiSessionActivity } from "./piSessionActivity";
+import { capturePiChatRequest, commitPiChatSnapshot } from "./piChatCache";
 
 vi.mock("./api", async (importOriginal) => {
     const actual = await importOriginal<typeof import("./api")>();
@@ -28,6 +30,7 @@ function deferred<T>() {
 
 describe("useAccountInteractionEvents", () => {
     const sources: TestEventSource[] = [];
+    let unsubscribeActivity: (() => void) | undefined;
 
     class TestEventSource extends EventTarget {
         readonly close = vi.fn();
@@ -48,8 +51,61 @@ describe("useAccountInteractionEvents", () => {
     });
 
     afterEach(() => {
+        unsubscribeActivity?.();
+        unsubscribeActivity = undefined;
         cleanup();
         vi.unstubAllGlobals();
+    });
+
+    it("publishes only authorized deduplicated content hints, not status reads", () => {
+        const activity = vi.fn();
+        unsubscribeActivity = subscribePiSessionActivity(activity);
+        renderHook(() => useAccountInteractionEvents({ auth: "authenticated", applyOpencodeInteractionEvent: vi.fn(), notifyPiApprovalRequested: vi.fn() }));
+        act(() => sources[0].dispatchEvent(message("scope_replaced", {
+            scopes: [{ backend: "pi", deviceId: "dev_pi", projectId: "proj_a" }],
+        })));
+        activity.mockClear();
+        const frame = { backend: "pi", deviceId: "dev_pi", projectId: "proj_a", projectPath: "pi-project:proj_a", sessionId: "pis_a", epoch, sequence: 3, status: "idle" };
+        act(() => {
+            sources[0].dispatchEvent(message("pi_session_activity", { ...frame, projectId: "proj_b", projectPath: "pi-project:proj_b" }));
+            sources[0].dispatchEvent(message("pi_session_activity", { ...frame, deviceId: "dev_other" }));
+            sources[0].dispatchEvent(message("pi_session_activity", { ...frame, projectPath: "/private" }));
+            sources[0].dispatchEvent(message("pi_session_activity", { ...frame, sequence: 0 }));
+            sources[0].dispatchEvent(message("pi_session_activity", { ...frame, epoch: "bad" }));
+        });
+        expect(activity).not.toHaveBeenCalled();
+        act(() => {
+            sources[0].dispatchEvent(message("pi_session_activity", frame));
+            sources[0].dispatchEvent(message("pi_session_activity", frame));
+            sources[0].dispatchEvent(message("pi_session_activity", { ...frame, sequence: 2 }));
+        });
+        expect(activity).toHaveBeenCalledTimes(1);
+        expect(activity).toHaveBeenCalledWith({ userId: "usr_1", deviceId: "dev_pi", projectId: "proj_a", sessionId: "pis_a", epoch, sequence: 3, status: "idle" });
+        act(() => sources[0].dispatchEvent(message("pi_session_activity", { ...frame, sequence: 4 })));
+        expect(activity).toHaveBeenCalledTimes(2);
+        act(() => sources[0].dispatchEvent(message("pi_session_status", {
+            backend: "pi", deviceId: "dev_pi", type: "session-status-index.replaced", epoch, sequence: 9, refs: [],
+        })));
+        expect(activity).toHaveBeenCalledTimes(2);
+    });
+
+    it("invalidates uncached in-flight history on scope loss and revalidates Recent on reconnect", () => {
+        useWebStore.setState({ devices: [{ id: "dev_pi", backendKind: "pi", online: true } as import("./api").Device] });
+        const activity = vi.fn();
+        unsubscribeActivity = subscribePiSessionActivity(activity);
+        renderHook(() => useAccountInteractionEvents({ auth: "authenticated", applyOpencodeInteractionEvent: vi.fn(), notifyPiApprovalRequested: vi.fn() }));
+        act(() => sources[0].dispatchEvent(message("scope_replaced", { scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }] })));
+        const request = capturePiChatRequest("usr_1", "dev_pi", "pis_a");
+        act(() => sources[0].dispatchEvent(message("scope_replaced", { scopes: [] })));
+        expect(commitPiChatSnapshot("usr_1", "dev_pi", "pis_a", { epoch, sequence: 1, status: "idle", messages: [{ id: "pim_a", role: "assistant", text: "late private content", createdAt: new Date().toISOString() }] }, { request })).toBe(false);
+        expect(useWebStore.getState().messagesBySessionKey["dev_pi:pis_a"]).toBeUndefined();
+        act(() => sources[0].dispatchEvent(message("scope_replaced", { scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }] })));
+        activity.mockClear();
+        act(() => sources[0].dispatchEvent(message("source_ready", { backend: "pi", deviceId: "dev_pi" })));
+        expect(activity).toHaveBeenCalledWith({ userId: "usr_1", deviceId: "dev_pi", reset: true });
+        activity.mockClear();
+        act(() => sources[0].dispatchEvent(message("source_refresh", { backend: "pi", deviceId: "dev_other" })));
+        expect(activity).not.toHaveBeenCalled();
     });
 
     it("opens one account stream and overwrites an untrusted OpenCode payload device", async () => {

@@ -127,6 +127,7 @@ import { useDeviceLifecycleActions } from "./useDeviceLifecycleActions";
 import { useSessionDeletion } from "./useSessionDeletion";
 import { SessionDeletionModal } from "./SessionDeletionModal";
 import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
+import { usePiRecentSessions } from "./usePiRecentSessions";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -574,6 +575,20 @@ export function App() {
   });
   refreshSessionResourcesRef.current = refreshSessionResources;
 
+    usePiRecentSessions({
+        auth,
+        userId: currentUser?.id || "",
+        deviceIds: currentRoute?.name === "devices" ? devices.map((device) => device.id)
+            : currentRoute?.name === "recentSessions" || (currentRoute?.name === "projects" && !isMobileConsole)
+                ? [currentRoute.deviceId] : [],
+        projectResources,
+        sessionResources,
+        projectsAuthoritativelyFetched,
+        sessionsAuthoritativelyFetched,
+        refreshProjectResources,
+        refreshSessionResources,
+    });
+
   const routedSessionIdentity = (() => {
     const route = currentRoute;
     if (
@@ -655,7 +670,11 @@ export function App() {
   const recentActivationRef = useRef({ identity: "", key: 0, controller: null as AbortController | null });
   const previousEventStateRef = useRef(eventState);
   const discoverRecentDeviceSessionsRef = useRef(discoverRecentDeviceSessions);
-  discoverRecentDeviceSessionsRef.current = discoverRecentDeviceSessions;
+    discoverRecentDeviceSessionsRef.current = (deviceId, options) => {
+        // Pure Pi Recent discovery is owned by the bounded activity scheduler.
+        if (devices.find((device) => device.id === deviceId)?.backendKind === "pi") return Promise.resolve(true);
+        return discoverRecentDeviceSessions(deviceId, options);
+    };
   const recentDiscoveryKeyFor = (deviceId: string) => {
     const ids = projectResources
       .filter((project) => project.deviceId === deviceId)

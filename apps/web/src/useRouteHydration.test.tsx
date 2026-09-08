@@ -45,6 +45,10 @@ afterEach(() => {
 
 describe("route session cache revalidation", () => {
   it("hydrates a Pi chat route with its Pi session and chat history", async () => {
+    useWebStore.setState({
+        currentUserId: "user-pi",
+        devices: [{ ...device, backendKind: "pi", revoked: false, online: true, createdAt: "" }],
+    });
     const fetchMock = mockFetch([
       {
         path: "/api/devices/dev_1/coding-agent",
@@ -68,6 +72,8 @@ describe("route session cache revalidation", () => {
       [],
       [],
       { devices: [{ ...device, backendKind: "pi" }], devicesLoaded: true },
+      false,
+      { currentUserId: "user-pi" },
     );
 
     await waitFor(() => expect(useWebStore.getState().messages).toHaveLength(1));

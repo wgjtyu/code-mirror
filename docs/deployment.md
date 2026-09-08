@@ -70,6 +70,18 @@ when available, one hybrid device:
 12. Confirm Cloud logs and browser-persisted storage contain no approval path,
     command, file content, shell output, native Pi session ID, or raw workspace
     filesystem identity.
+13. While a Pi answer is streaming, confirm partial text appears before completion.
+    Leave the chat and verify its Recent preview, activity time and order update
+    without reopening it. Repeat from the device list, device Recent and Projects,
+    including an update on a different device.
+14. Fail the first chat history request, then restore connectivity without sending
+    another prompt. Confirm the chat recovers automatically. Revoke shared access
+    during a pending preview request and confirm its late response is not shown.
+15. Inspect `pi_session_activity` frames on the account stream: they must contain
+    only canonical identity, cursor and status, never bodies or native paths.
+    History/status reads must not cause a continuous request loop. Hide the page
+    and confirm Recent polling stops. Full streaming requires the updated Agent
+    bridge as well as Cloud/Web; older bridges retain history revalidation.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 

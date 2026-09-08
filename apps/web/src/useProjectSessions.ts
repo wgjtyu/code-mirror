@@ -23,7 +23,7 @@ import {
   supportsPi,
   updateSessionPreference,
 } from "./api";
-import { piChatMessagesToBundles } from "./piEvent";
+import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, isPiChatScopeCurrent } from "./piChatCache";
 import { getCachedSessionMessages } from "./messageCacheDb";
 import type { RefreshPendingPermissionsOptions } from "./usePendingInteractions";
 import { useWebStore } from "./store";
@@ -2118,6 +2118,8 @@ export function useProjectSessions({
       sessionId,
     );
     const initialState = useWebStore.getState();
+    const piUserId = initialState.currentUserId;
+    const piRequest = isValidPiSessionId(sessionId) ? capturePiChatRequest(piUserId, requestDeviceId, sessionId) : undefined;
     const exactActive =
       initialState.selectedDeviceId === requestDeviceId &&
       initialState.selectedSessionId === sessionId;
@@ -2131,6 +2133,7 @@ export function useProjectSessions({
         ? { baseline: memoryMessages, messages: memoryMessages }
         : await restoreCachedMessageState(requestDeviceId, sessionId);
     const cachedMessages = cachedRestore.messages;
+    if (piRequest && !isPiChatScopeCurrent(piRequest)) return;
     if (
       !isCurrentMessageRequest(
         generation,
@@ -2142,7 +2145,10 @@ export function useProjectSessions({
     )
       return;
     const hadCache = cachedMessages.length > 0;
-    if (
+    if (piRequest && getPiChatCursor(piUserId, requestDeviceId, sessionId)) {
+        const current = useWebStore.getState().messagesBySessionKey[sessionKey(requestDeviceId, sessionId)];
+        if (current) setMessages(current);
+    } else if (
       exactActive &&
       memoryMessages.length === 0 &&
       cachedMessages.length > 0
@@ -2192,14 +2198,18 @@ export function useProjectSessions({
       if (isValidPiSessionId(sessionId)) {
         const history = await listPiChatHistory(requestDeviceId, sessionId, { signal });
         if (!isCurrentMessageRequest(generation, requestDeviceId, requestDirectory, sessionId, signal)) return;
-        const nextMessages = piChatMessagesToBundles(history.messages);
-        setSessionMessageCache(key, nextMessages);
-        setMessages(nextMessages);
+        if (!piRequest || !isPiChatScopeCurrent(piRequest)) return;
+        const committed = commitPiChatSnapshot(piUserId, requestDeviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages }, { request: piRequest, select: true });
+        const cursor = getPiChatCursor(piUserId, requestDeviceId, sessionId);
+        if (!committed) {
+            if (cursor) setSessionStatus(cursor.status);
+            return options.realtimeSnapshot && cursor?.epoch === history.cursor.epoch ? cursor : undefined;
+        }
         setOlderMessagesAvailable(sessionId, false);
         setSessionStatus(history.status);
         useWebStore.getState().setPiSessionRuntimeStatus(requestDeviceId, requestDirectory, sessionId, history.status);
         if (options.scrollToEnd !== false) scrollMessagesToEnd();
-        if (options.realtimeSnapshot) return { ...history.cursor, status: history.status };
+        if (options.realtimeSnapshot) return cursor;
         return;
       }
       const result = await opencodeWithMeta<MessageBundle[]>(

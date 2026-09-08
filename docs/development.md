@@ -126,6 +126,19 @@ Active Pi chat runtimes reconcile idle SDK state with externally modified
 session files while live event subscribers exist. See
 [ADR-0062](ADR/0062.refresh-externally-modified-pi-sessions.md).
 
+Running SDK sessions publish sanitized chat replacements, coalesced over 100ms,
+with an immediate final flush and bounded, backpressured JSONL output. Web shares
+history/event cursor ordering across selected chats, background tasks and Recent
+previews, and retries failed initial snapshots without waiting for another event.
+The account stream carries only canonical identity, cursor and status in
+`pi_session_activity`; status-index events do not trigger history reads.
+
+Visible Recent views serialize authorized reads, revalidate catalog metadata
+every 30 seconds and check the 20 most recent previews every 60 seconds as a
+missed-event fallback. Content hints coalesce targeted reads; hidden/offline views
+and revoked scopes cancel pending work. These changes preserve `pi-bridge.v9`.
+See [ADR-0067](ADR/0067.pi-live-content-and-recent-revalidation.md).
+
 Pi chat reads only literal API keys or OAuth records from the local Pi
 `auth.json`. Command-backed credentials are rejected and never executed. Model
 responses expose only bounded identifiers, display names, token limits, and a

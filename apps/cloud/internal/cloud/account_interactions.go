@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"code-mirror/packages/protocol"
 )
@@ -122,6 +123,17 @@ type canonicalPiSessionStatusIndexRef struct {
 	ProjectID   string `json:"projectId"`
 	ProjectPath string `json:"projectPath"`
 	SessionID   string `json:"sessionId"`
+	Status      string `json:"status"`
+}
+
+type canonicalPiSessionActivity struct {
+	Backend     string `json:"backend"`
+	DeviceID    string `json:"deviceId"`
+	ProjectID   string `json:"projectId"`
+	ProjectPath string `json:"projectPath"`
+	SessionID   string `json:"sessionId"`
+	Epoch       string `json:"epoch"`
+	Sequence    uint64 `json:"sequence"`
 	Status      string `json:"status"`
 }
 
@@ -726,6 +738,8 @@ func (s *Server) writeAccountInteractionEnvelope(w http.ResponseWriter, user Use
 			return false
 		}
 		switch envelope.Event {
+		case "pi":
+			return s.writeAccountPiSessionActivity(w, user, source, scope, envelope)
 		case "pi-approval-index":
 			if event, ok := decodePiApprovalIndex(envelope.Body); ok {
 				s.materializePiIndexSessions(source.DeviceID, piApprovalIndexKeys(event), scope)
@@ -1059,6 +1073,82 @@ func decodePiSessionStatusIndex(body []byte) (protocol.PiSessionStatusIndexEvent
 		return event, false
 	}
 	return event, true
+}
+
+func (s *Server) writeAccountPiSessionActivity(w http.ResponseWriter, user User, source accountInteractionSourceKey, scope piInteractionScope, envelope protocol.Envelope) bool {
+	var event protocol.PiChatEvent
+	if len(envelope.Body) == 0 || len(envelope.Body) > protocol.MaxPiEventBytes || !utf8.Valid(envelope.Body) || !json.Valid(envelope.Body) || hasDuplicateJSONKeys(envelope.Body) || decodeJSONStrict(&event, envelope.Body) != nil {
+		return false
+	}
+	// encoding/json accepts case-insensitive struct keys, including conflicting
+	// aliases. Identity and cursor fields must use the exact wire spelling.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(envelope.Body, &fields) != nil {
+		return false
+	}
+	for key := range fields {
+		switch key {
+		case "type", "sessionId", "cwd", "epoch", "sequence", "status", "messages":
+		default:
+			return false
+		}
+	}
+	if event.Cwd != "" && envelope.ProjectPath != "" && event.Cwd != envelope.ProjectPath {
+		return false
+	}
+	if event.Cwd == "" {
+		event.Cwd = envelope.ProjectPath
+	}
+	if event.Validate() != nil || strings.ContainsAny(event.SessionID, "\x00\n\r\t /\\") || (event.Type == "chat.replaced" && event.Messages == nil) {
+		return false
+	}
+	messageIDs := make(map[string]bool, len(event.Messages))
+	for _, message := range event.Messages {
+		if messageIDs[message.ID] {
+			return false
+		}
+		messageIDs[message.ID] = true
+	}
+
+	key := piInteractionExactKey{Cwd: event.Cwd, NativeID: event.SessionID}
+	meta := scope.ByExact[key]
+	discovered := false
+	if event.Cwd == "" {
+		candidates := scope.ByNative[event.SessionID]
+		if len(candidates) != 1 || !s.uniquePiNativeSession(candidates[0]) {
+			return false
+		}
+		meta = candidates[0]
+	} else if meta == nil {
+		// Reuse index discovery's device/project authorization. A session grant
+		// must never authorize a new sibling session, even in the same cwd.
+		s.materializePiIndexSessions(source.DeviceID, []piInteractionExactKey{key}, scope)
+		nextScope, err := s.piInteractionScope(user, source.DeviceID)
+		if err != nil {
+			return false
+		}
+		meta = nextScope.ByExact[key]
+		if meta == nil {
+			if nextScope.FullDevice {
+				writeAccountInteractionSSE(w, "source_resync", accountInteractionSourceStatus(source, "unknown_pi_session_activity"))
+				return true
+			}
+			return false
+		}
+		discovered = true
+	}
+	if meta == nil {
+		return false
+	}
+	writeAccountInteractionSSE(w, "pi_session_activity", canonicalPiSessionActivity{
+		Backend: string(accountInteractionPi), DeviceID: source.DeviceID,
+		ProjectID: meta.ProjectID, ProjectPath: "pi-project:" + meta.ProjectID, SessionID: meta.ID,
+		Epoch: event.Epoch, Sequence: event.Sequence, Status: event.Status,
+	})
+	if discovered {
+		writeAccountInteractionSSE(w, "source_refresh", accountInteractionSourceStatus(source, "pi_session_discovered"))
+	}
+	return true
 }
 
 func canonicalPiApprovalIndex(scope piInteractionScope, deviceID string, envelope protocol.Envelope) (canonicalPiApprovalIndexReplacement, bool, bool) {

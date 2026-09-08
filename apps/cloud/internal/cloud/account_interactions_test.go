@@ -411,6 +411,336 @@ func TestDecodePiApprovalIndexIsStrict(t *testing.T) {
 	}
 }
 
+func TestAccountPiSessionActivityScopeAndPayload(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	projectViewer := createUser(t, server, cookie, `{"username":"activity-project","password":"password123","role":"member"}`)
+	sessionViewer := createUser(t, server, cookie, `{"username":"activity-session","password":"password123","role":"member"}`)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, owner.ID, "/secret/project", "native_secret")
+	other := insertPiEventSession(t, server, device, owner.ID, "/secret/other", meta.NativeID)
+	sibling := *meta
+	sibling.NativeID = "native_sibling"
+	sibling.ID = PiSessionID(device.ID, sibling.Cwd, sibling.NativeID, server.resources.hmacSecret)
+	if err := server.upsertPiSession(&sibling); err != nil {
+		t.Fatal(err)
+	}
+	shareResourceForTest(t, server, cookie, resourceTypeProject, meta.ProjectID, projectViewer.ID, resourceRoleViewer)
+	grant := shareResourceForTest(t, server, cookie, resourceTypeSession, meta.ID, sessionViewer.ID, resourceRoleViewer)
+	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
+	for _, tc := range []struct {
+		name string
+		user User
+		meta *piSessionRow
+		want bool
+	}{
+		{"owner", owner, meta, true},
+		{"owner other cwd", owner, other, true},
+		{"project", projectViewer, meta, true},
+		{"project sibling", projectViewer, &sibling, true},
+		{"project other cwd", projectViewer, other, false},
+		{"session", sessionViewer, meta, true},
+		{"session sibling", sessionViewer, &sibling, false},
+		{"session other cwd", sessionViewer, other, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, status := range []string{"busy", "idle"} {
+				for _, kind := range []string{"chat.replaced", "chat.resync"} {
+					event := piReplacementEvent(tc.meta.NativeID, "secret assistant text")
+					event.Cwd, event.Status, event.Type, event.Sequence = tc.meta.Cwd, status, kind, 37
+					event.Messages[0].Tools = []protocol.PiToolCall{{
+						ID: "pit_secret", Name: "read", Input: map[string]any{"path": "secret/tool-input"}, Status: "completed", Output: "secret tool output",
+					}}
+					if kind == "chat.resync" {
+						event.Messages = nil
+					}
+					if err := event.Validate(); err != nil {
+						t.Fatal(err)
+					}
+					envelope := piEventEnvelope("pi", event)
+					envelope.Headers = map[string]string{"deviceId": "forged-device"}
+					envelope.ProjectID = "forged-project"
+					recorder := httptest.NewRecorder()
+					if got := server.writeAccountInteractionEnvelope(recorder, tc.user, source, envelope); got != tc.want {
+						t.Fatalf("%s/%s: emitted=%t want=%t: %s", kind, status, got, tc.want, recorder.Body.String())
+					}
+					if !tc.want {
+						if recorder.Body.Len() != 0 {
+							t.Fatal("denied activity wrote SSE")
+						}
+						continue
+					}
+					assertPiSessionActivityPayload(t, recorder, tc.meta, event)
+					if strings.Count(recorder.Body.String(), "event: ") != 1 {
+						t.Fatalf("known activity emitted extra hints: %s", recorder.Body.String())
+					}
+				}
+			}
+		})
+	}
+	before, err := server.piSessionByID(meta.ID)
+	if err != nil || before.Title != meta.Title || !before.ModifiedAt.Equal(meta.ModifiedAt) {
+		t.Fatalf("activity changed persisted metadata: %#v, %v", before, err)
+	}
+	request := httptest.NewRequest(http.MethodDelete, "/api/shares/"+grant.ID, nil)
+	request.AddCookie(cookie)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("revoke: %d", recorder.Code)
+	}
+	event := piReplacementEvent(meta.NativeID, "revoked secret")
+	event.Cwd = meta.Cwd
+	recorder = httptest.NewRecorder()
+	if server.writeAccountInteractionEnvelope(recorder, sessionViewer, source, piEventEnvelope("pi", event)) || recorder.Body.Len() != 0 {
+		t.Fatal("activity did not recheck revoked session grant")
+	}
+	otherDevice := createDeviceForTestBackend(t, server, cookie, "other pi", string(protocol.BackendKindPi)).Device
+	if server.writeAccountInteractionEnvelope(httptest.NewRecorder(), projectViewer, accountInteractionSourceKey{DeviceID: otherDevice.ID, Backend: accountInteractionPi}, piEventEnvelope("pi", event)) {
+		t.Fatal("cross-device activity leaked")
+	}
+	ocDevice := createDeviceForTestBackend(t, server, cookie, "opencode", string(protocol.BackendKindOpencode)).Device
+	if server.writeAccountInteractionEnvelope(httptest.NewRecorder(), owner, accountInteractionSourceKey{DeviceID: ocDevice.ID, Backend: accountInteractionPi}, piEventEnvelope("pi", event)) {
+		t.Fatal("non-Pi device emitted activity")
+	}
+}
+
+func TestAccountPiSessionActivityUnknownTupleDiscovery(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	projectViewer := createUser(t, server, cookie, `{"username":"discovery-project","password":"password123","role":"member"}`)
+	sessionViewer := createUser(t, server, cookie, `{"username":"discovery-session","password":"password123","role":"member"}`)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	known := insertPiEventSession(t, server, device, owner.ID, "/known/project", "known_native")
+	shareResourceForTest(t, server, cookie, resourceTypeProject, known.ProjectID, projectViewer.ID, resourceRoleViewer)
+	shareResourceForTest(t, server, cookie, resourceTypeSession, known.ID, sessionViewer.ID, resourceRoleViewer)
+	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
+	for _, tc := range []struct {
+		name   string
+		user   User
+		cwd    string
+		native string
+		want   bool
+	}{
+		{"session sibling denied", sessionViewer, known.Cwd, "unknown_sibling", false},
+		{"session outside denied", sessionViewer, "/private/project", "unknown_private", false},
+		{"project outside denied", projectViewer, "/private/project", "unknown_private", false},
+		{"project sibling discovery", projectViewer, known.Cwd, "unknown_sibling", true},
+		{"session still cannot access discovered sibling", sessionViewer, known.Cwd, "unknown_sibling", false},
+		{"owner discovery", owner, "/private/project", "unknown_private", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := piReplacementEvent(tc.native, "discovery body must not persist")
+			event.Cwd = tc.cwd
+			id := PiSessionID(device.ID, tc.cwd, tc.native, server.resources.hmacSecret)
+			_, beforeErr := server.piSessionByID(id)
+			recorder := httptest.NewRecorder()
+			if got := server.writeAccountInteractionEnvelope(recorder, tc.user, source, piEventEnvelope("pi", event)); got != tc.want {
+				t.Fatalf("emitted=%t want=%t: %s", got, tc.want, recorder.Body.String())
+			}
+			meta, err := server.piSessionByID(id)
+			if !tc.want {
+				if recorder.Body.Len() != 0 || (beforeErr != nil && err == nil) {
+					t.Fatal("unauthorized tuple emitted a hint or materialized")
+				}
+				return
+			}
+			if err != nil || meta.OwnerUserID != owner.ID || meta.Title != "" {
+				t.Fatalf("unsafe discovery metadata: %#v, %v", meta, err)
+			}
+			assertPiSessionActivityPayload(t, recorder, meta, event)
+			refresh := readAccountSSE(t, bufio.NewReader(strings.NewReader(recorder.Body.String())), "source_refresh")
+			var hint map[string]string
+			if json.Unmarshal([]byte(refresh), &hint) != nil || len(hint) != 3 || hint["backend"] != "pi" || hint["deviceId"] != device.ID || hint["reason"] != "pi_session_discovered" {
+				t.Fatalf("unsafe refresh hint: %s", refresh)
+			}
+		})
+	}
+}
+
+func TestAccountPiSessionActivityLegacyAndCwd(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	viewer := createUser(t, server, cookie, `{"username":"legacy-viewer","password":"password123","role":"member"}`)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, owner.ID, "/legacy/one", "legacy_native")
+	shareResourceForTest(t, server, cookie, resourceTypeSession, meta.ID, viewer.ID, resourceRoleViewer)
+	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
+	event := piReplacementEvent(meta.NativeID, "legacy secret")
+	legacy := piEventEnvelope("pi", event)
+	recorder := httptest.NewRecorder()
+	if !server.writeAccountInteractionEnvelope(recorder, viewer, source, legacy) {
+		t.Fatal("unique legacy tuple rejected")
+	}
+	assertPiSessionActivityPayload(t, recorder, meta, event)
+	insertPiEventSession(t, server, device, owner.ID, "/legacy/two", meta.NativeID)
+	for _, user := range []User{viewer, owner} {
+		recorder = httptest.NewRecorder()
+		if server.writeAccountInteractionEnvelope(recorder, user, source, legacy) || recorder.Body.Len() != 0 {
+			t.Fatal("legacy native ID ambiguous outside user scope was accepted")
+		}
+	}
+	envelopeScoped := legacy
+	envelopeScoped.ProjectPath = meta.Cwd
+	recorder = httptest.NewRecorder()
+	if !server.writeAccountInteractionEnvelope(recorder, viewer, source, envelopeScoped) {
+		t.Fatal("envelope cwd did not resolve exact tuple")
+	}
+	assertPiSessionActivityPayload(t, recorder, meta, event)
+	event.Cwd = meta.Cwd
+	conflicting := piEventEnvelope("pi", event)
+	conflicting.ProjectPath = "/legacy/two"
+	if server.writeAccountInteractionEnvelope(httptest.NewRecorder(), owner, source, conflicting) {
+		t.Fatal("conflicting native cwd accepted")
+	}
+	unknownLegacy := piEventEnvelope("pi", piReplacementEvent("unknown_legacy", "secret"))
+	if server.writeAccountInteractionEnvelope(httptest.NewRecorder(), owner, source, unknownLegacy) {
+		t.Fatal("unknown legacy tuple was guessed")
+	}
+}
+
+func TestAccountPiSessionActivityRejectsInvalidJSONAndProtocol(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
+	event := piReplacementEvent("unknown_native", "secret text")
+	event.Cwd = "/unknown/secret"
+	valid := string(piEventEnvelope("pi", event).Body)
+	invalid := map[string]string{
+		"empty": "", "null": "null", "array": "[]", "malformed": "{",
+		"trailing JSON": valid + `{}`, "trailing garbage": valid + `x`,
+		"oversized":            valid + strings.Repeat(" ", protocol.MaxPiEventBytes),
+		"unknown field":        strings.Replace(valid, `"type":`, `"body":"secret","type":`, 1),
+		"duplicate cursor":     strings.Replace(valid, `"sequence":1`, `"sequence":1,"sequence":2`, 1),
+		"duplicate identity":   strings.Replace(valid, `"sessionId":`, `"sessionId":"other","sessionId":`, 1),
+		"case alias":           strings.Replace(valid, `"sessionId":`, `"SessionId":"other","sessionId":`, 1),
+		"escaped duplicate":    strings.Replace(valid, `"sessionId":`, `"session\u0049d":"other","sessionId":`, 1),
+		"duplicate nested key": strings.Replace(valid, `"text":`, `"text":"other","text":`, 1),
+		"unknown nested field": strings.Replace(valid, `"text":`, `"raw":"secret","text":`, 1),
+		"invalid UTF8":         strings.Replace(valid, "secret text", string([]byte{0xff}), 1),
+		"wrong epoch":          strings.Replace(valid, event.Epoch, "bad epoch", 1),
+		"long epoch":           strings.Replace(valid, event.Epoch, strings.Repeat("a", 129), 1),
+		"zero sequence":        strings.Replace(valid, `"sequence":1`, `"sequence":0`, 1),
+		"negative sequence":    strings.Replace(valid, `"sequence":1`, `"sequence":-1`, 1),
+		"fraction sequence":    strings.Replace(valid, `"sequence":1`, `"sequence":1.5`, 1),
+		"overflow sequence":    strings.Replace(valid, `"sequence":1`, `"sequence":18446744073709551616`, 1),
+		"wrong status":         strings.Replace(valid, `"idle"`, `"pending"`, 1),
+		"wrong type":           strings.Replace(valid, `"chat.replaced"`, `"session.updated"`, 1),
+		"resync with body":     strings.Replace(valid, `"chat.replaced"`, `"chat.resync"`, 1),
+		"relative cwd":         strings.Replace(valid, event.Cwd, "relative/path", 1),
+		"unclean cwd":          strings.Replace(valid, event.Cwd, "/unknown/../secret", 1),
+		"long cwd":             strings.Replace(valid, event.Cwd, "/"+strings.Repeat("a", protocol.MaxPiApprovalIndexCWDBytes), 1),
+		"invalid native":       strings.Replace(valid, event.SessionID, "native/secret", 1),
+		"long native":          strings.Replace(valid, event.SessionID, strings.Repeat("a", protocol.MaxPiNativeIDBytes+1), 1),
+		"invalid role":         strings.Replace(valid, `"assistant"`, `"system"`, 1),
+		"long message":         strings.Replace(valid, "secret text", strings.Repeat("a", protocol.MaxPiPromptBytes+1), 1),
+		"invalid timestamp":    strings.Replace(valid, event.Messages[0].CreatedAt, "bad-time", 1),
+	}
+	duplicate := event
+	duplicate.Messages = append(append([]protocol.PiChatMessage{}, event.Messages...), event.Messages...)
+	invalid["duplicate message ID"] = string(piEventEnvelope("pi", duplicate).Body)
+	tooMany := event
+	tooMany.Messages = make([]protocol.PiChatMessage, protocol.MaxPiHistoryMessages+1)
+	invalid["too many messages"] = string(piEventEnvelope("pi", tooMany).Body)
+	withTool := piReplacementEvent(event.SessionID, "secret text")
+	withTool.Cwd = event.Cwd
+	withTool.Messages[0].Tools = []protocol.PiToolCall{{ID: "pit_secret", Name: "read", Input: map[string]any{"path": "secret/file"}, Status: "completed"}}
+	toolJSON := string(piEventEnvelope("pi", withTool).Body)
+	invalid["duplicate tool input key"] = strings.Replace(toolJSON, `"path":`, `"path":"other","path":`, 1)
+	invalid["unknown tool input"] = strings.Replace(toolJSON, `"path":`, `"command":"secret command","path":`, 1)
+	invalid["unknown tool field"] = strings.Replace(toolJSON, `"name":"read"`, `"name":"read","raw":"secret"`, 1)
+	invalid["invalid tool name"] = strings.Replace(toolJSON, `"name":"read"`, `"name":"unknown"`, 1)
+	withTool.Messages[0].Tools = append(withTool.Messages[0].Tools, withTool.Messages[0].Tools[0])
+	invalid["duplicate tool ID"] = string(piEventEnvelope("pi", withTool).Body)
+	missing := event
+	missing.Messages = nil
+	invalid["null replacement messages"] = string(piEventEnvelope("pi", missing).Body)
+	for name, body := range invalid {
+		t.Run(name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			if server.writeAccountInteractionEnvelope(recorder, owner, source, protocol.Envelope{Event: "pi", Body: []byte(body)}) || recorder.Body.Len() != 0 {
+				t.Fatal("invalid event emitted account SSE")
+			}
+		})
+	}
+	fallback := piEventEnvelope("pi", piReplacementEvent(event.SessionID, "secret"))
+	fallback.ProjectPath = "relative/path"
+	if server.writeAccountInteractionEnvelope(httptest.NewRecorder(), owner, source, fallback) {
+		t.Fatal("invalid envelope cwd materialized")
+	}
+	var sessions, projects int
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM pi_sessions`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.resources.db.QueryRow(`SELECT COUNT(*) FROM opencode_projects`).Scan(&projects); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 0 || projects != 0 {
+		t.Fatalf("invalid input materialized metadata: sessions=%d projects=%d", sessions, projects)
+	}
+}
+
+func TestAccountPiSessionActivityResyncAndStatusSeparation(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	owner := currentUser(t, server, cookie)
+	device := createDeviceForTestBackend(t, server, cookie, "pi", string(protocol.BackendKindPi)).Device
+	meta := insertPiEventSession(t, server, device, owner.ID, "/secret/cwd", "secret_native")
+	source := accountInteractionSourceKey{DeviceID: device.ID, Backend: accountInteractionPi}
+	for _, envelope := range []protocol.Envelope{
+		piSessionStatusIndexEnvelope([]protocol.PiSessionStatusIndexRef{{Cwd: meta.Cwd, SessionID: meta.NativeID, Status: "busy"}}),
+		piApprovalIndexEnvelope([]protocol.PiApprovalIndexRef{{Cwd: meta.Cwd, SessionID: meta.NativeID}}),
+		{Event: "pi.reset"},
+	} {
+		recorder := httptest.NewRecorder()
+		if !server.writeAccountInteractionEnvelope(recorder, owner, source, envelope) || strings.Contains(recorder.Body.String(), "pi_session_activity") {
+			t.Fatalf("status/approval/reset became content activity: %s", recorder.Body.String())
+		}
+	}
+	if _, err := server.resources.db.Exec(`UPDATE opencode_projects SET directory = ? WHERE id = ?`, "/mismatched/project", meta.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	event := piReplacementEvent(meta.NativeID, "body secret")
+	event.Cwd = meta.Cwd
+	recorder := httptest.NewRecorder()
+	if !server.writeAccountInteractionEnvelope(recorder, owner, source, piEventEnvelope("pi", event)) {
+		t.Fatal("unresolvable owner tuple did not request resync")
+	}
+	data := readAccountSSE(t, bufio.NewReader(strings.NewReader(recorder.Body.String())), "source_resync")
+	var hint map[string]string
+	if json.Unmarshal([]byte(data), &hint) != nil || len(hint) != 3 || hint["backend"] != "pi" || hint["deviceId"] != device.ID || hint["reason"] != "unknown_pi_session_activity" || strings.Contains(recorder.Body.String(), "pi_session_activity\n") {
+		t.Fatalf("unsafe unresolved tuple hint: %s", recorder.Body.String())
+	}
+}
+
+func assertPiSessionActivityPayload(t *testing.T, recorder *httptest.ResponseRecorder, meta *piSessionRow, event protocol.PiChatEvent) {
+	t.Helper()
+	data := readAccountSSE(t, bufio.NewReader(strings.NewReader(recorder.Body.String())), "pi_session_activity")
+	var fields map[string]json.RawMessage
+	var got canonicalPiSessionActivity
+	if json.Unmarshal([]byte(data), &fields) != nil || len(fields) != 8 || decodeJSONStrict(&got, []byte(data)) != nil {
+		t.Fatalf("activity must contain exactly the eight public metadata fields: %s", data)
+	}
+	want := canonicalPiSessionActivity{
+		Backend: "pi", DeviceID: meta.DeviceID, ProjectID: meta.ProjectID,
+		ProjectPath: "pi-project:" + meta.ProjectID, SessionID: meta.ID,
+		Epoch: event.Epoch, Sequence: event.Sequence, Status: event.Status,
+	}
+	if got != want || !strings.HasPrefix(got.SessionID, "pis_") {
+		t.Fatalf("activity = %#v, want %#v", got, want)
+	}
+	for _, secret := range []string{meta.Cwd, meta.NativeID, `"body"`, `"messages"`, `"text"`, `"tools"`, `"input"`, `"output"`, `"cwd"`, "secret assistant text", "secret tool output", "secret/tool-input", "forged-device", "forged-project"} {
+		if strings.Contains(recorder.Body.String(), secret) {
+			t.Fatalf("account activity leaked %q: %s", secret, recorder.Body.String())
+		}
+	}
+}
+
 func TestAccountInteractionFanInOverflowRequiresReconnect(t *testing.T) {
 	output := make(chan accountInteractionIncoming, 1)
 	slow := make(chan struct{}, 1)

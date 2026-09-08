@@ -6,6 +6,8 @@ import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { getSessionProjectInfo, sessionProjectIndexKey } from "./pending";
 import { type PendingPiApproval, useWebStore } from "./store";
 import type { OpencodeEvent, SessionStatusType } from "./useOpencodeEvents";
+import { prunePiChatScopes } from "./piChatCache";
+import { publishPiSessionActivity } from "./piSessionActivity";
 import { addAccountInteractionCoverage, clearAccountInteractionCoverage, removeAccountInteractionCoverage } from "./accountInteractionCoverage";
 
 type AccountInteractionBackend = "opencode" | "pi";
@@ -34,6 +36,8 @@ const eventTypes = [
     "pi_approval_index",
     "pi_approval",
     "pi_session_status",
+    "pi_session_activity",
+    "source_refresh",
     "source_ready",
     "source_offline",
     "source_resync",
@@ -63,6 +67,7 @@ export function useAccountInteractionEvents({
         const refVersions = new Map<string, number>();
         const piIndexVersions = new Map<string, number>();
         const piStatusVersions = new Map<string, { epoch: string; sequence: number }>();
+        const piContentVersions = new Map<string, { epoch: string; sequence: number }>();
         const piReadyDevices = new Set<string>();
         const piBaselineDevices = new Set<string>();
         const retryAttempts = new Map<string, number>();
@@ -193,12 +198,20 @@ export function useAccountInteractionEvents({
             if (!nextScopes) return;
             invalidatePiRefreshes();
             piStatusVersions.clear();
+            piContentVersions.clear();
             clearPiAccountRuntimeStatuses();
             scopes = nextScopes;
             scopeRevision++;
             clearAccountInteractionCoverage();
             replaceScope(scopes);
             prunePiRuntimeStatuses(scopes);
+            const store = useWebStore.getState();
+            prunePiChatScopes(trustedUserId, (deviceId, sessionId) => {
+                const info = getSessionProjectInfo(store.sessionProjectIndex, sessionId, deviceId);
+                const target = interactionSourceForPending("pi", deviceId, info?.projectID, info?.projectPath || "", sessionId);
+                return scopes.some((scope) => scopeContains(scope, target));
+            });
+            publishPiSessionActivity({ userId: trustedUserId, deviceId: "", reset: true });
             for (const [key, ref] of refs) {
                 if (scopes.some((scope) => scopeContains(scope, ref))) continue;
                 refreshControllers.get(key)?.abort();
@@ -348,9 +361,39 @@ export function useAccountInteractionEvents({
             piStatusVersions.set(snapshot.deviceId, { epoch: snapshot.epoch, sequence: snapshot.sequence });
             replacePiRuntimeStatusSnapshot(snapshot.deviceId, snapshot.refs, scopes);
         });
+        listen("pi_session_activity", (frame) => {
+            const target = parseSource(frame, "pi");
+            const epoch = frameString(frame, "epoch");
+            const sequence = frame.sequence;
+            const status = frame.status;
+            if (frame.backend !== "pi" || !target || !target.sessionId.startsWith("pis_") || !target.projectId
+                || target.projectPath !== `pi-project:${target.projectId}`
+                || !/^[A-Za-z0-9_-]{16,128}$/.test(epoch) || !Number.isSafeInteger(sequence) || Number(sequence) <= 0
+                || (status !== "busy" && status !== "idle") || !scopes.some((scope) => scopeContains(scope, target))) return;
+            const key = sourceKey(target);
+            const previous = piContentVersions.get(key);
+            if (previous?.epoch === epoch && previous.sequence >= Number(sequence)) return;
+            piContentVersions.delete(key);
+            piContentVersions.set(key, { epoch, sequence: Number(sequence) });
+            if (piContentVersions.size > 1000) piContentVersions.delete(piContentVersions.keys().next().value!);
+            useWebStore.getState().markObservedSessionActivity(target.deviceId, target.sessionId, Date.now());
+            publishPiSessionActivity({
+                userId: trustedUserId, deviceId: target.deviceId, projectId: target.projectId,
+                sessionId: target.sessionId, epoch, sequence: Number(sequence), status,
+            });
+        });
+        listen("source_refresh", (frame) => {
+            const target = parseSource(frame);
+            if (target?.backend === "pi" && scopes.some((scope) => scope.backend === "pi" && scope.deviceId === target.deviceId)) {
+                publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
+            }
+        });
         listen("source_ready", (frame) => {
             const target = parseSource(frame);
             if (target?.backend === "opencode") addAccountInteractionCoverage("opencode", target.deviceId);
+            if (target?.backend === "pi" && scopes.some((scope) => scope.backend === "pi" && scope.deviceId === target.deviceId)) {
+                publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
+            }
         });
         listen("source_offline", (frame) => {
             const target = parseSource(frame);
@@ -360,6 +403,7 @@ export function useAccountInteractionEvents({
                     invalidatePiRefreshes(target.deviceId);
                     piStatusVersions.delete(target.deviceId);
                     clearPiAccountRuntimeStatuses(target.deviceId);
+                    publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
                 }
             }
         });
@@ -371,10 +415,12 @@ export function useAccountInteractionEvents({
                     invalidatePiRefreshes(target.deviceId);
                     piStatusVersions.delete(target.deviceId);
                     clearPiAccountRuntimeStatuses(target.deviceId);
+                    publishPiSessionActivity({ userId: trustedUserId, deviceId: target.deviceId, reset: true });
                 }
             }
         });
         source.onerror = () => {
+            if (isCurrent()) publishPiSessionActivity({ userId: trustedUserId, deviceId: "", reset: true });
             clearAccountInteractionCoverage();
             invalidatePiRefreshes();
             piStatusVersions.clear();

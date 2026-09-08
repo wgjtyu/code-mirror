@@ -4,6 +4,8 @@ import { listPiApprovals, listPiChatHistory, RequestError } from "./api";
 import { usePiBackgroundApprovalStreams } from "./usePiBackgroundApprovalStreams";
 import { acceptPiPromptSubmission, beginPiPromptSubmission, settlePiPromptSubmission } from "./piPromptTracking";
 import { useWebStore } from "./store";
+import { commitPiChatSnapshot, getPiChatCursor } from "./piChatCache";
+import { SESSION_MESSAGE_CACHE_LIMIT } from "./messageCacheDb";
 
 vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
@@ -47,13 +49,258 @@ describe("usePiBackgroundApprovalStreams", () => {
     cleanup();
     sources.length = 0;
     useWebStore.getState().resetWorkspaceState();
+    useWebStore.setState({ currentUserId: "user-a", devices: ["dev_1", "dev_old"].map((id) => ({ id, name: "Pi", backendKind: "pi", revoked: false, online: true, createdAt: "" })) });
     useWebStore.getState().addPendingTaskSession("pis_background", { deviceId: "dev_1", projectPath: "/workspace/app" });
     vi.mocked(listPiApprovals).mockReset();
     vi.mocked(listPiChatHistory).mockReset().mockResolvedValue({ messages: [], cursor: { epoch, sequence: 1 }, status: "busy" });
     vi.stubGlobal("EventSource", TestEventSource);
   });
 
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+    const finalMessages = [{ id: "final", role: "assistant" as const, text: "Finished after navigation", createdAt: "2026-09-09T00:00:00Z" }];
+
+    function renderBackground() {
+        const notifyTaskCompleted = vi.fn((sessionId: string) => useWebStore.getState().removePendingTaskSession(sessionId));
+        return { ...renderHook(() => usePiBackgroundApprovalStreams({ auth: "authenticated", selectedDeviceId: "dev_1", selectedSessionId: "pis_selected", notifyTaskCompleted })), notifyTaskCompleted };
+    }
+
+    it("retries failed bootstrap without more frames and caches final history before retiring", async () => {
+        vi.useFakeTimers();
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ messages: finalMessages, cursor: { epoch, sequence: 2 }, status: "idle" });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(useWebStore.getState().messages).toEqual([]);
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")?.sequence).toBe(2);
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it("waits for final resync content instead of closing on an idle hint", async () => {
+        vi.useFakeTimers();
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        vi.mocked(listPiChatHistory).mockRejectedValueOnce(new Error("retry final")).mockResolvedValue({ messages: finalMessages, cursor: { epoch, sequence: 3 }, status: "idle" });
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.resync", sessionId: "pis_background", epoch, sequence: 3, status: "idle", messages: [],
+        } }) })));
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        expect(sources[0].close).not.toHaveBeenCalled();
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+    });
+
+    it("repairs same-cursor idle history before retiring a background task", async () => {
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockResolvedValueOnce({ messages: [], cursor: { epoch, sequence: 2 }, status: "busy" });
+        let resolve!: (value: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        vi.mocked(listPiChatHistory).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.resync", sessionId: "pis_background", epoch, sequence: 2, status: "idle", messages: [],
+        } }) })));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        await act(() => resolve({ messages: finalMessages, cursor: { epoch, sequence: 2 }, status: "idle" }));
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toEqual({ epoch, sequence: 2, status: "idle" });
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+    });
+
+    it("does not retire from an equal-cursor snapshot requested before resync", async () => {
+        vi.useFakeTimers();
+        commitPiChatSnapshot("user-a", "dev_1", "pis_background", { epoch, sequence: 2, status: "idle", messages: [] });
+        let resolve!: (value: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockReturnValueOnce(new Promise((done) => { resolve = done; }))
+            .mockResolvedValue({ messages: finalMessages, cursor: { epoch, sequence: 2 }, status: "idle" });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.resync", sessionId: "pis_background", epoch, sequence: 2, status: "idle", messages: [],
+        } }) })));
+        await act(() => resolve({ messages: [], cursor: { epoch, sequence: 2 }, status: "idle" }));
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        expect(sources[0].close).not.toHaveBeenCalled();
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it("accepts a restarted history epoch after resync without polling an obsolete epoch", async () => {
+        vi.useFakeTimers();
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        vi.mocked(listPiChatHistory).mockResolvedValue({ messages: finalMessages, cursor: { epoch: "qrstuvwxyzabcdef", sequence: 1 }, status: "idle" });
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.resync", sessionId: "pis_background", epoch, sequence: 10, status: "idle", messages: [],
+        } }) })));
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+    });
+
+    it("caches a final replacement before pending-task removal and ignores late history", async () => {
+        let resolve!: (history: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockReturnValue(new Promise((done) => { resolve = done; }));
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.replaced", sessionId: "pis_background", epoch, sequence: 2, status: "idle", messages: finalMessages,
+        } }) })));
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+        await act(() => resolve({ messages: [], cursor: { epoch, sequence: 1 }, status: "busy" }));
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+    });
+
+    it("does not let old-epoch history replace a live background snapshot", async () => {
+        let resolve!: (history: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockReturnValue(new Promise((done) => { resolve = done; }));
+        renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.replaced", sessionId: "pis_background", epoch: "qrstuvwxyzabcdef", sequence: 1, status: "busy", messages: finalMessages,
+        } }) })));
+        await act(() => resolve({ messages: [], cursor: { epoch, sequence: 99 }, status: "idle" }));
+        expect(useWebStore.getState().pendingTaskSessionIds).toContain("pis_background");
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")?.epoch).toBe("qrstuvwxyzabcdef");
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+    });
+
+    it("continues the background stream after the session cache is evicted at capacity", async () => {
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        act(() => {
+            for (let index = 0; index < SESSION_MESSAGE_CACHE_LIMIT; index++) {
+                useWebStore.getState().setSessionMessageCache(`dev_1:pis_other_${index}`, []);
+            }
+        });
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"]).toBeUndefined();
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toBeUndefined();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.replaced", sessionId: "pis_background", epoch, sequence: 2, status: "idle", messages: finalMessages,
+        } }) })));
+        expect(sources).toHaveLength(1);
+        expect(listPiChatHistory).toHaveBeenCalledTimes(1);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+    });
+
+    it("retries rejected cross-epoch history after eviction without a resync hint or another frame", async () => {
+        vi.useFakeTimers();
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        act(() => {
+            for (let index = 0; index < SESSION_MESSAGE_CACHE_LIMIT; index++) {
+                useWebStore.getState().setSessionMessageCache(`dev_1:pis_other_${index}`, []);
+            }
+        });
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toBeUndefined();
+        let resolve!: (history: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        const final = { messages: finalMessages, cursor: { epoch: "qrstuvwxyzabcdef", sequence: 1 }, status: "idle" as const };
+        vi.mocked(listPiChatHistory).mockReturnValueOnce(new Promise((done) => { resolve = done; })).mockResolvedValue(final);
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            type: "chat.replaced", sessionId: "pis_background", epoch, sequence: 2, status: "busy", messages: [],
+        } }) })));
+        await act(() => resolve(final));
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toEqual({ epoch, sequence: 2, status: "busy" });
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        expect(sources[0].close).not.toHaveBeenCalled();
+        await act(() => vi.advanceTimersByTimeAsync(249));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toEqual({ ...final.cursor, status: "idle" });
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(notifyTaskCompleted).toHaveBeenCalledExactlyOnceWith("pis_background");
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(["history", "shared cache", "evicted cache"].flatMap((boundarySource) =>
+        ["chat.replaced", "chat.resync"].map((type) => ({ boundarySource, type })),
+    ))("validates cross-epoch $type against history when the boundary comes from $boundarySource", async ({ boundarySource, type }) => {
+        const currentEpoch = "qrstuvwxyzabcdef";
+        const current = { messages: finalMessages, cursor: { epoch: currentEpoch, sequence: 1 }, status: "busy" as const };
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockResolvedValue(boundarySource === "shared cache"
+            ? { ...current, cursor: { epoch, sequence: 1 } } : current);
+        const { notifyTaskCompleted } = renderBackground();
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("connected")));
+        act(() => {
+            if (boundarySource === "shared cache") {
+                commitPiChatSnapshot("user-a", "dev_1", "pis_background", { ...current.cursor, status: current.status, messages: current.messages });
+            } else if (boundarySource === "evicted cache") {
+                for (let index = 0; index < SESSION_MESSAGE_CACHE_LIMIT; index++) {
+                    useWebStore.getState().setSessionMessageCache(`dev_1:pis_other_${index}`, []);
+                }
+            }
+        });
+        const before = useWebStore.getState().messagesBySessionKey["dev_1:pis_background"];
+        let resolve!: (history: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        vi.mocked(listPiChatHistory).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+        const stale = { type, sessionId: "pis_background", epoch, sequence: 99, status: "idle", messages: [] };
+        await act(async () => {
+            sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: stale }) }));
+            sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: stale }) }));
+        });
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"]).toBe(before);
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        expect(sources[0].close).not.toHaveBeenCalled();
+        await act(() => resolve(current));
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toEqual({ ...current.cursor, status: "busy" });
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+
+        vi.mocked(listPiChatHistory).mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+        const restartedEpoch = "zyxwvutsrqponmlk";
+        await act(async () => sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
+            ...stale, epoch: restartedEpoch, sequence: 1,
+        } }) })));
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        await act(() => resolve({ messages: finalMessages, cursor: { epoch: restartedEpoch, sequence: 1 }, status: "idle" }));
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")?.epoch).toBe(restartedEpoch);
+        expect(useWebStore.getState().messagesBySessionKey["dev_1:pis_background"][0].parts[0].text).toBe(finalMessages[0].text);
+        expect(notifyTaskCompleted).toHaveBeenCalledWith("pis_background");
+    });
+
+    it("serializes reconnect history, rejects old generations and cancels retries on unmount", async () => {
+        vi.useFakeTimers();
+        let resolve!: (history: Awaited<ReturnType<typeof listPiChatHistory>>) => void;
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [], cursor: { epoch, sequence: 1 } });
+        vi.mocked(listPiChatHistory).mockReturnValueOnce(new Promise((done) => { resolve = done; })).mockRejectedValue(new Error("offline"));
+        const { unmount, notifyTaskCompleted } = renderBackground();
+        await act(async () => {
+            sources[0].dispatchEvent(new MessageEvent("connected"));
+            sources[0].dispatchEvent(new MessageEvent("connected"));
+        });
+        expect(listPiChatHistory).toHaveBeenCalledTimes(1);
+        await act(() => resolve({ messages: finalMessages, cursor: { epoch, sequence: 9 }, status: "idle" }));
+        expect(notifyTaskCompleted).not.toHaveBeenCalled();
+        expect(getPiChatCursor("user-a", "dev_1", "pis_background")).toBeUndefined();
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+        unmount();
+        await act(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(listPiChatHistory).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(listPiChatHistory).mock.calls[1][2]?.signal?.aborted).toBe(true);
+    });
 
   it("discovers approvals after navigation and closes after the task becomes idle", async () => {
     vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [approval], cursor: { epoch, sequence: 1 } });
@@ -73,6 +320,7 @@ describe("usePiBackgroundApprovalStreams", () => {
     await waitFor(() => expect(useWebStore.getState().pendingPiApprovals.map((item) => item.id)).toEqual(["pia_background"]));
     expect(discovered).toHaveBeenCalledWith(expect.objectContaining({ id: "pia_background", projectPath: "/workspace/app" }));
 
+    vi.mocked(listPiChatHistory).mockResolvedValue({ messages: [], cursor: { epoch, sequence: 2 }, status: "idle" });
     sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
       type: "chat.resync",
       sessionId: "pis_background",
@@ -120,7 +368,7 @@ describe("usePiBackgroundApprovalStreams", () => {
 
     sources[0].dispatchEvent(new MessageEvent("connected"));
     sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
-      type: "chat.resync",
+      type: "chat.replaced",
       sessionId: "pis_background",
       epoch,
       sequence: 2,

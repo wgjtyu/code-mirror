@@ -882,7 +882,13 @@ describe("useRealtimeEventStream backend gating", () => {
   });
 
   it("subscribes to Pi events, snapshots, and applies the next replacement", async () => {
-    useWebStore.setState({ messages: [] });
+    useWebStore.setState({
+        currentUserId: "user-pi",
+        devices: [{ id: "device-old", name: "Pi", backendKind: "pi", revoked: false, online: true, createdAt: "" }],
+        selectedDeviceId: "device-old",
+        selectedSessionId: "pis_1",
+        messages: [],
+    });
     const { eventSources, refreshSelectedSessionSnapshot, result, setSessionStatus } = setupHook({ backendKind: "pi", selectedSessionId: "pis_1" });
     expect(eventSources).toHaveLength(1);
     expect(String(eventSources[0].url)).toContain("/coding-agent/events?sessionId=pis_1");
@@ -902,6 +908,7 @@ describe("useRealtimeEventStream backend gating", () => {
     expect(useWebStore.getState().messagesBySessionKey["device-old:pis_1"]?.[0]?.parts[0]?.text).toBe("streamed");
     expect(setSessionStatus).toHaveBeenCalledWith("idle");
     result.unmount();
+    useWebStore.getState().resetWorkspaceState();
   });
 
   it("bootstraps OpenCode events for a hybrid device", async () => {

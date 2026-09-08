@@ -371,6 +371,22 @@ test('listProjects never exposes cwd outside configured roots', async () => {
   assert.deepEqual(cwds, [realpathSync(root)])
 })
 
+test('listProjects includes active metadata without exposing roots outside the configured scope', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'cm-active-project-'))
+    const catalog = new SidecarSessionCatalog()
+    const { factory } = makeRuntimeFactory()
+    catalog.setRuntimeFactory(factory)
+    catalog.setSessionManager(makeSessionManager([]) as never)
+    try {
+        const active = await catalog.createSession({ cwd: root })
+        assert.deepEqual(await catalog.listProjects([root]), [{ cwd: realpathSync(root), modifiedAt: active.modifiedAt }])
+        assert.deepEqual(await catalog.listProjects([]), [])
+    } finally {
+        await catalog.disposeAll()
+        rmSync(root, { recursive: true, force: true })
+    }
+})
+
 // Item 5: listSessions/getSession discover persisted SDK records created under a
 // lexical symlink cwd when queried by the canonical realpath. The bridge must
 // return the canonical cwd (never the lexical alias).

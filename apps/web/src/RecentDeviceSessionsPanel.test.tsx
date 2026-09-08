@@ -99,6 +99,18 @@ function seedOfflineMain(overrides: Record<string, unknown> = {}) {
 }
 
 describe("RecentDeviceSessionsPanel", () => {
+    it("prefers the later assistant message when timestamps tie", async () => {
+        const time = Date.now();
+        getCachedSessionMessages.mockResolvedValue([]);
+        useWebStore.setState({ messagesBySessionKey: { "dev_1:session": [
+            { info: { id: "user", role: "user", time }, parts: [{ type: "text", text: "Earlier question" }] },
+            { info: { id: "assistant", role: "assistant", time }, parts: [{ type: "text", text: "Final assistant preview" }] },
+        ] } });
+        renderPanel();
+        expect(await screen.findByText("Final assistant preview")).toBeInTheDocument();
+        expect(screen.queryByText("Earlier question")).not.toBeInTheDocument();
+    });
+
   afterEach(() => {
     vi.restoreAllMocks();
     vi.clearAllMocks();

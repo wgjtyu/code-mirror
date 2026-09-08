@@ -1,0 +1,673 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough, Writable } from 'node:stream'
+import { CHAT_UPDATE_THROTTLE_MS, MAX_PENDING_OUTPUT_FRAMES, PiBridge, SidecarSessionCatalog, ToolBroker, createFrameWriter, readLines, type Frame, type PiChatMessage } from '../dist/main.js'
+
+const ref = { cwd: '/work/proj', sessionId: 'pi_live' }
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+async function waitFor(condition: () => boolean): Promise<void> {
+    const deadline = Date.now() + 2000
+    while (!condition() && Date.now() < deadline) await delay(5)
+    assert.ok(condition(), 'expected live update before timeout')
+}
+
+class FakeSDKSession {
+    state: { messages: unknown[]; streamingMessage?: unknown } = { messages: [] }
+    listeners = new Set<(event: { type: string }) => void>()
+    oldListeners: Array<(event: { type: string }) => void> = []
+    subscriptions = 0
+    unsubscriptions = 0
+    disposed = 0
+    resolveRun?: () => void
+    rejectRun?: (error: Error) => void
+
+    subscribe(listener: (event: { type: string }) => void): () => void {
+        this.subscriptions++
+        this.listeners.add(listener)
+        this.oldListeners.push(listener)
+        return () => {
+            this.unsubscriptions++
+            this.listeners.delete(listener)
+        }
+    }
+
+    emit(type: string, message?: unknown): void {
+        // Match agent-core: reduce state before invoking AgentSession listeners.
+        if (type === 'message_start' || type === 'message_update') this.state.streamingMessage = message
+        if (type === 'message_end') {
+            this.state.streamingMessage = undefined
+            this.state.messages.push(message)
+        }
+        for (const listener of this.listeners) listener({ type })
+    }
+
+    partial(text: string): void {
+        this.emit('message_update', { role: 'assistant', content: [{ type: 'text', text }], timestamp: 2 })
+    }
+
+    async prompt(text: string, options?: { preflightResult?: (accepted: boolean) => void }): Promise<void> {
+        const run = new Promise<void>((resolve, reject) => {
+            this.resolveRun = resolve
+            this.rejectRun = reject
+        })
+        options?.preflightResult?.(true)
+        this.emit('message_end', { role: 'user', content: text, timestamp: 1 })
+        await run
+    }
+
+    finish(text?: string, failed = false): void {
+        if (text !== undefined) this.partial(text)
+        if (this.state.streamingMessage) this.emit('message_end', this.state.streamingMessage)
+        this.emit('agent_end')
+        this.emit('agent_settled')
+        if (failed) this.rejectRun?.(new Error('PRIVATE SDK FAILURE'))
+        else this.resolveRun?.()
+        this.resolveRun = undefined
+        this.rejectRun = undefined
+    }
+
+    async abort(): Promise<void> {
+        this.finish(undefined, true)
+    }
+}
+
+interface ChatEvent {
+    type: 'chat.replaced' | 'chat.resync'
+    sessionId: string
+    cwd: string
+    epoch: string
+    sequence: number
+    status: 'busy' | 'idle'
+    messages: PiChatMessage[]
+}
+
+async function liveBridge(t: TestContext, options: { sessionFile?: string; onFrame?: (frame: Frame) => void | Promise<void> } = {}) {
+    const catalog = new SidecarSessionCatalog()
+    const runtimes: FakeSDKSession[] = []
+    const frames: Frame[] = []
+    const manager = { getSessionId: () => ref.sessionId, getCwd: () => ref.cwd, getSessionFile: () => options.sessionFile }
+    catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
+    catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {} }, dispose: async () => {} }))
+    catalog.setChatRuntimeFactory(async () => {
+        const session = new FakeSDKSession()
+        runtimes.push(session)
+        return { session, dispose: async () => { session.disposed++ } }
+    })
+    const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true, async (frame) => {
+        await options.onFrame?.(frame)
+        frames.push(frame)
+    })
+    t.after(async () => {
+        await bridge.dispose()
+        await catalog.disposeAll()
+    })
+    const history = async () => {
+        const result = await bridge.handle('chat.history', ref)
+        assert.equal(result.ok, true)
+        return result.body as { messages: PiChatMessage[]; status: 'busy' | 'idle'; cursor: { epoch: string; sequence: number } }
+    }
+    assert.equal((await bridge.handle('session.create', ref)).ok, true)
+    await history()
+    await bridge.handle('chat.subscribe', { subscriptionId: 'live' })
+    const events = () => frames.filter((frame) => frame.kind === 'event' && frame.event === 'pi').map((frame) => (frame as { body: ChatEvent }).body)
+    const prompt = async () => assert.equal((await bridge.handle('chat.prompt', { ...ref, prompt: 'hello' })).ok, true)
+    return { bridge, catalog, runtimes, frames, history, events, prompt }
+}
+
+test('SidecarBridge fake SDK publishes coalesced partials before settlement and flushes final content', async (t) => {
+    const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
+    const sdk = runtimes[0]
+    await history()
+    await history()
+    assert.equal(sdk.subscriptions, 1)
+    const entry = catalog.activeEntry(ref.cwd, ref.sessionId)!
+    entry.modifiedAt = '2000-01-01T00:00:00.000Z'
+    await prompt()
+    await waitFor(() => events().length > 0)
+    let snapshots = 0
+    const original = catalog.chatHistory.bind(catalog)
+    catalog.chatHistory = async (params) => { snapshots++; return original(params) }
+    for (let index = 0; index < 1000; index++) sdk.partial(`partial ${index}`)
+    assert.equal(snapshots, 0, 'tokens must not each enqueue a snapshot')
+    await waitFor(() => events().at(-1)?.messages.at(-1)?.text === 'partial 999')
+    assert.equal(events().at(-1)?.status, 'busy')
+    assert.ok(entry.chatRun, 'partial must arrive while prompt is unresolved')
+    assert.equal(snapshots, 1)
+    const summary = (await catalog.listSessions(ref.cwd))[0]
+    assert.equal(summary.messageCount, 2)
+    assert.ok(summary.modifiedAt > '2000-01-01T00:00:00.000Z')
+    sdk.partial('pending throttle')
+    sdk.finish('final answer')
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    const final = events().at(-1)!
+    assert.equal(final.messages.at(-1)?.text, 'final answer')
+    assert.equal(final.messages.filter((message) => message.role === 'assistant').length, 1)
+    const restored = await history()
+    assert.deepEqual(restored.messages, final.messages)
+    assert.deepEqual(restored.cursor, { epoch: final.epoch, sequence: final.sequence })
+    assert.equal((await catalog.listSessions(ref.cwd))[0].messageCount, 2)
+    assert.equal(sdk.subscriptions, 1)
+    assert.equal(runtimes.length, 1)
+})
+
+for (const phase of ['initial', 'final'] as const) {
+    test(`SidecarBridge fake SDK ${phase} snapshot failure emits resync without another SDK event`, async (t) => {
+        const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
+        const original = catalog.chatHistory.bind(catalog)
+        let fail = phase === 'initial'
+        catalog.chatHistory = async (params) => {
+            if (fail) {
+                fail = false
+                throw new Error('PRIVATE SNAPSHOT FAILURE')
+            }
+            return original(params)
+        }
+        await prompt()
+        await waitFor(() => events().length > 0)
+        if (phase === 'final') {
+            fail = true
+            runtimes[0].finish('final recovery')
+        }
+        await waitFor(() => events().at(-1)?.type === 'chat.resync')
+        const resync = events().at(-1)!
+        assert.equal(resync.status, phase === 'initial' ? 'busy' : 'idle')
+        assert.deepEqual(resync.messages, [])
+        assert.doesNotMatch(JSON.stringify(events()), /PRIVATE/)
+        const recovered = await history()
+        assert.ok(recovered.cursor.sequence > resync.sequence)
+        if (phase === 'final') assert.equal(recovered.messages.at(-1)?.text, 'final recovery')
+    })
+}
+
+test('SidecarBridge fake SDK history cursor belongs to captured content, not queued final work', async (t) => {
+    const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
+    await prompt()
+    await waitFor(() => events().length > 0)
+    const original = catalog.chatHistory.bind(catalog)
+    let release!: () => void
+    let captured = false
+    let hold = true
+    catalog.chatHistory = async (params) => {
+        const snapshot = await original(params)
+        if (hold) {
+            hold = false
+            captured = true
+            await new Promise<void>((resolve) => { release = resolve })
+        }
+        return snapshot
+    }
+    const delayedHistory = history()
+    await waitFor(() => captured)
+    runtimes[0].finish('new final')
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    release()
+    const old = await delayedHistory
+    const final = events().at(-1)!
+    assert.equal(old.status, 'busy')
+    assert.ok(old.cursor.sequence < final.sequence)
+    assert.notDeepEqual(old.messages, final.messages)
+    const current = await history()
+    assert.equal(current.cursor.sequence, final.sequence)
+})
+
+test('SidecarBridge fake SDK coalesces updates behind a blocked snapshot and retains final flush', async (t) => {
+    const { catalog, runtimes, events, prompt } = await liveBridge(t)
+    const original = catalog.chatHistory.bind(catalog)
+    let release!: () => void
+    let calls = 0
+    catalog.chatHistory = async (params) => {
+        const snapshot = await original(params)
+        if (++calls === 1) await new Promise<void>((resolve) => { release = resolve })
+        return snapshot
+    }
+    await prompt()
+    await waitFor(() => calls === 1)
+    for (let index = 0; index < 1000; index++) runtimes[0].partial(`queued ${index}`)
+    runtimes[0].finish('final behind blocked snapshot')
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    const blockedCalls = calls
+    release()
+    assert.equal(blockedCalls, 1)
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    assert.equal(calls, 2)
+    assert.equal(events().at(-1)?.messages.at(-1)?.text, 'final behind blocked snapshot')
+})
+
+test('SidecarBridge fake SDK cancellation, close, replacement and disposal suppress obsolete listeners', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-pi-live-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const file = join(dir, 'session.jsonl')
+    const { bridge, catalog, runtimes, history, events, prompt, frames } = await liveBridge(t, { sessionFile: file })
+    await prompt()
+    const first = runtimes[0]
+    first.partial('cancel me')
+    writeFileSync(file, 'changed while busy')
+    await history()
+    await catalog.refreshExternallyModifiedSessions()
+    assert.equal(runtimes.length, 1, 'busy runtime must not reload')
+    assert.equal((await bridge.handle('chat.cancel', ref)).ok, true)
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    assert.equal(first.unsubscriptions, 1)
+    assert.equal(first.disposed, 1)
+    const second = runtimes[1]
+    assert.equal(second.subscriptions, 1)
+    await prompt()
+    await waitFor(() => events().at(-1)?.status === 'busy')
+    const beforeOld = events().length
+    for (const listener of first.oldListeners) listener({ type: 'message_update' })
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    assert.equal(events().length, beforeOld)
+    await bridge.handle('chat.cancel', ref)
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    const beforeCanceled = events().length
+    second.partial('late canceled event')
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    assert.equal(events().length, beforeCanceled)
+    await prompt()
+    second.partial('pending close')
+    await bridge.handle('session.close', ref)
+    assert.equal(second.unsubscriptions, 1)
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    const beforeClosed = events().length
+    for (const listener of second.oldListeners) listener({ type: 'message_update' })
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    assert.equal(events().length, beforeClosed)
+    await bridge.handle('session.create', ref)
+    await history()
+    const third = runtimes.at(-1)!
+    await bridge.dispose()
+    assert.equal(third.unsubscriptions, 1)
+    const beforeDisposed = frames.length
+    for (const listener of third.oldListeners) listener({ type: 'message_update' })
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    assert.equal(frames.length, beforeDisposed)
+    assert.equal(catalog.activeEntry(ref.cwd, ref.sessionId)?.runtime.session, third)
+})
+
+test('SidecarBridge fake SDK cancel flushes aborted content and ignores later idle events', async (t) => {
+    const { bridge, runtimes, history, events, prompt } = await liveBridge(t)
+    await prompt()
+    runtimes[0].partial('aborted partial')
+    await bridge.handle('chat.cancel', ref)
+    await waitFor(() => events().at(-1)?.status === 'idle')
+    assert.equal(events().at(-1)?.messages.at(-1)?.text, 'aborted partial')
+    const before = events().length
+    runtimes[0].partial('late idle partial')
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    assert.equal(events().length, before)
+    assert.equal((await history()).messages.at(-1)?.text, 'aborted partial')
+})
+
+test('SidecarBridge fake SDK unsubscribe cancels pending work without rebinding the runtime', async (t) => {
+    const { bridge, runtimes, history, events, prompt } = await liveBridge(t)
+    await prompt()
+    await waitFor(() => events().length > 0)
+    runtimes[0].partial('pending unsubscribe')
+    await bridge.handle('chat.unsubscribe', { subscriptionId: 'live' })
+    const before = events().length
+    runtimes[0].finish('finished while unsubscribed')
+    await delay(CHAT_UPDATE_THROTTLE_MS * 2)
+    assert.equal(events().length, before)
+    await bridge.handle('chat.subscribe', { subscriptionId: 'new' })
+    assert.equal((await history()).messages.at(-1)?.text, 'finished while unsubscribed')
+    assert.equal(runtimes[0].subscriptions, 1)
+})
+
+test('SidecarBridge fake SDK final write failure attempts a sanitized resync', async (t) => {
+    let failed = false
+    const { runtimes, events, prompt, history } = await liveBridge(t, { onFrame: (frame) => {
+        if (frame.kind !== 'event' || frame.event !== 'pi') return
+        const body = frame.body as ChatEvent
+        if (body.type === 'chat.replaced' && body.status === 'idle' && !failed) {
+            failed = true
+            throw new Error('PRIVATE WRITE FAILURE')
+        }
+    } })
+    await prompt()
+    runtimes[0].finish('recover final write')
+    await waitFor(() => events().at(-1)?.type === 'chat.resync')
+    assert.equal(events().at(-1)?.status, 'idle')
+    assert.doesNotMatch(JSON.stringify(events()), /PRIVATE/)
+    assert.equal((await history()).messages.at(-1)?.text, 'recover final write')
+})
+
+test('SidecarBridge fake SDK partial snapshots retain redaction and message, tool and UTF-8 bounds', async (t) => {
+    const { runtimes, history, events, prompt } = await liveBridge(t)
+    await prompt()
+    const sdk = runtimes[0]
+    const content = [
+        { type: 'thinking', thinking: 'PRIVATE THINKING' },
+        { type: 'image', data: 'PRIVATE IMAGE' },
+        { type: 'text', text: '\u4e2d'.repeat(40000) },
+        { type: 'toolCall', id: 'PRIVATE-ID', name: 'bash', arguments: { command: 'PRIVATE COMMAND' } },
+        { type: 'toolCall', id: 'PRIVATE-WRITE', name: 'write', arguments: { path: 'file.ts', content: 'PRIVATE WRITE' } },
+        { type: 'toolCall', id: 'PRIVATE-EDIT', name: 'edit', arguments: { path: '/outside/PRIVATE', edits: [{ oldText: 'PRIVATE OLD', newText: 'PRIVATE NEW' }] } },
+        ...Array.from({ length: 150 }, (_, index) => ({ type: 'toolCall', id: `PRIVATE-${index}`, name: 'ls', arguments: {} })),
+        { type: 'text', text: 'PRIVATE BEYOND PART LIMIT' },
+    ]
+    sdk.emit('message_update', { role: 'assistant', content, timestamp: 2, apiKey: 'PRIVATE KEY' })
+    await waitFor(() => events().at(-1)?.messages.at(-1)?.tools?.length === 32)
+    const partial = events().at(-1)!.messages.at(-1)!
+    assert.ok(Buffer.byteLength(partial.text!, 'utf8') <= 32 << 10)
+    assert.equal(partial.text?.includes('\ufffd'), false)
+    assert.deepEqual(partial.tools?.slice(0, 3).map(({ input }) => input), [{}, { path: 'file.ts' }, { external: true }])
+    assert.doesNotMatch(JSON.stringify(events().at(-1)!.messages), /PRIVATE|\/work\/proj|\/outside/)
+    sdk.state.messages = Array.from({ length: 1100 }, (_, index) => ({ role: 'user', content: 'bounded', timestamp: index + 10 }))
+    const bounded = await history()
+    assert.equal(bounded.messages.length, 1000)
+    assert.equal(bounded.messages.at(-1)?.role, 'assistant')
+    sdk.state.messages = Array.from({ length: 5000 }, () => ({ role: 'toolResult', content: [] }))
+    assert.equal((await history()).messages.length, 1)
+    sdk.state.messages = Array.from({ length: 20 }, (_, index) => ({ role: 'user', content: 'x'.repeat(32 << 10), timestamp: index + 10 }))
+    sdk.partial('oversized event')
+    await waitFor(() => events().at(-1)?.type === 'chat.resync')
+    assert.ok(Buffer.byteLength(JSON.stringify(events().at(-1)), 'utf8') < 256 << 10)
+    assert.equal((await history()).messages.at(-1)?.text, 'oversized event')
+})
+
+class SlowWritable extends Writable {
+    blocked = false
+    lines: unknown[] = []
+    releaseWrite?: (error?: Error | null) => void
+
+    constructor() {
+        super({ highWaterMark: 1 })
+    }
+
+    _write(chunk: Buffer, _encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+        this.lines.push(JSON.parse(chunk.toString('utf8')))
+        if (this.blocked) this.releaseWrite = callback
+        else callback()
+    }
+
+    consume(): void {
+        this.blocked = false
+        const release = this.releaseWrite
+        this.releaseWrite = undefined
+        release?.()
+    }
+}
+
+for (const blockedFrame of ['chat', 'status', 'reset'] as const) {
+    test(`SidecarBridge bounds SDK bursts and status/reset work while ${blockedFrame} waits for Writable drain`, async (t) => {
+        const output = new SlowWritable()
+        const write = createFrameWriter(output)
+        let writeCalls = 0
+        const { bridge, catalog, runtimes, events, prompt } = await liveBridge(t, { onFrame: (frame) => {
+            writeCalls++
+            return write(frame)
+        } })
+        await prompt()
+        await waitFor(() => events().length > 0)
+        await delay(20)
+        const sdk = runtimes[0]
+        const originalStatuses = catalog.sessionStatuses.bind(catalog)
+        if (blockedFrame === 'reset') {
+            catalog.sessionStatuses = () => Array.from({ length: 1001 }, (_, index) => ({ ...ref, sessionId: `pi_${index}`, status: 'busy' }))
+        }
+        output.blocked = true
+        try {
+            if (blockedFrame === 'chat') sdk.partial('blocked chat')
+            else await bridge.handle('chat.subscribe', { subscriptionId: 'live' })
+            await waitFor(() => output.writableNeedDrain)
+            const blockedBytes = output.writableLength
+            const blockedCalls = writeCalls
+            const blockedLines = output.lines.length
+            assert.ok(blockedBytes > 0 && blockedBytes <= (256 << 10) + 1)
+            const queue = bridge as unknown as {
+                eventTail: Promise<void>
+                pendingChatUpdates: Map<string, unknown>
+                statusUpdateQueued: boolean
+            }
+            let tail: Promise<void> | undefined
+            for (let round = 0; round < 5; round++) {
+                for (let token = 0; token < 200; token++) sdk.partial(`round ${round} token ${token}`)
+                for (let request = 0; request < 100; request++) await bridge.handle('chat.subscribe', { subscriptionId: 'live' })
+                await delay(CHAT_UPDATE_THROTTLE_MS + 20)
+                assert.equal(output.writableLength, blockedBytes, 'stdout bytes must not grow while unread')
+                assert.equal(writeCalls, blockedCalls, 'no further frame may reach the slow writer')
+                assert.equal(output.lines.length, blockedLines)
+                assert.equal(queue.pendingChatUpdates.size, 1)
+                assert.equal(queue.statusUpdateQueued, true)
+                if (tail) assert.equal(queue.eventTail, tail, 'bursts must not append hidden FIFO jobs')
+                tail = queue.eventTail
+            }
+            catalog.sessionStatuses = originalStatuses
+            sdk.finish('final after drain')
+            await delay(20)
+            assert.equal(writeCalls, blockedCalls)
+            output.consume()
+            await waitFor(() => events().at(-1)?.status === 'idle')
+            assert.equal(events().at(-1)?.messages.at(-1)?.text, 'final after drain')
+            await delay(20)
+            assert.ok(writeCalls - blockedCalls <= 4, 'only coalesced latest chat/status work should remain')
+            assert.equal(output.writableLength, 0)
+            assert.equal(queue.pendingChatUpdates.size, 0)
+        } finally {
+            catalog.sessionStatuses = originalStatuses
+            output.consume()
+        }
+    })
+}
+
+test('shared JSONL writer preserves event/result/tool FIFO order and bounds queued frames', async () => {
+    const output = new SlowWritable()
+    output.blocked = true
+    const write = createFrameWriter(output)
+    const frames = [
+        { kind: 'event', event: 'pi', body: { type: 'chat.replaced' } },
+        { kind: 'result', id: 'r1', ok: true, status: 200, body: {} },
+        { kind: 'tool_request', id: 't1', sessionId: ref.sessionId, cwd: ref.cwd, tool: 'read', input: { path: 'file' } },
+        { type: 'tool_cancel', id: 't1' },
+        { kind: 'event', event: 'pi.reset', body: {} },
+    ] as Parameters<typeof write>[0][]
+    const pending = frames.map(write)
+    try {
+        await waitFor(() => output.writableNeedDrain)
+        assert.equal(output.lines.length, 1)
+        for (let index = frames.length; index < MAX_PENDING_OUTPUT_FRAMES; index++) {
+            const frame = { kind: 'event', event: 'pi.reset', body: {} } as const
+            frames.push(frame)
+            pending.push(write(frame))
+        }
+        await assert.rejects(write({ kind: 'event', event: 'pi.reset', body: {} }), /output_queue_full/)
+        assert.equal(output.lines.length, 1)
+        output.consume()
+        await Promise.all(pending)
+        assert.deepEqual(output.lines, frames)
+        await write({ kind: 'result', id: 'after-drain', ok: true, status: 200 })
+        assert.equal(output.lines.length, MAX_PENDING_OUTPUT_FRAMES + 1)
+        assert.equal(output.listenerCount('drain'), 0)
+        assert.equal(output.listenerCount('error'), 0)
+        assert.equal(output.listenerCount('close'), 0)
+    } finally {
+        output.consume()
+        await Promise.allSettled(pending)
+    }
+})
+
+for (const failure of ['close', 'error'] as const) {
+    test(`shared JSONL writer rejects and removes drain listeners on stream ${failure}`, async () => {
+        const output = new SlowWritable()
+        output.blocked = true
+        const write = createFrameWriter(output)
+        const pending = write({ kind: 'event', event: 'pi.reset', body: {} })
+        const rejected = assert.rejects(pending, /output_(closed|unavailable)/)
+        await waitFor(() => output.writableNeedDrain)
+        if (failure === 'close') output.destroy()
+        else output.releaseWrite?.(new Error('PRIVATE OUTPUT ERROR'))
+        await rejected
+        assert.equal(output.listenerCount('drain'), 0)
+        assert.equal(output.listenerCount('error'), 0)
+        assert.equal(output.listenerCount('close'), 0)
+        await assert.rejects(write({ kind: 'event', event: 'pi.reset', body: {} }), /output_closed/)
+    })
+}
+
+for (const failure of ['abort', 'dispose', 'both'] as const) {
+    test(`SidecarBridge rebinds exactly one SDK listener after close ${failure} failure`, async (t) => {
+        const { bridge, catalog, runtimes, events, prompt } = await liveBridge(t)
+        await prompt()
+        await waitFor(() => events().length > 0)
+        const sdk = runtimes[0]
+        const entry = catalog.activeEntry(ref.cwd, ref.sessionId)!
+        const abort = sdk.abort.bind(sdk)
+        const dispose = entry.runtime.dispose.bind(entry.runtime)
+        if (failure !== 'dispose') sdk.abort = async () => { throw new Error('fake abort failed') }
+        if (failure !== 'abort') entry.runtime.dispose = async () => { throw new Error('fake dispose failed') }
+        try {
+            const closed = await Promise.all([bridge.handle('session.close', ref), bridge.handle('session.close', ref)])
+            assert.ok(closed.every((result) => result.status === 500))
+            assert.equal(catalog.activeEntry(ref.cwd, ref.sessionId), entry)
+            assert.equal(entry.closing, false)
+            assert.equal(sdk.subscriptions, 2)
+            assert.equal(sdk.unsubscriptions, 1)
+            assert.equal(sdk.listeners.size, 1)
+            if (failure === 'dispose') await prompt()
+            else assert.ok(entry.chatRun, 'failed abort must leave the existing run busy')
+            sdk.partial('partial after failed close')
+            await waitFor(() => events().at(-1)?.messages.at(-1)?.text === 'partial after failed close')
+            assert.equal(events().at(-1)?.status, 'busy')
+            assert.equal(sdk.subscriptions, 2, 'delivery must not depend on history rebinding')
+            await waitFor(() => (bridge as unknown as { pendingChatUpdates: Map<string, unknown> }).pendingChatUpdates.size === 0)
+            const beforeOld = events().length
+            sdk.oldListeners[0]({ type: 'message_update' })
+            await delay(CHAT_UPDATE_THROTTLE_MS + 20)
+            assert.equal(events().length, beforeOld)
+            sdk.finish('final after failed close')
+            await waitFor(() => events().at(-1)?.status === 'idle')
+            assert.equal(events().at(-1)?.messages.at(-1)?.text, 'final after failed close')
+        } finally {
+            sdk.abort = abort
+            entry.runtime.dispose = dispose
+        }
+    })
+}
+
+test('tool broker settles asynchronous shared-writer failures without retaining pending requests', async () => {
+    const output = new SlowWritable()
+    output.blocked = true
+    const broker = new ToolBroker(createFrameWriter(output))
+    const pending = broker.request('read', { path: 'file' }, ref, ref.cwd)
+    const rejected = assert.rejects(pending, /^Error: tool_broker_unavailable$/)
+    await waitFor(() => output.writableNeedDrain)
+    output.destroy()
+    await rejected
+    assert.equal(broker.pendingCount, 0)
+    broker.shutdown()
+
+    const canceledBroker = new ToolBroker(async (frame) => {
+        if ('type' in frame) throw new Error('PRIVATE CANCEL WRITE FAILURE')
+    })
+    const controller = new AbortController()
+    const canceled = canceledBroker.request('read', { path: 'file' }, ref, ref.cwd, controller.signal)
+    controller.abort()
+    await assert.rejects(canceled, /^Error: tool_canceled$/)
+    assert.equal(canceledBroker.pendingCount, 0)
+    canceledBroker.shutdown()
+})
+
+for (const exit of ['error frame failure', 'input failure', 'EOF', 'queue failure'] as const) {
+    test(`readLines cancels, shuts down and drains on ${exit} without masking the original error`, async () => {
+        const input = new PassThrough()
+        const written: Array<{ kind: string; id?: string; status?: number }> = []
+        const output = new Writable({ write(chunk, _encoding, callback) {
+            const frame = JSON.parse(chunk.toString('utf8')) as typeof written[number]
+            written.push(frame)
+            if (frame.kind === 'error' || (frame.kind === 'result' && exit !== 'EOF')) {
+                callback(new Error('injected output failure'))
+            } else callback()
+        } })
+        const sharedWrite = createFrameWriter(output)
+        let primaryWriteError: unknown
+        let cleanupWriteError: unknown
+        const write: typeof sharedWrite = async (frame) => {
+            try {
+                await sharedWrite(frame)
+            } catch (error) {
+                if ('kind' in frame && frame.kind === 'error') primaryWriteError = error
+                else cleanupWriteError = error
+                throw error
+            }
+        }
+        const broker = new ToolBroker(write)
+        const inputError = new Error('injected input failure')
+        const queueError = new Error('injected execution failure')
+        let releaseRun!: () => void
+        const gate = new Promise<void>((resolve) => { releaseRun = resolve })
+        let signal: AbortSignal | undefined
+        let toolError: Error | undefined
+        let handled = 0
+        let handlerFinished = false
+        const bridge: Pick<PiBridge, 'handle'> = { async handle(_operation, _params, requestSignal) {
+            handled++
+            signal = requestSignal
+            const tool = broker.request('read', { path: 'file' }, ref, ref.cwd).catch((error: Error) => { toolError = error })
+            await gate
+            if (exit === 'queue failure') {
+                handlerFinished = true
+                throw queueError
+            }
+            await tool
+            handlerFinished = true
+            return { ok: true, status: 200, body: {} }
+        } }
+        let readerFinished = false
+        const reading = readLines(bridge, broker, input, write).then(
+            () => { readerFinished = true; return { error: undefined } },
+            (error: unknown) => { readerFinished = true; return { error } },
+        )
+        try {
+            input.write(JSON.stringify({ type: 'request', id: 'running', operation: 'chat.history', params: ref }) + '\n')
+            await waitFor(() => signal !== undefined && broker.pendingCount === 1)
+            input.write(JSON.stringify({ type: 'request', id: 'queued', operation: 'chat.history', params: ref }) + '\n')
+            await delay(0)
+            if (exit === 'error frame failure') input.write('not json\n')
+            else if (exit === 'input failure') input.destroy(inputError)
+            else if (exit === 'queue failure') releaseRun()
+            else input.end()
+
+            await waitFor(() => broker.pendingCount === 0 && (exit === 'queue failure' ? readerFinished : signal?.aborted === true))
+            assert.equal(toolError?.message, 'tool_broker_shutdown')
+            assert.throws(() => broker.request('read', { path: 'file' }, ref, ref.cwd), /tool_broker_shutdown/)
+            if (exit !== 'queue failure') {
+                assert.equal(handlerFinished, false)
+                assert.equal(readerFinished, false, 'readLines must wait for the running handler to settle')
+            }
+            releaseRun()
+            const result = await reading
+            assert.equal(handlerFinished, true)
+            assert.equal(handled, 1, 'a queued request must not start during cleanup')
+            assert.equal(input.listenerCount('data'), 0)
+            if (exit === 'error frame failure') {
+                assert.ok(primaryWriteError instanceof Error)
+                assert.equal(primaryWriteError.message, 'output_unavailable')
+                assert.ok(cleanupWriteError instanceof Error)
+                assert.equal(cleanupWriteError.message, 'output_closed')
+                assert.equal(result.error, primaryWriteError)
+            } else if (exit === 'input failure') {
+                assert.ok(cleanupWriteError instanceof Error)
+                assert.equal(result.error, inputError)
+            } else if (exit === 'queue failure') {
+                assert.equal(result.error, queueError)
+            } else {
+                assert.equal(result.error, undefined)
+                assert.deepEqual(written.filter((frame) => frame.kind === 'result').map(({ id, status }) => ({ id, status })), [
+                    { id: 'running', status: 499 },
+                    { id: 'queued', status: 499 },
+                ])
+            }
+        } finally {
+            input.end()
+            broker.shutdown()
+            releaseRun()
+            await reading
+            input.destroy()
+            output.destroy()
+        }
+    })
+}

@@ -14,6 +14,11 @@ Browser / Mobile PWA
 
 `opencode serve` must stay bound to `127.0.0.1`. Cloud should never directly expose a raw opencode port.
 
+Pi devices use an Agent-local SDK bridge. Selected chats consume bounded content
+snapshots; Recent views use metadata-only account hints and authorized history
+revalidation. See [ADR-0067](docs/ADR/0067.pi-live-content-and-recent-revalidation.md)
+for the live-update and cache-ordering decision.
+
 ## Workspace
 
 - `apps/cloud`: Go Cloud server for auth, devices, WebSocket tunnels, and API routing.

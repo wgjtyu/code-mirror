@@ -8,6 +8,7 @@ import { acceptedPiPromptSubmission, isPiCompletionAfterFloor, isPiPromptSubmiss
 import { type PendingPiApproval, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
+import { capturePiChatRequest, commitPiChatSnapshot, getPiChatCursor, invalidatePiChatRequests, isPiChatScopeCurrent } from "./piChatCache";
 
 type UsePiBackgroundApprovalStreamsOptions = {
   auth: string;
@@ -49,6 +50,7 @@ export function usePiBackgroundApprovalStreams({
     if (sessions.length === 0) return;
     const trustedUserId = currentUserId;
     const sources: EventSource[] = [];
+    const cleanups: Array<() => void> = [];
     let cancelled = false;
     const isCurrent = () => !cancelled && useWebStore.getState().currentUserId === trustedUserId;
     const setRuntimeStatus = (deviceId: string, sessionId: string, status: "busy" | "idle") => {
@@ -61,15 +63,27 @@ export function usePiBackgroundApprovalStreams({
     };
 
     for (const [deviceId, sessionId] of sessions) {
+      const scope = capturePiChatRequest(trustedUserId, deviceId, sessionId);
+      if (!isPiChatScopeCurrent(scope)) continue;
+      const isSessionCurrent = () => isCurrent() && !retired && isPiChatScopeCurrent(scope);
       let cursor: { epoch: string; sequence: number } | undefined;
       let chatCursor: { epoch: string; sequence: number } | undefined;
       let snapshotGeneration = 0;
+      let chatGeneration = 0;
+      let chatInFlight = false;
+      let chatQueued = false;
+      let chatRequired: { epoch: string; sequence: number } | undefined;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let retryDelay = 250;
+      const controller = new AbortController();
       let retired = false;
       let source: EventSource | undefined;
       const retire = () => {
-        if (!isCurrent() || retired) return;
+        if (!isSessionCurrent()) return;
         retired = true;
         snapshotGeneration++;
+        if (retryTimer !== undefined) clearTimeout(retryTimer);
+        controller.abort();
         source?.close();
         const store = useWebStore.getState();
         setRuntimeStatus(deviceId, sessionId, "idle");
@@ -77,7 +91,7 @@ export function usePiBackgroundApprovalStreams({
         store.replacePendingPiApprovals(deviceId, sessionId, []);
       };
       const replaceApprovals = (approvals: PiApprovalEvent["approvals"], nextCursor: { epoch: string; sequence: number }, expectedCursor?: { epoch: string; sequence: number } | null) => {
-        if (!isCurrent() || retired || (cursor?.epoch === nextCursor.epoch && cursor.sequence >= nextCursor.sequence)) return false;
+        if (!isSessionCurrent() || (cursor?.epoch === nextCursor.epoch && cursor.sequence >= nextCursor.sequence)) return false;
         const store = useWebStore.getState();
         const known = new Set(store.pendingPiApprovals.map((item) => interactionCompositeKeyForItem("pi-approval", item)));
         const projectPath = store.pendingTaskSessions[sessionId]?.projectPath
@@ -93,24 +107,52 @@ export function usePiBackgroundApprovalStreams({
       const refreshSnapshot = async (generation: number) => {
         try {
           const expectedCursor = useWebStore.getState().piApprovalCursors[`${encodeURIComponent(deviceId)}:${encodeURIComponent(sessionId)}`] || null;
-          const snapshot = await listPiApprovals(deviceId, sessionId);
-          if (isCurrent() && !retired && !accountInteractionCovers("pi", deviceId) && generation === snapshotGeneration) replaceApprovals(snapshot.approvals, snapshot.cursor, expectedCursor);
+          const snapshot = await listPiApprovals(deviceId, sessionId, { signal: controller.signal });
+          if (isSessionCurrent() && !accountInteractionCovers("pi", deviceId) && generation === snapshotGeneration) replaceApprovals(snapshot.approvals, snapshot.cursor, expectedCursor);
         } catch (error) {
-          if (isCurrent() && !retired && !accountInteractionCovers("pi", deviceId) && generation === snapshotGeneration && isDefinitivePiApprovalError(error)) {
+          if (isSessionCurrent() && !accountInteractionCovers("pi", deviceId) && generation === snapshotGeneration && isDefinitivePiApprovalError(error)) {
             useWebStore.getState().replacePendingPiApprovals(deviceId, sessionId, []);
           }
           // The realtime stream retries; approval details stay memory-only.
         }
       };
-      const refreshCompletion = async (generation: number) => {
+      const refreshCompletion = async () => {
+        if (!isSessionCurrent()) return;
+        if (chatInFlight) {
+            chatQueued = true;
+            return;
+        }
+        if (retryTimer !== undefined) return;
+        chatInFlight = true;
+        chatQueued = false;
+        const generation = chatGeneration;
+        const requiredAtStart = chatRequired;
+        const request = capturePiChatRequest(trustedUserId, deviceId, sessionId);
         const promptSubmission = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
         const protectedAtStart = isPiPromptSubmissionInFlight(trustedUserId, deviceId, sessionId);
         const promptGeneration = piPromptGeneration(trustedUserId, deviceId, sessionId);
         try {
-          const history = await listPiChatHistory(deviceId, sessionId);
-          if (!isCurrent() || retired || generation !== snapshotGeneration) return;
+          const history = await listPiChatHistory(deviceId, sessionId, { signal: controller.signal });
+          if (!isSessionCurrent()) return;
+          if (generation !== chatGeneration) {
+              chatQueued = true;
+              return;
+          }
+          const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, { ...history.cursor, status: history.status, messages: history.messages }, { request });
+          const boundary = getPiChatCursor(trustedUserId, deviceId, sessionId);
+          if (!boundary || (!committed && history.cursor.epoch !== boundary.epoch)
+              || (chatRequired && (requiredAtStart !== chatRequired || (boundary.epoch === chatRequired.epoch
+              ? boundary.sequence < chatRequired.sequence
+              : !committed)))) {
+              chatQueued = true;
+              return;
+          }
+          chatCursor = boundary;
+          chatRequired = undefined;
+          retryDelay = 250;
+          setRuntimeStatus(deviceId, sessionId, boundary.status);
           if (promptSubmission) {
-            const settled = settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, history.cursor);
+            const settled = settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, boundary);
             if (!settled && (isPiPromptSubmissionInFlight(trustedUserId, deviceId, sessionId)
               || piPromptGeneration(trustedUserId, deviceId, sessionId) !== promptGeneration)) return;
           } else if (protectedAtStart
@@ -118,24 +160,39 @@ export function usePiBackgroundApprovalStreams({
             || piPromptGeneration(trustedUserId, deviceId, sessionId) !== promptGeneration) {
             return;
           }
-          chatCursor = history.cursor;
-          setRuntimeStatus(deviceId, sessionId, history.status);
-          if (history.status === "idle") retire();
+          if (boundary.status === "idle") retire();
         } catch {
-          // Chat events remain authoritative while a transient snapshot fails.
+          chatQueued = true;
+        } finally {
+          chatInFlight = false;
+          if (chatQueued && isSessionCurrent() && retryTimer === undefined) {
+              retryTimer = setTimeout(() => {
+                  retryTimer = undefined;
+                  void refreshCompletion();
+              }, retryDelay);
+              retryDelay = Math.min(retryDelay * 2, 8000);
+          }
         }
       };
+      cleanups.push(() => {
+          controller.abort();
+          if (retryTimer !== undefined) clearTimeout(retryTimer);
+          invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
+      });
       source = new EventSource(piEventsURL(deviceId, sessionId), { withCredentials: true });
       sources.push(source);
       source.addEventListener("connected", () => {
-        if (!isCurrent() || retired) return;
+        if (!isSessionCurrent()) return;
         cursor = undefined;
         snapshotGeneration++;
+        chatGeneration++;
+        chatRequired = undefined;
+        invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
-        void refreshCompletion(snapshotGeneration);
+        void refreshCompletion();
       });
       source.addEventListener("pi-approval", (event) => {
-        if (!isCurrent() || retired || accountInteractionCovers("pi", deviceId) || !(event instanceof MessageEvent)) return;
+        if (!isSessionCurrent() || accountInteractionCovers("pi", deviceId) || !(event instanceof MessageEvent)) return;
         const replacement = parsePiApprovalEvent(String(event.data));
         if (!replacement || replacement.sessionId !== sessionId || replacement.type === "approval.resync") {
           snapshotGeneration++;
@@ -143,35 +200,66 @@ export function usePiBackgroundApprovalStreams({
           return;
         }
         if (!replaceApprovals(replacement.approvals, replacement, cursor || null)) {
+          if (cursor?.epoch === replacement.epoch && cursor.sequence >= replacement.sequence) return;
           snapshotGeneration++;
           void refreshSnapshot(snapshotGeneration);
         }
       });
       source.addEventListener("pi", (event) => {
-        if (!isCurrent() || retired || !(event instanceof MessageEvent)) return;
+        if (!isSessionCurrent() || !(event instanceof MessageEvent)) return;
         const replacement = parsePiChatReplacement(String(event.data));
-        if (!replacement || replacement.sessionId !== sessionId) return;
-        if (chatCursor?.epoch === replacement.epoch && chatCursor.sequence >= replacement.sequence) return;
-        chatCursor = replacement;
-        setRuntimeStatus(deviceId, sessionId, replacement.status);
-        const promptSubmission = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
-        if (replacement.status === "busy" && promptSubmission) {
-          settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, replacement);
+        if (!replacement || replacement.sessionId !== sessionId) {
+            void refreshCompletion();
+            return;
         }
-        if (replacement.status === "idle"
+        const knownCursor = getPiChatCursor(trustedUserId, deviceId, sessionId) || chatCursor;
+        const changedEpoch = knownCursor && knownCursor.epoch !== replacement.epoch;
+        if (!changedEpoch && chatCursor?.epoch === replacement.epoch && (chatCursor.sequence > replacement.sequence
+            || (chatCursor.sequence === replacement.sequence && replacement.type === "chat.replaced"))) return;
+        if (replacement.type === "chat.resync" || changedEpoch) {
+            if (chatRequired?.epoch === replacement.epoch && replacement.sequence <= chatRequired.sequence) return;
+            invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
+            const promptSubmission = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
+            if (!changedEpoch && replacement.status === "busy" && promptSubmission) settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, replacement);
+            chatRequired = replacement;
+            void refreshCompletion();
+            return;
+        }
+        const committed = commitPiChatSnapshot(trustedUserId, deviceId, sessionId, replacement);
+        const boundary = committed ? replacement : getPiChatCursor(trustedUserId, deviceId, sessionId);
+        if (!boundary || boundary.epoch !== replacement.epoch) {
+            chatCursor = boundary;
+            void refreshCompletion();
+            return;
+        }
+        chatCursor = boundary;
+        if (chatRequired?.epoch === boundary.epoch && boundary.sequence < chatRequired.sequence) {
+            void refreshCompletion();
+            return;
+        }
+        chatRequired = undefined;
+        setRuntimeStatus(deviceId, sessionId, boundary.status);
+        const promptSubmission = acceptedPiPromptSubmission(trustedUserId, deviceId, sessionId);
+        if (boundary.status === "busy" && promptSubmission) {
+          settlePiPromptSubmission(trustedUserId, deviceId, sessionId, promptSubmission, boundary);
+        }
+        if (boundary.status === "idle"
           && !isPiPromptSubmissionInFlight(trustedUserId, deviceId, sessionId)
-          && isPiCompletionAfterFloor(trustedUserId, deviceId, sessionId, replacement)) retire();
+          && isPiCompletionAfterFloor(trustedUserId, deviceId, sessionId, boundary)) retire();
       });
       source.onerror = () => {
-        if (!isCurrent() || retired) return;
+        if (!isSessionCurrent()) return;
         snapshotGeneration++;
+        chatGeneration++;
+        invalidatePiChatRequests(trustedUserId, deviceId, sessionId);
         void refreshSnapshot(snapshotGeneration);
-        void refreshCompletion(snapshotGeneration);
+        void refreshCompletion();
       };
     }
 
     return () => {
       cancelled = true;
+      for (const cleanup of cleanups) cleanup();
       for (const source of sources) source.close();
     };
   }, [auth, backgroundSessionKey, currentUserId]);
