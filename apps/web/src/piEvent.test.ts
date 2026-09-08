@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parsePiChatReplacement, piChatMessagesToBundles, reducePiChatReplacement } from "./piEvent";
+import type { PiChatMessage, PiToolCall } from "./api";
+import { extractToolDetail } from "./messagePartLookup";
 
 const frame = JSON.stringify({ body: { type: "chat.replaced", sessionId: "pis_1", epoch: "abcdefghijklmnop", sequence: 1, status: "idle", messages: [{ id: "pim_1", role: "assistant", text: "hello", createdAt: "2026-01-01T00:00:00Z" }] } });
 
@@ -30,9 +32,45 @@ describe("Pi chat events", () => {
     } }));
     expect(replacement?.messages[0].tools).toHaveLength(1);
     expect(piChatMessagesToBundles(replacement?.messages ?? [])[0]?.parts).toEqual([{
-      id: "pit_1", type: "tool", tool: "read", state: { status: "completed", input: { path: "src/main.ts", offset: 1 }, output: "source" },
+      id: "pit_1", type: "tool", tool: "read", state: { title: "Read src/main.ts (line 1)", status: "completed", input: { path: "src/main.ts", offset: 1 }, output: "source" },
     }]);
   });
+
+    it("groups visible Pi turns without changing IDs, times or history order", () => {
+        const createdAt = "2026-01-01T00:00:00Z";
+        const messages: PiChatMessage[] = [
+            { id: "pim_orphan", role: "assistant", text: "Earlier turn", createdAt },
+            { id: "pim_user_1", role: "user", text: "First request", createdAt },
+            { id: "pim_z", role: "assistant", tools: [{ id: "pit_1", name: "bash", input: {}, status: "completed" }], createdAt },
+            { id: "pim_a", role: "assistant", text: "First answer", createdAt },
+            { id: "pim_user_2", role: "user", text: "Second request", createdAt },
+            { id: "pim_b", role: "assistant", text: "Second answer", createdAt },
+        ];
+        const bundles = piChatMessagesToBundles(messages);
+        expect(bundles.map(({ info }) => info.parentID)).toEqual([undefined, undefined, "pim_user_1", "pim_user_1", undefined, "pim_user_2"]);
+        expect(bundles.map(({ info }) => info.id)).toEqual(messages.map(({ id }) => id));
+        expect(bundles.every(({ info }) => info.time === Date.parse(createdAt) && info.createdTime === undefined)).toBe(true);
+        expect(bundles[2].parts[0].id).toBe("pit_1");
+        expect(bundles[3].parts[0].id).toBe("pim_a:text");
+        expect(piChatMessagesToBundles(messages.slice(2, 4)).every(({ info }) => info.parentID === undefined)).toBe(true);
+    });
+
+    it.each<{ name: PiToolCall["name"]; input: Record<string, unknown>; title: string }>([
+        { name: "bash", input: {}, title: "Run command (command not provided)" },
+        { name: "write", input: { path: "src/app.ts" }, title: "Write src/app.ts" },
+        { name: "edit", input: { external: true }, title: "Edit file (path hidden)" },
+        { name: "read", input: { path: "src/app.ts", offset: 10, limit: 20 }, title: "Read src/app.ts (line 10, limit 20)" },
+        { name: "grep", input: { path: "src", pattern: "function.*" }, title: "Search function.* in src" },
+        { name: "find", input: { pattern: "*.ts" }, title: "Find *.ts in ." },
+        { name: "ls", input: { path: "src" }, title: "List src" },
+    ])("uses a public $name title in both tool cards and mobile details", ({ name, input, title }) => {
+        const [bundle] = piChatMessagesToBundles([{
+            id: "pim_tool", role: "assistant", createdAt: "2026-01-01T00:00:00Z",
+            tools: [{ id: "pit_tool", name, input, status: "completed" }],
+        }]);
+        expect(bundle.parts[0].state).toMatchObject({ title, input });
+        expect(extractToolDetail(bundle.parts[0])?.title).toBe(title);
+    });
 
   it("accepts redacted mutation tools and rejects private inputs", () => {
     const event = (tool: Record<string, unknown>) => JSON.stringify({ body: {

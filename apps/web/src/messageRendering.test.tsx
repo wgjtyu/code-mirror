@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { messageBlocks } from "./messageRendering";
 import { codeMirrorAttachmentType } from "./api";
 import { ConsoleProvider, type ConsoleContextValue } from "./ConsoleContext";
+import { piChatMessagesToBundles } from "./piEvent";
 
 const emptyConsoleContext = {
   error: "",
@@ -48,6 +49,22 @@ describe("messageBlocks attachment tool predicate", () => {
     await userEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(await screen.findByText("source")).toBeInTheDocument();
   });
+
+    it("renders Pi mutation paths and a nonempty redacted command title", () => {
+        const [message] = piChatMessagesToBundles([{
+            id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z",
+            tools: [
+                { id: "pit_1", name: "bash", input: {}, status: "completed" },
+                { id: "pit_2", name: "edit", input: { path: "src/app.ts" }, status: "completed" },
+                { id: "pit_3", name: "write", input: { external: true }, status: "completed" },
+            ],
+        }]);
+        renderBlocks(message.parts, "pis_1", message.info);
+        expect(screen.getByText("Run command (command not provided)")).toBeInTheDocument();
+        expect(screen.getByText("Edit src/app.ts")).toBeInTheDocument();
+        expect(screen.getByText("Write file (path hidden)")).toBeInTheDocument();
+        expect(screen.queryByText("Used edit")).not.toBeInTheDocument();
+    });
 
   it("renders metadata-only apply_patch details and loads its blob with the exact tuple", async () => {
     const blobID = "c".repeat(64);

@@ -15,6 +15,7 @@ import { subAgentMessageListenerKey } from "./messagePartLookup";
 import { toolDetailPath, subAgentPath } from "./routes";
 import { MessageBlobViewer, extractMessageBlobEntries, type MessageBlobLocation } from "./MessageBlobViewer";
 import { SubAgentMessageView } from "./SubAgentMessageView";
+import { ToolDetailContent } from "./ToolDetailContent";
 
 export type { SubAgentMessageListener, RegisterSubAgentMessageListener } from "./useSubAgentMessages";
 export { subAgentMessageListenerKey };
@@ -94,11 +95,11 @@ function ToolBlock({ deviceId, projectId, projectPath, part, messageId, sessionI
     <>
       <Card className="tool-card" withBorder>
         <Group justify="space-between" gap="xs" wrap="nowrap">
-          <Box>
-            <Text fw={700} size="sm">{title}</Text>
+            <Box miw={0}>
+                <Text fw={700} size="sm" lineClamp={2} title={title}>{title}</Text>
             <Text size="xs" c="dimmed">{tool}</Text>
           </Box>
-          <Group gap="xs" wrap="nowrap">
+            <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
             {hasDetails && (
               <Button
                 size="xs"
@@ -266,30 +267,13 @@ function ImagePreview({ filename, sizeLabel, previewURL, downloadHref, nested = 
 }
 
 function ToolDetailsModal({ input, opened, onClose, output, status, title, tool, metadata = {}, location, rootLabel = "metadata" }: { input: Record<string, unknown>; opened: boolean; onClose: () => void; output: string; status: string; title: string; tool: string; metadata?: Record<string, unknown>; location?: MessageBlobLocation; rootLabel?: string }) {
-  const hasInput = Object.keys(input).length > 0;
-  return (
-    <Modal opened={opened} onClose={onClose} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title} details` }}>
-      <Stack gap="sm">
-        <Group gap="xs">
-          <Badge color="gray" variant="light">{tool}</Badge>
-          <Badge color={status === "failed" || status === "error" ? "red" : "green"} variant="light">{status}</Badge>
-        </Group>
-        {output && (
-          <Box>
-            <Text fw={700} size="sm" mb={6}>Output</Text>
-            <Code block>{truncateText(output, 12000)}</Code>
-          </Box>
-        )}
-        {hasInput && (
-          <Box>
-            <Text fw={700} size="sm" mb={6}>Input</Text>
-            <Code block>{truncateText(formatJSON(input), 12000)}</Code>
-          </Box>
-        )}
-        {location && <MessageBlobViewer metadata={metadata} location={location} rootLabel={rootLabel} />}
-      </Stack>
-    </Modal>
-  );
+    return (
+        <Modal opened={opened} onClose={onClose} title={title} size="xl" centered closeButtonProps={{ "aria-label": `Close ${title} details` }}>
+            <ToolDetailContent input={input} output={output} status={status} tool={tool}>
+                {location && <MessageBlobViewer metadata={metadata} location={location} rootLabel={rootLabel} />}
+            </ToolDetailContent>
+        </Modal>
+    );
 }
 
 function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSubAgentMessageListener, messageId, parentSessionId }: { deviceId: string; projectId: string; part: MessageBundle["parts"][number]; projectPath: string; registerSubAgentMessageListener?: RegisterSubAgentMessageListener; messageId: string; parentSessionId: string }) {

@@ -159,10 +159,14 @@ export function ChatPanel({
               </span>
             </Button>
           </Tooltip>
-          <Badge className="chat-loaded-count" color="gray" variant="light">{safeMessages.length} loaded</Badge>
+            <Tooltip label={piTextOnly
+                ? "Loaded records include tool calls. Pi provides a bounded history snapshot; earlier messages and some tool details may not be available."
+                : "Number of message records loaded, including tool calls."} events={{ hover: true, focus: true, touch: true }} withArrow multiline w={280}>
+                <Badge className="chat-loaded-count" color="gray" variant="light" tabIndex={0} aria-label={`${safeMessages.length} message records loaded`}>{safeMessages.length} loaded</Badge>
+            </Tooltip>
           <Group className="chat-status-icons" gap={6} wrap="nowrap">
             <TodoProgressPopover deviceId={deviceId} interrupted={Boolean(sessionTerminalError)} isMobileConsole={isMobileConsole} projectId={projectId} sessionId={selectedSession?.id || ""} todos={todos} />
-            <ContextUsageBadge usage={contextUsage} />
+            <ContextUsageBadge usage={contextUsage} unavailableReason={piTextOnly ? "Pi does not provide context usage" : undefined} />
             <StatusIcon {...eventStatusIcon(eventState)} />
             <SessionStatusControl
               detail={sessionStatusDetail}
@@ -211,6 +215,7 @@ export function ChatPanel({
         canPrintMessage={canPrintMessage}
         loading={messagesLoading}
         messages={safeMessages}
+        historyNotice={piTextOnly ? "Pi history snapshot. Earlier messages and some tool details may not be available." : undefined}
         hasOlderMessages={hasOlderMessages}
         olderMessagesLoading={olderMessagesLoading}
         onLoadOlderMessages={onLoadOlderMessages}

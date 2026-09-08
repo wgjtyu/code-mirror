@@ -12,6 +12,7 @@ export function MessageList({
   canPrintMessage,
   loading,
   messages,
+    historyNotice,
   hasOlderMessages = false,
   autoLoadOlderDisabled = false,
   olderMessagesLoading = false,
@@ -54,6 +55,7 @@ export function MessageList({
   return (
     <div className="message-list-shell">
       <ScrollArea className="message-scroll-area" offsetScrollbars viewportRef={viewportRef}>
+            {historyNotice && !loading && safeMessages.length > 0 && <Text size="xs" c="dimmed" mb="sm">{historyNotice}</Text>}
         <MessageFeed
           canPrintMessage={canPrintMessage}
           loading={loading}
@@ -88,6 +90,7 @@ export type MessageListProps = {
   canPrintMessage?: (message: MessageBundle) => boolean;
   loading: boolean;
   messages: MessageBundle[];
+    historyNotice?: string;
   hasOlderMessages?: boolean;
   autoLoadOlderDisabled?: boolean;
   olderMessagesLoading?: boolean;

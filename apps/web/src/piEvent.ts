@@ -39,26 +39,56 @@ export function reducePiChatReplacement(previous: PiChatReplacement | undefined,
 }
 
 export function piChatMessagesToBundles(messages: PiChatMessage[]): MessageBundle[] {
-  return messages.map((message) => ({
-    info: {
-      id: message.id,
-      role: message.role,
-      time: Date.parse(message.createdAt) || undefined,
-    },
-    parts: [
-      ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
-      ...(message.tools ?? []).map((tool) => ({
-        id: tool.id,
-        type: "tool",
-        tool: tool.name,
-        state: {
-          status: tool.status,
-          input: tool.input,
-          ...(tool.output ? { output: tool.output } : {}),
-        },
-      })),
-    ],
-  }));
+    let parentID: string | undefined;
+    return messages.map((message) => {
+        if (message.role === "user") parentID = message.id;
+        return {
+            info: {
+                id: message.id,
+                role: message.role,
+                ...(message.role === "assistant" && parentID ? { parentID } : {}),
+                time: Date.parse(message.createdAt) || undefined,
+            },
+            parts: [
+                ...(message.text ? [{ id: `${message.id}:text`, type: "text", text: message.text }] : []),
+                ...(message.tools ?? []).map((tool) => ({
+                    id: tool.id,
+                    type: "tool",
+                    tool: tool.name,
+                    state: {
+                        title: piToolTitle(tool),
+                        status: tool.status,
+                        input: tool.input,
+                        ...(tool.output ? { output: tool.output } : {}),
+                    },
+                })),
+            ],
+        };
+    });
+}
+
+function piToolTitle(tool: PiToolCall): string {
+    const { input, name } = tool;
+    const path = typeof input.path === "string" ? input.path : ".";
+    switch (name) {
+        case "read": {
+            const range = [
+                typeof input.offset === "number" ? `line ${input.offset}` : "",
+                typeof input.limit === "number" ? `limit ${input.limit}` : "",
+            ].filter(Boolean).join(", ");
+            return `Read ${path}${range ? ` (${range})` : ""}`;
+        }
+        case "grep":
+        case "find": {
+            const pattern = typeof input.pattern === "string" ? input.pattern.replace(/\s+/g, " ") : "";
+            const preview = pattern.length > 90 ? `${pattern.slice(0, 90)}...` : pattern;
+            return `${name === "grep" ? "Search" : "Find"} ${preview} in ${path}`;
+        }
+        case "ls": return `List ${path}`;
+        case "write": return input.external ? "Write file (path hidden)" : `Write ${path}`;
+        case "edit": return input.external ? "Edit file (path hidden)" : `Edit ${path}`;
+        case "bash": return "Run command (command not provided)";
+    }
 }
 
 function parsePiTools(value: unknown): PiToolCall[] | null {

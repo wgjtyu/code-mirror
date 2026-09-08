@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
 import { ChatPanel } from "./ChatPanel";
+import { ContextUsageBadge } from "./contextUsage";
 
 describe("ChatPanel", () => {
   it("shows message refresh progress below the header", () => {
@@ -190,6 +191,7 @@ describe("ChatPanel delete action", () => {
     models?: import("./api").ModelInfo[];
     modelSelectDisabled?: boolean;
     selectedModelKey?: string;
+        piTextOnly?: boolean;
   } = {}) {
     const hasSelectedSession = overrides.hasSelectedSession ?? true;
     const selectedSession = hasSelectedSession
@@ -220,6 +222,7 @@ describe("ChatPanel delete action", () => {
           messages={[]}
           models={overrides.models ?? []}
           modelPickerInspectable={overrides.modelPickerInspectable}
+            piTextOnly={overrides.piTextOnly}
           modelSelectDisabled={overrides.modelSelectDisabled ?? false}
           olderMessagesLoading={false}
           onAgentChange={vi.fn()}
@@ -260,6 +263,24 @@ describe("ChatPanel delete action", () => {
       screen.queryByRole("button", { name: "Delete session Session" }),
     ).not.toBeInTheDocument();
   });
+
+    it("explains unavailable Pi context and bounded history without showing fake usage", async () => {
+        renderPanel({ piTextOnly: true });
+        const context = screen.getByLabelText("Pi does not provide context usage");
+        expect(context).toHaveTextContent("?");
+        expect(context).toHaveAttribute("tabindex", "0");
+        expect(screen.getByRole("textbox", { name: "Message prompt" })).toBeInTheDocument();
+        const count = screen.getByLabelText("0 message records loaded");
+        fireEvent.focus(count);
+        expect(await screen.findByText(/Pi provides a bounded history snapshot/)).toBeInTheDocument();
+        expect(screen.queryByText(/0% used/)).not.toBeInTheDocument();
+    });
+
+    it("retains known OpenCode context usage", () => {
+        render(<MantineProvider><ContextUsageBadge usage={{ used: 500, limit: 1000, percent: 50 }} /></MantineProvider>);
+        expect(screen.getByLabelText(/50% used/)).toBeInTheDocument();
+        expect(screen.queryByText("?")).not.toBeInTheDocument();
+    });
 
   it("disables the delete button while the raw runtime is busy", () => {
     renderPanel({ sessionStatus: "busy" });

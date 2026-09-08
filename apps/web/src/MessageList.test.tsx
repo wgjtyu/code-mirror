@@ -1,10 +1,54 @@
 import { createRef } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
 import { groupMessages, MessageFeed, MessageList } from "./MessageList";
+import { piChatMessagesToBundles } from "./piEvent";
 
 describe("MessageList", () => {
+    it("shows an explicit history boundary inside the message viewport", () => {
+        const viewportRef = createRef<HTMLDivElement>();
+        render(<MantineProvider><MessageList loading={false} messages={[{ info: { id: "pim_1" }, parts: [] }]}
+            historyNotice="Pi history snapshot" viewportRef={viewportRef} renderBlocks={() => [<span key="text">Message</span>]} /></MantineProvider>);
+        expect(within(viewportRef.current!).getByText("Pi history snapshot")).toBeInTheDocument();
+    });
+
+    it.each([false, true])("renders Pi turns like OpenCode and preserves last-message actions (ends in tool: %s)", (endsInTool) => {
+        const createdAt = "2026-01-01T00:00:00Z";
+        const messages = piChatMessagesToBundles([
+            { id: "pim_user", role: "user", text: "Request", createdAt },
+            { id: "pim_step", role: "assistant", tools: [{ id: "pit_1", name: "read", input: { path: "src/app.ts" }, status: "completed" }], createdAt },
+            { id: "pim_answer", role: "assistant", text: "Final answer", createdAt },
+            ...(endsInTool ? [{ id: "pim_last", role: "assistant" as const, tools: [{ id: "pit_2", name: "bash" as const, input: {}, status: "completed" as const }], createdAt }] : []),
+        ]);
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+        const onPrintMessage = vi.fn();
+        const { container } = render(
+            <MantineProvider>
+                <MessageFeed loading={false} messages={messages} onPrintMessage={onPrintMessage}
+                    canPrintMessage={(message) => message.parts.some((part) => part.type === "text")}
+                    renderBlocks={(message) => message.parts.map((part) => (
+                        <div key={String(part.id)} className={part.type === "text" ? "markdown-content" : "tool-card"}>
+                            {part.type === "text" ? String(part.text) : "Tool step"}
+                        </div>
+                    ))} />
+            </MantineProvider>,
+        );
+        expect(container.querySelectorAll(".message-card")).toHaveLength(2);
+        expect([...container.querySelectorAll("[data-group-message-id]")].map((node) => node.getAttribute("data-group-message-id"))).toEqual(messages.map((message) => message.info.id));
+        const assistantCard = within(container.querySelector<HTMLElement>(".role-assistant")!);
+        if (endsInTool) {
+            expect(assistantCard.queryByRole("button", { name: "Copy markdown" })).not.toBeInTheDocument();
+            expect(assistantCard.queryByRole("button", { name: "Print markdown" })).not.toBeInTheDocument();
+        } else {
+            fireEvent.click(assistantCard.getByRole("button", { name: "Copy markdown" }));
+            expect(writeText).toHaveBeenCalledWith("Final answer");
+            fireEvent.click(assistantCard.getByRole("button", { name: "Print markdown" }));
+            expect(onPrintMessage).toHaveBeenCalledWith(messages[2], "Final answer");
+        }
+    });
+
   it("treats null messages as empty", () => {
     render(
       <MantineProvider>

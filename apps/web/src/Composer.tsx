@@ -75,6 +75,7 @@ export function Composer({
     <form onSubmit={onSubmit} className="composer">
       <Box className="composer-main">
         <Textarea
+            aria-label="Message prompt"
           ref={promptInputRef}
           minRows={2}
           value={prompt}

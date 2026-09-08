@@ -1,11 +1,11 @@
-import { Badge, Box, Code, Group, Stack, Text } from "@mantine/core";
+import { Box } from "@mantine/core";
 import { useParams } from "react-router";
 import { StandalonePage } from "./StandalonePage";
 import { useWebStore } from "./store";
-import { collectSessionMessages, extractToolDetail, findMessagePart, formatToolInput } from "./messagePartLookup";
-import { truncateText } from "./messageUtils";
+import { collectSessionMessages, extractToolDetail, findMessagePart } from "./messagePartLookup";
 import { useConsoleContext } from "./ConsoleContext";
 import { MessageBlobViewer } from "./MessageBlobViewer";
+import { ToolDetailContent } from "./ToolDetailContent";
 
 export function ToolDetailPage() {
   const { deviceId = "", sessionId = "", messageId = "", partId = "" } = useParams();
@@ -32,31 +32,13 @@ export function ToolDetailPage() {
     );
   }
 
-  const failed = detail.status === "failed" || detail.status === "error";
-  const hasInput = Object.keys(detail.input).length > 0;
   const projectPath = sessionProjectPath || activeDirectory;
 
   return (
     <StandalonePage title={detail.title}>
-      <Stack gap="sm">
-        <Group gap="xs">
-          <Badge color="gray" variant="light">{detail.tool}</Badge>
-          <Badge color={failed ? "red" : "green"} variant="light">{detail.status}</Badge>
-        </Group>
-        {detail.output && (
-          <Box>
-            <Text fw={700} size="sm" mb={6}>Output</Text>
-            <Code block>{truncateText(detail.output, 12000)}</Code>
-          </Box>
-        )}
-        {hasInput && (
-          <Box>
-            <Text fw={700} size="sm" mb={6}>Input</Text>
-            <Code block>{truncateText(formatToolInput(detail.input), 12000)}</Code>
-          </Box>
-        )}
-        <MessageBlobViewer metadata={detail.blobSource} location={{ deviceId: selectedDeviceId, projectPath, sessionId, messageId, partId }} rootLabel="" />
-      </Stack>
+        <ToolDetailContent key={`${selectedDeviceId}:${sessionId}:${messageId}:${partId}`} input={detail.input} output={detail.output} status={detail.status} tool={detail.tool}>
+            <MessageBlobViewer metadata={detail.blobSource} location={{ deviceId: selectedDeviceId, projectPath, sessionId, messageId, partId }} rootLabel="" />
+        </ToolDetailContent>
     </StandalonePage>
   );
 }

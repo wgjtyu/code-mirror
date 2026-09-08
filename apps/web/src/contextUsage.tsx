@@ -11,16 +11,17 @@ export type ContextUsage = {
   cost?: number;
 };
 
-export function ContextUsageBadge({ usage }: { usage?: ContextUsage | null }) {
+export function ContextUsageBadge({ usage, unavailableReason }: { usage?: ContextUsage | null; unavailableReason?: string }) {
   const color = usage?.percent === undefined ? "blue" : usage.percent >= 90 ? "red" : usage.percent >= 70 ? "orange" : "blue";
   const percent = usage?.percent ?? 0;
   const summary = !usage
-    ? "Context usage unavailable"
+    ? unavailableReason || "Context usage unavailable"
     : usage.percent === undefined
     ? `${formatTokenCount(usage.used)} tokens`
     : `${formatTokenCount(usage.used)} / ${formatTokenCount(usage.limit || 0)} · ${usage.percent}% used`;
   return (
     <Tooltip
+        events={{ hover: true, focus: true, touch: true }}
       withArrow
       multiline
       w={280}
@@ -35,8 +36,8 @@ export function ContextUsageBadge({ usage }: { usage?: ContextUsage | null }) {
         </Stack>
       )}
     >
-      <span className="context-usage-ring" aria-label={`Context ${usage ? summary : "unavailable"}`}>
-        <RingProgress size={32} thickness={3} roundCaps sections={[{ value: percent, color }]} />
+        <span className="context-usage-ring" tabIndex={0} aria-label={unavailableReason && !usage ? unavailableReason : `Context ${usage ? summary : "unavailable"}`}>
+            <RingProgress size={32} thickness={3} roundCaps sections={[{ value: percent, color }]} label={!usage ? <Text size="xs" ta="center" aria-hidden="true">?</Text> : undefined} />
       </span>
     </Tooltip>
   );
