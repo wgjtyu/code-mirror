@@ -82,6 +82,10 @@ when available, one hybrid device:
     History/status reads must not cause a continuous request loop. Hide the page
     and confirm Recent polling stops. Full streaming requires the updated Agent
     bridge as well as Cloud/Web; older bridges retain history revalidation.
+16. Approve a harmless Pi shell command with an explicit 60-second timeout and
+    confirm it receives a 60-second execution budget rather than 60 milliseconds.
+    Confirm an omitted timeout uses the 120-second default, a request above 120
+    seconds is rejected, and a timed-out command reports only `tool_timed_out`.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.
 

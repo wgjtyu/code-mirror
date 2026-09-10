@@ -113,15 +113,17 @@ test('chat tools register in v8 order and broker read, write, edit, and bash wit
   try {
     const tools = createChatTools(sdk as never, root, broker, { sessionId: 'pi_session' }) as Array<{
       name: string
+      promptGuidelines: string[]
       execute(id: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<{ content: Array<{ type: string; text: string }> }>
     }>
     assert.deepEqual(tools.map((tool) => tool.name), ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'])
+    assert.ok(tools.find((tool) => tool.name === 'bash')!.promptGuidelines.some((guideline) => /seconds.*120 seconds.*120 seconds/.test(guideline)))
 
     const cases = [
       { name: 'read', input: { path: marker, offset: 2, limit: 3 }, expected: { path: marker, offset: 2, limit: 3 } },
       { name: 'write', input: { path: marker, content: 'not written' }, expected: { path: marker, content: 'not written' } },
       { name: 'edit', input: { path: marker, edits: [{ oldText: 'a', newText: 'b' }] }, expected: { path: marker, edits: [{ oldText: 'a', newText: 'b' }] } },
-      { name: 'bash', input: { command: `touch ${marker}`, timeout: 1000 }, expected: { command: `touch ${marker}`, timeout: 1000 } },
+      { name: 'bash', input: { command: `touch ${marker}`, timeout: 60 }, expected: { command: `touch ${marker}`, timeout: 60_000 } },
     ]
     for (const item of cases) {
       const tool = tools.find((candidate) => candidate.name === item.name)!
@@ -166,7 +168,7 @@ test('broker abort emits one exact cancel frame and releases pending state', asy
   broker.shutdown()
 })
 
-test('broker rejects invalid bounds before writing a reverse frame', async () => {
+test('broker validates input bounds and converts timeout seconds for the wire', async () => {
   const sdk = await import('@earendil-works/pi-coding-agent')
   const frames: unknown[] = []
   const broker = new ToolBroker((frame) => { frames.push(frame) })
@@ -181,11 +183,42 @@ test('broker rejects invalid bounds before writing a reverse frame', async () =>
   await assert.rejects(execute('edit', { path: 'x', edits: Array.from({ length: 129 }, () => ({ oldText: 'a', newText: 'b' })) }), /^Error: invalid_tool_input$/)
   await assert.rejects(execute('edit', { path: 'x', edits: [{ oldText: 'x'.repeat(1 << 20), newText: 'y' }] }), /^Error: invalid_tool_input$/)
   await assert.rejects(execute('bash', { command: `x${'a'.repeat(8192)}` }), /^Error: invalid_tool_input$/)
-  await assert.rejects(execute('bash', { command: 'pwd', timeout: 120001 }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('bash', { command: 'pwd', timeout: 121 }), /^Error: invalid_tool_input$/)
+  await assert.rejects(execute('bash', { command: 'pwd', timeout: 1.5 }), /^Error: invalid_tool_input$/)
+
+  const boundary = execute('bash', { command: 'pwd', timeout: 120 })
+  const boundaryFrame = frames.at(-1) as { id: string; input: Record<string, unknown> }
+  assert.deepEqual(boundaryFrame.input, { command: 'pwd', timeout: 120_000 })
+  assert.equal(broker.handleResult({ type: 'tool_result', id: boundaryFrame.id, ok: true, output: '' }), 'settled')
+  await boundary
+
+  const omitted = execute('bash', { command: 'pwd' })
+  const omittedFrame = frames.at(-1) as { id: string; input: Record<string, unknown> }
+  assert.deepEqual(omittedFrame.input, { command: 'pwd', timeout: 120_000 })
+  assert.equal(broker.handleResult({ type: 'tool_result', id: omittedFrame.id, ok: true, output: '' }), 'settled')
+  await omitted
+
   assert.throws(() => broker.request('read', { path: 'x' }, {}, '/work/proj'), /^Error: tool_broker_unavailable$/)
-  assert.deepEqual(frames, [])
+  assert.equal(frames.length, 2)
   assert.equal(broker.pendingCount, 0)
   broker.shutdown()
+})
+
+test('broker preserves allowlisted result errors and folds unknown codes', async () => {
+    const frames: Array<Record<string, unknown>> = []
+    const broker = new ToolBroker((frame) => { frames.push(frame) })
+    const safeCodes = ['approval_expired', 'approval_rejected', 'tool_timed_out', 'tool_canceled', 'tool_broker_unavailable', 'tool_broker_busy', 'tool_failed']
+
+    for (const code of safeCodes) {
+        const pending = broker.request('read', { path: 'file' }, { sessionId: 'pi_session' }, '/work/proj')
+        assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: code }), 'settled')
+        await assert.rejects(pending, new RegExp(`^Error: ${code}$`))
+    }
+
+    const unknown = broker.request('read', { path: 'file' }, { sessionId: 'pi_session' }, '/work/proj')
+    assert.equal(broker.handleResult({ type: 'tool_result', id: frames.at(-1)!.id, ok: false, error: 'future_safe_code' }), 'settled')
+    await assert.rejects(unknown, /^Error: tool_failed$/)
+    broker.shutdown()
 })
 
 test('broker bounds pending requests and clears malformed results and shutdown', async () => {
@@ -198,7 +231,7 @@ test('broker bounds pending requests and clears malformed results and shutdown',
   assert.equal(broker.pendingCount, 32)
 
   assert.equal(broker.handleResult({ type: 'tool_result', id: frames[31].id, ok: false, error: 'approval_rejected' }), 'settled')
-  await assert.rejects(pending[31], /^Error: tool_failed$/)
+  await assert.rejects(pending[31], /^Error: approval_rejected$/)
   assert.equal(broker.pendingCount, 31)
 
   const malformed = pending[0]

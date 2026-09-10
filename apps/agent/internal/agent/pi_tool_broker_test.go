@@ -358,6 +358,77 @@ func TestPiToolBrokerBashPendingAndCancel(t *testing.T) {
 	}
 }
 
+func TestPiToolShellTimeoutConstantsAndDecodeBoundary(t *testing.T) {
+	if piToolShellDefaultTimeout != 120*time.Second {
+		t.Fatalf("default shell timeout = %v, want 120s", piToolShellDefaultTimeout)
+	}
+
+	input, err := decodePiToolInput(protocol.PiApprovalToolBash, json.RawMessage(`{"command":"sleep 1","timeout":120000}`))
+	if err != nil || input.Timeout == nil || *input.Timeout != piToolShellMaxTimeoutMS {
+		t.Fatalf("decode maximum timeout = %#v, %v", input.Timeout, err)
+	}
+	if _, err := decodePiToolInput(protocol.PiApprovalToolBash, json.RawMessage(`{"command":"sleep 1","timeout":120001}`)); err == nil {
+		t.Fatal("accepted shell timeout above 120 seconds")
+	}
+}
+
+func TestPiToolBrokerShellTimeoutClassification(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+
+	timeoutMS := 25
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_timeout", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "sleep 5", Timeout: &timeoutMS}})
+	approval := waitPiApproval(t, rt)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "tool_timed_out" {
+		t.Fatalf("deadline result = %#v", result)
+	}
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_running_cancel", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf started > started; sleep 5"}})
+	approval = waitPiApproval(t, rt)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	started := filepath.Join(root, "started")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("shell command did not start")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	rt.handleToolCancel("pitr_running_cancel", 1)
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "tool_canceled" {
+		t.Fatalf("cancel result = %#v", result)
+	}
+}
+
+func TestPiToolBrokerShellTimeoutStartsAfterApproval(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	timeoutMS := 250
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_approval_delay", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf approved", Timeout: &timeoutMS}})
+	approval := waitPiApproval(t, rt)
+	time.Sleep(2 * time.Duration(timeoutMS) * time.Millisecond)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "approved" {
+		t.Fatalf("delayed approval result = %#v", result)
+	}
+}
+
 func TestPiBoundToolPathRejectsRetargeting(t *testing.T) {
 	root := t.TempDir()
 	info, err := os.Stat(root)

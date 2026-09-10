@@ -42,6 +42,19 @@ export const CHAT_TOOL_NAMES = ['read', 'grep', 'find', 'ls', 'write', 'edit', '
 const BROKER_TOOL_NAMES = ['read', 'write', 'edit', 'bash'] as const
 const MAX_PENDING_TOOL_REQUESTS = 32
 const MAX_TOOL_CONTENT_BYTES = 1 << 20
+const MIN_BASH_TIMEOUT_SECONDS = 1
+const DEFAULT_BASH_TIMEOUT_SECONDS = 2 * 60
+const MAX_BASH_TIMEOUT_SECONDS = DEFAULT_BASH_TIMEOUT_SECONDS
+const MILLISECONDS_PER_SECOND = 1000
+const SAFE_BROKER_RESULT_ERROR_CODES: ReadonlySet<string> = new Set([
+    'approval_expired',
+    'approval_rejected',
+    'tool_timed_out',
+    'tool_canceled',
+    'tool_broker_unavailable',
+    'tool_broker_busy',
+    'tool_failed',
+])
 export const EXTERNAL_SESSION_POLL_MS = 1000
 export const CHAT_UPDATE_THROTTLE_MS = 100
 export const MAX_SESSION_STATUS_INDEX_ENTRIES = 1000
@@ -264,7 +277,9 @@ interface PendingToolRequest {
   removeAbortListener(): void
 }
 
-function fixedToolError(code: 'invalid_tool_input' | 'tool_broker_unavailable' | 'tool_broker_busy' | 'tool_canceled' | 'tool_failed' | 'tool_broker_shutdown'): Error {
+type FixedToolErrorCode = 'invalid_tool_input' | 'approval_expired' | 'approval_rejected' | 'tool_timed_out' | 'tool_broker_unavailable' | 'tool_broker_busy' | 'tool_canceled' | 'tool_failed' | 'tool_broker_shutdown'
+
+function fixedToolError(code: FixedToolErrorCode): Error {
   return new Error(code)
 }
 
@@ -352,7 +367,10 @@ export class ToolBroker {
     this.pending.delete(id)
     pending.removeAbortListener()
     if (record.ok) pending.resolve((record.output as string | undefined) ?? '')
-    else pending.reject(fixedToolError('tool_failed'))
+    else {
+        const code = typeof record.error === 'string' && SAFE_BROKER_RESULT_ERROR_CODES.has(record.error) ? record.error as FixedToolErrorCode : 'tool_failed'
+        pending.reject(fixedToolError(code))
+    }
     return 'settled'
   }
 
@@ -1959,7 +1977,7 @@ export function createBrokerBackedTools(sdk: SdkModule, cwd: string, broker: Too
     read: { snippet: 'Read file contents', guidelines: ['Use read to examine files instead of shell commands.'] },
     write: { snippet: 'Create or overwrite files', guidelines: ['Use write only for new files or complete rewrites.'] },
     edit: { snippet: 'Make precise file edits with exact text replacement', guidelines: ['Use edit for precise changes and combine disjoint edits to one file in one call.'] },
-    bash: { snippet: 'Execute shell commands', guidelines: ['Shell commands require approval and run in the current workspace.'] },
+    bash: { snippet: 'Execute shell commands', guidelines: ['Shell commands require approval and run in the current workspace.', 'The timeout parameter is in seconds, defaults to 120 seconds when omitted, and has a maximum of 120 seconds.'] },
   }
   return tools.map((tool) => {
     if (!isBrokerToolName(tool.name)) throw new Error('unexpected broker tool')
@@ -2035,10 +2053,11 @@ function validateBrokerToolInput(tool: BrokerToolName, value: Record<string, unk
   if (!hasOnlyKeys(value, ['command', 'timeout']) || typeof value.command !== 'string' || value.command.length === 0 || value.command.includes('\x00') || Buffer.byteLength(value.command, 'utf8') > 8192) {
     throw fixedToolError('invalid_tool_input')
   }
-  const input: BrokerToolInput = { command: value.command }
+  const input: BrokerToolInput = { command: value.command, timeout: DEFAULT_BASH_TIMEOUT_SECONDS * MILLISECONDS_PER_SECOND }
   if (value.timeout !== undefined) {
-    if (!Number.isSafeInteger(value.timeout) || (value.timeout as number) < 1 || (value.timeout as number) > 120_000) throw fixedToolError('invalid_tool_input')
-    input.timeout = value.timeout
+    if (!Number.isSafeInteger(value.timeout) || (value.timeout as number) < MIN_BASH_TIMEOUT_SECONDS || (value.timeout as number) > MAX_BASH_TIMEOUT_SECONDS) throw fixedToolError('invalid_tool_input')
+    // The Pi SDK exposes seconds; the v9 reverse tool frame uses milliseconds.
+    input.timeout = (value.timeout as number) * MILLISECONDS_PER_SECOND
   }
   return input
 }

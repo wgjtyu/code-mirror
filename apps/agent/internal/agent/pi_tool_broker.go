@@ -27,6 +27,9 @@ const (
 	piToolFileLimit           = 4 << 20
 	piToolContentLimit        = 1 << 20
 	piToolOutputLimit         = 32 << 10
+	piToolShellDefaultTimeout = 120 * time.Second
+	piToolShellMinTimeoutMS   = 1
+	piToolShellMaxTimeoutMS   = int(piToolShellDefaultTimeout / time.Millisecond)
 	piApprovalTTL             = 5 * time.Minute
 	piDecisionTombstoneMax    = 256
 	piApprovalDecisionExpired = "expired"
@@ -251,7 +254,7 @@ func decodePiToolInput(tool string, raw json.RawMessage) (piToolInput, error) {
 		}
 		input.Command, err = requiredString("command", protocol.MaxPiApprovalCommandBytes, false)
 		if err == nil {
-			input.Timeout, err = decodeOptionalInt("timeout", 1, 120_000)
+			input.Timeout, err = decodeOptionalInt("timeout", piToolShellMinTimeoutMS, piToolShellMaxTimeoutMS)
 		}
 	default:
 		return input, errors.New("invalid tool")
@@ -435,6 +438,9 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", "tool_canceled"
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", "tool_timed_out"
 		}
 		return "", "tool_failed"
 	}
@@ -1334,7 +1340,7 @@ func boundedPiText(value string) string {
 }
 
 func executePiShell(ctx context.Context, cwd, command string, timeoutMS *int) (string, error) {
-	timeout := 30 * time.Second
+	timeout := piToolShellDefaultTimeout
 	if timeoutMS != nil {
 		timeout = time.Duration(*timeoutMS) * time.Millisecond
 	}
