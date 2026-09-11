@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
@@ -449,6 +449,97 @@ test('external session refresh waits for an active chat run to settle', async ()
   }
 })
 
+test('metadata-only file rewrites do not advance semantic session activity', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-pi-metadata-refresh-'))
+  const sessionFile = join(dir, 'session.jsonl')
+  const catalog = new SidecarSessionCatalog()
+  const manager = { ...makeManager(), getSessionFile: () => sessionFile }
+  const semanticModified = '2020-01-02T00:00:00.000Z'
+  const summary = {
+    path: sessionFile,
+    id: 'pi_chat',
+    cwd: '/work/proj',
+    name: 'Stable title',
+    firstMessage: 'unchanged',
+    allMessagesText: 'unchanged',
+    created: new Date('2020-01-01T00:00:00.000Z'),
+    modified: new Date(semanticModified),
+    messageCount: 1,
+  }
+  const fileMessages = () => (JSON.parse(readFileSync(sessionFile, 'utf8')) as string[])
+    .map((content, index) => ({ role: 'user', content, timestamp: index + 1 }))
+  try {
+    writeFileSync(sessionFile, JSON.stringify(['unchanged']))
+    catalog.setSessionManager({
+      create: () => manager,
+      open: () => manager,
+      list: async () => [summary],
+      listAll: async () => [summary],
+    } as never)
+    catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: fileMessages() } }, dispose: async () => {} }))
+    catalog.setChatRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: fileMessages() } }, dispose: async () => {} }))
+    await catalog.createSession({ cwd: '/work/proj' })
+    await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    const entry = catalog.activeEntry('/work/proj', 'pi_chat')!
+    entry.modifiedAt = semanticModified
+
+    writeFileSync(sessionFile, '[ "unchanged" ]')
+    await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+
+    assert.equal(entry.modifiedAt, semanticModified)
+    assert.equal(entry.messageCount, 1)
+    assert.equal(entry.title, 'Stable title')
+
+    summary.name = 'Updated title'
+    summary.modified = new Date('2020-01-03T00:00:00.000Z')
+    summary.messageCount = 2
+    writeFileSync(sessionFile, JSON.stringify(['unchanged', 'new message']))
+    await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+
+    assert.equal(entry.modifiedAt, '2020-01-03T00:00:00.000Z')
+    assert.equal(entry.messageCount, 2)
+    assert.equal(entry.title, 'Updated title')
+  } finally {
+    await catalog.disposeAll().catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('external refresh replaces the runtime when metadata discovery fails', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-pi-refresh-metadata-failure-'))
+  const sessionFile = join(dir, 'session.jsonl')
+  const catalog = new SidecarSessionCatalog()
+  const manager = { ...makeManager(), getSessionFile: () => sessionFile }
+  let runtimeCalls = 0
+  const fileMessages = () => existsSync(sessionFile)
+    ? (JSON.parse(readFileSync(sessionFile, 'utf8')) as string[]).map((content, index) => ({ role: 'user', content, timestamp: index + 1 }))
+    : []
+  try {
+    catalog.setSessionManager({
+      create: () => manager,
+      open: () => manager,
+      list: async () => { throw new Error('metadata unavailable') },
+      listAll: async () => [],
+    } as never)
+    const factory = async () => {
+      runtimeCalls++
+      return { session: { abort: async () => {}, state: { messages: fileMessages() } }, dispose: async () => {} }
+    }
+    catalog.setRuntimeFactory(factory)
+    catalog.setChatRuntimeFactory(factory)
+    await catalog.createSession({ cwd: '/work/proj' })
+    await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    writeFileSync(sessionFile, JSON.stringify(['external']))
+
+    const history = await catalog.chatHistory({ cwd: '/work/proj', sessionId: 'pi_chat' })
+    assert.deepEqual(history.messages.map((message) => message.text), ['external'])
+    assert.equal(runtimeCalls, 3)
+  } finally {
+    await catalog.disposeAll().catch(() => undefined)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('external refresh keeps the replacement when previous runtime cleanup fails', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cm-pi-refresh-cleanup-'))
   const sessionFile = join(dir, 'session.jsonl')
@@ -575,7 +666,13 @@ test('closing a running session cannot be reopened by settlement history', async
   assert.equal(catalog.activeEntry('/work/proj', 'pi_chat'), undefined)
 })
 
-test('close invalidates delayed bridge settlement events', async () => {
+test('close through a canonical alias invalidates delayed bridge settlement events', async (t) => {
+  const parent = mkdtempSync(join(tmpdir(), 'cm-pi-close-alias-'))
+  const cwd = join(parent, 'real')
+  const alias = join(parent, 'link')
+  mkdirSync(cwd)
+  symlinkSync(cwd, alias)
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
   const catalog = new SidecarSessionCatalog()
   const manager = makeManager()
   let settleRun!: () => void
@@ -607,21 +704,21 @@ test('close invalidates delayed bridge settlement events', async () => {
   }
   const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
   await bridge.handle('chat.subscribe', { subscriptionId: 'sub.1' })
-  await bridge.handle('session.create', { cwd: '/work/proj' })
-  await bridge.handle('chat.prompt', { cwd: '/work/proj', sessionId: 'pi_chat', prompt: 'hello' })
+  await bridge.handle('session.create', { cwd: alias })
+  await bridge.handle('chat.prompt', { cwd: alias, sessionId: 'pi_chat', prompt: 'hello' })
     await started
-  const acceptedHistory = await bridge.handle('chat.history', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  const acceptedHistory = await bridge.handle('chat.history', { cwd: alias, sessionId: 'pi_chat' })
   assert.equal((acceptedHistory.body as { status: string }).status, 'busy')
   assert.equal((acceptedHistory.body as { cursor: { sequence: number } }).cursor.sequence, 1)
   await new Promise((resolve) => setImmediate(resolve))
 
-  await bridge.handle('session.close', { cwd: '/work/proj', sessionId: 'pi_chat' })
+  await bridge.handle('session.close', { cwd, sessionId: 'pi_chat' })
   releaseHistory()
   await new Promise((resolve) => setImmediate(resolve))
   await new Promise((resolve) => setImmediate(resolve))
 
   assert.equal(historyCalls, 2)
-  assert.equal(catalog.activeEntry('/work/proj', 'pi_chat'), undefined)
+  assert.equal(catalog.activeEntry(alias, 'pi_chat'), undefined)
 })
 
 test('bridge event subscriptions are explicit and idempotent', async () => {

@@ -24,6 +24,7 @@ import {
   bumpAuthorizationScopeGeneration,
   deleteUnauthorizedProjectAttachmentDrafts,
 } from "./promptAttachmentDraftDb";
+import { normalizeTimestamp, sessionActivityTime } from "./sessionActivity";
 
 type RouteHydrationOptions = {
   devices: Array<{ id: string; name: string; backendKind?: "opencode" | "pi" | "hybrid" }>;
@@ -44,7 +45,7 @@ type RouteHydrationOptions = {
   selectedSessionId: string;
   loadProjects: (deviceId: string, options?: { signal?: AbortSignal }) => Promise<void>;
   loadSessions: (directory: string, options?: LoadSessionsOptions) => Promise<void>;
-  revalidateSessions: (directory: string, options?: { deviceId?: string; preserveSessionId?: string; signal?: AbortSignal }) => Promise<void>;
+  revalidateSessions: (directory: string, options?: { deviceId?: string; preserveSessionId?: string; signal?: AbortSignal; throwOnError?: boolean }) => Promise<void>;
   loadMessages: (sessionId?: string, options?: { deviceId?: string; requestDirectory?: string; silent?: boolean; scrollToEnd?: boolean; force?: boolean; signal?: AbortSignal }) => Promise<void>;
   setSelectedDeviceId: (deviceId: string) => void;
   setActiveProjectPath: (path: string) => void;
@@ -783,6 +784,7 @@ export function useRouteHydration({
         }
 
         let session = sessionResources.find((s) => s.id === route.sessionId && s.deviceId === route.deviceId);
+        const sessionFromResource = Boolean(session);
         if (!session) {
           try {
             if (isValidPiSessionId(route.sessionId)) {
@@ -796,6 +798,8 @@ export function useRouteHydration({
                 accessRole: piSession.accessRole,
                 ownerUserId: "",
                 seenAt: "",
+                updatedAt: piSession.modifiedAt,
+                lastActivityTime: normalizeTimestamp(piSession.modifiedAt),
               };
             } else {
               session = await resolveSession(route.sessionId, { signal });
@@ -862,16 +866,30 @@ export function useRouteHydration({
         if (isValidPiSessionId(route.sessionId)) {
           const store = useWebStore.getState();
           const projectKey = `${route.deviceId}:${project.directory}`;
+          const currentSessions = store.sessionsByProjectKey[projectKey] || [];
+          const existingIndex = currentSessions.findIndex((candidate) => candidate.id === session.id);
+          const existingSession = existingIndex >= 0 ? currentSessions[existingIndex] : undefined;
+          const existingTime = normalizeTimestamp(existingSession?.lastActivityTime) ?? sessionActivityTime(existingSession || {}) ?? 0;
+          const resolvedTime = normalizeTimestamp(session.lastActivityTime) ?? sessionActivityTime(session) ?? 0;
+          const lastActivityTime = Math.max(
+            existingTime,
+            resolvedTime,
+          ) || undefined;
+          const resolvedMetadataIsCurrent = resolvedTime > existingTime || (!sessionFromResource && resolvedTime === existingTime);
+          const currentMetadata = !existingSession || resolvedMetadataIsCurrent ? session : existingSession;
+          const fallbackMetadata = currentMetadata === session ? existingSession : session;
           const routedSession = {
-            ...session,
+            ...fallbackMetadata,
+            ...currentMetadata,
+            accessRole: session.accessRole || existingSession?.accessRole,
+            deviceId: session.deviceId,
+            projectId: session.projectId,
             projectID: session.projectId,
+            ...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
           };
-          const nextSessions = [
-            routedSession,
-            ...(store.sessionsByProjectKey[projectKey] || []).filter(
-              (candidate) => candidate.id !== session.id,
-            ),
-          ];
+          const nextSessions = existingIndex >= 0
+            ? currentSessions.map((candidate, index) => index === existingIndex ? routedSession : candidate)
+            : sortSessionsByActivity([...currentSessions, routedSession]);
           store.rememberSessionProjects([routedSession], project.directory, route.deviceId);
           store.setProjectSessionCache(
             projectKey,
@@ -1297,6 +1315,19 @@ export function useRouteHydration({
       { replace: true },
     );
   }, [resourcesReady, projectsAuthoritativelyFetched, location.pathname, projectResources]);
+}
+
+function sortSessionsByActivity<T extends { id: string; lastActivityTime?: number; preferenceState?: string }>(sessions: T[]): T[] {
+  return [...sessions].sort((left, right) => {
+    const leftStarred = left.preferenceState === "starred";
+    const rightStarred = right.preferenceState === "starred";
+    if (leftStarred !== rightStarred) return leftStarred ? -1 : 1;
+    if ((right.lastActivityTime || 0) !== (left.lastActivityTime || 0)) {
+      return (right.lastActivityTime || 0) - (left.lastActivityTime || 0);
+    }
+    if (left.id === right.id) return 0;
+    return left.id < right.id ? 1 : -1;
+  });
 }
 
 // Marker error thrown by runFirstSnapshotPurge when its authorization-scope

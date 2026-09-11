@@ -125,9 +125,13 @@ type Server struct {
 	pushDispatcher         *pushDispatcher
 	deviceLifecycleMu      sync.Mutex
 	deviceLocks            *deviceLockRegistry
+	// piOperationLocks serializes authoritative Pi session operations and
+	// catalog snapshots without blocking tunnel lifecycle changes.
+	piOperationLocks *deviceLockRegistry
 	// userOpLocks serializes per-user coding-agent operations with admin user
 	// disable. A coding-agent operation acquires its user's lock before the
-	// per-device lock (lock order: user -> device -> deviceLifecycleMu), and
+	// Pi operation and per-device locks (lock order: user -> Pi operation ->
+	// device -> deviceLifecycleMu), and
 	// admin disable acquires the target user's lock before mutating, so a
 	// disable waits for an already-authorized operation to finish and later
 	// operations fail. The lock is released before any network write.
@@ -198,6 +202,7 @@ func newServer(config Config, directCloseWorkers int) *Server {
 		pushDB:                db,
 		promptWatchStore:      newPromptWatchStore(db),
 		deviceLocks:           newDeviceLockRegistry(),
+		piOperationLocks:      newDeviceLockRegistry(),
 		userOpLocks:           newDeviceLockRegistry(),
 		mux:                   http.NewServeMux(),
 		deliveryLocks:         newPushDeliveryRegistry(),

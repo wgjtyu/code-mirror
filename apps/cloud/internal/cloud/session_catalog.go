@@ -480,6 +480,20 @@ func (s *Server) requestSessionCatalog(parent context.Context, user User, device
 }
 
 func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceID string, project projectResource, tunnel *agentTunnel) (protocol.SessionCatalog, string, *agentTunnel, error) {
+	unlockOperation, err := s.piOperationLocks.lockContext(ctx, deviceID)
+	if err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	defer unlockOperation()
+	unlockDevice, err := s.deviceLocks.lockContext(ctx, deviceID)
+	if err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	if !s.devices.active(deviceID) || s.tunnels.get(deviceID) != tunnel {
+		unlockDevice()
+		return protocol.SessionCatalog{}, "", tunnel, errSessionCatalogStale
+	}
+	unlockDevice()
 	startedAt := time.Now()
 	owner := s.devices.ownerUserID(deviceID)
 	authCtx := piAuthContext{
@@ -578,7 +592,26 @@ func (s *Server) requestPiSessionCatalog(ctx context.Context, user User, deviceI
 		seen[meta.ID] = struct{}{}
 		metas = append(metas, meta)
 	}
-	if err := s.upsertAndReconcilePiSessions(deviceID, authCtx, metas); err != nil {
+	if err := ctx.Err(); err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	unlockDevice, err = s.deviceLocks.lockContext(ctx, deviceID)
+	if err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	defer unlockDevice()
+	if err := ctx.Err(); err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	s.deviceLifecycleMu.Lock()
+	defer s.deviceLifecycleMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return protocol.SessionCatalog{}, "", tunnel, err
+	}
+	if !s.devices.active(deviceID) || s.tunnels.get(deviceID) != tunnel {
+		return protocol.SessionCatalog{}, "", tunnel, errSessionCatalogStale
+	}
+	if err := s.upsertAndReconcilePiSessionsContext(ctx, deviceID, authCtx, metas); err != nil {
 		zap.L().Warn("pi_recent_catalog_failed",
 			zap.String("deviceID", deviceID),
 			zap.String("projectID", project.ID),

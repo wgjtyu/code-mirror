@@ -98,7 +98,8 @@ func (s *Server) authorizeTombstoneRetry(user User, tomb *sessionDeletionTombsto
 
 // deleteSession performs the canonical Cloud-initiated session deletion:
 //
-//  1. Resolves the session to its device and acquires the per-device lock.
+//  1. Resolves the session to its device and acquires the Pi operation and
+//     per-device locks.
 //  2. Re-authorizes the freshly loaded session against the caller.
 //  3. Issues DELETE /session/{id} upstream via the Agent tunnel WITHOUT
 //     holding deviceLifecycleMu.
@@ -110,8 +111,8 @@ func (s *Server) authorizeTombstoneRetry(user User, tomb *sessionDeletionTombsto
 //  5. Returns the deletion result so the caller can publish targeted events
 //     only after commit.
 //
-// Lock ordering: device lock -> deviceLifecycleMu -> delivery locks ->
-// notifications.mu -> tx.
+// Lock ordering: Pi operation lock -> device lock -> deviceLifecycleMu ->
+// delivery locks -> notifications.mu -> tx.
 //
 // Authorized upstream 404 is treated as local cleanup success; other
 // transport / busy / retry responses are mapped by the HTTP handler.
@@ -147,6 +148,12 @@ func (s *Server) deleteSession(ctx context.Context, user User, rootID string) (s
 	if preDeviceID == "" {
 		return result, sql.ErrNoRows
 	}
+
+	releaseOperation, err := s.piOperationLocks.lockContext(ctx, preDeviceID)
+	if err != nil {
+		return result, err
+	}
+	defer releaseOperation()
 
 	releaseDevice, err := s.deviceLocks.lockContext(ctx, preDeviceID)
 	if err != nil {

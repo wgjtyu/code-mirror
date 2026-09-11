@@ -204,8 +204,8 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Lock order: per-user operation lock, then per-device lock, then
-	// deviceLifecycleMu. The user lock serializes a user's coding-agent
+	// Lock order: per-user operation lock, Pi operation lock, per-device lock,
+	// then deviceLifecycleMu. The user lock serializes a user's coding-agent
 	// operations with admin user disable/demotion of that user (req #2):
 	// disable/demotion acquires the same per-user lock and so waits for an
 	// in-flight operation before mutating. lockContext honors request
@@ -233,6 +233,13 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		user = current
 	}
 
+	unlockPiOperation, err := s.piOperationLocks.lockContext(r.Context(), deviceID)
+	if err != nil {
+		unlockUser()
+		writeError(w, http.StatusRequestTimeout, "request_canceled", "request was canceled")
+		return
+	}
+
 	// Acquire the per-device lock BEFORE authorization so the authorization
 	// decision is made against current grant/project/session rows. A share
 	// mutation acquires the same per-device lock (and deviceLifecycleMu) and
@@ -244,6 +251,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	// tunnel command after a revoke committed.
 	unlockDevice, err := s.deviceLocks.lockContext(r.Context(), deviceID)
 	if err != nil {
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusRequestTimeout, "request_canceled", "request was canceled")
 		return
@@ -251,12 +259,14 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 
 	if !s.devices.active(deviceID) || !protocol.SupportsPi(s.devices.backendKind(deviceID)) {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
 	}
 	if !s.canAccessDevice(user, deviceID, resourceRoleViewer) && s.resources.visibleDeviceRoles(user.ID)[deviceID] == "" {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusNotFound, "device_not_found", "device not found")
 		return
@@ -268,6 +278,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	authCtx, err := s.authorizeAndResolve(user, deviceID, operation, body)
 	if err != nil {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		status, code, msg := piAuthErrorStatus(err)
 		writeError(w, status, code, msg)
@@ -277,12 +288,14 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	cmd, err := s.buildAgentCommand(operation, authCtx, body)
 	if err != nil {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusBadRequest, "invalid_params", err.Error())
 		return
 	}
 	if err := cmd.Validate(); err != nil {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusBadRequest, "invalid_params", err.Error())
 		return
@@ -291,6 +304,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	tunnel := s.tunnels.get(deviceID)
 	if tunnel == nil {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusServiceUnavailable, "agent_offline", "device agent is offline")
 		return
@@ -299,6 +313,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	cmdBody, err := json.Marshal(cmd)
 	if err != nil {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		writeError(w, http.StatusInternalServerError, "command_encode_failed", "could not encode command")
 		return
@@ -322,6 +337,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	response, err := tunnel.request(ctx, forward)
 	if err != nil {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		status, code := tunnelHTTPError(err)
 		writeError(w, status, code, "coding-agent request failed")
@@ -329,6 +345,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	}
 	if !response.OK || response.Status < 200 || response.Status >= 300 {
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		if (operation == protocol.PiOpApprovalList || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear) && response.Status == http.StatusNotImplemented {
 			writeError(w, http.StatusNotImplemented, "approval_operation_unsupported", "Pi tool approvals are not supported by this sidecar")
@@ -388,18 +405,22 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	// per-device or lifecycle locks during up to 8 MiB of writes.
 	buf := newCodedAgentResponseWriter()
 	if err := s.respondCodingAgent(buf, operation, deviceID, user, authCtx, response, tunnel); err != nil {
-		// Compensation close must run outside both locks (network I/O).
+		// Compensation close runs without lifecycle/device locks (network I/O),
+		// but retains the Pi operation lock so a catalog cannot persist the
+		// transient session before it is closed.
 		var compensate *errPiCompensateSessionCreate
 		if errors.As(err, &compensate) {
 			s.deviceLifecycleMu.Unlock()
 			unlockDevice()
 			unlockUser()
 			s.bestEffortCloseSession(authCtx, compensate.nativeID, tunnel)
+			unlockPiOperation()
 			writeError(w, compensate.status, compensate.code, compensate.message)
 			return
 		}
 		s.deviceLifecycleMu.Unlock()
 		unlockDevice()
+		unlockPiOperation()
 		unlockUser()
 		status, code, msg := piAuthErrorStatus(err)
 		writeError(w, status, code, msg)
@@ -407,6 +428,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 	}
 	s.deviceLifecycleMu.Unlock()
 	unlockDevice()
+	unlockPiOperation()
 	unlockUser()
 	buf.flush(w)
 }
@@ -1514,15 +1536,15 @@ func (s *Server) upsertPiSessionBatch(metas []*piSessionRow) error {
 	}
 	defer tx.Rollback()
 	for _, meta := range metas {
-		if err := piSessionUpsertTx(tx, meta); err != nil {
+		if err := piSessionUpsertTx(context.Background(), tx, meta); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func piSessionUpsertTx(tx *sql.Tx, meta *piSessionRow) error {
-	res, err := tx.Exec(`
+func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow) error {
+	res, err := tx.ExecContext(ctx, `
 INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(device_id, cwd, native_id) DO UPDATE SET
@@ -1557,13 +1579,13 @@ WHERE device_id = excluded.device_id
 // restore each returned row to its supplied active value. Keeping the marker
 // unconditional avoids an unbounded IN (...) clause while preserving the same
 // end state, and rollback atomicity is intact because everything shares one
-// transaction. The session.list request is serialized behind the per-device
-// lock, so the returned set is authoritative.
-func piSessionReconcileActiveTx(tx *sql.Tx, deviceID, projectID string) error {
+// transaction. The session.list request is serialized behind the per-device Pi
+// operation lock, so the returned set is authoritative.
+func piSessionReconcileActiveTx(ctx context.Context, tx *sql.Tx, deviceID, projectID string) error {
 	if deviceID == "" || projectID == "" {
 		return nil
 	}
-	_, err := tx.Exec(`UPDATE pi_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND active = 1`,
+	_, err := tx.ExecContext(ctx, `UPDATE pi_sessions SET active = 0, seen_at = ? WHERE device_id = ? AND project_id = ? AND active = 1`,
 		time.Now().UTC().Format(time.RFC3339Nano), deviceID, projectID)
 	return err
 }
@@ -1572,6 +1594,10 @@ func piSessionReconcileActiveTx(tx *sql.Tx, deviceID, projectID string) error {
 // state in a single transaction. Any previously active row for the same
 // device+project absent from the returned canonical ID set is marked inactive.
 func (s *Server) upsertAndReconcilePiSessions(deviceID string, authCtx piAuthContext, metas []*piSessionRow) error {
+	return s.upsertAndReconcilePiSessionsContext(context.Background(), deviceID, authCtx, metas)
+}
+
+func (s *Server) upsertAndReconcilePiSessionsContext(ctx context.Context, deviceID string, authCtx piAuthContext, metas []*piSessionRow) error {
 	if s.resources == nil || s.resources.db == nil {
 		return errors.New("pi session store unavailable")
 	}
@@ -1581,7 +1607,7 @@ func (s *Server) upsertAndReconcilePiSessions(deviceID string, authCtx piAuthCon
 		}
 	}
 	projectID := strings.TrimSpace(authCtx.projectID)
-	tx, err := s.resources.db.Begin()
+	tx, err := s.resources.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1590,12 +1616,12 @@ func (s *Server) upsertAndReconcilePiSessions(deviceID string, authCtx piAuthCon
 	// active value for each returned row. This ordering is what lets the
 	// reconciliation stay bounded (no unbounded IN clause).
 	if projectID != "" {
-		if err := piSessionReconcileActiveTx(tx, deviceID, projectID); err != nil {
+		if err := piSessionReconcileActiveTx(ctx, tx, deviceID, projectID); err != nil {
 			return err
 		}
 	}
 	for _, meta := range metas {
-		if err := piSessionUpsertTx(tx, meta); err != nil {
+		if err := piSessionUpsertTx(ctx, tx, meta); err != nil {
 			return err
 		}
 	}

@@ -128,6 +128,7 @@ import { useSessionDeletion } from "./useSessionDeletion";
 import { SessionDeletionModal } from "./SessionDeletionModal";
 import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
 import { usePiRecentSessions } from "./usePiRecentSessions";
+import { usePiProjectSessionActivity } from "./usePiProjectSessionActivity";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -544,6 +545,15 @@ export function App() {
     preferenceUserId: currentUser?.id,
     sessionResources: sessionResourcesRef.current,
     onSessionPreferenceCommitted: () => refreshSessionResourcesRef.current(),
+  });
+  usePiProjectSessionActivity({
+    userId: currentUser?.id || "",
+    deviceId: selectedDeviceId,
+    projectId: routeProjectResourceId,
+    directory: activeDirectory,
+    deviceOnline: devices.some((device) => device.id === selectedDeviceId && device.online && !device.revoked),
+    selectedSessionId,
+    revalidateSessions,
   });
   const {
     clearDeviceWorkspaceState,

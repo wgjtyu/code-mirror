@@ -99,6 +99,63 @@ describe("route session cache revalidation", () => {
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body || "{}"))).map((body) => body.operation)).toEqual(expect.arrayContaining(["session.get", "chat.history"]));
   });
 
+  it("keeps Pi session order and cached metadata when selecting an older card", async () => {
+    const directory = "pi-project:proj_app";
+    const olderActivity = 1_700_000_000_000;
+    const sessions: Session[] = [
+      { id: "pis_newer", title: "Newer", lastActivityTime: olderActivity + 1_000, preferenceState: "starred" },
+      { id: "pis_older", title: "Cached older", lastActivityTime: olderActivity, preferenceState: "normal" },
+    ];
+    seedSessions(directory, sessions, "pis_newer");
+    useWebStore.setState({
+      currentUserId: "user-pi",
+      devices: [{ ...device, backendKind: "pi", revoked: false, online: true, createdAt: "" }],
+    });
+    mockFetch([
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "project.list",
+        body: { projects: [{ id: "proj_app", deviceId: "dev_1", title: "Pi project", accessRole: "owner" }] },
+      },
+      {
+        path: "/api/devices/dev_1/coding-agent",
+        codingAgentOperation: "chat.history",
+        body: { messages: [], cursor: { epoch: "abcdefghijklmnop", sequence: 0 }, status: "idle" },
+      },
+    ], { matchByPath: true });
+
+    renderHydrationHook(
+      "/devices/dev_1/projects/proj_app/sessions/pis_older",
+      [{ id: "proj_app", deviceId: "dev_1", directory, title: "Pi project" }],
+      [{
+        id: "pis_older",
+        deviceId: "dev_1",
+        projectId: "proj_app",
+        directory,
+        title: "Resolved older",
+        updatedAt: new Date(olderActivity).toISOString(),
+        accessRole: "operator",
+      }],
+      { devices: [{ ...device, backendKind: "pi" }], devicesLoaded: true },
+      false,
+      { currentUserId: "user-pi" },
+    );
+
+    await waitFor(() => expect(useWebStore.getState().selectedSessionId).toBe("pis_older"));
+    expect(useWebStore.getState().sessions.map((session) => session.id)).toEqual(["pis_newer", "pis_older"]);
+    expect(useWebStore.getState().sessions[1]).toMatchObject({
+      id: "pis_older",
+      title: "Cached older",
+      lastActivityTime: olderActivity,
+      preferenceState: "normal",
+      accessRole: "operator",
+    });
+    expect(useWebStore.getState().sessionsByProjectKey[`dev_1:${directory}`].map((session) => session.id)).toEqual([
+      "pis_newer",
+      "pis_older",
+    ]);
+  });
+
   it("does not purge or redirect a hybrid deep link when Pi discovery is temporarily unavailable", async () => {
     const fetchMock = mockFetch([
       {
@@ -2395,6 +2452,8 @@ type LooseSessionResource = {
   opencodeProjectId?: string;
   directory?: string;
   title?: string;
+  updatedAt?: string;
+  accessRole?: "owner" | "operator" | "viewer";
 };
 
 describe("initial denied route later authorized (hydration retry)", () => {

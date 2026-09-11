@@ -95,6 +95,36 @@ describe("useProjectSessions cache handling", () => {
     ]);
   });
 
+  it("does not request the direct Pi list after loading the project catalog", async () => {
+    const directory = "pi-project:pip_current";
+    const fetchMock = mockFetch([{
+      path: "/api/resources/projects/pip_current/sessions",
+      body: { items: [], preferenceRevision: 1, archivedCount: 0 },
+    }], { matchByPath: true });
+    const { result } = renderHook(() => useProjectSessions({
+      activeProjectPath: directory,
+      projectPath: directory,
+      preserveMessagesScrollPosition: vi.fn(),
+      scrollMessagesToEnd: vi.fn(),
+      selectedDeviceId: "dev_1",
+      selectedSessionId: "",
+      projectResourceId: "pip_current",
+      setBusyAction: vi.fn(),
+      setError: vi.fn(),
+      setMessagesLoading: vi.fn(),
+      setSessionStatus: vi.fn(),
+      refreshPendingPermissions: vi.fn(),
+      currentUserId: "user_1",
+    }));
+
+    await act(async () => {
+      await result.current.loadSessions(directory, { deviceId: "dev_1", piProjectId: "pip_current" });
+    });
+
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/api/resources/projects/pip_current/sessions"))).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes("/coding-agent"))).toBe(false);
+  });
+
   it("does not use OpenCode project services when a hybrid device opens a Pi project", async () => {
     const refreshPendingPermissions = vi.fn();
     const fetchMock = mockFetch([

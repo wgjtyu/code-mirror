@@ -848,7 +848,7 @@ export function useProjectSessions({
             { signal },
           )
         : undefined;
-      const piSessions = requestPiProjectId
+      const piSessions = !catalog && requestPiProjectId
         ? await listPiSessions(requestDeviceId, requestPiProjectId, { signal })
         : undefined;
       const data = catalog
@@ -1064,6 +1064,7 @@ export function useProjectSessions({
       onSuccess?: (revision: string | undefined) => void;
       recordRevision?: boolean;
       throwOnError?: boolean;
+      onBusy?: () => void;
     } = {},
   ) {
     const requestDeviceId = options.deviceId || selectedDeviceId;
@@ -1072,7 +1073,10 @@ export function useProjectSessions({
     const requestPreferenceScope = preferenceScopeRef.current;
     const requestScopeGeneration = preferenceScopeGenerationRef.current;
     if (signal?.aborted) return;
-    if (sessionLoadPendingRef.current) return;
+    if (sessionLoadPendingRef.current) {
+      options.onBusy?.();
+      return;
+    }
     sessionRevalidationPendingRef.current = true;
     if (projectResourceId) {
       const generation = ++sessionRevalidationRequestIdRef.current;

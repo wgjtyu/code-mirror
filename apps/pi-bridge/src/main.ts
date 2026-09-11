@@ -178,6 +178,7 @@ interface ActiveEntry {
   cwd: string
   projectId: string
   title: string
+  titleFromSdk: boolean
   createdAt: string
   modifiedAt: string
   messageCount: number
@@ -188,6 +189,7 @@ interface ActiveEntry {
   sessionFile: string | undefined
   sessionVersion: string | null
   refreshRun?: Promise<boolean>
+  metadataRun?: Promise<PersistedSessionSummary | undefined>
   runtimeTransition?: Promise<void>
   closing: boolean
     unsubscribeChat?: () => void
@@ -429,10 +431,24 @@ function nowIso(): string {
   return new Date().toISOString()
 }
 
+function latestIso(current: string, candidate: string): string {
+  const currentTime = Date.parse(current)
+  const candidateTime = Date.parse(candidate)
+  if (!Number.isFinite(candidateTime)) return current
+  if (!Number.isFinite(currentTime) || candidateTime > currentTime) return candidate
+  return current
+}
+
 interface SessionFileSnapshot {
   version: string
-  modifiedAt: string
 }
+
+interface PersistedSessionSummary {
+  session: PiSessionResult
+  durableTitle: boolean
+}
+
+const METADATA_DISCOVERY_TIMEOUT = 2_000
 
 function sessionFileSnapshot(path: string): SessionFileSnapshot | null {
   try {
@@ -440,7 +456,6 @@ function sessionFileSnapshot(path: string): SessionFileSnapshot | null {
     if (!stats.isFile()) return null
     return {
       version: `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`,
-      modifiedAt: new Date(Number(stats.mtimeNs / 1_000_000n)).toISOString(),
     }
   } catch {
     return null
@@ -480,7 +495,74 @@ export class SidecarSessionCatalog {
     private updateChatMetadata(entry: ActiveEntry): void {
         const state = entry.runtime.session.state
         entry.modifiedAt = nowIso()
-        entry.messageCount = (state?.messages?.length ?? 0) + (state?.streamingMessage ? 1 : 0)
+        entry.messageCount = Math.max(entry.messageCount, (state?.messages?.length ?? 0) + (state?.streamingMessage ? 1 : 0))
+    }
+
+    private activeSummary(entry: ActiveEntry): PiSessionResult {
+        return {
+            nativeId: entry.nativeId,
+            cwd: entry.cwd,
+            title: entry.title,
+            messageCount: entry.messageCount,
+            createdAt: entry.createdAt,
+            modifiedAt: entry.modifiedAt,
+            persisted: entry.persisted,
+            active: true,
+        }
+    }
+
+    private mergePersistedSummary(entry: ActiveEntry, persisted: PersistedSessionSummary): PiSessionResult {
+        if (persisted.durableTitle || entry.titleFromSdk) entry.title = persisted.session.title
+        if (persisted.durableTitle) entry.titleFromSdk = true
+        entry.createdAt = persisted.session.createdAt
+        entry.modifiedAt = latestIso(entry.modifiedAt, persisted.session.modifiedAt)
+        entry.messageCount = Math.max(entry.messageCount, persisted.session.messageCount)
+        entry.persisted = entry.persisted || persisted.session.persisted
+        return this.activeSummary(entry)
+    }
+
+    private async persistedSummaryForEntry(entry: ActiveEntry, signal?: AbortSignal): Promise<PersistedSessionSummary | undefined> {
+        if (!this.sessionManager) return undefined
+        if (signal?.aborted) throw new Error('session metadata discovery canceled')
+        let discovery = entry.metadataRun
+        if (!discovery) {
+            const targetCanonical = this.realpathOrNull(entry.cwd)
+            const directories = targetCanonical && targetCanonical !== entry.cwd ? [entry.cwd, targetCanonical] : [entry.cwd]
+            discovery = Promise.all(directories.map((cwd) => this.sessionManager!.list(cwd))).then((groups) => {
+                const info = groups.flat().find((candidate) => {
+                    if (candidate.id !== entry.nativeId) return false
+                    if (entry.sessionFile && candidate.path === entry.sessionFile) return true
+                    const candidateCwd = candidate.cwd || entry.cwd
+                    if (candidateCwd === entry.cwd) return true
+                    const candidateCanonical = this.realpathOrNull(candidateCwd)
+                    return targetCanonical !== null && candidateCanonical !== null && targetCanonical === candidateCanonical
+                })
+                if (!info) return undefined
+                return this.toPersistedSummary({ ...info, cwd: targetCanonical ?? entry.cwd })
+            })
+            entry.metadataRun = discovery
+            void discovery.then(
+                () => { if (entry.metadataRun === discovery) entry.metadataRun = undefined },
+                () => { if (entry.metadataRun === discovery) entry.metadataRun = undefined },
+            )
+        }
+        return new Promise<PersistedSessionSummary | undefined>((resolve, reject) => {
+            let settled = false
+            const finish = (complete: () => void) => {
+                if (settled) return
+                settled = true
+                clearTimeout(timeout)
+                signal?.removeEventListener('abort', onAbort)
+                complete()
+            }
+            const timeout = setTimeout(() => finish(() => reject(new Error('session metadata discovery timed out'))), METADATA_DISCOVERY_TIMEOUT)
+            const onAbort = () => finish(() => reject(new Error('session metadata discovery canceled')))
+            signal?.addEventListener('abort', onAbort, { once: true })
+            discovery!.then(
+                (result) => finish(() => resolve(result)),
+                (err) => finish(() => reject(err)),
+            )
+        })
     }
 
     invalidateChatSnapshot(cwd: string, sessionId: string): number {
@@ -627,7 +709,7 @@ export class SidecarSessionCatalog {
   // lexical path — returned cwds use the canonical target or the SDK-recorded
   // cwd when it resolves equivalently.
   async listSessions(cwd?: string): Promise<PiSessionResult[]> {
-    const byKey = new Map<string, PiSessionResult>()
+    const byKey = new Map<string, PersistedSessionSummary>()
     if (cwd && this.sessionManager) {
       const targetCanonical = this.realpathOrNull(cwd)
       const infos = await this.sessionManager.listAll()
@@ -648,24 +730,47 @@ export class SidecarSessionCatalog {
         byKey.set(activeKey(cwdOut, nativeId), this.toPersistedSummary({ ...info, cwd: cwdOut }))
       }
     }
-    for (const [key, entry] of this.active) {
-      if (cwd && entry.cwd !== cwd) continue
+    const targetCanonical = cwd ? this.realpathOrNull(cwd) : null
+    for (const entry of this.active.values()) {
+      const entryCanonical = this.realpathOrNull(entry.cwd)
+      if (cwd && entry.cwd !== cwd && (!targetCanonical || entryCanonical !== targetCanonical)) continue
+      const cwdOut = targetCanonical ?? entry.cwd
+      const key = activeKey(cwdOut, entry.nativeId)
+      const persisted = byKey.get(key)
       byKey.set(key, {
-        nativeId: entry.nativeId,
-        cwd: entry.cwd,
-        title: entry.title,
-        messageCount: entry.messageCount,
-        createdAt: entry.createdAt,
-        modifiedAt: entry.modifiedAt,
-        persisted: entry.persisted,
-        active: true,
+        session: { ...(persisted ? this.mergePersistedSummary(entry, persisted) : this.activeSummary(entry)), cwd: cwdOut },
+        durableTitle: persisted?.durableTitle ?? entry.titleFromSdk,
       })
     }
-    return [...byKey.values()]
+    return [...byKey.values()].map(({ session }) => session)
   }
 
   activeEntry(cwd: string, sessionId: string): ActiveEntry | undefined {
-    return this.active.get(activeKey(cwd, sessionId))
+    const key = this.activeEntryKey(cwd, sessionId)
+    return key ? this.active.get(key) : undefined
+  }
+
+  private activeEntryKey(cwd: string, sessionId: string): string | undefined {
+    const exact = activeKey(cwd, sessionId)
+    if (this.active.has(exact)) return exact
+    const targetCanonical = this.realpathOrNull(cwd)
+    if (!targetCanonical) return undefined
+    for (const [key, entry] of this.active) {
+      if (entry.nativeId === sessionId && this.realpathOrNull(entry.cwd) === targetCanonical) return key
+    }
+    return undefined
+  }
+
+  private closingEntryKey(cwd: string, sessionId: string): string | undefined {
+    const exact = activeKey(cwd, sessionId)
+    if (this.closing.has(exact)) return exact
+    const targetCanonical = this.realpathOrNull(cwd)
+    if (!targetCanonical) return undefined
+    for (const key of this.closing.keys()) {
+      const separator = key.indexOf('\x00')
+      if (key.slice(separator + 1) === sessionId && this.realpathOrNull(key.slice(0, separator)) === targetCanonical) return key
+    }
+    return undefined
   }
 
   sessionStatuses(override?: PiSessionStatusRef): PiSessionStatusRef[] {
@@ -732,6 +837,7 @@ export class SidecarSessionCatalog {
       cwd,
       projectId: params.projectId || '',
       title: params.title || 'Pi session',
+      titleFromSdk: false,
       createdAt: nowIso(),
       modifiedAt: nowIso(),
       messageCount: 0,
@@ -765,18 +871,17 @@ export class SidecarSessionCatalog {
     }
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (entry) {
-      return {
-        nativeId: entry.nativeId,
-        cwd: entry.cwd,
-        title: entry.title,
-        messageCount: entry.messageCount,
-        createdAt: entry.createdAt,
-        modifiedAt: entry.modifiedAt,
-        persisted: entry.persisted,
-        active: true,
+      await this.refreshEntryIfChanged(entry)
+      try {
+        const persisted = await this.persistedSummaryForEntry(entry, params.signal)
+        if (persisted) return this.mergePersistedSummary(entry, persisted)
+      } catch {
+        // An already-active runtime remains usable when metadata discovery fails.
       }
+      return this.activeSummary(entry)
     }
-    const closing = this.closing.get(activeKey(params.cwd, params.sessionId))
+    const closingKey = this.closingEntryKey(params.cwd, params.sessionId)
+    const closing = closingKey ? this.closing.get(closingKey) : undefined
     if (closing) {
       await closing.catch(() => undefined)
       throw new Error('session is closing')
@@ -826,6 +931,7 @@ export class SidecarSessionCatalog {
       cwd: params.cwd,
       projectId: '',
       title: sessionDisplayTitle(match),
+      titleFromSdk: true,
       createdAt: match.created.toISOString(),
       modifiedAt: match.modified.toISOString(),
       messageCount: match.messageCount,
@@ -880,16 +986,17 @@ export class SidecarSessionCatalog {
     if (!params.cwd) {
       throw new Error('cwd is required')
     }
-    const key = activeKey(params.cwd, params.sessionId)
-    const active = this.active.get(key)
+    const key = this.activeEntryKey(params.cwd, params.sessionId)
+    const active = key ? this.active.get(key) : undefined
     if (!active) {
-      const pending = this.closing.get(key)
+      const closingKey = this.closingEntryKey(params.cwd, params.sessionId)
+      const pending = closingKey ? this.closing.get(closingKey) : undefined
       if (pending) {
         await pending
       }
       return { ok: true, sessionId: params.sessionId }
     }
-    const existing = this.closing.get(key)
+    const existing = this.closing.get(key!)
     if (existing) {
       await existing
       return { ok: true, sessionId: params.sessionId }
@@ -899,21 +1006,21 @@ export class SidecarSessionCatalog {
     entry.unsubscribeChat?.()
     if (entry.refreshRun) await entry.refreshRun.catch(() => undefined)
     if (entry.runtimeTransition) await entry.runtimeTransition.catch(() => undefined)
-    if (this.active.get(key) !== entry) return this.closeSession(params)
+    if (this.active.get(key!) !== entry) return this.closeSession(params)
     // Move out of active immediately so disposeAll never double-disposes this
     // entry (it now lives in the closing map). On failure we move it back into
     // active so tracking is retained for retry; only on success is it dropped.
-    this.active.delete(key)
+    this.active.delete(key!)
     const closing = Promise.resolve()
       .then(() => this.disposeEntry(entry))
         .catch((err) => {
             entry.closing = false
-            this.active.set(key, entry)
+            this.active.set(key!, entry)
             this.bindChatUpdates(entry)
             throw err
         })
-      .finally(() => { this.closing.delete(key) })
-    this.closing.set(key, closing)
+      .finally(() => { this.closing.delete(key!) })
+    this.closing.set(key!, closing)
     await closing
     return { ok: true, sessionId: params.sessionId }
   }
@@ -936,6 +1043,7 @@ export class SidecarSessionCatalog {
       cwd,
       projectId: '',
       title: '',
+      titleFromSdk: false,
       createdAt: nowIso(),
       modifiedAt: nowIso(),
       messageCount: 0,
@@ -986,8 +1094,10 @@ export class SidecarSessionCatalog {
     }
   }
 
-  private toPersistedSummary(info: SessionInfo): PiSessionResult {
+  private toPersistedSummary(info: SessionInfo): PersistedSessionSummary {
     return {
+      durableTitle: Boolean(normalizeDisplayTitle(info.name) || normalizeDisplayTitle(info.firstMessage)),
+      session: {
       nativeId: info.id,
       cwd: info.cwd || '',
       title: sessionDisplayTitle(info),
@@ -996,6 +1106,7 @@ export class SidecarSessionCatalog {
       modifiedAt: info.modified.toISOString(),
       persisted: true,
       active: false,
+      },
     }
   }
 
@@ -1049,6 +1160,12 @@ export class SidecarSessionCatalog {
     if (!this.sessionManager) return false
     const factory = entry.chatReady ? this.chatRuntimeFactory : this.runtimeFactory
     if (!factory || !entry.sessionFile) return false
+    let persisted: PersistedSessionSummary | undefined
+    try {
+      persisted = await this.persistedSummaryForEntry(entry)
+    } catch {
+      // The runtime can still be refreshed from its stable session file.
+    }
     const manager = this.sessionManager.open(entry.sessionFile, undefined, entry.cwd)
     if (manager.getSessionId() !== entry.nativeId) throw new Error('session identity changed')
     const runtime = await factory(manager, entry.cwd)
@@ -1070,9 +1187,9 @@ export class SidecarSessionCatalog {
     entry.manager = manager
     entry.runtime = runtime
     entry.sessionVersion = loaded.version
-    entry.modifiedAt = loaded.modifiedAt
-    entry.messageCount = runtime.session.state?.messages?.length ?? entry.messageCount
+    entry.messageCount = Math.max(entry.messageCount, runtime.session.state?.messages?.length ?? 0)
     entry.persisted = true
+    if (persisted) this.mergePersistedSummary(entry, persisted)
     this.bindChatUpdates(entry)
     try {
       await this.disposeRuntime(previousRuntime)
@@ -1682,7 +1799,7 @@ export class PiBridge {
             return { status: 400, ok: false, body: { error: 'cwd is required' } }
           }
           const summary = await this.catalog.getSession({ sessionId, cwd, signal })
-          this.closedSessions.delete(activeKey(cwd, sessionId))
+          this.closedSessions.delete(activeKey(summary.cwd, sessionId))
           this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: { session: summary } }
         }
@@ -1695,7 +1812,7 @@ export class PiBridge {
           if (!cwd) {
             return { status: 400, ok: false, body: { error: 'cwd is required' } }
           }
-          const key = activeKey(cwd, sessionId)
+          const key = activeKey(this.catalog.activeEntry(cwd, sessionId)?.cwd || cwd, sessionId)
           this.sessionEventGenerations.set(key, (this.sessionEventGenerations.get(key) || 0) + 1)
           this.closedSessions.add(key)
             clearTimeout(this.pendingChatUpdates.get(key)?.timer)
@@ -1841,6 +1958,10 @@ export class PiBridge {
                 await this.writeEvent(frame)
             } catch {
                 if (!current()) return
+                // The resync invalidates every update observed before this
+                // write; only events arriving while it is written need a
+                // follow-up snapshot.
+                update.dirty = false
                 const sequence = this.catalog.invalidateChatSnapshot(cwd, sessionId)
                 const status = this.catalog.activeEntry(cwd, sessionId)?.chatRun ? 'busy' : 'idle'
                 await this.writeEvent({ kind: 'event', event: 'pi', body: { type: 'chat.resync', sessionId, cwd, epoch: this.eventEpoch, sequence, status, messages: [] } })

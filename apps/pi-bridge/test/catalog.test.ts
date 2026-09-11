@@ -5,7 +5,16 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: string; firstMessage?: string; modified?: string }>, failListAll = false) {
+function makeSessionManager(infos: Array<{
+  id: string
+  cwd: string
+  name?: string
+  firstMessage?: string
+  created?: string
+  modified?: string
+  messageCount?: number
+  path?: string
+}>, failListAll = false) {
   const sm = {
     store: infos,
     create(cwd: string) {
@@ -26,29 +35,29 @@ function makeSessionManager(infos: Array<{ id: string; cwd: string; name?: strin
     },
     async list(_cwd: string) {
       return this.store.map((i) => ({
-        path: `/${i.cwd}/${i.id}.jsonl`,
+        path: i.path ?? `/${i.cwd}/${i.id}.jsonl`,
         id: i.id,
         cwd: i.cwd,
         name: i.name ?? '',
         firstMessage: i.firstMessage ?? '',
         allMessagesText: i.firstMessage ?? '',
-        created: new Date('2026-01-01'),
+        created: new Date(i.created ?? '2026-01-01'),
         modified: new Date(i.modified ?? '2026-01-02'),
-        messageCount: 3,
+        messageCount: i.messageCount ?? 3,
       }))
     },
     async listAll() {
       if (failListAll) throw new Error('boom')
       return this.store.map((i) => ({
-        path: `/${i.cwd}/${i.id}.jsonl`,
+        path: i.path ?? `/${i.cwd}/${i.id}.jsonl`,
         id: i.id,
         cwd: i.cwd,
         name: i.name ?? '',
         firstMessage: i.firstMessage ?? '',
         allMessagesText: i.firstMessage ?? '',
-        created: new Date('2026-01-01'),
+        created: new Date(i.created ?? '2026-01-01'),
         modified: new Date(i.modified ?? '2026-01-02'),
-        messageCount: 3,
+        messageCount: i.messageCount ?? 3,
       }))
     },
   }
@@ -91,6 +100,47 @@ test('listSessions dedupes persisted and active same tuple', async () => {
   assert.equal(sessions[0].active, true)
 })
 
+test('active sessions merge durable metadata without regressing live activity', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const persisted = [{
+    id: 'nat_shared', cwd: '/work/proj', name: 'Persisted title', modified: '2026-01-02', messageCount: 7,
+  }]
+  const sm = makeSessionManager(persisted)
+  const originalCreate = sm.create.bind(sm)
+  sm.create = (cwd: string) => {
+    const manager = originalCreate(cwd)
+    manager.getSessionId = () => 'nat_shared'
+    return manager
+  }
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  const created = await catalog.createSession({ cwd: '/work/proj', title: 'Local title' })
+
+  let sessions = await catalog.listSessions('/work/proj')
+  assert.equal(sessions.length, 1)
+  assert.equal(sessions[0].title, 'Persisted title')
+  assert.equal(sessions[0].messageCount, 7)
+  assert.equal(sessions[0].modifiedAt, created.modifiedAt)
+  assert.equal(sessions[0].persisted, true)
+  assert.equal(sessions[0].active, true)
+
+  persisted[0].name = 'Renamed title'
+  persisted[0].modified = '2027-01-02'
+  persisted[0].messageCount = 9
+  sessions = await catalog.listSessions('/work/proj')
+  assert.equal(sessions[0].title, 'Renamed title')
+  assert.equal(sessions[0].messageCount, 9)
+  assert.equal(sessions[0].modifiedAt, '2027-01-02T00:00:00.000Z')
+
+  persisted[0].name = 'Metadata-only rename'
+  persisted[0].messageCount = 8
+  sessions = await catalog.listSessions('/work/proj')
+  assert.equal(sessions[0].title, 'Metadata-only rename')
+  assert.equal(sessions[0].messageCount, 9)
+  assert.equal((await catalog.getSession({ cwd: '/work/proj', sessionId: 'nat_shared' })).modifiedAt, '2027-01-02T00:00:00.000Z')
+})
+
 test('createSession fallback title does not expose the workspace name', async () => {
   const catalog = new SidecarSessionCatalog()
   const { factory } = makeRuntimeFactory()
@@ -101,6 +151,26 @@ test('createSession fallback title does not expose the workspace name', async ()
 
   assert.equal(created.title, 'Pi session')
   assert.equal(created.title.includes('customer-repository'), false)
+})
+
+test('persisted cwd fallback does not replace an explicit active title', async () => {
+  const catalog = new SidecarSessionCatalog()
+  const persisted = [{ id: 'nat_shared', cwd: '/secret/customer-repository' }]
+  const sm = makeSessionManager(persisted)
+  const originalCreate = sm.create.bind(sm)
+  sm.create = (cwd: string) => {
+    const manager = originalCreate(cwd)
+    manager.getSessionId = () => 'nat_shared'
+    return manager
+  }
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  await catalog.createSession({ cwd: '/secret/customer-repository', title: 'Customer audit' })
+
+  const [listed] = await catalog.listSessions('/secret/customer-repository')
+  assert.equal(listed?.title, 'Customer audit')
+  assert.equal(listed?.title.includes('customer-repository'), false)
 })
 
 test('persisted session list and get use the same first-message title fallback', async () => {
@@ -412,6 +482,41 @@ test('listSessions discovers persisted record created under lexical symlink cwd'
   // Must expose the canonical cwd, not the lexical alias.
   assert.equal(result[0].cwd, realCwd)
   assert.notEqual(result[0].cwd, link)
+})
+
+test('listSessions merges active and persisted records across canonical cwd aliases', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-active-sym-'))
+  const realDir = join(dir, 'real')
+  const link = join(dir, 'link')
+  mkdirSync(realDir)
+  symlinkSync(realDir, link)
+  const realCwd = realpathSync(realDir)
+  const catalog = new SidecarSessionCatalog()
+  const sm = makeSessionManager([{ id: 'nat_linked', cwd: link, name: 'Linked' }])
+  const originalCreate = sm.create.bind(sm)
+  sm.create = (cwd: string) => {
+    const manager = originalCreate(cwd)
+    manager.getSessionId = () => 'nat_linked'
+    return manager
+  }
+  catalog.setSessionManager(sm as unknown as never)
+  const { factory, calls } = makeRuntimeFactory()
+  catalog.setRuntimeFactory(factory as unknown as never)
+  try {
+    await catalog.createSession({ cwd: link })
+    const result = await catalog.listSessions(realCwd)
+    assert.equal(result.length, 1)
+    assert.equal(result[0]?.nativeId, 'nat_linked')
+    assert.equal(result[0]?.cwd, realCwd)
+    assert.equal(result[0]?.active, true)
+    assert.equal((await catalog.getSession({ cwd: realCwd, sessionId: 'nat_linked' })).active, true)
+    await catalog.closeSession({ cwd: realCwd, sessionId: 'nat_linked' })
+    assert.equal(catalog.activeEntry(link, 'nat_linked'), undefined)
+    assert.deepEqual(calls, { abort: 1, dispose: 1 })
+  } finally {
+    await catalog.disposeAll()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 // Item 6: a rejecting dispose must make closeSession reject and retain the

@@ -154,6 +154,32 @@ describe("mergeSessionResources", () => {
     };
   }
 
+  it("uses raw descending IDs to match the Cloud tie-breaker", () => {
+    const sessions = [
+      { id: "pis_A", lastActivityTime: 100 },
+      { id: "pis_a", lastActivityTime: 100 },
+      { id: "pis_-", lastActivityTime: 100 },
+    ];
+
+    expect(mergeSessionResources(sessions, [], "dev_1", "project_1").map((session) => session.id)).toEqual([
+      "pis_a",
+      "pis_A",
+      "pis_-",
+    ]);
+  });
+
+  it("keeps fresh catalog metadata when a resource has the same activity time", () => {
+    const time = Date.parse("2026-02-02T00:00:00Z");
+    const sessions = [{ id: "pis_equal", title: "Fresh title", updatedAt: "2026-02-02T00:00:00Z", lastActivityTime: time }];
+    const resources = [resource({ id: "pis_equal", title: "Stale title", updatedAt: "2026-02-02T00:00:00Z" })];
+
+    expect(mergeSessionResources(sessions, resources, "dev_1", "project_1")[0]).toMatchObject({
+      title: "Fresh title",
+      updatedAt: "2026-02-02T00:00:00Z",
+      lastActivityTime: time,
+    });
+  });
+
   it("preserves distinct canonical activity times when matching resources share seenAt", () => {
     const sessions = [
       { id: "first", lastActivityTime: Date.parse("2026-02-01T00:00:00Z") },
@@ -229,5 +255,49 @@ describe("mergeSessionResources", () => {
       { id: "shared" },
     ]);
     expect(mergeSessionResources([session], [matchingResource, resourceOnly], "dev_1", "project_1").some((item) => item.lastActivityTime)).toBe(false);
+  });
+
+  it("matches Pi resources by canonical project ID and promotes only newer activity", () => {
+    const sessions = [
+      { id: "pis_newer", title: "Already new", lastActivityTime: 200_000_000_000 },
+      { id: "pis_older", title: "Old title", lastActivityTime: 100_000_000_000 },
+    ];
+    const resources = [resource({
+      id: "pis_older",
+      opencodeProjectId: "",
+      projectId: "pip_project",
+      title: "Current title",
+      updatedAt: "1979-07-05T05:20:00.000Z",
+      lastActivityTime: 300_000_000_000,
+    })];
+
+    expect(mergeSessionResources(sessions, resources, "dev_1", "pip_project")).toMatchObject([
+      { id: "pis_older", title: "Current title", lastActivityTime: 300_000_000_000 },
+      { id: "pis_newer", title: "Already new", lastActivityTime: 200_000_000_000 },
+    ]);
+  });
+
+  it("does not let an older Pi resource regress session metadata", () => {
+    const sessions = [{
+      id: "pis_current",
+      title: "Current title",
+      updatedAt: "2026-09-11T12:00:00Z",
+      lastActivityTime: Date.parse("2026-09-11T12:00:00Z"),
+    }];
+    const resources = [resource({
+      id: "pis_current",
+      opencodeProjectId: "",
+      projectId: "pip_project",
+      title: "Stale title",
+      updatedAt: "2026-09-10T12:00:00Z",
+      lastActivityTime: Date.parse("2026-09-10T12:00:00Z"),
+    })];
+
+    expect(mergeSessionResources(sessions, resources, "dev_1", "pip_project")).toMatchObject([{
+      id: "pis_current",
+      title: "Current title",
+      updatedAt: "2026-09-11T12:00:00Z",
+      lastActivityTime: Date.parse("2026-09-11T12:00:00Z"),
+    }]);
   });
 });

@@ -183,6 +183,34 @@ for (const phase of ['initial', 'final'] as const) {
     })
 }
 
+test('SidecarBridge retains updates that arrive during a failed snapshot', async (t) => {
+    const { catalog, runtimes, events, history, prompt } = await liveBridge(t)
+    await prompt()
+    await waitFor(() => events().length > 0)
+    const original = catalog.chatHistory.bind(catalog)
+    let calls = 0
+    let snapshotStarted!: () => void
+    let releaseSnapshot!: () => void
+    const started = new Promise<void>((resolve) => { snapshotStarted = resolve })
+    catalog.chatHistory = async (params) => {
+        calls++
+        if (calls === 1) {
+            snapshotStarted()
+            await new Promise<void>((resolve) => { releaseSnapshot = resolve })
+            throw new Error('snapshot failed')
+        }
+        return original(params)
+    }
+
+    runtimes[0].partial('first update')
+    await started
+    runtimes[0].partial('second update')
+    releaseSnapshot()
+
+    await waitFor(() => events().at(-1)?.type === 'chat.resync')
+    assert.equal((await history()).messages.at(-1)?.text, 'second update')
+})
+
 test('SidecarBridge fake SDK history cursor belongs to captured content, not queued final work', async (t) => {
     const { catalog, runtimes, history, events, prompt } = await liveBridge(t)
     await prompt()

@@ -421,6 +421,168 @@ func TestDeviceDeleteDuringCatalogRequestCannotPersistStaleRows(t *testing.T) {
 	}
 }
 
+func TestPiCatalogRequestAllowsSameDeviceTunnelReplacement(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	created := createDeviceForTestBackend(t, server, cookie, "pi-device", string(protocol.BackendKindPi))
+	device := created.Device
+	projectID := server.resources.projectMetadataID(device.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/workspace/pi")
+	if _, err := server.resources.db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		projectID, device.ID, string(protocol.BackendKindPi), admin.ID, "/workspace/pi", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	address := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(device.ID) + "&backendKind=pi"
+	conn, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + created.Token}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+
+	requestSeen := make(chan protocol.Envelope, 1)
+	releaseResponse := make(chan struct{})
+	go func() {
+		var request protocol.Envelope
+		if wsjson.Read(ctx, conn, &request) != nil {
+			return
+		}
+		requestSeen <- request
+		<-releaseResponse
+		body := json.RawMessage(`{"sessions":[{"nativeId":"native_serialized","cwd":"/workspace/pi","title":"Pi session","messageCount":1,"createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-02T00:00:00Z","persisted":true,"active":false}]}`)
+		_ = wsjson.Write(ctx, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body})
+	}()
+
+	catalogDone := make(chan int, 1)
+	go func() {
+		request, _ := http.NewRequest(http.MethodGet, testServer.URL+"/api/resources/projects/"+projectID+"/sessions?deviceId="+device.ID, nil)
+		request.AddCookie(cookie)
+		response, requestErr := http.DefaultClient.Do(request)
+		if requestErr != nil {
+			catalogDone <- 0
+			return
+		}
+		defer response.Body.Close()
+		catalogDone <- response.StatusCode
+	}()
+	select {
+	case request := <-requestSeen:
+		if request.Target != protocol.RouteTargetPi {
+			t.Fatalf("catalog target = %q, want pi", request.Target)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Pi catalog request did not reach the agent")
+	}
+	operationContext, cancelOperation := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	if unlockOperation, lockErr := server.piOperationLocks.lockContext(operationContext, device.ID); lockErr == nil {
+		unlockOperation()
+		cancelOperation()
+		t.Fatal("Pi catalog request did not serialize the device operation stream")
+	}
+	cancelOperation()
+
+	replacement := newAgentTunnel(nil)
+	replaceDone := make(chan struct{})
+	go func() {
+		unlock := server.deviceLocks.lock(device.ID)
+		previous := server.tunnels.take(device.ID)
+		if previous != nil {
+			previous.closePending(ErrTunnelClosed)
+		}
+		server.tunnels.install(device.ID, replacement)
+		unlock()
+		close(replaceDone)
+	}()
+	select {
+	case <-replaceDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("same-device tunnel replacement was blocked by Pi catalog request")
+	}
+
+	close(releaseResponse)
+	select {
+	case code := <-catalogDone:
+		if code == http.StatusOK {
+			t.Fatal("Pi catalog succeeded after its tunnel was replaced")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Pi catalog request did not finish after tunnel replacement")
+	}
+	var count int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", device.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("stale Pi sessions persisted after tunnel replacement: count=%d err=%v", count, err)
+	}
+}
+
+func TestPiCatalogCancellationWhileWaitingForLifecycleLockDoesNotPersist(t *testing.T) {
+	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
+	cookie := login(t, server)
+	admin := currentUser(t, server, cookie)
+	created := createDeviceForTestBackend(t, server, cookie, "pi-device", string(protocol.BackendKindPi))
+	device := created.Device
+	projectID := server.resources.projectMetadataID(device.ID, string(protocol.BackendKindPi), string(protocol.BackendKindPi), "/workspace/pi")
+	if _, err := server.resources.db.Exec(`INSERT INTO opencode_projects (id, device_id, backend_kind, owner_user_id, directory, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		projectID, device.ID, string(protocol.BackendKindPi), admin.ID, "/workspace/pi", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	project, err := server.resources.projectByID(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	connectionContext, cancelConnection := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelConnection()
+	address := "ws" + strings.TrimPrefix(testServer.URL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(device.ID) + "&backendKind=pi"
+	conn, _, err := websocket.Dial(connectionContext, address, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + created.Token}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	waitForTunnel(t, server, device.ID)
+
+	responseWritten := make(chan struct{})
+	go func() {
+		var request protocol.Envelope
+		if wsjson.Read(connectionContext, conn, &request) != nil {
+			return
+		}
+		body := json.RawMessage(`{"sessions":[{"nativeId":"native_canceled","cwd":"/workspace/pi","title":"Pi session","messageCount":1,"createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-02T00:00:00Z","persisted":true,"active":false}]}`)
+		if wsjson.Write(connectionContext, conn, protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK, Body: body}) == nil {
+			close(responseWritten)
+		}
+	}()
+
+	server.deviceLifecycleMu.Lock()
+	requestContext, cancelRequest := context.WithCancel(t.Context())
+	requestDone := make(chan error, 1)
+	go func() {
+		_, _, _, requestErr := server.requestPiSessionCatalog(requestContext, admin, device.ID, project, server.tunnels.get(device.ID))
+		requestDone <- requestErr
+	}()
+	select {
+	case <-responseWritten:
+	case <-time.After(2 * time.Second):
+		server.deviceLifecycleMu.Unlock()
+		t.Fatal("Pi catalog response was not written")
+	}
+	cancelRequest()
+	server.deviceLifecycleMu.Unlock()
+	if err := <-requestDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Pi catalog cancellation error = %v, want context canceled", err)
+	}
+	var count int
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE device_id = ?", device.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("canceled Pi catalog persisted rows: count=%d err=%v", count, err)
+	}
+}
+
 func TestReplacedTunnelCannotPersistStaleSessionMetadata(t *testing.T) {
 	server := NewServer(Config{Addr: ":0", Username: "admin", Password: "secret", DBPath: filepath.Join(t.TempDir(), "cloud.db")})
 	cookie := login(t, server)

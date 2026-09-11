@@ -1,4 +1,4 @@
-import { OpencodeProject, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
+import { isValidPiSessionId, OpencodeProject, ProjectResource, ResourceAccessRole, Session, SessionResource } from "./api";
 import { normalizeTimestamp, sessionActivityTime } from "./sessionActivity";
 
 export function mergeProjectResources(projects: OpencodeProject[], resources: ProjectResource[], selectedDeviceId: string) {
@@ -70,7 +70,7 @@ export function mergeSessionResources(sessions: Session[], resources: SessionRes
   const resourcesBySessionId = new Map<string, SessionResource>();
   for (const resource of resources) {
     if (resource.deviceId !== selectedDeviceId || !resource.id) continue;
-    if (!activeOpencodeProjectId || resource.opencodeProjectId !== activeOpencodeProjectId) continue;
+    if (!activeOpencodeProjectId || (resource.opencodeProjectId !== activeOpencodeProjectId && resource.projectId !== activeOpencodeProjectId)) continue;
     resourcesBySessionId.set(resource.id, resource);
   }
   const merged = sessions
@@ -78,6 +78,20 @@ export function mergeSessionResources(sessions: Session[], resources: SessionRes
     .map((session) => {
       const resource = resourcesBySessionId.get(session.id);
       if (!resource) return session;
+      if (isValidPiSessionId(session.id)) {
+        const sessionTime = normalizeTimestamp(session.lastActivityTime) ?? sessionActivityTime(session);
+        const resourceTime = resourceActivityTime(resource);
+        const resourceIsCurrent = resourceTime !== undefined && resourceTime > (sessionTime || 0);
+        const lastActivityTime = Math.max(sessionTime || 0, resourceTime || 0) || undefined;
+        return {
+          ...session,
+          title: resourceIsCurrent ? resource.title || session.title : session.title || resource.title,
+          directory: session.directory || resource.directory,
+          projectID: session.projectID || resource.projectId,
+          updatedAt: resourceIsCurrent ? resource.updatedAt || session.updatedAt : session.updatedAt || resource.updatedAt,
+          ...(lastActivityTime !== undefined ? { lastActivityTime } : {}),
+        };
+      }
       const mergedSession = {
         ...session,
         title: session.title || resource.title,
@@ -105,7 +119,19 @@ export function mergeSessionResources(sessions: Session[], resources: SessionRes
     sharedResourceOnlySessions.push({ ...session, ...(lastActivityTime !== undefined ? { lastActivityTime } : {}) });
   }
   sharedResourceOnlySessions.sort((left, right) => (right.lastActivityTime || 0) - (left.lastActivityTime || 0));
-  return [...merged, ...sharedResourceOnlySessions];
+  const visible = [...merged, ...sharedResourceOnlySessions];
+  if (!visible.some((session) => isValidPiSessionId(session.id))) return visible;
+  return visible.sort((left, right) => {
+    const leftStarred = left.preferenceState === "starred";
+    const rightStarred = right.preferenceState === "starred";
+    if (leftStarred !== rightStarred) return leftStarred ? -1 : 1;
+    return (right.lastActivityTime || 0) - (left.lastActivityTime || 0) || compareIDsDescending(left.id, right.id);
+  });
+}
+
+function compareIDsDescending(left: string, right: string) {
+  if (left === right) return 0;
+  return left < right ? 1 : -1;
 }
 
 export function isSharedAccessRole(role: ResourceAccessRole | undefined) {
