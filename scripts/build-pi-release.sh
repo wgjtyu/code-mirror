@@ -22,8 +22,7 @@ fi
 
 TARGET="${GOOS}/${GOARCH}"
 
-bash "$REPO_ROOT/scripts/build-pi-bridge.sh" "$REPO_ROOT"
-bash "$REPO_ROOT/scripts/prepare-pi-bridge-assets.sh" "$REPO_ROOT"
+bash "$REPO_ROOT/scripts/ensure-pi-bridge-assets.sh" "$REPO_ROOT" --rebuild
 
 # Build the Wails Agent with the production tag; this embeds the bridge only.
 cd "$REPO_ROOT/apps/agent"

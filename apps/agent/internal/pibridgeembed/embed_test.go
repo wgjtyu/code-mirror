@@ -1,15 +1,70 @@
 package pibridgeembed
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestEmbeddedBridgeUsesSecondBasedShellTimeouts(t *testing.T) {
+	files, err := embeddedFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := files[bridgeMain]
+	for _, required := range [][]byte{
+		[]byte("const MILLISECONDS_PER_SECOND = 1000;"),
+		[]byte("timeout: DEFAULT_BASH_TIMEOUT_SECONDS * MILLISECONDS_PER_SECOND"),
+		[]byte("input.timeout = value.timeout * MILLISECONDS_PER_SECOND;"),
+		[]byte("'tool_timed_out'"),
+	} {
+		if !bytes.Contains(main, required) {
+			t.Fatalf("embedded Pi bridge is stale: missing %q", required)
+		}
+	}
+	if bytes.Contains(main, []byte("input.timeout = value.timeout;")) {
+		t.Fatal("embedded Pi bridge still forwards SDK timeout seconds as milliseconds")
+	}
+}
+
+func TestEmbeddedBridgeMatchesCurrentSource(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bridge source hash helper requires Bash")
+	}
+	root, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := exec.Command("bash", filepath.Join(root, "scripts", "pi-bridge-source-hash.sh"), root).Output()
+	if err != nil {
+		t.Fatalf("hash Pi bridge source: %v", err)
+	}
+	actual, err := os.ReadFile(filepath.Join("assets", ".source-hash"))
+	if err != nil {
+		t.Fatalf("read embedded Pi bridge source hash: %v", err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(actual), bytes.TrimSpace(expected)) {
+		t.Fatal("embedded Pi bridge was not built from the current source")
+	}
+	dist, err := os.ReadFile(filepath.Join(root, "apps", "pi-bridge", "dist", "main.js"))
+	if err != nil {
+		t.Fatalf("read built Pi bridge: %v", err)
+	}
+	files, err := embeddedFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(files[bridgeMain], dist) {
+		t.Fatal("embedded Pi bridge differs from the built bridge")
+	}
+}
 
 func TestMaterializeObservesSuccessAndCacheHit(t *testing.T) {
 	if runtime.GOOS == "windows" {

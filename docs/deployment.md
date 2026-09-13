@@ -31,6 +31,9 @@ rejected, and Cloud never stores chat messages, credentials, or model provider
 configuration. Version 8 adds Agent-brokered workspace mutations and Web Inbox
 approvals for external files and shell commands. Older sidecars keep their
 reported reduced capabilities and cannot accept Pi approval operations.
+Release and Wails builds fingerprint and prepare the bridge before compiling the
+Agent. A missing or stale ignored bridge asset must fail or rebuild rather than
+being silently embedded; see ADR-0070.
 
 ### Pi Chat Verification
 

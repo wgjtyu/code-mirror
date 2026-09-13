@@ -46,7 +46,7 @@ const (
 	CategoryCanceled         = "canceled"
 )
 
-//go:embed assets/*
+//go:embed assets/main.js assets/package.json assets/package-lock.json assets/THIRD_PARTY_NOTICES.md
 var assets embed.FS
 
 const (

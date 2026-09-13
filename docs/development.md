@@ -98,13 +98,18 @@ npm run build --prefix apps/web
 ## Pi bridge runtime
 
 Production builds use the `prod` tag for production behavior but do not bundle
-Node.js or the Pi SDK. Install Node.js 22.19 or newer,
-install the dependencies in `apps/pi-bridge`, and build the bridge:
+Node.js or the Pi SDK. Install Node.js 22.19 or newer. Before a direct Go build
+or test, prepare the generated bridge assets with:
 
 ```sh
-npm install --prefix apps/pi-bridge
-npm run build --prefix apps/pi-bridge
+scripts/ensure-pi-bridge-assets.sh
 ```
+
+The ensure step fingerprints the current bridge source and skips unchanged
+assets. `build-agent.sh` and the Wails build/dev startup hook run it
+automatically. Restart `wails dev` after changing the Pi bridge source; do not
+build an Agent from an older ignored `dist` or embedded asset directory. See
+[ADR-0070](ADR/0070.require-current-embedded-pi-bridge.md).
 
 The Agent embeds the bridge files and automatically finds Node.js on `PATH` and
 in standard macOS and Windows installation locations. On first Pi use it runs
@@ -163,6 +168,7 @@ the command or its output.
 Run the current checks before committing:
 
 ```sh
+scripts/ensure-pi-bridge-assets.sh
 go test ./...
 npm test --prefix apps/pi-bridge
 npm run build --prefix apps/web
