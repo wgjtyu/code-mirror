@@ -37,7 +37,7 @@ const models: ModelInfo[] = [
   },
 ];
 
-function renderPicker(isMobile: boolean, selectedModelKey = "prov1/model-a", disabled = false) {
+function renderPicker(isMobile: boolean, selectedModelKey = "prov1/model-a", disabled = false, thinkingLevelEnabled = false) {
   const onChange = vi.fn();
   const onClose = vi.fn();
   render(
@@ -50,6 +50,8 @@ function renderPicker(isMobile: boolean, selectedModelKey = "prov1/model-a", dis
           onClose={onClose}
           opened
           selectedModelKey={selectedModelKey}
+          thinkingLevel="medium"
+          thinkingLevelEnabled={thinkingLevelEnabled}
         />
       </MobileOverlayProvider>
     </MantineProvider>,
@@ -74,8 +76,26 @@ describe("ModelPickerModal", () => {
     await showAllModels();
     await userEvent.click(screen.getByRole("button", { name: /Model B/ }));
     await userEvent.click(screen.getByRole("button", { name: "Use selected model" }));
-    expect(onChange).toHaveBeenCalledWith("prov2/model-b");
+    expect(onChange).toHaveBeenCalledWith("prov2/model-b", undefined);
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("selects a thinking level together with a Pi reasoning model", async () => {
+    const { onChange } = renderPicker(false, "prov1/model-a", false, true);
+    await showAllModels();
+    await userEvent.click(screen.getByRole("button", { name: /Model B/ }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Thinking level" }), "high");
+    await userEvent.click(screen.getByRole("button", { name: "Use selected model" }));
+    expect(onChange).toHaveBeenCalledWith("prov2/model-b", "high");
+  });
+
+  it("forces thinking off for a Pi model without reasoning support", async () => {
+    const { onChange } = renderPicker(false, "prov2/model-b", false, true);
+    await showAllModels();
+    await userEvent.click(screen.getByRole("button", { name: /Model A/ }));
+    expect(screen.getByRole("combobox", { name: "Thinking level" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Use selected model" }));
+    expect(onChange).toHaveBeenCalledWith("prov1/model-a", "off");
   });
 
   it("closes without change when draft equals selected", async () => {
@@ -138,7 +158,7 @@ describe("ModelPickerModal", () => {
       await showAllModels();
       await userEvent.click(screen.getByRole("button", { name: /Model B/ }));
       await userEvent.click(screen.getByRole("button", { name: "Use selected model" }));
-      expect(onChange).toHaveBeenCalledWith("prov2/model-b");
+      expect(onChange).toHaveBeenCalledWith("prov2/model-b", undefined);
     });
 
     it("keeps mobile confirmation disabled in display-only mode", async () => {

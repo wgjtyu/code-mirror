@@ -816,12 +816,15 @@ test('model list and set use exact SDK snapshot objects and report current selec
     abort(): Promise<void>
     state: { messages: unknown[] }
     model: unknown
+    thinkingLevel?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
     modelRuntime: { getAvailableSnapshot(): readonly unknown[] }
     setModel(model: unknown): Promise<void>
+    setThinkingLevel(level: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'): void
   } = {
     abort: async () => {}, state: { messages: [] }, model: first,
     modelRuntime: { getAvailableSnapshot: () => snapshot },
     setModel: async (model) => { selected = model; session.model = model },
+    setThinkingLevel: (level) => { session.thinkingLevel = level },
   }
   catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
   catalog.setRuntimeFactory(async () => ({ session: { abort: async () => {}, state: { messages: [] } }, dispose: async () => {} }))
@@ -835,15 +838,15 @@ test('model list and set use exact SDK snapshot objects and report current selec
   assert.deepEqual((listed.body as { current: unknown }).current, { providerId: 'local', modelId: 'model-1' })
   assert.equal(JSON.stringify(listed.body).includes('apiKey'), false)
 
-  const set = await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'model-2' })
-  assert.deepEqual(set, { status: 200, ok: true, body: { model: { providerId: 'local', modelId: 'model-2' } } })
+  const set = await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' })
+  assert.deepEqual(set, { status: 200, ok: true, body: { model: { providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' } } })
   assert.equal(selected, second, 'setModel must receive the SDK-owned snapshot object')
   assert.deepEqual((await bridge.handle('model.list', { cwd: '/work/proj', sessionId: 'pi_chat' })).body, {
     models: [
       { providerId: 'local', modelId: 'model-1', name: 'One', contextWindow: 1000, maxOutputTokens: 100, reasoning: false },
       { providerId: 'local', modelId: 'model-2', name: 'Two', contextWindow: 2000, maxOutputTokens: 200, reasoning: true },
     ],
-    current: { providerId: 'local', modelId: 'model-2' },
+    current: { providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' },
   })
   assert.deepEqual(await bridge.handle('model.set', { cwd: '/work/proj', sessionId: 'pi_chat', providerId: 'local', modelId: 'missing' }), {
     status: 409, ok: false, body: { error: 'model_unavailable' },

@@ -7,6 +7,7 @@ import {
   isValidPiSessionId,
   MessageBundle,
   ModelInfo,
+  PiThinkingLevel,
   OpencodeProject,
   ProjectResource,
   ResourceAccessRole,
@@ -42,7 +43,7 @@ type UseConsoleLayoutPropsOptions = {
   canonicalProjectId: string;
   canPrintMessage: (message: MessageBundle) => boolean;
   changePromptAgent: (agent: PromptAgent) => void;
-  changeSessionModel: (modelKey: string | null) => void;
+  changeSessionModel: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
   createSession: () => Promise<void> | void;
   piModelChangePending: boolean;
   regenerateSessionTitle: (session: Session) => Promise<void> | void;
@@ -124,6 +125,7 @@ type UseConsoleLayoutPropsOptions = {
   selectedDeviceId: string;
   selectedContextUsage: ContextUsage | null;
   selectedModelKey: string;
+  selectedThinkingLevel?: PiThinkingLevel;
   selectedSession?: Session;
   selectedSessionId: string;
   selectedSessionTerminalError: boolean;
@@ -233,6 +235,7 @@ export function buildConsoleLayoutProps({
   selectedDeviceId,
   selectedContextUsage,
   selectedModelKey,
+  selectedThinkingLevel,
   selectedSession,
   selectedSessionId,
   selectedSessionTerminalError,
@@ -396,6 +399,8 @@ export function buildConsoleLayoutProps({
       messagesRefreshing,
       messages,
       models: modelOptions,
+      thinkingLevel: piTextOnly ? selectedThinkingLevel : undefined,
+      thinkingLevelEnabled: piTextOnly,
       modelSelectDisabled:
         !selectedSessionId ||
         selectedSessionViewOnly ||

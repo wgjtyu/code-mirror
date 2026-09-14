@@ -95,6 +95,16 @@ const (
 	MaxPiModelTokenLimit = 1<<31 - 1
 )
 
+const (
+	PiThinkingOff     = "off"
+	PiThinkingMinimal = "minimal"
+	PiThinkingLow     = "low"
+	PiThinkingMedium  = "medium"
+	PiThinkingHigh    = "high"
+	PiThinkingXHigh   = "xhigh"
+	PiThinkingMax     = "max"
+)
+
 // isDriveLetter reports whether b is an ASCII letter usable as a Windows drive
 // letter. Kept to ASCII (not Unicode) to match Windows drive-letter rules and
 // keep the wire validator host-OS-independent.
@@ -1107,19 +1117,35 @@ func (m *PiModel) UnmarshalJSON(data []byte) error {
 }
 
 type PiModelRef struct {
-	ProviderID string `json:"providerId"`
-	ModelID    string `json:"modelId"`
+	ProviderID    string `json:"providerId"`
+	ModelID       string `json:"modelId"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
 func (m PiModelRef) Validate() error {
 	if err := validatePiProviderID(m.ProviderID); err != nil {
 		return err
 	}
-	return validatePiModelID(m.ModelID)
+	if err := validatePiModelID(m.ModelID); err != nil {
+		return err
+	}
+	return ValidatePiThinkingLevel(m.ThinkingLevel, true)
+}
+
+func ValidatePiThinkingLevel(level string, optional bool) error {
+	if optional && level == "" {
+		return nil
+	}
+	switch level {
+	case PiThinkingOff, PiThinkingMinimal, PiThinkingLow, PiThinkingMedium, PiThinkingHigh, PiThinkingXHigh, PiThinkingMax:
+		return nil
+	default:
+		return fmt.Errorf("invalid thinkingLevel")
+	}
 }
 
 func (m *PiModelRef) UnmarshalJSON(data []byte) error {
-	if err := checkExactObjectKeys(data, "PiModelRef", map[string]bool{"providerId": true, "modelId": true}); err != nil {
+	if err := checkExactObjectKeys(data, "PiModelRef", map[string]bool{"providerId": true, "modelId": true, "thinkingLevel": true}); err != nil {
 		return err
 	}
 	type plain PiModelRef
@@ -1223,15 +1249,16 @@ type PiSession struct {
 }
 
 type PiAgentCommand struct {
-	Operation  string `json:"operation"`
-	Cwd        string `json:"cwd"`
-	Title      string `json:"title"`
-	NativeID   string `json:"nativeId"`
-	Prompt     string `json:"prompt"`
-	ProviderID string `json:"providerId,omitempty"`
-	ModelID    string `json:"modelId,omitempty"`
-	ApprovalID string `json:"approvalId,omitempty"`
-	Decision   string `json:"decision,omitempty"`
+	Operation     string `json:"operation"`
+	Cwd           string `json:"cwd"`
+	Title         string `json:"title"`
+	NativeID      string `json:"nativeId"`
+	Prompt        string `json:"prompt"`
+	ProviderID    string `json:"providerId,omitempty"`
+	ModelID       string `json:"modelId,omitempty"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	ApprovalID    string `json:"approvalId,omitempty"`
+	Decision      string `json:"decision,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -1296,7 +1323,7 @@ func (c PiAgentCommand) Validate() error {
 		if c.Title != "" || c.Prompt != "" || len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
 			return fmt.Errorf("invalid model.set scope")
 		}
-		if err := (PiModelRef{ProviderID: c.ProviderID, ModelID: c.ModelID}).Validate(); err != nil {
+		if err := (PiModelRef{ProviderID: c.ProviderID, ModelID: c.ModelID, ThinkingLevel: c.ThinkingLevel}).Validate(); err != nil {
 			return err
 		}
 	case PiOpApprovalRespond:
@@ -1315,7 +1342,7 @@ func (c PiAgentCommand) Validate() error {
 	default:
 		return fmt.Errorf("unsupported operation: %s", c.Operation)
 	}
-	if c.Operation != PiOpModelSet && (c.ProviderID != "" || c.ModelID != "") {
+	if c.Operation != PiOpModelSet && (c.ProviderID != "" || c.ModelID != "" || c.ThinkingLevel != "") {
 		return fmt.Errorf("model fields not allowed")
 	}
 	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "") {

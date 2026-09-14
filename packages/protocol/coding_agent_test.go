@@ -363,7 +363,7 @@ func TestPiModelCatalogValidation(t *testing.T) {
 	contextWindow, maxOutput, reasoning := 200000, 8192, true
 	valid := PiModelListResult{
 		Models:  []PiModel{{ProviderID: "anthropic", ProviderName: "Anthropic", ModelID: "claude-test", Name: "Claude Test", ContextWindow: &contextWindow, MaxOutputTokens: &maxOutput, Reasoning: &reasoning}},
-		Current: &PiModelRef{ProviderID: "anthropic", ModelID: "claude-test"},
+		Current: &PiModelRef{ProviderID: "anthropic", ModelID: "claude-test", ThinkingLevel: PiThinkingHigh},
 	}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid catalog rejected: %v", err)
@@ -422,7 +422,7 @@ func TestPiModelJSONStrictFields(t *testing.T) {
 
 func TestPiModelCommandsAreSessionScoped(t *testing.T) {
 	list := PiAgentCommand{Operation: PiOpModelList, Cwd: "/work/project", NativeID: "native_1"}
-	set := PiAgentCommand{Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1"}
+	set := PiAgentCommand{Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1", ThinkingLevel: PiThinkingHigh}
 	if err := list.Validate(); err != nil {
 		t.Fatalf("valid model.list rejected: %v", err)
 	}
@@ -439,7 +439,8 @@ func TestPiModelCommandsAreSessionScoped(t *testing.T) {
 	for name, command := range map[string]PiAgentCommand{
 		"list without native":  {Operation: PiOpModelList, Cwd: "/work/project"},
 		"set without provider": {Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ModelID: "model-1"},
-		"catalog model fields": {Operation: PiOpSessionList, Cwd: "/work/project", ProviderID: "local", ModelID: "model-1"},
+		"invalid thinking":     {Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1", ThinkingLevel: "ultra"},
+		"catalog model fields": {Operation: PiOpSessionList, Cwd: "/work/project", ProviderID: "local", ModelID: "model-1", ThinkingLevel: PiThinkingHigh},
 	} {
 		if err := command.Validate(); err == nil {
 			t.Errorf("%s: expected validation error", name)

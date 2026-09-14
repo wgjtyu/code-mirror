@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey, setPiModel } from "./api";
+import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey, setPiModel } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
@@ -233,7 +233,7 @@ export function useSessionCommands({
     }
   }
 
-  function changeSessionModel(nextModelKey: string | null) {
+  function changeSessionModel(nextModelKey: string | null, thinkingLevel: PiThinkingLevel = "medium") {
     if (!selectedSessionId || !nextModelKey) return;
     const nextModel = parseModelKey(nextModelKey);
     if (!nextModel) return;
@@ -259,6 +259,7 @@ export function useSessionCommands({
             requestSessionId,
             nextModel.providerID,
             nextModel.modelID,
+            thinkingLevel,
           );
           const current = useWebStore.getState();
           if (identityRef.current.userId !== requestUserId
@@ -267,7 +268,7 @@ export function useSessionCommands({
             || selectedIdentityRef.current.generation !== requestSelectionGeneration
             || current.selectedDeviceId !== requestDeviceId
             || current.selectedSessionId !== requestSessionId) return;
-          const authoritativeModel = { providerID: selected.providerId, modelID: selected.modelId };
+          const authoritativeModel = { providerID: selected.providerId, modelID: selected.modelId, thinkingLevel: selected.thinkingLevel || thinkingLevel };
           setSelectedSessionModel(requestSessionId, authoritativeModel);
           setSessions((sessions) => sessions.map((session) => session.id === requestSessionId
             ? { ...session, model: { ...session.model, providerID: authoritativeModel.providerID, id: authoritativeModel.modelID, variant: session.model?.variant || "default" } }

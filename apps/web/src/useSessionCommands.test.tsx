@@ -263,7 +263,7 @@ describe("useSessionCommands Pi chat", () => {
       selectedSessionId: "pis_1",
       sessions: [{ id: "pis_1", title: "Pi", directory: "pi-project:pip_1" }],
     });
-    let resolve!: (value: { providerId: string; modelId: string }) => void;
+    let resolve!: (value: { providerId: string; modelId: string; thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" }) => void;
     mockedSetPiModel.mockImplementation(() => new Promise((complete) => { resolve = complete; }));
     const setSelectedSessionModel = vi.fn();
     const options = {
@@ -275,16 +275,17 @@ describe("useSessionCommands Pi chat", () => {
     };
     const { result } = renderHook(() => useSessionCommands(options));
 
-    act(() => result.current.changeSessionModel("anthropic/claude-sonnet"));
-    expect(mockedSetPiModel).toHaveBeenCalledWith("dev_1", "pis_1", "anthropic", "claude-sonnet");
+    act(() => result.current.changeSessionModel("anthropic/claude-sonnet", "high"));
+    expect(mockedSetPiModel).toHaveBeenCalledWith("dev_1", "pis_1", "anthropic", "claude-sonnet", "high");
     expect(setSelectedSessionModel).not.toHaveBeenCalled();
     expect(result.current.piModelChangePending).toBe(true);
 
-    await act(async () => resolve({ providerId: "anthropic", modelId: "claude-sonnet" }));
+    await act(async () => resolve({ providerId: "anthropic", modelId: "claude-sonnet", thinkingLevel: "high" }));
     await waitFor(() => expect(result.current.piModelChangePending).toBe(false));
     expect(setSelectedSessionModel).toHaveBeenCalledWith("pis_1", {
       providerID: "anthropic",
       modelID: "claude-sonnet",
+      thinkingLevel: "high",
     });
     expect(useWebStore.getState().sessions[0].model).toEqual(expect.objectContaining({
       providerID: "anthropic",

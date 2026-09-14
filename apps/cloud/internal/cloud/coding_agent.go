@@ -135,10 +135,11 @@ type piChatPromptRequest struct {
 }
 
 type piModelSetRequest struct {
-	Operation  string `json:"operation"`
-	SessionID  string `json:"sessionId"`
-	ProviderID string `json:"providerId"`
-	ModelID    string `json:"modelId"`
+	Operation     string `json:"operation"`
+	SessionID     string `json:"sessionId"`
+	ProviderID    string `json:"providerId"`
+	ModelID       string `json:"modelId"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
 type piApprovalRespondRequest struct {
@@ -483,7 +484,7 @@ var piOperationKeys = map[string]struct {
 	},
 	protocol.PiOpModelSet: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true, "providerId": true, "modelId": true},
-		optional:  map[string]bool{}, noNull: map[string]bool{},
+		optional:  map[string]bool{"thinkingLevel": true}, noNull: map[string]bool{"thinkingLevel": true},
 	},
 	protocol.PiOpApprovalList: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
@@ -552,7 +553,7 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 	}
 	if operation == protocol.PiOpModelSet {
 		setModel := dst.(*piModelSetRequest)
-		if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID}).Validate(); err != nil {
+		if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID, ThinkingLevel: setModel.ThinkingLevel}).Validate(); err != nil {
 			return "", nil, err
 		}
 	}
@@ -746,6 +747,7 @@ type piAuthContext struct {
 	grantedSessions map[string]bool
 	providerID      string
 	modelID         string
+	thinkingLevel   string
 	approvalID      string
 }
 
@@ -834,10 +836,10 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 				return ctx, err
 			}
 			req.SessionID = setModel.SessionID
-			if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID}).Validate(); err != nil {
+			if err := (protocol.PiModelRef{ProviderID: setModel.ProviderID, ModelID: setModel.ModelID, ThinkingLevel: setModel.ThinkingLevel}).Validate(); err != nil {
 				return ctx, piForbidden(err.Error())
 			}
-			ctx.providerID, ctx.modelID = setModel.ProviderID, setModel.ModelID
+			ctx.providerID, ctx.modelID, ctx.thinkingLevel = setModel.ProviderID, setModel.ModelID, setModel.ThinkingLevel
 		} else if operation == protocol.PiOpApprovalRespond {
 			var respond piApprovalRespondRequest
 			if err := decodeJSONStrict(&respond, body); err != nil {
@@ -928,7 +930,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		if err := decodeJSONStrict(&req, body); err != nil {
 			return cmd, err
 		}
-		cmd.Cwd, cmd.NativeID, cmd.ProviderID, cmd.ModelID = authCtx.projectPath, authCtx.nativeID, req.ProviderID, req.ModelID
+		cmd.Cwd, cmd.NativeID, cmd.ProviderID, cmd.ModelID, cmd.ThinkingLevel = authCtx.projectPath, authCtx.nativeID, req.ProviderID, req.ModelID, req.ThinkingLevel
 		return cmd, nil
 	case protocol.PiOpApprovalRespond:
 		var req piApprovalRespondRequest
@@ -966,7 +968,7 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 	case protocol.PiOpModelList:
 		return respondPiModelList(w, response.Body)
 	case protocol.PiOpModelSet:
-		return respondPiModelSet(w, response.Body, authCtx.providerID, authCtx.modelID)
+		return respondPiModelSet(w, response.Body, authCtx.providerID, authCtx.modelID, authCtx.thinkingLevel)
 	case protocol.PiOpApprovalList:
 		return respondPiApprovalList(w, response.Body, authCtx.nativeID, authCtx.canonicalID)
 	case protocol.PiOpApprovalRespond:
@@ -1054,9 +1056,9 @@ func respondPiModelList(w http.ResponseWriter, body json.RawMessage) error {
 	return nil
 }
 
-func respondPiModelSet(w http.ResponseWriter, body json.RawMessage, providerID, modelID string) error {
+func respondPiModelSet(w http.ResponseWriter, body json.RawMessage, providerID, modelID, thinkingLevel string) error {
 	var result protocol.PiModelSetResult
-	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil || result.Model.ProviderID != providerID || result.Model.ModelID != modelID {
+	if err := decodeSidecarResponse(&result, body); err != nil || result.Validate() != nil || result.Model.ProviderID != providerID || result.Model.ModelID != modelID || (thinkingLevel != "" && result.Model.ThinkingLevel == "") {
 		writeError(w, http.StatusBadGateway, "coding_agent_invalid_response", "invalid model.set response")
 		return nil
 	}

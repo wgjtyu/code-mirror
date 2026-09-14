@@ -47,7 +47,7 @@ export type { AttachmentDraftIdentity };
 export type PromptAgent = "plan" | "build";
 export type SendShortcut =
   "shift-enter" | "ctrl-enter" | "meta-enter" | "enter";
-export type SelectedModel = { providerID: string; modelID: string };
+export type SelectedModel = { providerID: string; modelID: string; thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" };
 export type PrintFontPreset =
   "system" | "serif" | "mono" | "chinese-sans" | "chinese-serif" | "custom";
 export type PrintLayout = "portrait" | "landscape-two-column";
@@ -2045,12 +2045,14 @@ function normalizeSelectedModelRecord(
       if (!model || typeof model !== "object" || Array.isArray(model))
         return [];
       const candidate = model as Partial<SelectedModel>;
+      const thinkingLevel = candidate.thinkingLevel;
+      const validThinkingLevel = thinkingLevel === undefined || thinkingLevel === "off" || thinkingLevel === "minimal" || thinkingLevel === "low" || thinkingLevel === "medium" || thinkingLevel === "high" || thinkingLevel === "xhigh" || thinkingLevel === "max";
       return typeof candidate.providerID === "string" &&
-        typeof candidate.modelID === "string"
+        typeof candidate.modelID === "string" && validThinkingLevel
         ? [
             [
               sessionId,
-              { providerID: candidate.providerID, modelID: candidate.modelID },
+              { providerID: candidate.providerID, modelID: candidate.modelID, ...(thinkingLevel ? { thinkingLevel } : {}) },
             ],
           ]
         : [];

@@ -5,6 +5,7 @@ import {
   listPiModels,
   ModelInfo,
   PiModelCatalog,
+  isPiThinkingLevel,
   RequestError,
 } from "./api";
 import { SelectedModel } from "./store";
@@ -101,11 +102,12 @@ export function normalizePiModelCatalog(value: unknown): { models: ModelInfo[]; 
   let current: SelectedModel | undefined;
   if (catalog.current !== null) {
     if (!catalog.current || typeof catalog.current !== "object" || Array.isArray(catalog.current)
-      || !hasExactKeys(catalog.current as unknown as Record<string, unknown>, ["providerId", "modelId"])) return null;
+      || !hasAllowedKeys(catalog.current as unknown as Record<string, unknown>, ["providerId", "modelId", "thinkingLevel"])) return null;
     const providerID = validProviderId(catalog.current.providerId);
     const modelID = validModelId(catalog.current.modelId);
     if (!providerID || !modelID) return null;
-    current = { providerID, modelID };
+    if (catalog.current.thinkingLevel !== undefined && !isPiThinkingLevel(catalog.current.thinkingLevel)) return null;
+    current = { providerID, modelID, ...(catalog.current.thinkingLevel ? { thinkingLevel: catalog.current.thinkingLevel } : {}) };
   }
 
   const models = new Map<string, ModelInfo>();

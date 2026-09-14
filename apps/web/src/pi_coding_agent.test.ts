@@ -27,7 +27,7 @@ export const _piRequestDiscriminated = {
   sessionGet: (): PiCodingAgentRequest => ({ operation: "session.get", sessionId: "s" }),
   sessionClose: (): PiCodingAgentRequest => ({ operation: "session.close", sessionId: "s" }),
   modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
-  modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m" }),
+  modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m", thinkingLevel: "high" }),
   approvalList: (): PiCodingAgentRequest => ({ operation: "approval.list", sessionId: "s" }),
   approvalRespond: (): PiCodingAgentRequest => ({ operation: "approval.respond", sessionId: "s", approvalId: "pia_1", decision: "session" }),
   approvalClear: (): PiCodingAgentRequest => ({ operation: "approval.clear", sessionId: "s" }),
@@ -131,14 +131,14 @@ describe("piCodingAgent api", () => {
     expect(body).not.toHaveProperty("config")
   })
 
-  it("setPiModel sends only canonical session/provider/model fields", async () => {
+  it("setPiModel sends the canonical model and thinking level fields", async () => {
     const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ model: { providerId: "anthropic", modelId: "claude-sonnet" } }), { status: 200 }),
+      new Response(JSON.stringify({ model: { providerId: "anthropic", modelId: "claude-sonnet", thinkingLevel: "high" } }), { status: 200 }),
     )
     vi.stubGlobal("fetch", fetchMock)
 
-    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet"))
-      .resolves.toEqual({ providerId: "anthropic", modelId: "claude-sonnet" })
+    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet", "high"))
+      .resolves.toEqual({ providerId: "anthropic", modelId: "claude-sonnet", thinkingLevel: "high" })
 
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     const body = JSON.parse(String(call[1].body))
@@ -147,6 +147,7 @@ describe("piCodingAgent api", () => {
       sessionId: "pis_abc",
       providerId: "anthropic",
       modelId: "claude-sonnet",
+      thinkingLevel: "high",
     })
     for (const prohibited of ["cwd", "nativeId", "config", "projectId", "projectPath"]) {
       expect(body).not.toHaveProperty(prohibited)
@@ -157,7 +158,7 @@ describe("piCodingAgent api", () => {
     vi.stubGlobal("fetch", vi.fn(async () =>
       new Response(JSON.stringify({ model: { providerId: "anthropic" } }), { status: 200 }),
     ))
-    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet"))
+    await expect(setPiModel("dev_1", "pis_abc", "anthropic", "claude-sonnet", "high"))
       .rejects.toThrow("malformed")
   })
 

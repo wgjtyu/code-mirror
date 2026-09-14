@@ -2590,7 +2590,11 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 	case protocol.PiOpChatPrompt:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "prompt": cmd.Prompt})
 	case protocol.PiOpModelSet:
-		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "providerId": cmd.ProviderID, "modelId": cmd.ModelID})
+		params := map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "providerId": cmd.ProviderID, "modelId": cmd.ModelID}
+		if cmd.ThinkingLevel != "" {
+			params["thinkingLevel"] = cmd.ThinkingLevel
+		}
+		return json.Marshal(params)
 	default:
 		return nil, fmt.Errorf("unknown operation")
 	}

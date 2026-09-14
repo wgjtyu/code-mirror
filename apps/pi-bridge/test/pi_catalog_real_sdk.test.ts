@@ -404,21 +404,21 @@ test('real SDK model selection persists through model_change and close/reopen', 
     writeOp(child, 'models-1', 'model.list', { cwd: projectDir, sessionId: nativeId })
     const before = JSON.parse(await Promise.race([next(), failAfter(10000)]))
     assert.equal(before.ok, true, JSON.stringify(before))
-    assert.deepEqual(before.body.current, { providerId: 'local', modelId: 'model-1' })
+    assert.deepEqual(before.body.current, { providerId: 'local', modelId: 'model-1', thinkingLevel: 'off' })
     assert.equal(before.body.models.length, 2)
     assert.equal(JSON.stringify(before.body).includes('baseUrl'), false)
     assert.equal(JSON.stringify(before.body).includes('apiKey'), false)
 
-    writeOp(child, 'models-2', 'model.set', { cwd: projectDir, sessionId: nativeId, providerId: 'local', modelId: 'model-2' })
+    writeOp(child, 'models-2', 'model.set', { cwd: projectDir, sessionId: nativeId, providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' })
     const selected = JSON.parse(await Promise.race([next(), failAfter(10000)]))
-    assert.deepEqual(selected.body, { model: { providerId: 'local', modelId: 'model-2' } })
+    assert.deepEqual(selected.body, { model: { providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' } })
     writeOp(child, 'models-close', 'session.close', { cwd: projectDir, sessionId: nativeId })
     assert.equal(JSON.parse(await Promise.race([next(), failAfter(10000)])).ok, true)
 
     writeOp(child, 'models-reopen', 'model.list', { cwd: projectDir, sessionId: nativeId })
     const reopened = JSON.parse(await Promise.race([next(), failAfter(10000)]))
     assert.equal(reopened.ok, true, JSON.stringify(reopened))
-    assert.deepEqual(reopened.body.current, { providerId: 'local', modelId: 'model-2' })
+    assert.deepEqual(reopened.body.current, { providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' })
   } finally {
     if (child) {
       child.kill()
@@ -511,7 +511,7 @@ test('real SDK model list does not activate or rewrite a persisted session', asy
     writeOp(child, 'models-read-persisted', 'model.list', { cwd: projectDir, sessionId: nativeId })
     const models = JSON.parse(await Promise.race([next(), failAfter(10000)]))
     assert.equal(models.ok, true, JSON.stringify(models))
-    assert.deepEqual(models.body.current, { providerId: 'local', modelId: 'model-1' })
+    assert.deepEqual(models.body.current, { providerId: 'local', modelId: 'model-1', thinkingLevel: 'off' })
 
     writeOp(child, 'list-after-persisted-models', 'session.list', { cwd: projectDir })
     const sessions = JSON.parse(await Promise.race([next(), failAfter(10000)]))

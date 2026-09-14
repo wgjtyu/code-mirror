@@ -1831,6 +1831,7 @@ export function App() {
     selectedDeviceId,
     selectedContextUsage: derived.selectedContextUsage,
     selectedModelKey: piModelSelection && piModels.status !== "ready" ? "" : derived.selectedModelKey,
+    selectedThinkingLevel: piModelSelection ? derived.selectedPromptModel?.thinkingLevel : undefined,
     selectedSession: derived.selectedSession,
     selectedSessionId,
     selectedSessionTerminalError: derived.selectedSessionTerminalError,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { deleteSessionResource } from "./api";
+import { closePiSession, deleteSessionResource, isValidPiSessionId } from "./api";
 import { errorMessage } from "./appHelpers";
 import { ResourceAccessRole } from "./api";
 import { SessionStatusType } from "./useOpencodeEvents";
@@ -152,19 +152,25 @@ export function useSessionDeletion({
       );
     };
     try {
-      const result = await deleteSessionResource(sessionId);
+      const result = isValidPiSessionId(sessionId)
+        ? await closePiSession(deviceId, sessionId)
+        : await deleteSessionResource(sessionId);
       if (!isCurrentRequest()) return;
       const deletedIds =
+        "deletedSessionIds" in result &&
         Array.isArray(result.deletedSessionIds) &&
         result.deletedSessionIds.length > 0
           ? result.deletedSessionIds
           : [sessionId];
+      const piSession = isValidPiSessionId(sessionId);
       addNotificationHistory({
-        title: deletedIds.length > 1 ? "Sessions deleted" : "Session deleted",
+        title: deletedIds.length > 1 ? "Sessions deleted" : piSession ? "Pi session closed" : "Session deleted",
         message:
           deletedIds.length > 1
             ? `${deletedIds.length} sessions were permanently deleted.`
-            : `${current.title || sessionId} was permanently deleted.`,
+            : piSession
+              ? `${current.title || sessionId} was closed and removed from the active catalog.`
+              : `${current.title || sessionId} was permanently deleted.`,
         color: "red",
       });
       // Await the purge/navigation/refresh cycle before clearing the modal so

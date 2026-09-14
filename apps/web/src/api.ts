@@ -1374,7 +1374,8 @@ export type PiModel = {
   maxOutputTokens?: number;
   reasoning?: boolean;
 };
-export type PiModelSelection = { providerId: string; modelId: string };
+export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type PiModelSelection = { providerId: string; modelId: string; thinkingLevel?: PiThinkingLevel };
 export type PiModelCatalog = { models: PiModel[]; current: PiModelSelection | null };
 
 // Discriminated request union: each operation accepts only its legal public
@@ -1390,7 +1391,7 @@ export type PiCodingAgentRequest =
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
   | { operation: 'chat.cancel'; sessionId: string }
   | { operation: 'model.list'; sessionId: string }
-  | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string }
+  | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string; thinkingLevel: PiThinkingLevel }
   | { operation: 'approval.list'; sessionId: string }
   | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision }
   | { operation: 'approval.clear'; sessionId: string };
@@ -1543,22 +1544,28 @@ export async function setPiModel(
   sessionId: string,
   providerId: string,
   modelId: string,
+  thinkingLevel: PiThinkingLevel,
   options: RequestSignalOptions = {},
 ): Promise<PiModelSelection> {
   const data = await piCodingAgentSend<{ model: PiModelSelection }>(
     deviceId,
-    { operation: 'model.set', sessionId, providerId, modelId },
+    { operation: 'model.set', sessionId, providerId, modelId, thinkingLevel },
     options,
   );
   if (!isPiModelSelection(data?.model)) throw new Error('coding-agent model.set response is malformed');
-  return { providerId: data.model.providerId.trim(), modelId: data.model.modelId.trim() };
+  return { providerId: data.model.providerId.trim(), modelId: data.model.modelId.trim(), thinkingLevel: data.model.thinkingLevel };
 }
 
 function isPiModelSelection(value: unknown): value is PiModelSelection {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const model = value as Record<string, unknown>;
   return typeof model.providerId === 'string' && Boolean(model.providerId.trim())
-    && typeof model.modelId === 'string' && Boolean(model.modelId.trim());
+    && typeof model.modelId === 'string' && Boolean(model.modelId.trim())
+    && (model.thinkingLevel === undefined || isPiThinkingLevel(model.thinkingLevel));
+}
+
+export function isPiThinkingLevel(value: unknown): value is PiThinkingLevel {
+  return value === 'off' || value === 'minimal' || value === 'low' || value === 'medium' || value === 'high' || value === 'xhigh' || value === 'max';
 }
 
 export function isValidPiSessionId(value: unknown): value is string {

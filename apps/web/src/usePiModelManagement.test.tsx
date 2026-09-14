@@ -80,7 +80,7 @@ describe("usePiModelManagement", () => {
           reasoning: true,
         },
       ],
-      current: { providerId: "anthropic", modelId: "claude-sonnet" },
+      current: { providerId: "anthropic", modelId: "claude-sonnet", thinkingLevel: "high" },
     });
     const current = options();
     const { result } = renderHook(() => usePiModelManagement(current));
@@ -101,6 +101,7 @@ describe("usePiModelManagement", () => {
     expect(current.setSelectedSessionModel).toHaveBeenCalledWith("pis_1", {
       providerID: "anthropic",
       modelID: "claude-sonnet",
+      thinkingLevel: "high",
     });
   });
 
@@ -124,6 +125,7 @@ describe("usePiModelManagement", () => {
     ["unknown catalog fields", { models: [], current: null, cwd: "/private/workspace" }],
     ["unknown model fields", { models: [{ providerId: "local", modelId: "model", baseUrl: "https://secret.invalid" }], current: null }],
     ["unknown current fields", { models: [{ providerId: "local", modelId: "model" }], current: { providerId: "local", modelId: "model", nativeId: "hidden" } }],
+    ["invalid thinking level", { models: [{ providerId: "local", modelId: "model" }], current: { providerId: "local", modelId: "model", thinkingLevel: "ultra" } }],
     ["unlisted current", { models: [{ providerId: "local", modelId: "model" }], current: { providerId: "local", modelId: "missing" } }],
     ["duplicate models", { models: [{ providerId: "local", modelId: "model" }, { providerId: "local", modelId: "model" }], current: null }],
   ])("rejects %s", async (_name, response) => {

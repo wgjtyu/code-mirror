@@ -1155,6 +1155,10 @@ body {
     box-shadow: 0 -10px 26px rgba(37, 99, 235, 0.06);
   }
 
+  .model-picker-footer-mobile .thinking-level-select {
+    width: 100% !important;
+  }
+
   .model-picker-footer-mobile .model-picker-footer-actions {
     justify-content: flex-end;
   }

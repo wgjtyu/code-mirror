@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Divider, Group, Modal, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
-import { ModelInfo } from "./api";
+import { Badge, Button, Divider, Group, Modal, NativeSelect, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
+import { ModelInfo, PiThinkingLevel } from "./api";
 import { useMobileOverlay } from "./useMobileOverlayHistory";
 
 export function ModelPickerModal({
@@ -10,17 +10,22 @@ export function ModelPickerModal({
   onClose,
   opened,
   selectedModelKey,
+  thinkingLevel,
+  thinkingLevelEnabled = false,
 }: {
   disabled: boolean;
   models: ModelInfo[];
-  onChange: (modelKey: string) => void;
+  onChange: (modelKey: string, thinkingLevel?: PiThinkingLevel) => void;
   onClose: () => void;
   opened: boolean;
   selectedModelKey: string;
+  thinkingLevel?: PiThinkingLevel;
+  thinkingLevelEnabled?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [activeProviderID, setActiveProviderID] = useState("");
   const [draftModelKey, setDraftModelKey] = useState(selectedModelKey);
+  const [draftThinkingLevel, setDraftThinkingLevel] = useState<PiThinkingLevel>(thinkingLevel || "medium");
   const { handleClose, isMobile } = useMobileOverlay("model-picker", opened, onClose);
   const providers = groupedProviders(models);
   const visibleModels = filterModels(models, query, activeProviderID);
@@ -32,15 +37,17 @@ export function ModelPickerModal({
     if (!opened) return;
     setQuery("");
     setDraftModelKey(selectedModelKey);
+    setDraftThinkingLevel(thinkingLevel || "medium");
     setActiveProviderID(initialProviderID);
-  }, [initialProviderID, opened, selectedModelKey]);
+  }, [initialProviderID, opened, selectedModelKey, thinkingLevel]);
 
   function confirmSelection() {
-    if (!draftModelKey || draftModelKey === selectedModelKey) {
+    const nextThinkingLevel = draftModel?.reasoning === false ? "off" : draftThinkingLevel;
+    if (!draftModelKey || (draftModelKey === selectedModelKey && (!thinkingLevelEnabled || nextThinkingLevel === thinkingLevel))) {
       handleClose();
       return;
     }
-    onChange(draftModelKey);
+    onChange(draftModelKey, thinkingLevelEnabled ? nextThinkingLevel : undefined);
   }
 
   const title = <ModelPickerTitle selectedModel={selectedModel} totalModels={models.length} />;
@@ -128,6 +135,7 @@ export function ModelPickerModal({
               <Text fw={900}>{draftModel ? modelLabel(draftModel) : "None"}</Text>
               {draftModel && <Text size="xs" c="dimmed" className="model-key-text">{draftModel.key}</Text>}
             </div>
+            {thinkingLevelEnabled && <ThinkingLevelSelect model={draftModel} value={draftThinkingLevel} onChange={setDraftThinkingLevel} />}
             <Group gap="xs" wrap="nowrap" className="model-picker-footer-actions">
               <Button variant="subtle" color="gray" onClick={handleClose}>Cancel</Button>
               <Button disabled={disabled || !draftModelKey} onClick={confirmSelection}>Use selected model</Button>
@@ -216,12 +224,31 @@ export function ModelPickerModal({
             {draftModel && <Text size="xs" c="dimmed" className="model-key-text">{draftModel.key}</Text>}
           </div>
           <Group gap="xs" wrap="nowrap">
+            {thinkingLevelEnabled && <ThinkingLevelSelect model={draftModel} value={draftThinkingLevel} onChange={setDraftThinkingLevel} />}
             <Button variant="subtle" color="gray" onClick={handleClose}>Cancel</Button>
             <Button disabled={disabled || !draftModelKey} onClick={confirmSelection}>Use selected model</Button>
           </Group>
         </div>
       </Stack>
     </Modal>
+  );
+}
+
+const thinkingLevelOptions = ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map((value) => ({ value, label: value === "xhigh" ? "Extra high" : value[0].toUpperCase() + value.slice(1) }));
+
+function ThinkingLevelSelect({ model, value, onChange }: { model?: ModelInfo; value: PiThinkingLevel; onChange: (value: PiThinkingLevel) => void }) {
+  const reasoningDisabled = model?.reasoning === false;
+  return (
+    <NativeSelect
+      aria-label="Thinking level"
+      className="thinking-level-select"
+      label="Thinking level"
+      data={thinkingLevelOptions}
+      value={reasoningDisabled ? "off" : value}
+      disabled={reasoningDisabled}
+      w={150}
+      onChange={(event) => onChange(event.currentTarget.value as PiThinkingLevel)}
+    />
   );
 }
 

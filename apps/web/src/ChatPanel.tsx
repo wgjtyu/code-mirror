@@ -2,7 +2,7 @@ import { RefObject, useState } from "react";
 import { Link } from "react-router";
 import { ActionIcon, Badge, Box, Button, Card, Group, Popover, Progress, Stack, Text, ThemeIcon, Title, Tooltip } from "@mantine/core";
 import { IconAlertTriangle, IconCircleCheck, IconCircleDashed, IconLoader2, IconPlugConnected, IconPlugConnectedX, IconRefresh, IconPlayerStopFilled, IconTrash } from "@tabler/icons-react";
-import { MessageBundle, ModelInfo, Session, Todo } from "./api";
+import { MessageBundle, ModelInfo, PiThinkingLevel, Session, Todo } from "./api";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
@@ -30,6 +30,8 @@ export function ChatPanel({
   messagesRefreshing,
   messages,
   models,
+  thinkingLevel,
+  thinkingLevelEnabled = false,
   modelPickerInspectable = false,
   modelSelectDisabled,
   olderMessagesLoading,
@@ -82,6 +84,8 @@ export function ChatPanel({
   messagesRefreshing?: boolean;
   messages: MessageBundle[];
   models: ModelInfo[];
+  thinkingLevel?: PiThinkingLevel;
+  thinkingLevelEnabled?: boolean;
   modelPickerInspectable?: boolean;
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
@@ -89,7 +93,7 @@ export function ChatPanel({
   onAttachmentsChange: (files: File[]) => void;
   onAttachmentError?: (message: string) => void;
   onLoadOlderMessages: () => void;
-  onModelChange: (modelKey: string | null) => void;
+  onModelChange: (modelKey: string | null, thinkingLevel?: PiThinkingLevel) => void;
   onPrintMessage: (message: MessageBundle, contentHTML: string) => void;
   onPromptChange: (prompt: string) => void;
   onScrollMessagesToEnd: () => void;
@@ -123,8 +127,8 @@ export function ChatPanel({
   const modelButtonLabel = selectedModel?.name || selectedModelKey || "Model";
   const modelButtonMeta = selectedModel?.providerName || selectedModel?.providerID || "Prompt model";
 
-  function selectModel(modelKey: string) {
-    onModelChange(modelKey);
+  function selectModel(modelKey: string, nextThinkingLevel?: PiThinkingLevel) {
+    onModelChange(modelKey, nextThinkingLevel);
     setModelModalOpen(false);
   }
 
@@ -137,6 +141,8 @@ export function ChatPanel({
         onChange={selectModel}
         onClose={() => setModelModalOpen(false)}
         selectedModelKey={selectedModelKey}
+        thinkingLevel={thinkingLevel}
+        thinkingLevelEnabled={thinkingLevelEnabled}
       />
       <Group justify="space-between" mb="md" className="session-header" wrap="nowrap">
         <Group className="chat-title-group" gap="xs" wrap="nowrap">

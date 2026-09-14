@@ -136,8 +136,10 @@ interface AgentSessionRuntimeLike {
     state?: { messages?: unknown[]; streamingMessage?: unknown }
     subscribe?(listener: (event: { type: string }) => void): () => void
     model?: unknown
+    thinkingLevel?: PiThinkingLevel
     modelRuntime?: { getAvailableSnapshot(): readonly unknown[] }
     setModel?(model: unknown): Promise<void>
+    setThinkingLevel?(level: PiThinkingLevel): void
     prompt?(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (accepted: boolean) => void }): Promise<void>
     abort(): Promise<void>
   }
@@ -154,9 +156,12 @@ export interface PiModelResult {
   reasoning?: boolean
 }
 
+export type PiThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 export interface PiModelRef {
   providerId: string
   modelId: string
+  thinkingLevel?: PiThinkingLevel
 }
 
 export interface PiToolCallResult {
@@ -1321,7 +1326,9 @@ export class SidecarSessionCatalog {
       const current = modelRef(runtime.session.model)
       return {
         models,
-        current: current && models.some((model) => model.providerId === current.providerId && model.modelId === current.modelId) ? current : null,
+        current: current && models.some((model) => model.providerId === current.providerId && model.modelId === current.modelId)
+          ? { ...current, ...(validThinkingLevel(runtime.session.thinkingLevel) ? { thinkingLevel: runtime.session.thinkingLevel } : {}) }
+          : null,
       }
     } finally {
       if (temporary) {
@@ -1337,12 +1344,13 @@ export class SidecarSessionCatalog {
     }
   }
 
-  async modelSet(params: { sessionId: string; cwd: string; providerId: string; modelId: string; signal?: AbortSignal }): Promise<{ model: PiModelRef }> {
+  async modelSet(params: { sessionId: string; cwd: string; providerId: string; modelId: string; thinkingLevel?: PiThinkingLevel; signal?: AbortSignal }): Promise<{ model: PiModelRef }> {
     const entry = await this.chatEntry(params)
     if (entry.chatRun) throw new ModelOperationError('session_busy')
     const snapshot = entry.runtime.session.modelRuntime?.getAvailableSnapshot()
     const setModel = entry.runtime.session.setModel
-    if (!snapshot || !setModel) throw new Error('model runtime unavailable')
+    const setThinkingLevel = entry.runtime.session.setThinkingLevel
+    if (!snapshot || !setModel || (params.thinkingLevel && !setThinkingLevel)) throw new Error('model runtime unavailable')
     const publicModels = sanitizeModels(snapshot)
     if (!validProviderId(params.providerId) || !validModelId(params.modelId)) throw new ModelOperationError('model_unavailable')
     if (!publicModels.some((model) => model.providerId === params.providerId && model.modelId === params.modelId)) {
@@ -1354,7 +1362,9 @@ export class SidecarSessionCatalog {
     })
     if (!exact) throw new ModelOperationError('model_unavailable')
     await setModel.call(entry.runtime.session, exact)
-    return { model: { providerId: params.providerId, modelId: params.modelId } }
+    if (params.thinkingLevel) setThinkingLevel!.call(entry.runtime.session, params.thinkingLevel)
+    const thinkingLevel = validThinkingLevel(entry.runtime.session.thinkingLevel) ? entry.runtime.session.thinkingLevel : params.thinkingLevel
+    return { model: { providerId: params.providerId, modelId: params.modelId, ...(params.thinkingLevel && thinkingLevel ? { thinkingLevel } : {}) } }
   }
 
   private async chatEntry(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<ActiveEntry> {
@@ -1627,6 +1637,10 @@ function toolResultText(value: unknown, cwd: string): string {
   return output
 }
 
+function validThinkingLevel(value: unknown): value is PiThinkingLevel {
+  return value === 'off' || value === 'minimal' || value === 'low' || value === 'medium' || value === 'high' || value === 'xhigh' || value === 'max'
+}
+
 function modelRef(value: unknown): PiModelRef | null {
   if (!value || typeof value !== 'object') return null
   const model = value as { provider?: unknown; id?: unknown }
@@ -1882,13 +1896,14 @@ export class PiBridge {
         }
         case 'model.set': {
           if (!this.caps.modelSelection) return { status: 501, ok: false, body: { error: 'model selection unavailable' } }
-          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId'])) return { status: 400, ok: false, body: { error: 'invalid model.set params' } }
+          if (!hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId']) && !hasExactKeys(params, ['cwd', 'sessionId', 'providerId', 'modelId', 'thinkingLevel'])) return { status: 400, ok: false, body: { error: 'invalid model.set params' } }
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
           const providerId = typeof params.providerId === 'string' ? params.providerId : ''
           const modelId = typeof params.modelId === 'string' ? params.modelId : ''
-          if (!sessionId || !cwd || !providerId || !modelId) return { status: 400, ok: false, body: { error: 'model.set params are required' } }
-          return { status: 200, ok: true, body: await this.catalog.modelSet({ sessionId, cwd, providerId, modelId, signal }) }
+          const thinkingLevel = params.thinkingLevel
+          if (!sessionId || !cwd || !providerId || !modelId || (thinkingLevel !== undefined && !validThinkingLevel(thinkingLevel))) return { status: 400, ok: false, body: { error: 'model.set params are required' } }
+          return { status: 200, ok: true, body: await this.catalog.modelSet({ sessionId, cwd, providerId, modelId, thinkingLevel, signal }) }
         }
         case 'chat.subscribe': {
           const subscriptionId = typeof params.subscriptionId === 'string' ? params.subscriptionId : ''

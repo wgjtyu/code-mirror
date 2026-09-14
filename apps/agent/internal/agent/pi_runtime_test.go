@@ -1291,7 +1291,7 @@ func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T
 	if err != nil || string(list) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
 		t.Fatalf("model.list params = %s err=%v", list, err)
 	}
-	set, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelSet, Cwd: "/work/proj", NativeID: "native_1", ProviderID: "local", ModelID: "model-2"})
+	set, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelSet, Cwd: "/work/proj", NativeID: "native_1", ProviderID: "local", ModelID: "model-2", ThinkingLevel: protocol.PiThinkingHigh})
 	if err != nil {
 		t.Fatalf("model.set params: %v", err)
 	}
@@ -1299,7 +1299,7 @@ func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T
 	if err := json.Unmarshal(set, &got); err != nil {
 		t.Fatalf("decode params: %v", err)
 	}
-	if len(got) != 4 || got["cwd"] != "/work/proj" || got["sessionId"] != "native_1" || got["providerId"] != "local" || got["modelId"] != "model-2" {
+	if len(got) != 5 || got["cwd"] != "/work/proj" || got["sessionId"] != "native_1" || got["providerId"] != "local" || got["modelId"] != "model-2" || got["thinkingLevel"] != protocol.PiThinkingHigh {
 		t.Fatalf("model.set params = %#v", got)
 	}
 }

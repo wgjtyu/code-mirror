@@ -147,6 +147,8 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"model.set empty providerId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"","modelId":"model-1"}`, http.StatusBadRequest},
 		{"model.set invalid providerId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local provider","modelId":"model-1"}`, http.StatusBadRequest},
 		{"model.set invalid modelId", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":" model-one"}`, http.StatusBadRequest},
+		{"model.set invalid thinkingLevel", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":"model-one","thinkingLevel":"ultra"}`, http.StatusBadRequest},
+		{"model.set null thinkingLevel", `{"operation":"model.set","sessionId":"pis_abc","providerId":"local","modelId":"model-one","thinkingLevel":null}`, http.StatusBadRequest},
 		{"approval.list missing sessionId", `{"operation":"approval.list"}`, http.StatusBadRequest},
 		{"approval.list null sessionId", `{"operation":"approval.list","sessionId":null}`, http.StatusBadRequest},
 		{"approval.list native sessionId", `{"operation":"approval.list","sessionId":"native_1"}`, http.StatusBadRequest},
