@@ -9,6 +9,7 @@ import {
   listPiApprovals,
   listPiProjects,
   listPiSessions,
+  regeneratePiSessionName,
   setPiModel,
   respondPiApproval,
   clearPiApprovals,
@@ -26,6 +27,7 @@ export const _piRequestDiscriminated = {
   sessionCreate: (): PiCodingAgentRequest => ({ operation: "session.create", projectId: "p" }),
   sessionGet: (): PiCodingAgentRequest => ({ operation: "session.get", sessionId: "s" }),
   sessionClose: (): PiCodingAgentRequest => ({ operation: "session.close", sessionId: "s" }),
+  sessionNameRegenerate: (): PiCodingAgentRequest => ({ operation: "session.name.regenerate", sessionId: "s" }),
   modelList: (): PiCodingAgentRequest => ({ operation: "model.list", sessionId: "s" }),
   modelSet: (): PiCodingAgentRequest => ({ operation: "model.set", sessionId: "s", providerId: "p", modelId: "m", thinkingLevel: "high" }),
   approvalList: (): PiCodingAgentRequest => ({ operation: "approval.list", sessionId: "s" }),
@@ -112,6 +114,19 @@ describe("piCodingAgent api", () => {
     vi.stubGlobal("fetch", fetchMock)
     const result = await closePiSession("dev_1", "pis_abc")
     expect(result.sessionId).toBe("pis_abc")
+  })
+
+  it("regeneratePiSessionName sends only the canonical session ID", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ session: { id: "pis_abc", title: "优化 Pi 会话命名" } }), { status: 200 }),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = await regeneratePiSessionName("dev_1", "pis_abc")
+
+    expect(result.title).toBe("优化 Pi 会话命名")
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
+    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "session.name.regenerate", sessionId: "pis_abc" })
   })
 
   it("listPiModels sends only the canonical session ID", async () => {
@@ -221,7 +236,7 @@ describe("isValidPiSessionId", () => {
 
 describe("isValidPiOperation", () => {
   it("accepts closed set", () => {
-    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear"]) {
+    for (const op of ["project.list", "session.list", "session.create", "session.get", "session.close", "session.name.regenerate", "model.list", "model.set", "approval.list", "approval.respond", "approval.clear"]) {
       expect(isValidPiOperation(op)).toBe(true)
     }
   })

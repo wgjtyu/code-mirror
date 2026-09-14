@@ -367,6 +367,10 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 			writeError(w, http.StatusBadGateway, "coding_agent_failed", "coding-agent approval operation failed")
 			return
 		}
+		if operation == protocol.PiOpSessionNameRegenerate && response.Status == http.StatusConflict && response.Error == "session_busy" {
+			writeError(w, http.StatusConflict, "session_busy", "session is busy")
+			return
+		}
 		if operation == protocol.PiOpModelList || operation == protocol.PiOpModelSet {
 			if operation == protocol.PiOpModelSet && response.Status == http.StatusConflict && (response.Error == "session_busy" || response.Error == "model_unavailable") {
 				message := "session is busy"
@@ -466,6 +470,11 @@ var piOperationKeys = map[string]struct {
 		optional:  map[string]bool{},
 		noNull:    map[string]bool{},
 	},
+	protocol.PiOpSessionNameRegenerate: {
+		mandatory: map[string]bool{"operation": true, "sessionId": true},
+		optional:  map[string]bool{},
+		noNull:    map[string]bool{},
+	},
 	protocol.PiOpChatHistory: {
 		mandatory: map[string]bool{"operation": true, "sessionId": true},
 		optional:  map[string]bool{}, noNull: map[string]bool{},
@@ -537,7 +546,7 @@ func decodePiPublicRequest(r *http.Request) (string, json.RawMessage, error) {
 		dst = &piSessionListRequest{}
 	case protocol.PiOpSessionCreate:
 		dst = &piSessionCreateRequest{}
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		dst = &piSessionActionRequest{}
 	case protocol.PiOpChatPrompt:
 		dst = &piChatPromptRequest{}
@@ -819,7 +828,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piForbidden("title too long")
 		}
 		return ctx, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
 		var req piSessionActionRequest
 		if operation == protocol.PiOpChatPrompt {
 			var prompt piChatPromptRequest
@@ -862,7 +871,7 @@ func (s *Server) authorizeAndResolve(user User, deviceID string, operation strin
 			return ctx, piNotFound("session not found")
 		}
 		requiredRole := resourceRoleViewer
-		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear {
+		if operation == protocol.PiOpSessionClose || operation == protocol.PiOpSessionNameRegenerate || operation == protocol.PiOpChatPrompt || operation == protocol.PiOpChatCancel || operation == protocol.PiOpModelSet || operation == protocol.PiOpApprovalRespond || operation == protocol.PiOpApprovalClear {
 			requiredRole = resourceRoleOperator
 		}
 		if s.canAccessPiSession(user, meta, resourceRoleViewer) && !s.canAccessPiSession(user, meta, requiredRole) {
@@ -914,7 +923,7 @@ func (s *Server) buildAgentCommand(operation string, authCtx piAuthContext, body
 		}
 		cmd.Title = req.Title
 		return cmd, nil
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpApprovalList, protocol.PiOpApprovalClear:
 		cmd.Cwd = authCtx.projectPath
 		cmd.NativeID = authCtx.nativeID
 		return cmd, nil
@@ -955,7 +964,7 @@ func (s *Server) respondCodingAgent(w *codedAgentResponseWriter, operation strin
 		return s.respondSessionList(w, deviceID, user, authCtx, response.Body)
 	case protocol.PiOpSessionCreate:
 		return s.respondSessionCreate(w, deviceID, user, authCtx, response.Body, tunnel)
-	case protocol.PiOpSessionGet:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionNameRegenerate:
 		return s.respondSessionGet(w, deviceID, user, authCtx, response.Body)
 	case protocol.PiOpSessionClose:
 		return s.respondSessionClose(w, deviceID, user, authCtx, response.Body)

@@ -2,12 +2,13 @@ import { renderHook, act, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionCommands } from "./useSessionCommands";
 import { useWebStore } from "./store";
-import { cancelPiChat, createPiSession, opencode, setPiModel } from "./api";
+import { cancelPiChat, createPiSession, opencode, regeneratePiSessionName, setPiModel } from "./api";
 
-vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), createPiSession: vi.fn(), opencode: vi.fn(), setPiModel: vi.fn() }));
+vi.mock("./api", async () => ({ ...await vi.importActual<typeof import("./api")>("./api"), cancelPiChat: vi.fn(), createPiSession: vi.fn(), opencode: vi.fn(), regeneratePiSessionName: vi.fn(), setPiModel: vi.fn() }));
 const mockedOpencode = vi.mocked(opencode);
 const mockedCancelPiChat = vi.mocked(cancelPiChat);
 const mockedCreatePiSession = vi.mocked(createPiSession);
+const mockedRegeneratePiSessionName = vi.mocked(regeneratePiSessionName);
 const mockedSetPiModel = vi.mocked(setPiModel);
 
 const source = { id: "ses_1", title: "Old", directory: "/repo" };
@@ -167,7 +168,7 @@ describe("useSessionCommands restartCurrentServe", () => {
 });
 
 describe("useSessionCommands Pi chat", () => {
-  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); mockedCreatePiSession.mockReset(); mockedSetPiModel.mockReset(); });
+  beforeEach(() => { useWebStore.getState().resetWorkspaceState(); mockedOpencode.mockReset(); mockedCancelPiChat.mockReset(); mockedCreatePiSession.mockReset(); mockedRegeneratePiSessionName.mockReset(); mockedSetPiModel.mockReset(); });
 
   it("creates a Pi session without using the OpenCode session API", async () => {
     useWebStore.setState({ selectedDeviceId: "dev_1", activeProjectPath: "pi-project:pip_project" });
@@ -248,13 +249,32 @@ describe("useSessionCommands Pi chat", () => {
     expect(mockedOpencode).not.toHaveBeenCalled();
   });
 
-  it("does not regenerate Pi session titles through OpenCode", async () => {
-    const options = baseOptions();
-    const { result } = renderHook(() => useSessionCommands(options));
-    await act(async () => {
-      await result.current.regenerateSessionTitle({ id: "pis_1", title: "Pi", directory: "pi-project:pip_project" });
+  it("regenerates a Pi native session name without using OpenCode", async () => {
+    const source = { id: "pis_1", title: "Pi session", directory: "pi-project:pip_project" };
+    useWebStore.setState({
+      selectedDeviceId: "dev_1",
+      activeProjectPath: "pi-project:pip_project",
+      sessions: [source],
     });
+    mockedRegeneratePiSessionName.mockResolvedValue({
+      id: "pis_1",
+      deviceId: "dev_1",
+      projectId: "pip_project",
+      accessRole: "owner",
+      title: "修复 Pi 会话命名",
+      messageCount: 2,
+      persisted: true,
+      active: true,
+    });
+    const options = { ...baseOptions(), activeDirectory: "pi-project:pip_project", sessions: [source] };
+    const { result } = renderHook(() => useSessionCommands(options));
+
+    await act(async () => { await result.current.regenerateSessionTitle(source); });
+
+    expect(mockedRegeneratePiSessionName).toHaveBeenCalledWith("dev_1", "pis_1");
     expect(mockedOpencode).not.toHaveBeenCalled();
+    expect(useWebStore.getState().sessions[0].title).toBe("修复 Pi 会话命名");
+    expect(useWebStore.getState().sessionsByProjectKey["dev_1:pi-project:pip_project"][0].title).toBe("修复 Pi 会话命名");
   });
 
   it("sets a Pi model for an operator and updates local state only after success", async () => {

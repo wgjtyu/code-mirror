@@ -1329,6 +1329,7 @@ export type PiCodingAgentOperation =
   | 'session.create'
   | 'session.get'
   | 'session.close'
+  | 'session.name.regenerate'
   | 'chat.history'
   | 'chat.prompt'
   | 'chat.cancel'
@@ -1387,6 +1388,7 @@ export type PiCodingAgentRequest =
   | { operation: 'session.create'; projectId: string; title?: string }
   | { operation: 'session.get'; sessionId: string }
   | { operation: 'session.close'; sessionId: string }
+  | { operation: 'session.name.regenerate'; sessionId: string }
   | { operation: 'chat.history'; sessionId: string }
   | { operation: 'chat.prompt'; sessionId: string; prompt: string }
   | { operation: 'chat.cancel'; sessionId: string }
@@ -1490,6 +1492,19 @@ export async function closePiSession(
   );
 }
 
+export async function regeneratePiSessionName(
+  deviceId: string,
+  sessionId: string,
+  options: RequestSignalOptions = {},
+): Promise<PiSession> {
+  const data = await piCodingAgentSend<{ session: PiSession }>(
+    deviceId,
+    { operation: 'session.name.regenerate', sessionId },
+    options,
+  );
+  return data.session;
+}
+
 export async function listPiChatHistory(deviceId: string, sessionId: string, options: RequestSignalOptions = {}): Promise<PiChatHistory> {
   return await piCodingAgentSend<PiChatHistory>(deviceId, { operation: 'chat.history', sessionId }, options);
 }
@@ -1579,6 +1594,7 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'session.create' ||
     value === 'session.get' ||
     value === 'session.close' ||
+    value === 'session.name.regenerate' ||
     value === 'chat.history' ||
     value === 'chat.prompt' ||
     value === 'chat.cancel' ||

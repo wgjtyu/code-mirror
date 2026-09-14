@@ -13,19 +13,20 @@ import (
 )
 
 const (
-	PiOpProjectList     = "project.list"
-	PiOpSessionList     = "session.list"
-	PiOpSessionCreate   = "session.create"
-	PiOpSessionGet      = "session.get"
-	PiOpSessionClose    = "session.close"
-	PiOpChatHistory     = "chat.history"
-	PiOpChatPrompt      = "chat.prompt"
-	PiOpChatCancel      = "chat.cancel"
-	PiOpModelList       = "model.list"
-	PiOpModelSet        = "model.set"
-	PiOpApprovalList    = "approval.list"
-	PiOpApprovalRespond = "approval.respond"
-	PiOpApprovalClear   = "approval.clear"
+	PiOpProjectList           = "project.list"
+	PiOpSessionList           = "session.list"
+	PiOpSessionCreate         = "session.create"
+	PiOpSessionGet            = "session.get"
+	PiOpSessionClose          = "session.close"
+	PiOpSessionNameRegenerate = "session.name.regenerate"
+	PiOpChatHistory           = "chat.history"
+	PiOpChatPrompt            = "chat.prompt"
+	PiOpChatCancel            = "chat.cancel"
+	PiOpModelList             = "model.list"
+	PiOpModelSet              = "model.set"
+	PiOpApprovalList          = "approval.list"
+	PiOpApprovalRespond       = "approval.respond"
+	PiOpApprovalClear         = "approval.clear"
 )
 
 const (
@@ -1290,7 +1291,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpChatHistory, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
+	case PiOpSessionGet, PiOpSessionClose, PiOpSessionNameRegenerate, PiOpChatHistory, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}

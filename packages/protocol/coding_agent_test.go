@@ -420,6 +420,21 @@ func TestPiModelJSONStrictFields(t *testing.T) {
 	}
 }
 
+func TestPiSessionNameRegenerateCommandIsSessionScoped(t *testing.T) {
+	valid := PiAgentCommand{Operation: PiOpSessionNameRegenerate, Cwd: "/work/project", NativeID: "native_1"}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("valid session.name.regenerate rejected: %v", err)
+	}
+	for name, command := range map[string]PiAgentCommand{
+		"missing native":   {Operation: PiOpSessionNameRegenerate, Cwd: "/work/project"},
+		"unexpected title": {Operation: PiOpSessionNameRegenerate, Cwd: "/work/project", NativeID: "native_1", Title: "client title"},
+	} {
+		if err := command.Validate(); err == nil {
+			t.Errorf("%s: expected validation error", name)
+		}
+	}
+}
+
 func TestPiModelCommandsAreSessionScoped(t *testing.T) {
 	list := PiAgentCommand{Operation: PiOpModelList, Cwd: "/work/project", NativeID: "native_1"}
 	set := PiAgentCommand{Operation: PiOpModelSet, Cwd: "/work/project", NativeID: "native_1", ProviderID: "local", ModelID: "model-1", ThinkingLevel: PiThinkingHigh}

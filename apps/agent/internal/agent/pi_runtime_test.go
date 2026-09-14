@@ -1287,6 +1287,10 @@ func TestCodingAgentModelResponseValidationAndErrorMapping(t *testing.T) {
 
 func TestCodingAgentModelSidecarParamsContainOnlyAuthoritativeScope(t *testing.T) {
 	rt := newTestRuntime(t, Config{})
+	regenerate, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpSessionNameRegenerate, Cwd: "/work/proj", NativeID: "native_1"})
+	if err != nil || string(regenerate) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
+		t.Fatalf("session.name.regenerate params = %s err=%v", regenerate, err)
+	}
 	list, err := rt.buildSidecarParams(protocol.PiAgentCommand{Operation: protocol.PiOpModelList, Cwd: "/work/proj", NativeID: "native_1"})
 	if err != nil || string(list) != `{"cwd":"/work/proj","sessionId":"native_1"}` {
 		t.Fatalf("model.list params = %s err=%v", list, err)

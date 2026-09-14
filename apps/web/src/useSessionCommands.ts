@@ -1,6 +1,6 @@
 import { notifications } from "@mantine/notifications";
 import { useRef, useState } from "react";
-import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey, setPiModel } from "./api";
+import { CreateCloudNotification, PiThinkingLevel, Session, cancelPiChat, createPiSession, isValidPiSessionId, logFrontend, opencode, piProjectIdFromWorkspaceKey, regeneratePiSessionName, setPiModel } from "./api";
 import { BusyAction } from "./appTypes";
 import { errorMessage, normalizeCreatedSession } from "./appHelpers";
 import { normalizeSession } from "./opencodeEventParser";
@@ -195,7 +195,7 @@ export function useSessionCommands({
   }
 
   async function regenerateSessionTitle(session: Session) {
-    if (!selectedDeviceId || !session.id || isValidPiSessionId(session.id) || regeneratingSessionIdsRef.current.has(session.id)) return;
+    if (!selectedDeviceId || !session.id || regeneratingSessionIdsRef.current.has(session.id)) return;
     const requestDirectory = session.directory || activeDirectory || projectPathInput.trim();
     if (!requestDirectory) return;
     const requestDeviceId = selectedDeviceId;
@@ -205,12 +205,19 @@ export function useSessionCommands({
     setRegeneratingSessionIds(new Set(regeneratingSessionIdsRef.current));
     setError("");
     try {
-      const data = await opencode<unknown>(selectedDeviceId, {
-        method: "POST",
-        path: `/session/${encodeURIComponent(session.id)}/title/regenerate`,
-        projectPath: requestDirectory,
-      });
-      const nextSession = normalizeSession(data as Record<string, unknown>);
+      const piSession = isValidPiSessionId(session.id);
+      let nextSession: Session;
+      if (piSession) {
+        const data = await regeneratePiSessionName(selectedDeviceId, session.id);
+        nextSession = { ...data, directory: requestDirectory };
+      } else {
+        const data = await opencode<unknown>(selectedDeviceId, {
+          method: "POST",
+          path: `/session/${encodeURIComponent(session.id)}/title/regenerate`,
+          projectPath: requestDirectory,
+        });
+        nextSession = normalizeSession(data as Record<string, unknown>);
+      }
       if (!nextSession.id || !nextSession.title) throw new Error("regenerated session response missing id or title");
       rememberSessionProjects([nextSession], requestDirectory);
       const store = useWebStore.getState();

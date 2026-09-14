@@ -116,7 +116,7 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 				"persisted": false, "active": true,
 			}})
 			resp.Body = b
-		case protocol.PiOpSessionGet:
+		case protocol.PiOpSessionGet, protocol.PiOpSessionNameRegenerate:
 			var cwd string
 			a.mu.Lock()
 			cwd = a.created[cmd.NativeID]
@@ -129,8 +129,12 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 				}
 			}
 			a.mu.Unlock()
+			title := ""
+			if cmd.Operation == protocol.PiOpSessionNameRegenerate {
+				title = "Generated Pi name"
+			}
 			b, _ := json.Marshal(map[string]any{"session": map[string]any{
-				"nativeId": cmd.NativeID, "cwd": cwd, "title": "", "messageCount": 0,
+				"nativeId": cmd.NativeID, "cwd": cwd, "title": title, "messageCount": 0,
 				"createdAt": time.Now().UTC().Format(time.RFC3339Nano), "modifiedAt": time.Now().UTC().Format(time.RFC3339Nano),
 				"persisted": true, "active": true,
 			}})
@@ -810,6 +814,7 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		operation string
 		body      string
 	}{
+		{protocol.PiOpSessionNameRegenerate, `{"operation":"session.name.regenerate","sessionId":"` + seededSessionID + `"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"` + seededSessionID + `","approvalId":"pia_read","decision":"once"}`},
 		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"` + seededSessionID + `"}`},
 	}
@@ -875,6 +880,22 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 	server.Handler().ServeHTTP(updateRec, updateReq)
 	if updateRec.Code != http.StatusOK {
 		t.Fatalf("upgrade grant status = %d", updateRec.Code)
+	}
+
+	regenerateRec := httptest.NewRecorder()
+	regenerateReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.name.regenerate","sessionId":"`+seededSessionID+`"}`))
+	regenerateReq.AddCookie(memberCookie)
+	server.Handler().ServeHTTP(regenerateRec, regenerateReq)
+	if regenerateRec.Code != http.StatusOK || !strings.Contains(regenerateRec.Body.String(), "Generated Pi name") {
+		t.Fatalf("operator session.name.regenerate status=%d body=%s", regenerateRec.Code, regenerateRec.Body.String())
+	}
+	regenerateEnvelopes := strictAgent.envelopesWithOperation(protocol.PiOpSessionNameRegenerate)
+	if len(regenerateEnvelopes) != 1 {
+		t.Fatalf("operator session.name.regenerate tunnel calls = %d, want 1", len(regenerateEnvelopes))
+	}
+	var regeneratedTitle string
+	if err := server.resources.db.QueryRow("SELECT title FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&regeneratedTitle); err != nil || regeneratedTitle != "Generated Pi name" {
+		t.Fatalf("persisted regenerated title = %q err=%v", regeneratedTitle, err)
 	}
 
 	operatorSetRec := httptest.NewRecorder()

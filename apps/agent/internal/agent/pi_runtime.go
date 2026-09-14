@@ -2557,7 +2557,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}
@@ -2585,7 +2585,7 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
 	case protocol.PiOpChatPrompt:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "prompt": cmd.Prompt})
@@ -2608,7 +2608,7 @@ func (r *PiRuntime) validateAndBuildEnvelope(id string, requestProjectPath strin
 		resp.Error = "pi request failed"
 		return resp, nil
 	}
-	if frame.Status == http.StatusConflict && !frame.Ok && cmd.Operation == protocol.PiOpModelSet {
+	if frame.Status == http.StatusConflict && !frame.Ok && (cmd.Operation == protocol.PiOpModelSet || cmd.Operation == protocol.PiOpSessionNameRegenerate) {
 		if code, ok := allowlistedModelError(frame.Body); ok {
 			resp.Status = http.StatusConflict
 			resp.OK = false
@@ -2710,7 +2710,7 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 			}
 		}
 		return nil
-	case protocol.PiOpSessionCreate, protocol.PiOpSessionGet:
+	case protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionNameRegenerate:
 		if err := expectSingleKey(raw, "session"); err != nil {
 			return err
 		}
