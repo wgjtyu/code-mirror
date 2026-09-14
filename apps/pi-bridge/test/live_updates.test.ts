@@ -371,7 +371,7 @@ test('SidecarBridge fake SDK partial snapshots retain redaction and message, too
         { type: 'thinking', thinking: 'PRIVATE THINKING' },
         { type: 'image', data: 'PRIVATE IMAGE' },
         { type: 'text', text: '\u4e2d'.repeat(40000) },
-        { type: 'toolCall', id: 'PRIVATE-ID', name: 'bash', arguments: { command: 'PRIVATE COMMAND' } },
+        { type: 'toolCall', id: 'PRIVATE-ID', name: 'bash', arguments: { command: 'npm test' } },
         { type: 'toolCall', id: 'PRIVATE-WRITE', name: 'write', arguments: { path: 'file.ts', content: 'PRIVATE WRITE' } },
         { type: 'toolCall', id: 'PRIVATE-EDIT', name: 'edit', arguments: { path: '/outside/PRIVATE', edits: [{ oldText: 'PRIVATE OLD', newText: 'PRIVATE NEW' }] } },
         ...Array.from({ length: 150 }, (_, index) => ({ type: 'toolCall', id: `PRIVATE-${index}`, name: 'ls', arguments: {} })),
@@ -382,7 +382,7 @@ test('SidecarBridge fake SDK partial snapshots retain redaction and message, too
     const partial = events().at(-1)!.messages.at(-1)!
     assert.ok(Buffer.byteLength(partial.text!, 'utf8') <= 32 << 10)
     assert.equal(partial.text?.includes('\ufffd'), false)
-    assert.deepEqual(partial.tools?.slice(0, 3).map(({ input }) => input), [{}, { path: 'file.ts' }, { external: true }])
+    assert.deepEqual(partial.tools?.slice(0, 3).map(({ input }) => input), [{ command: 'npm test' }, { path: 'file.ts' }, { external: true }])
     assert.doesNotMatch(JSON.stringify(events().at(-1)!.messages), /PRIVATE|\/work\/proj|\/outside/)
     sdk.state.messages = Array.from({ length: 1100 }, (_, index) => ({ role: 'user', content: 'bounded', timestamp: index + 10 }))
     const bounded = await history()

@@ -51,6 +51,7 @@ const (
 	MaxPiToolIDBytes         = 128
 	MaxPiToolInputBytes      = 16 << 10
 	MaxPiToolOutputBytes     = 32 << 10
+	MaxPiToolCommandBytes    = 4096
 )
 
 // MaxPiEventBytes bounds a complete replacement event. Pi events are ephemeral
@@ -333,8 +334,17 @@ func (t PiToolCall) Validate() error {
 
 func validatePiToolInput(name string, input map[string]any) error {
 	if name == "bash" {
-		if len(input) != 0 {
+		// Empty input remains valid for replacement events emitted by older Pi
+		// bridges during a rolling deployment. New bridges include command.
+		if len(input) == 0 {
+			return nil
+		}
+		if len(input) != 1 {
 			return fmt.Errorf("invalid pi bash public input")
+		}
+		command, ok := input["command"].(string)
+		if !ok || command == "" || len(command) > MaxPiToolCommandBytes || strings.Contains(command, "\x00") {
+			return fmt.Errorf("invalid pi bash public command")
 		}
 		return nil
 	}

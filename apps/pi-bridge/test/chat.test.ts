@@ -78,7 +78,7 @@ test('chat history truncates individual content before exposing it', () => {
   assert.equal(Buffer.byteLength(messages[0].tools?.[0].output ?? '', 'utf8'), 32 << 10)
 })
 
-test('chat history redacts mutation content, commands, external paths, outputs, and native ids', () => {
+test('chat history redacts mutation content and native ids while retaining bounded commands', () => {
   const messages = normalizeTextMessages([
     { role: 'assistant', content: [
       { type: 'toolCall', id: 'pitr_native_write', name: 'write', arguments: { path: 'src/new.ts', content: 'WRITE SECRET' } },
@@ -93,15 +93,24 @@ test('chat history redacts mutation content, commands, external paths, outputs, 
   assert.deepEqual(messages[0].tools?.map(({ id: _id, ...tool }) => tool), [
     { name: 'write', input: { path: 'src/new.ts' }, status: 'completed' },
     { name: 'edit', input: { external: true }, status: 'completed' },
-    { name: 'bash', input: {}, status: 'completed', output: 'shell output' },
+    { name: 'bash', input: { command: 'echo COMMAND SECRET' }, status: 'completed', output: 'shell output' },
   ])
-  assert.doesNotMatch(JSON.stringify(messages), /SECRET|private|pitr_native/)
+  assert.doesNotMatch(JSON.stringify(messages), /WRITE SECRET|EDIT OUTPUT SECRET|private|pitr_native/)
+  assert.match(JSON.stringify(messages), /echo COMMAND SECRET/)
   assert.ok(messages[0].tools?.every((tool) => /^pit_[A-Za-z0-9_-]{32}$/.test(tool.id)))
 
   const driveRelative = normalizeTextMessages([{ role: 'assistant', content: [
     { type: 'toolCall', id: 'pitr_drive', name: 'write', arguments: { path: 'C:private/file.ts', content: 'secret' } },
   ], timestamp: 1 }], '/work/proj')
   assert.deepEqual(driveRelative[0].tools?.[0].input, { external: true })
+
+  const longCommand = normalizeTextMessages([{ role: 'assistant', content: [
+    { type: 'toolCall', id: 'pitr_long_bash', name: 'bash', arguments: { command: '\u4e2d'.repeat(5000) } },
+  ], timestamp: 1 }], '/work/proj')
+  const command = longCommand[0].tools?.[0].input.command
+  assert.equal(typeof command, 'string')
+  assert.ok(Buffer.byteLength(command as string, 'utf8') <= 4096)
+  assert.equal((command as string).includes('\ufffd'), false)
 })
 
 test('chat tools register in v8 order and broker read, write, edit, and bash without local effects', async () => {

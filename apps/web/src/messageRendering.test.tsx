@@ -54,13 +54,13 @@ describe("messageBlocks attachment tool predicate", () => {
         const [message] = piChatMessagesToBundles([{
             id: "pim_1", role: "assistant", createdAt: "2026-01-01T00:00:00Z",
             tools: [
-                { id: "pit_1", name: "bash", input: {}, status: "completed" },
+                { id: "pit_1", name: "bash", input: { command: "npm test" }, status: "completed" },
                 { id: "pit_2", name: "edit", input: { path: "src/app.ts" }, status: "completed" },
                 { id: "pit_3", name: "write", input: { external: true }, status: "completed" },
             ],
         }]);
         renderBlocks(message.parts, "pis_1", message.info);
-        expect(screen.getByText("Run command (command not provided)")).toBeInTheDocument();
+        expect(screen.getByText("npm test")).toBeInTheDocument();
         expect(screen.getByText("Edit src/app.ts")).toBeInTheDocument();
         expect(screen.getByText("Write file (path hidden)")).toBeInTheDocument();
         expect(screen.queryByText("Used edit")).not.toBeInTheDocument();

@@ -56,7 +56,7 @@ describe("Pi chat events", () => {
     });
 
     it.each<{ name: PiToolCall["name"]; input: Record<string, unknown>; title: string }>([
-        { name: "bash", input: {}, title: "Run command (command not provided)" },
+        { name: "bash", input: { command: "npm test" }, title: "npm test" },
         { name: "write", input: { path: "src/app.ts" }, title: "Write src/app.ts" },
         { name: "edit", input: { external: true }, title: "Edit file (path hidden)" },
         { name: "read", input: { path: "src/app.ts", offset: 10, limit: 20 }, title: "Read src/app.ts (line 10, limit 20)" },
@@ -80,9 +80,10 @@ describe("Pi chat events", () => {
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "src/main.ts" }, status: "completed" }))).not.toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "edit", input: { external: true }, status: "completed" }))).not.toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "bash", input: {}, status: "error", output: "failed" }))).not.toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "bash", input: { command: "npm test" }, status: "completed" }))).not.toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "/private/file", content: "secret" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "write", input: { path: "src/main.ts" }, status: "completed", output: "" }))).toBeNull();
-    expect(parsePiChatReplacement(event({ id: "pit_1", name: "bash", input: { command: "secret" }, status: "completed" }))).toBeNull();
+    expect(parsePiChatReplacement(event({ id: "pit_1", name: "bash", input: { command: "npm test", timeout: 10 }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "/Users/private/file" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "../private/file" }, status: "completed" }))).toBeNull();
     expect(parsePiChatReplacement(event({ id: "pit_1", name: "read", input: { path: "\\private\\file" }, status: "completed" }))).toBeNull();

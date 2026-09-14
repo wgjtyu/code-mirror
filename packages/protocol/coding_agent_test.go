@@ -229,7 +229,8 @@ func TestPiToolMessageValidate(t *testing.T) {
 	for _, tool := range []PiToolCall{
 		{ID: "pit_write", Name: "write", Input: map[string]any{"path": "src/main.go"}, Status: "completed"},
 		{ID: "pit_edit", Name: "edit", Input: map[string]any{"external": true}, Status: "completed"},
-		{ID: "pit_bash", Name: "bash", Input: map[string]any{}, Status: "error", Output: "failed"},
+		{ID: "pit_bash", Name: "bash", Input: map[string]any{"command": "echo failed"}, Status: "error", Output: "failed"},
+		{ID: "pit_bash_legacy", Name: "bash", Input: map[string]any{}, Status: "completed"},
 	} {
 		message := PiChatMessage{ID: "pim_mutation", Role: "assistant", CreatedAt: testNow, Tools: []PiToolCall{tool}}
 		if err := message.Validate(); err != nil {
@@ -241,7 +242,8 @@ func TestPiToolMessageValidate(t *testing.T) {
 		"write private input": {ID: "pit_1", Name: "write", Input: map[string]any{"path": "src/main.go", "content": "secret"}, Status: "completed"},
 		"write output":        {ID: "pit_1", Name: "write", Input: map[string]any{"path": "src/main.go"}, Status: "completed", Output: "secret"},
 		"edit false external": {ID: "pit_1", Name: "edit", Input: map[string]any{"external": false}, Status: "completed"},
-		"bash private input":  {ID: "pit_1", Name: "bash", Input: map[string]any{"command": "secret"}, Status: "completed"},
+		"bash unknown input":  {ID: "pit_1", Name: "bash", Input: map[string]any{"command": "echo ok", "timeout": 1000}, Status: "completed"},
+		"bash empty command":  {ID: "pit_1", Name: "bash", Input: map[string]any{"command": ""}, Status: "completed"},
 		"absolute path":       {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file"}, Status: "completed"},
 		"absolute trailing":   {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private/file/"}, Status: "completed"},
 		"absolute repeated":   {ID: "pit_1", Name: "read", Input: map[string]any{"path": "/private//file"}, Status: "completed"},

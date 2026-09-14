@@ -1,4 +1,7 @@
 import type { MessageBundle, PiChatMessage, PiToolCall } from "./api";
+import { truncateText } from "./messageUtils";
+
+const MAX_PI_TOOL_COMMAND_BYTES = 4096;
 
 export type PiEventCursor = { epoch: string; sequence: number };
 export type PiEventMessage = PiChatMessage & { id: string };
@@ -87,7 +90,10 @@ function piToolTitle(tool: PiToolCall): string {
         case "ls": return `List ${path}`;
         case "write": return input.external ? "Write file (path hidden)" : `Write ${path}`;
         case "edit": return input.external ? "Edit file (path hidden)" : `Edit ${path}`;
-        case "bash": return "Run command (command not provided)";
+        case "bash": {
+            const command = typeof input.command === "string" ? input.command : "";
+            return command ? truncateText(command, 90) : "Run command";
+        }
     }
 }
 
@@ -109,7 +115,10 @@ function parsePiTools(value: unknown): PiToolCall[] | null {
 }
 
 function validPiToolInput(name: PiToolCall["name"], input: Record<string, unknown>) {
-  if (name === "bash") return Object.keys(input).length === 0;
+  if (name === "bash") {
+    return Object.keys(input).every((key) => key === "command")
+      && (input.command === undefined || (typeof input.command === "string" && input.command.length > 0 && utf8Bytes(input.command) <= MAX_PI_TOOL_COMMAND_BYTES && !input.command.includes("\0")));
+  }
   if (name === "write" || name === "edit") {
     if (Object.keys(input).length !== 1) return false;
     if (input.external !== undefined) return input.external === true;

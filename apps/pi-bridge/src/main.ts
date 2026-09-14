@@ -37,6 +37,7 @@ export const MAX_MODEL_TOKEN_LIMIT = 0x7fffffff
 export const MAX_TOOL_CALLS_PER_MESSAGE = 32
 export const MAX_TOOL_INPUT_BYTES = 16 << 10
 export const MAX_TOOL_OUTPUT_BYTES = 32 << 10
+const MAX_TOOL_COMMAND_BYTES = 4096
 export const READ_ONLY_TOOL_NAMES = ['read', 'grep', 'find', 'ls'] as const
 export const CHAT_TOOL_NAMES = ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash'] as const
 const BROKER_TOOL_NAMES = ['read', 'write', 'edit', 'bash'] as const
@@ -1432,7 +1433,9 @@ export interface PiChatMessage {
 }
 
 // normalizeTextMessages exposes bounded text and redacted tool records. Raw SDK
-// messages, native call ids, mutation contents, commands, thinking, and images stay local.
+// messages, native call ids, mutation contents, thinking, and images stay local.
+// Bash commands are retained as bounded metadata so the web view matches the
+// OpenCode tool-card title instead of collapsing every invocation to a generic label.
 export function normalizeTextMessages(messages: unknown[], cwd = '', partial?: unknown): PiChatMessage[] {
     const { sourceOffset, visibleMessages } = visibleHistoryWindow(messages, partial)
   const toolResults = new Map<string, { output?: string; isError: boolean }>()
@@ -1538,7 +1541,11 @@ function isChatToolName(name: string): name is typeof CHAT_TOOL_NAMES[number] {
 
 function sanitizeToolInput(name: typeof CHAT_TOOL_NAMES[number], value: unknown, cwd: string): Record<string, unknown> {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
-  if (name === 'bash') return {}
+  if (name === 'bash') {
+    const command = source.command
+    if (typeof command !== 'string' || !command || command.includes('\x00')) return {}
+    return { command: truncateUtf8(command, MAX_TOOL_COMMAND_BYTES) }
+  }
   if (name === 'write' || name === 'edit') return publicMutationToolInput(source.path, cwd)
   const input: Record<string, unknown> = {}
   const stringField = (key: string, maxBytes: number) => {
