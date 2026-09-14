@@ -33,7 +33,10 @@ fi
 if [ "$GOOS" = "darwin" ]; then
   EXTRA_FLAGS+=("-nopackage")
 fi
-wails build -nocolour -tags prod \
+# Release builds use the checked-in Wails bindings. Regenerating them here
+# mutates the source tree and races with a concurrently running `wails dev`,
+# which can recreate wailsjs/go between Wails' RemoveAll and Mkdir calls.
+wails build -nocolour -tags prod -skipbindings \
   "${EXTRA_FLAGS[@]}" \
   -platform="${GOOS}/${GOARCH}" \
   -o="code-mirror-agent_${GOOS}_${GOARCH}_${VERSION}" \
