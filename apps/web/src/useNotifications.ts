@@ -1,6 +1,6 @@
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { notifications } from "@mantine/notifications";
-import { logFrontend, Session } from "./api";
+import { type CreateCloudNotification, isValidPiSessionId, logFrontend, Session } from "./api";
 import { NotificationTarget, PendingPermission, PendingPiApproval, PendingQuestion, useWebStore } from "./store";
 import { interactionCompositeKeyForItem } from "./interactionIdentity";
 
@@ -15,6 +15,7 @@ export function useNotifications({
   scrollMessagesToEnd,
   sessionsRef,
   isTaskPushActive,
+  createTaskNotification,
 }: {
   notifiedPermissionIdsRef: RefObject<Set<string>>;
   notifiedQuestionIdsRef: RefObject<Set<string>>;
@@ -24,6 +25,7 @@ export function useNotifications({
   scrollMessagesToEnd: () => void;
   sessionsRef: RefObject<Session[]>;
   isTaskPushActive?: () => Promise<boolean>;
+  createTaskNotification?: (notification: CreateCloudNotification) => void | Promise<void>;
 }) {
   const toastNotificationsEnabled = useWebStore((state) => state.toastNotificationsEnabled);
   const desktopNotificationsEnabled = useWebStore((state) => state.desktopNotificationsEnabled);
@@ -74,6 +76,17 @@ export function useNotifications({
     const title = pendingTask?.title || resolveSessionTitle(sessionID) || sessionsRef.current.find((session) => session.id === sessionID)?.title || `Session ${shortSessionID(sessionID)}`;
     const context = resolveNotificationContext(sessionID, pendingTask?.projectPath);
     store.markSessionIdleNotified(sessionID, { title, projectPath: pendingTask?.projectPath });
+    if (isValidPiSessionId(sessionID) && createTaskNotification) {
+      const notificationTitle = piCompletionNotificationTitle(notificationSubject(context.projectName, context.sessionName || title));
+      void createTaskNotification({
+        sourceKey: notificationSourceKey("pi-task", pendingTask?.deviceId, sessionID, String(pendingTask?.createdAt || Date.now())),
+        kind: "success",
+        title: notificationTitle,
+        message: "",
+        color: "green",
+        target: notificationTarget({ deviceId: pendingTask?.deviceId, projectPath: pendingTask?.projectPath, sessionID }),
+      });
+    }
     void logFrontend("info", "task completion notification resolved", {
       desktopNotificationsEnabled,
       hasPendingTask,
@@ -99,6 +112,22 @@ function shortSessionID(sessionID: string) {
 function notificationSubject(projectName?: string, sessionName?: string) {
   const parts = [projectName, sessionName].map((part) => part?.trim()).filter(Boolean);
   return parts.length > 0 ? parts.join(" / ") : "Session";
+}
+
+function piCompletionNotificationTitle(subject: string) {
+  const suffix = " is idle";
+  const normalized = subject.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim() || "Session";
+  const encoder = new TextEncoder();
+  const subjectBudget = 200 - encoder.encode(suffix).byteLength;
+  let bounded = "";
+  let boundedBytes = 0;
+  for (const character of normalized) {
+    const characterBytes = encoder.encode(character).byteLength;
+    if (boundedBytes + characterBytes > subjectBudget) break;
+    bounded += character;
+    boundedBytes += characterBytes;
+  }
+  return `${bounded.trimEnd() || "Session"}${suffix}`;
 }
 
   function notifyPermissionRequested(permission: PendingPermission) {
