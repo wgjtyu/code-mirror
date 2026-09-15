@@ -1724,6 +1724,7 @@ export function App() {
     currentPromptAgent,
     currentSessionPermissions,
     currentSessionQuestions,
+    inboxHistory,
     devicePendingPermissions,
     devicePendingQuestions,
     devices,

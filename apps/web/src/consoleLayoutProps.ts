@@ -21,6 +21,7 @@ import {
   messageBlocks,
 } from "./messageRendering";
 import {
+  InboxHistoryItem,
   PendingPermission,
   PendingQuestion,
   PromptAgent,
@@ -51,6 +52,7 @@ type UseConsoleLayoutPropsOptions = {
   currentPromptAgent: PromptAgent;
   currentSessionPermissions: PendingPermission[];
   currentSessionQuestions: PendingQuestion[];
+  inboxHistory: InboxHistoryItem[];
   devicePendingPermissions: PendingPermission[];
   devicePendingQuestions: PendingQuestion[];
   devices: Device[];
@@ -168,6 +170,7 @@ export function buildConsoleLayoutProps({
   currentPromptAgent,
   currentSessionPermissions,
   currentSessionQuestions,
+  inboxHistory,
   devicePendingPermissions,
   devicePendingQuestions,
   devices,
@@ -369,6 +372,7 @@ export function buildConsoleLayoutProps({
     recentDeviceSessionsProps: { deviceId: selectedDeviceId, sessionResources, projectResources, eventState },
     chatPanelProps: {
       busy: busyAction === "sendPrompt",
+      approvalHistory: inboxHistory,
       attachmentsDisabled: piTextOnly || !selectedSessionId || selectedSessionViewOnly || !attachmentsReady,
       contextUsage: selectedContextUsage,
       currentSessionPermissionCount: currentSessionPermissions.length,

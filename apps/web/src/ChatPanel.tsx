@@ -6,8 +6,9 @@ import { MessageBundle, ModelInfo, PiThinkingLevel, Session, Todo } from "./api"
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { ModelPickerModal } from "./ModelPickerModal";
+import { SessionApprovalHistoryModal } from "./SessionApprovalHistoryModal";
 import { ContextUsage, ContextUsageBadge } from "./contextUsage";
-import { PromptAgent, SendShortcut } from "./store";
+import { InboxHistoryItem, PromptAgent, SendShortcut } from "./store";
 import { SessionStatusDetail } from "./useOpencodeEvents";
 import { todosPath } from "./routes";
 import { formatLocalTime } from "./timeUtils";
@@ -15,6 +16,7 @@ import { formatLocalTime } from "./timeUtils";
 export function ChatPanel({
   busy,
   canPrintMessage,
+  approvalHistory = [],
   attachmentsDisabled,
   contextUsage,
   currentSessionPermissionCount,
@@ -69,6 +71,7 @@ export function ChatPanel({
 }: {
   busy: boolean;
   canPrintMessage: (message: MessageBundle) => boolean;
+  approvalHistory?: InboxHistoryItem[];
   attachmentsDisabled: boolean;
   contextUsage: ContextUsage | null;
   currentSessionPermissionCount: number;
@@ -216,6 +219,15 @@ export function ChatPanel({
         </Group>
       </Group>
       {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
+      {selectedSession?.id && (
+        <Group justify="flex-start" mb="xs">
+          <SessionApprovalHistoryModal
+            deviceId={deviceId}
+            history={approvalHistory}
+            sessionId={selectedSession.id}
+          />
+        </Group>
+      )}
       <MessageList
         autoLoadOlderDisabled={Boolean(messagesRefreshing)}
         canPrintMessage={canPrintMessage}

@@ -191,7 +191,8 @@ describe("ChatPanel delete action", () => {
     models?: import("./api").ModelInfo[];
     modelSelectDisabled?: boolean;
     selectedModelKey?: string;
-        piTextOnly?: boolean;
+    piTextOnly?: boolean;
+    approvalHistory?: import("./store").InboxHistoryItem[];
   } = {}) {
     const hasSelectedSession = overrides.hasSelectedSession ?? true;
     const selectedSession = hasSelectedSession
@@ -206,6 +207,7 @@ describe("ChatPanel delete action", () => {
         <ChatPanel
           busy={false}
           canPrintMessage={() => true}
+          approvalHistory={overrides.approvalHistory}
           attachmentsDisabled={false}
           contextUsage={null}
           currentSessionPermissionCount={0}
@@ -222,7 +224,7 @@ describe("ChatPanel delete action", () => {
           messages={[]}
           models={overrides.models ?? []}
           modelPickerInspectable={overrides.modelPickerInspectable}
-            piTextOnly={overrides.piTextOnly}
+          piTextOnly={overrides.piTextOnly}
           modelSelectDisabled={overrides.modelSelectDisabled ?? false}
           olderMessagesLoading={false}
           onAgentChange={vi.fn()}
@@ -256,6 +258,28 @@ describe("ChatPanel delete action", () => {
       </MantineProvider>,
     );
   }
+
+  it("opens the selected session approval history above the message list", async () => {
+    renderPanel({
+      approvalHistory: [{
+        id: "permission_1",
+        kind: "permission",
+        item: {
+          id: "per_1",
+          deviceId: "dev_1",
+          projectPath: "/workspace/project",
+          sessionID: "ses_1",
+          title: "Approve command",
+          createdAt: 1,
+        },
+        response: "once",
+        respondedAt: 2,
+      }],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "View session approval history" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Approve command");
+  });
 
   it("hides the delete button when no onDeleteSession handler is provided", () => {
     renderPanel({ onDeleteSession: undefined });
