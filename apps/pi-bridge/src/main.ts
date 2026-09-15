@@ -2540,8 +2540,13 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
     createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime, false),
     createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, true),
     createModelRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, false),
-    reloadChatModelRuntime: createChatModelsFileWatcher(sdk as { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }; getAgentDir(): string }),
+    reloadChatModelRuntime: createChatModelsFileWatcher(sdk as { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<ReloadableModelRuntime> }; getAgentDir(): string }),
   }
+}
+
+type ReloadableModelRuntime = {
+    getAvailableSnapshot(): readonly unknown[]
+    refresh(options?: { allowNetwork?: boolean }): Promise<unknown>
 }
 
 // createChatModelsFileWatcher tracks the chat models.json file state so the
@@ -2550,7 +2555,7 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
 // replacement runtime is created, keep returning it until a newer replacement
 // succeeds instead of falling back to the stale startup runtime. Concurrent
 // callers share one reload attempt.
-export function createChatModelsFileWatcher(sdk: { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }; getAgentDir(): string }): () => Promise<unknown> {
+export function createChatModelsFileWatcher(sdk: { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<ReloadableModelRuntime> }; getAgentDir(): string }): () => Promise<unknown> {
   const modelsPath = join(sdk.getAgentDir(), 'models.json')
   let lastState = readModelsFileState(modelsPath)
   let latestRuntime: unknown = null
@@ -2568,6 +2573,8 @@ export function createChatModelsFileWatcher(sdk: { ModelRuntime: { create(opts?:
         allowModelNetwork: false,
         modelsPath: staticChatModelsPath(modelsPath),
       })
+      await runtime.refresh({ allowNetwork: false })
+      sanitizeModels(runtime.getAvailableSnapshot())
       lastState = observedState
       latestRuntime = runtime
       return runtime

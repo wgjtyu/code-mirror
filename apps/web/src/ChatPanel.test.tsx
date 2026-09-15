@@ -190,6 +190,7 @@ describe("ChatPanel delete action", () => {
     modelPickerInspectable?: boolean;
     models?: import("./api").ModelInfo[];
     modelSelectDisabled?: boolean;
+    onModelPickerOpen?: () => void;
     selectedModelKey?: string;
     piTextOnly?: boolean;
     approvalHistory?: import("./store").InboxHistoryItem[];
@@ -231,6 +232,7 @@ describe("ChatPanel delete action", () => {
           onAttachmentsChange={vi.fn()}
           onLoadOlderMessages={vi.fn()}
           onModelChange={vi.fn()}
+          onModelPickerOpen={overrides.onModelPickerOpen}
           onPrintMessage={vi.fn()}
           onPromptChange={vi.fn()}
           onScrollMessagesToEnd={vi.fn()}
@@ -332,6 +334,24 @@ describe("ChatPanel delete action", () => {
     expect(trigger).toBeEnabled();
     fireEvent.click(trigger);
     expect(await screen.findByRole("button", { name: "Use selected model" })).toBeDisabled();
+  });
+
+  it("keeps an empty Pi catalog inspectable and refreshes it when opened", async () => {
+    const onModelPickerOpen = vi.fn();
+    renderPanel({
+      modelPickerInspectable: true,
+      modelSelectDisabled: true,
+      models: [],
+      onModelPickerOpen,
+      piTextOnly: true,
+    });
+
+    const trigger = screen.getByRole("button", { name: "Choose model" });
+    expect(trigger).toBeEnabled();
+    fireEvent.click(trigger);
+
+    expect(onModelPickerOpen).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("No models found")).toBeInTheDocument();
   });
 
   it("keeps the disabled OpenCode model trigger behavior unchanged", () => {

@@ -338,14 +338,15 @@ test('chat models allow static config and reject command-backed values', () => {
 test('chat models watcher keeps returning the latest runtime after config reload', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-model-watch-'))
   const modelsPath = join(dir, 'models.json')
-  const created: Array<{ runtime: { generation: number }; options: Record<string, unknown> }> = []
+  const created: Array<{ runtime: { generation: number; getAvailableSnapshot: () => readonly unknown[]; refresh: () => Promise<void> }; options: Record<string, unknown> }> = []
+  let refreshes = 0
   try {
     writeFileSync(modelsPath, JSON.stringify({ providers: {} }))
     const reload = createChatModelsFileWatcher({
       getAgentDir: () => dir,
       ModelRuntime: {
         create: async (options: Record<string, unknown>) => {
-          const runtime = { generation: created.length + 1 }
+          const runtime = { generation: created.length + 1, getAvailableSnapshot: () => [], refresh: async () => { refreshes += 1 } }
           created.push({ runtime, options })
           return runtime
         },
@@ -354,9 +355,10 @@ test('chat models watcher keeps returning the latest runtime after config reload
 
     assert.equal(await reload(), null)
     writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: 'literal', models: [{ id: 'new-model' }] } } }))
-    const refreshed = await reload()
-    assert.deepEqual(refreshed, { generation: 1 })
+    const refreshed = await reload() as { generation: number }
+    assert.equal(refreshed.generation, 1)
     assert.equal(created.length, 1)
+    assert.equal(refreshes, 1)
     assert.equal(created[0].options.modelsPath, modelsPath)
 
     // An unchanged file must keep using the replacement runtime. Returning
@@ -367,13 +369,49 @@ test('chat models watcher keeps returning the latest runtime after config reload
     // Same-size replacements must still be detected; mtime+size alone can miss
     // rapid or timestamp-preserving configuration updates.
     writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: 'literal', models: [{ id: 'alt-model' }] } } }))
-    const replaced = await reload()
-    assert.deepEqual(replaced, { generation: 2 })
+    const replaced = await reload() as { generation: number }
+    assert.equal(replaced.generation, 2)
     assert.equal(created.length, 2)
+    assert.equal(refreshes, 2)
     assert.equal(await reload(), replaced)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('chat models watcher does not cache an invalid replacement catalog', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-model-invalid-'))
+    const modelsPath = join(dir, 'models.json')
+    let attempts = 0
+    try {
+        writeFileSync(modelsPath, JSON.stringify({ providers: {} }))
+        const reload = createChatModelsFileWatcher({
+            getAgentDir: () => dir,
+            ModelRuntime: {
+                create: async () => {
+                    attempts += 1
+                    const snapshot = attempts === 1
+                        ? [
+                            { provider: 'local', id: 'duplicate', reasoning: false },
+                            { provider: 'local', id: 'duplicate', reasoning: false },
+                        ]
+                        : []
+                    return { generation: attempts, getAvailableSnapshot: () => snapshot, refresh: async () => {} }
+                },
+            },
+        })
+
+        writeFileSync(modelsPath, JSON.stringify({ providers: { local: { models: [{ id: 'changed' }] } } }))
+        await assert.rejects(() => reload(), /invalid model catalog/)
+        assert.equal(attempts, 1)
+
+        const recovered = await reload() as { generation: number }
+        assert.equal(recovered.generation, 2)
+        assert.equal(attempts, 2)
+        assert.equal(await reload(), recovered)
+    } finally {
+        rmSync(dir, { recursive: true, force: true })
+    }
 })
 
 test('bridge chat operations use prompt preflight and abort the chat runtime', async () => {

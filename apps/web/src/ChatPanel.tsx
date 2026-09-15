@@ -160,7 +160,7 @@ export function ChatPanel({
             <Button
               aria-label="Choose model"
               className="model-select"
-              disabled={models.length === 0 || (modelSelectDisabled && !modelPickerInspectable)}
+              disabled={!modelPickerInspectable && (models.length === 0 || modelSelectDisabled)}
               size="xs"
               variant="light"
               onClick={() => {
