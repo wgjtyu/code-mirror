@@ -404,13 +404,24 @@ func loadOpencodeInteractionProjectPaths(ctx context.Context, tunnel *agentTunne
 	if !ok {
 		return nil, false
 	}
+	return snapshotProjectPathsFromMetadata(projects, maxProjects)
+}
+
+// snapshotProjectPathsFromMetadata turns discovered OpenCode project records
+// into snapshot-rotation paths. OpenCode reports a synthetic "global" project
+// whose worktree is "/": it never carries permissions or questions, and the
+// agent rejects requests for it ("/" is outside the allowed workspace roots),
+// so it must never enter the snapshot rotation.
+func snapshotProjectPathsFromMetadata(projects []projectMetadata, maxProjects int) ([]string, bool) {
 	paths := make([]string, 0, len(projects))
 	for _, project := range projects {
-		if path := cleanDirectory(project.Worktree); path != "" {
-			paths = append(paths, path)
-			if len(paths) > maxProjects {
-				return nil, false
-			}
+		path := cleanDirectory(project.Worktree)
+		if path == "" || path == "/" {
+			continue
+		}
+		paths = append(paths, path)
+		if len(paths) > maxProjects {
+			return nil, false
 		}
 	}
 	return mergeProjectPaths(nil, paths), true
@@ -419,7 +430,9 @@ func loadOpencodeInteractionProjectPaths(ctx context.Context, tunnel *agentTunne
 func mergeProjectPaths(left, right []string) []string {
 	unique := make(map[string]bool, len(left)+len(right))
 	for _, path := range append(append([]string(nil), left...), right...) {
-		if path != "" {
+		// The synthetic OpenCode global project ("/") is rejected by the agent's
+		// workspace-root validation and must never be polled for snapshots.
+		if path != "" && path != "/" {
 			unique[path] = true
 		}
 	}

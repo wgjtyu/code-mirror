@@ -772,6 +772,37 @@ func TestAccountInteractionSnapshotDecodersEnforceItemLimits(t *testing.T) {
 	}
 }
 
+func TestSnapshotProjectPathsFromMetadataSkipsSyntheticGlobalProject(t *testing.T) {
+	projects := []projectMetadata{
+		{ID: "global", Worktree: "/"},
+		{ID: "app", Worktree: "/workspace/app"},
+		{ID: "blank", Worktree: "   "},
+	}
+	paths, ok := snapshotProjectPathsFromMetadata(projects, 8)
+	if !ok {
+		t.Fatal("valid metadata rejected")
+	}
+	if len(paths) != 1 || paths[0] != "/workspace/app" {
+		t.Fatalf("paths = %v, want only /workspace/app", paths)
+	}
+	if _, ok := snapshotProjectPathsFromMetadata([]projectMetadata{{ID: "a", Worktree: "/a"}, {ID: "b", Worktree: "/b"}}, 1); ok {
+		t.Fatal("discovery accepted more paths than the project limit")
+	}
+}
+
+func TestMergeProjectPathsSkipsRootDirectory(t *testing.T) {
+	paths := mergeProjectPaths([]string{"/", "/workspace/app"}, []string{"/workspace/app", "", "/workspace/other"})
+	expected := []string{"/workspace/app", "/workspace/other"}
+	if len(paths) != len(expected) {
+		t.Fatalf("paths = %v, want %v", paths, expected)
+	}
+	for index, path := range expected {
+		if paths[index] != path {
+			t.Fatalf("paths = %v, want %v", paths, expected)
+		}
+	}
+}
+
 func TestAccountInteractionHybridUsesBothBridgesAndRecoversFromOffline(t *testing.T) {
 	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
 	cookie := login(t, server)
