@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
 
 function makeManager() {
   return {
@@ -330,6 +330,47 @@ test('chat models allow static config and reject command-backed values', () => {
 
     writeFileSync(modelsPath, JSON.stringify({ providers: { local: { headers: { Authorization: '!read-secret' }, models: [{ id: 'test' }] } } }))
     assert.equal(staticChatModelsPath(modelsPath), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('chat models watcher keeps returning the latest runtime after config reload', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-model-watch-'))
+  const modelsPath = join(dir, 'models.json')
+  const created: Array<{ runtime: { generation: number }; options: Record<string, unknown> }> = []
+  try {
+    writeFileSync(modelsPath, JSON.stringify({ providers: {} }))
+    const reload = createChatModelsFileWatcher({
+      getAgentDir: () => dir,
+      ModelRuntime: {
+        create: async (options: Record<string, unknown>) => {
+          const runtime = { generation: created.length + 1 }
+          created.push({ runtime, options })
+          return runtime
+        },
+      },
+    })
+
+    assert.equal(await reload(), null)
+    writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: 'literal', models: [{ id: 'new-model' }] } } }))
+    const refreshed = await reload()
+    assert.deepEqual(refreshed, { generation: 1 })
+    assert.equal(created.length, 1)
+    assert.equal(created[0].options.modelsPath, modelsPath)
+
+    // An unchanged file must keep using the replacement runtime. Returning
+    // null here would make catalogSnapshot fall back to the startup snapshot.
+    assert.equal(await reload(), refreshed)
+    assert.equal(created.length, 1)
+
+    // Same-size replacements must still be detected; mtime+size alone can miss
+    // rapid or timestamp-preserving configuration updates.
+    writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: 'literal', models: [{ id: 'alt-model' }] } } }))
+    const replaced = await reload()
+    assert.deepEqual(replaced, { generation: 2 })
+    assert.equal(created.length, 2)
+    assert.equal(await reload(), replaced)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

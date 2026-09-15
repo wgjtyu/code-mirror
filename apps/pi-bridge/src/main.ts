@@ -2546,38 +2546,51 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
 
 // createChatModelsFileWatcher tracks the chat models.json file state so the
 // model catalog can rebuild a ModelRuntime when the file changes after sidecar
-// start; the shared runtime created at startup never re-reads the file. The
-// returned function returns null when the file is unchanged, and a fresh
-// (unreferenced elsewhere) ModelRuntime when it changed or appeared/disappeared.
+// start; the shared runtime created at startup never re-reads the file. Once a
+// replacement runtime is created, keep returning it until a newer replacement
+// succeeds instead of falling back to the stale startup runtime. Concurrent
+// callers share one reload attempt.
 export function createChatModelsFileWatcher(sdk: { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }; getAgentDir(): string }): () => Promise<unknown> {
   const modelsPath = join(sdk.getAgentDir(), 'models.json')
-  let lastState = statModelsFile(modelsPath)
+  let lastState = readModelsFileState(modelsPath)
+  let latestRuntime: unknown = null
+  let reloadPromise: Promise<unknown> | null = null
   return async function reloadIfChanged(): Promise<unknown> {
-    const nextState = statModelsFile(modelsPath)
-    if (fileStateEqual(lastState, nextState)) return null
-    const runtime = await sdk.ModelRuntime.create({
-      credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
-      refreshOnCreate: false,
-      allowModelNetwork: false,
-      modelsPath: staticChatModelsPath(modelsPath),
-    })
-    lastState = nextState
-    return runtime
+    const nextState = readModelsFileState(modelsPath)
+    if (fileStateEqual(lastState, nextState)) return latestRuntime
+    if (reloadPromise) return reloadPromise
+    reloadPromise = (async () => {
+      const observedState = readModelsFileState(modelsPath)
+      if (fileStateEqual(lastState, observedState)) return latestRuntime
+      const runtime = await sdk.ModelRuntime.create({
+        credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
+        refreshOnCreate: false,
+        allowModelNetwork: false,
+        modelsPath: staticChatModelsPath(modelsPath),
+      })
+      lastState = observedState
+      latestRuntime = runtime
+      return runtime
+    })()
+    try {
+      return await reloadPromise
+    } finally {
+      reloadPromise = null
+    }
   }
 }
 
-function statModelsFile(modelsPath: string): { mtimeMs: number; size: number } | null {
+function readModelsFileState(modelsPath: string): { digest: string } | null {
   try {
-    const stats = statSync(modelsPath)
-    return { mtimeMs: stats.mtimeMs, size: stats.size }
+    return { digest: createHash('sha256').update(readFileSync(modelsPath)).digest('hex') }
   } catch {
     return null
   }
 }
 
-function fileStateEqual(a: { mtimeMs: number; size: number } | null, b: { mtimeMs: number; size: number } | null): boolean {
+function fileStateEqual(a: { digest: string } | null, b: { digest: string } | null): boolean {
   if (a === null || b === null) return a === b
-  return a.mtimeMs === b.mtimeMs && a.size === b.size
+  return a.digest === b.digest
 }
 
 type StaticCredential =
