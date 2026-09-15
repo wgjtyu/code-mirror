@@ -225,7 +225,7 @@ export function ChatPanel({
       </Group>
       {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
       {selectedSession?.id && (
-        <Group justify="flex-start" mb="xs">
+        <Group className="approval-history-action-row" justify="flex-end" mb="xs">
           <SessionApprovalHistoryModal
             deviceId={deviceId}
             history={approvalHistory}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card, Code, Group, Modal, Pagination, Stack, Text } from "@mantine/core";
+import { ActionIcon, Badge, Card, Code, Group, Modal, Pagination, Stack, Text, Tooltip } from "@mantine/core";
 import { IconHistory } from "@tabler/icons-react";
 import type { InboxHistoryItem } from "./store";
 import { formatLocalDateTime } from "./timeUtils";
@@ -29,18 +29,20 @@ export function SessionApprovalHistoryModal({
 
   return (
     <>
-      <Button
-        aria-label="View session approval history"
-        leftSection={<IconHistory size={15} stroke={2} />}
-        size="xs"
-        variant="subtle"
-        onClick={() => {
-          setPage(1);
-          setOpened(true);
-        }}
-      >
-        Approval history
-      </Button>
+      <Tooltip label="Approval history" openDelay={300} withArrow>
+        <ActionIcon
+          aria-label="View session approval history"
+          color="gray"
+          size="sm"
+          variant="subtle"
+          onClick={() => {
+            setPage(1);
+            setOpened(true);
+          }}
+        >
+          <IconHistory size={16} stroke={2} />
+        </ActionIcon>
+      </Tooltip>
       <Modal
         opened={opened}
         onClose={() => setOpened(false)}

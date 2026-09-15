@@ -259,7 +259,7 @@ describe("ChatPanel delete action", () => {
     );
   }
 
-  it("opens the selected session approval history above the message list", async () => {
+  it("opens approval history from an icon in the message list's upper-right corner", async () => {
     renderPanel({
       approvalHistory: [{
         id: "permission_1",
@@ -277,7 +277,10 @@ describe("ChatPanel delete action", () => {
       }],
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "View session approval history" }));
+    const trigger = screen.getByRole("button", { name: "View session approval history" });
+    expect(trigger).toHaveTextContent("");
+    expect(trigger.closest(".approval-history-action-row")).toHaveStyle("--group-justify: flex-end");
+    fireEvent.click(trigger);
     expect(await screen.findByRole("dialog")).toHaveTextContent("Approve command");
   });
 
