@@ -139,7 +139,7 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 				"persisted": true, "active": true,
 			}})
 			resp.Body = b
-		case protocol.PiOpSessionClose:
+		case protocol.PiOpSessionClose, protocol.PiOpSessionDelete:
 			a.mu.Lock()
 			delete(a.created, cmd.NativeID)
 			a.mu.Unlock()
@@ -536,6 +536,29 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 	}
 	if active != 0 {
 		t.Fatalf("expected session to be inactive after close, got active=%d", active)
+	}
+
+	deleteRec := httptest.NewRecorder()
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/resources/sessions/"+sessionID, nil)
+	deleteReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(deleteRec, deleteReq)
+	if deleteRec.Code != http.StatusOK {
+		t.Fatalf("Pi session delete status = %d, body: %s", deleteRec.Code, deleteRec.Body.String())
+	}
+	var deleteResp struct {
+		DeletedSessionIDs []string `json:"deletedSessionIds"`
+	}
+	if err := json.NewDecoder(deleteRec.Body).Decode(&deleteResp); err != nil {
+		t.Fatalf("decode Pi session delete: %v", err)
+	}
+	if len(deleteResp.DeletedSessionIDs) != 1 || deleteResp.DeletedSessionIDs[0] != sessionID {
+		t.Fatalf("deleted session IDs = %v, want [%s]", deleteResp.DeletedSessionIDs, sessionID)
+	}
+	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", sessionID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("Pi session row remains after delete: count=%d err=%v", count, err)
+	}
+	if got := len(fakeAgent.envelopesWithOperation(protocol.PiOpSessionDelete)); got != 1 {
+		t.Fatalf("session.delete tunnel calls = %d, want 1", got)
 	}
 }
 

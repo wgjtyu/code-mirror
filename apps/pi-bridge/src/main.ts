@@ -87,6 +87,7 @@ export type SidecarOperation =
   | 'session.create'
   | 'session.get'
   | 'session.close'
+  | 'session.delete'
   | 'session.name.regenerate'
   | 'chat.history'
   | 'chat.prompt'
@@ -1062,6 +1063,35 @@ export class SidecarSessionCatalog {
     return { ok: true, sessionId: params.sessionId }
   }
 
+  async deleteSession(params: { sessionId: string; cwd?: string }): Promise<{ ok: true; sessionId: string }> {
+    if (!params.cwd) throw new Error('cwd is required')
+    const targetCanonical = this.realpathOrNull(params.cwd)
+    const active = this.active.get(activeKey(params.cwd, params.sessionId))
+    let sessionFile = active?.sessionFile
+    if (!sessionFile && this.sessionManager) {
+      const infos = await this.sessionManager.listAll()
+      const match = infos.find((info) => {
+        if (info.id !== params.sessionId) return false
+        const infoCwd = info.cwd || params.cwd || ''
+        if (infoCwd === params.cwd) return true
+        const infoCanonical = this.realpathOrNull(infoCwd)
+        return targetCanonical !== null && infoCanonical !== null && targetCanonical === infoCanonical
+      })
+      sessionFile = match?.path
+    }
+    await this.closeSession(params)
+    if (sessionFile) {
+      try {
+        const info = lstatSync(sessionFile)
+        if (!info.isFile() && !info.isSymbolicLink()) throw new Error('session path is not a file')
+        rmSync(sessionFile, { force: true })
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      }
+    }
+    return { ok: true, sessionId: params.sessionId }
+  }
+
   // disposeEntry attempts abort then dispose and propagates a combined error if
   // either fails. It never swallows failures so callers can retain tracking and
   // retry.
@@ -1889,7 +1919,8 @@ export class PiBridge {
           this.queueStatusIndexReplacement()
           return { status: 200, ok: true, body: { session: summary } }
         }
-        case 'session.close': {
+        case 'session.close':
+        case 'session.delete': {
           const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
           if (!sessionId) {
             return { status: 400, ok: false, body: { error: 'sessionId is required' } }
@@ -1905,7 +1936,9 @@ export class PiBridge {
             this.pendingChatUpdates.delete(key)
           let result: { ok: true; sessionId: string }
           try {
-            result = await this.catalog.closeSession({ sessionId, cwd })
+            result = operation === 'session.delete'
+              ? await this.catalog.deleteSession({ sessionId, cwd })
+              : await this.catalog.closeSession({ sessionId, cwd })
           } catch (err) {
             this.closedSessions.delete(key)
             this.queueStatusIndexReplacement()

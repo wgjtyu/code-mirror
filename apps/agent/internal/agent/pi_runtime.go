@@ -2505,7 +2505,7 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if err != nil {
 		return response, err
 	}
-	if cmd.Operation == protocol.PiOpSessionClose && response.OK {
+	if (cmd.Operation == protocol.PiOpSessionClose || cmd.Operation == protocol.PiOpSessionDelete) && response.OK {
 		if err := r.cleanupToolSession(cmd.NativeID, cmd.Cwd); err != nil {
 			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "pi approval cleanup unavailable"}, nil
 		}
@@ -2557,7 +2557,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}
@@ -2585,7 +2585,7 @@ func (r *PiRuntime) buildSidecarParams(cmd protocol.PiAgentCommand) (json.RawMes
 			params["title"] = cmd.Title
 		}
 		return json.Marshal(params)
-	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
+	case protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatCancel, protocol.PiOpModelList:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID})
 	case protocol.PiOpChatPrompt:
 		return json.Marshal(map[string]any{"cwd": cmd.Cwd, "sessionId": cmd.NativeID, "prompt": cmd.Prompt})
@@ -2731,7 +2731,7 @@ func (r *PiRuntime) validateSidecarResponse(operation string, requestProjectPath
 			return fmt.Errorf("session cwd not under roots")
 		}
 		return nil
-	case protocol.PiOpSessionClose:
+	case protocol.PiOpSessionClose, protocol.PiOpSessionDelete:
 		if err := expectSingleKey(raw, "ok", "sessionId"); err != nil {
 			return err
 		}

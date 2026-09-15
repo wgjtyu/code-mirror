@@ -822,6 +822,7 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 		{Operation: PiOpSessionCreate, Cwd: "/work/project"},
 		{Operation: PiOpSessionGet, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpSessionClose, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpSessionDelete, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpChatHistory, Cwd: "/work/project", NativeID: "native_1"},
 		{Operation: PiOpChatPrompt, Cwd: "/work/project", NativeID: "native_1", Prompt: "hello"},
 		{Operation: PiOpChatCancel, Cwd: "/work/project", NativeID: "native_1"},

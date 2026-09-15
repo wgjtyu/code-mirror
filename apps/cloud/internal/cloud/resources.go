@@ -814,8 +814,15 @@ SELECT s.id, s.device_id, COALESCE(s.project_id, ''), COALESCE(p.opencode_projec
 FROM opencode_sessions s
 LEFT JOIN opencode_projects p ON p.id = s.project_id
 	WHERE s.id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OpencodeProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &session.LastActivityTime, &seenAtText, &session.ParentID)
+	if errors.Is(err, sql.ErrNoRows) && isPiSessionID(sessionID) {
+		err = s.db.QueryRow(`
+SELECT id, device_id, COALESCE(project_id, ''), owner_user_id, COALESCE(cwd, ''), COALESCE(title, ''), modified_at, seen_at
+FROM pi_sessions WHERE id = ?`, sessionID).Scan(&session.ID, &session.DeviceID, &session.ProjectID, &session.OwnerUserID, &session.Directory, &session.Title, &session.UpdatedAt, &seenAtText)
+		session.ParentState = "root"
+	} else {
+		session.ParentState = parentState(session.ParentID)
+	}
 	session.SeenAt, _ = time.Parse(time.RFC3339Nano, seenAtText)
-	session.ParentState = parentState(session.ParentID)
 	return session, err
 }
 
@@ -841,6 +848,17 @@ func (s *resourceStore) beginPreliminaryDelete(ctx context.Context, rootID strin
 	}
 	if _, ok := validCanonicalSessionID(rootID); !ok {
 		return preliminary, sql.ErrNoRows
+	}
+	if isPiSessionID(rootID) {
+		var found string
+		if err := s.db.QueryRowContext(ctx, `SELECT id FROM pi_sessions WHERE id = ? AND device_id = ?`, rootID, deviceID).Scan(&found); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return preliminary, nil
+			}
+			return preliminary, err
+		}
+		preliminary.recursiveIDs = []string{found}
+		return preliminary, nil
 	}
 	recursiveIDs, err := recursiveSessionIDsForDelete(ctx, s.db, rootID, deviceID)
 	if err != nil {
@@ -1544,7 +1562,11 @@ func sessionDeletionAudienceFor(ctx context.Context, tx *sql.Tx, sessionIDs []st
 SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id
 FROM opencode_sessions s
 WHERE s.id IN (`+placeholders+`)
-ORDER BY s.id`, args...)
+UNION ALL
+SELECT s.id, s.device_id, COALESCE(s.project_id, ''), s.owner_user_id
+FROM pi_sessions s
+WHERE s.id IN (`+placeholders+`)
+ORDER BY 1`, append(args, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1774,7 +1796,7 @@ SELECT resource_id, user_id FROM resource_grants WHERE resource_type = ? AND res
 }
 
 // deleteSessionResourcesTx removes the per-session metadata atomically:
-// opencode_sessions rows for the IDs, the direct session grants, every user's
+// OpenCode or Pi session rows for the IDs, the direct session grants, every user's
 // session_preferences for the IDs, the prompt_watches plus their associated
 // push_outbox rows and push_outbox_deliveries rows, the Session-targeted
 // notifications, and the durable tombstones. Revision ledgers and
@@ -1964,6 +1986,9 @@ ON CONFLICT(user_id, device_id, project_id) DO UPDATE SET revision = revision + 
 	//    indistinguishable 404. Tombstones are PERMANENT — no expires_at
 	//    column.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM opencode_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
+		return result, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM pi_sessions WHERE device_id = ? AND id IN (`+placeholders+`)`, append([]any{deviceID}, args...)...); err != nil {
 		return result, err
 	}
 

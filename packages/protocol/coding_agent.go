@@ -18,6 +18,7 @@ const (
 	PiOpSessionCreate         = "session.create"
 	PiOpSessionGet            = "session.get"
 	PiOpSessionClose          = "session.close"
+	PiOpSessionDelete         = "session.delete"
 	PiOpSessionNameRegenerate = "session.name.regenerate"
 	PiOpChatHistory           = "chat.history"
 	PiOpChatPrompt            = "chat.prompt"
@@ -1291,7 +1292,7 @@ func (c PiAgentCommand) Validate() error {
 		if strings.ContainsAny(c.Title, "\x00\n\r\t") {
 			return fmt.Errorf("title contains invalid characters")
 		}
-	case PiOpSessionGet, PiOpSessionClose, PiOpSessionNameRegenerate, PiOpChatHistory, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
+	case PiOpSessionGet, PiOpSessionClose, PiOpSessionDelete, PiOpSessionNameRegenerate, PiOpChatHistory, PiOpChatCancel, PiOpModelList, PiOpApprovalList, PiOpApprovalClear:
 		if c.Cwd == "" || c.NativeID == "" {
 			return fmt.Errorf("cwd and nativeId required")
 		}

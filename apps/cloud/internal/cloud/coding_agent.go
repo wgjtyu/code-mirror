@@ -1555,6 +1555,12 @@ func (s *Server) upsertPiSessionBatch(metas []*piSessionRow) error {
 }
 
 func piSessionUpsertTx(ctx context.Context, tx *sql.Tx, meta *piSessionRow) error {
+	var tombstoned int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM session_deletion_tombstones WHERE session_id = ?`, meta.ID).Scan(&tombstoned); err == nil {
+		return nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `
 INSERT INTO pi_sessions (id, device_id, project_id, owner_user_id, native_id, cwd, title, message_count, persisted, active, created_at, modified_at, seen_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

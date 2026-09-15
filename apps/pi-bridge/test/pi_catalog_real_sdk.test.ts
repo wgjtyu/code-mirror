@@ -397,6 +397,8 @@ test('real SDK model selection persists through model_change and close/reopen', 
     })
     manager.appendModelChange('local', 'model-1')
     const nativeId = manager.getSessionId()
+    const sessionFile = manager.getSessionFile()
+    assert.ok(sessionFile)
 
     child = startRealBridge({ PI_CODING_AGENT_DIR: agentDir })
     const { next } = readLines(child)
@@ -419,6 +421,11 @@ test('real SDK model selection persists through model_change and close/reopen', 
     const reopened = JSON.parse(await Promise.race([next(), failAfter(10000)]))
     assert.equal(reopened.ok, true, JSON.stringify(reopened))
     assert.deepEqual(reopened.body.current, { providerId: 'local', modelId: 'model-2', thinkingLevel: 'high' })
+
+    writeOp(child, 'models-delete', 'session.delete', { cwd: projectDir, sessionId: nativeId })
+    const deleted = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.deepEqual(deleted.body, { ok: true, sessionId: nativeId })
+    assert.equal(existsSync(sessionFile), false)
   } finally {
     if (child) {
       child.kill()

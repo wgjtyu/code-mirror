@@ -416,12 +416,14 @@ func unionCanonicalIDs(cloudKnown []string, agentConfirmed []string, rootID stri
 	return out
 }
 
-// validCanonicalSessionID validates a session ID using the protocol's
-// canonical-session-delete helper (the canonical path form requires "ses_"
-// prefix and a constrained character set).
+// validCanonicalSessionID accepts OpenCode canonical deletion IDs and the
+// separately namespaced Pi session IDs.
 func validCanonicalSessionID(id string) (string, bool) {
 	if id == "" {
 		return "", false
+	}
+	if isPiSessionID(id) {
+		return id, true
 	}
 	if _, ok := protocol.IsCanonicalSessionDeletePath("/session/" + id); !ok {
 		return "", false
@@ -444,17 +446,48 @@ func (s *Server) upstreamDeleteSession(ctx context.Context, session sessionResou
 	if tunnel == nil {
 		return false, nil, errors.New("agent is offline")
 	}
-	response, err := tunnel.request(ctx, protocol.Envelope{
+	piNativeID := ""
+	request := protocol.Envelope{
 		Method:      http.MethodDelete,
 		Path:        "/session/" + session.ID,
 		ProjectPath: session.Directory,
 		CloudOrigin: true,
 		Target:      protocol.RouteTargetOpencode,
-	})
+	}
+	if isPiSessionID(session.ID) {
+		meta, err := s.piSessionByID(session.ID)
+		if err != nil || meta.DeviceID != session.DeviceID || meta.Cwd != session.Directory {
+			return false, nil, sql.ErrNoRows
+		}
+		piNativeID = meta.NativeID
+		body, err := json.Marshal(protocol.PiAgentCommand{Operation: protocol.PiOpSessionDelete, Cwd: meta.Cwd, NativeID: meta.NativeID})
+		if err != nil {
+			return false, nil, err
+		}
+		request = protocol.Envelope{
+			Type:        protocol.MessageTypeRequest,
+			Method:      http.MethodPost,
+			Path:        "/cm/coding-agent",
+			ProjectPath: meta.Cwd,
+			ProjectID:   meta.ProjectID,
+			CloudOrigin: true,
+			Target:      protocol.RouteTargetPi,
+			Body:        body,
+			TimeoutMS:   30000,
+		}
+	}
+	response, err := tunnel.request(ctx, request)
 	if err != nil {
 		return false, nil, err
 	}
 	if response.OK {
+		if isPiSessionID(session.ID) {
+			var result protocol.PiSessionCloseResult
+			if err := json.Unmarshal(response.Body, &result); err != nil || !result.Ok || result.SessionID != piNativeID {
+				return false, nil, errors.New("invalid Pi session.delete response")
+			}
+			return true, []string{session.ID}, nil
+		}
 		confirmed := parseConfirmedDeletedIDs(response)
 		return true, confirmed, nil
 	}

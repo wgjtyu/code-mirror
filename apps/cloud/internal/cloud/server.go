@@ -800,9 +800,9 @@ func (s *Server) handleDeleteResourceSession(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	rawID := r.PathValue("id")
-	if _, ok := protocol.IsCanonicalSessionDeletePath("/session/" + rawID); !ok {
-		// Malformed session IDs (wrong prefix, illegal chars, extra segments)
-		// must return 404 consistently and never reach the Agent (req #1).
+	if _, ok := validCanonicalSessionID(rawID); !ok {
+		// Malformed OpenCode/Pi session IDs must return 404 consistently and
+		// never reach the Agent.
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return
 	}

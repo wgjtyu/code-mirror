@@ -1,18 +1,15 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { closePiSession, deleteSessionResource } from "./api";
+import { deleteSessionResource } from "./api";
 import { useSessionDeletion } from "./useSessionDeletion";
 
 vi.mock("./api", async () => ({
   ...(await vi.importActual<typeof import("./api")>("./api")),
-  closePiSession: vi.fn(),
   deleteSessionResource: vi.fn(),
 }));
-const mockedClosePiSession = vi.mocked(closePiSession);
 const mockedDeleteSessionResource = vi.mocked(deleteSessionResource);
 
 beforeEach(() => {
-  mockedClosePiSession.mockReset();
   mockedDeleteSessionResource.mockReset();
 });
 
@@ -241,10 +238,10 @@ describe("useSessionDeletion remove", () => {
     expect(result.current.pendingById.has("ses_target")).toBe(false);
   });
 
-  it("closes Pi sessions through the coding-agent API before purging local state", async () => {
+  it("permanently deletes Pi sessions through the session resource API", async () => {
     const onDeleted = vi.fn();
     const addNotificationHistory = vi.fn();
-    mockedClosePiSession.mockResolvedValue({ ok: true, sessionId: "pis_target" });
+    mockedDeleteSessionResource.mockResolvedValue({ ok: true, deletedSessionIds: ["pis_target"] });
     const { result } = renderHook(() =>
       useSessionDeletion({ addNotificationHistory, onDeleted }),
     );
@@ -252,8 +249,7 @@ describe("useSessionDeletion remove", () => {
     await act(async () => {
       await result.current.remove();
     });
-    expect(mockedClosePiSession).toHaveBeenCalledWith("dev_1", "pis_target");
-    expect(mockedDeleteSessionResource).not.toHaveBeenCalled();
+    expect(mockedDeleteSessionResource).toHaveBeenCalledWith("pis_target");
     expect(onDeleted).toHaveBeenCalledWith(expect.objectContaining({
       deviceId: "dev_1",
       sessionIds: ["pis_target"],
