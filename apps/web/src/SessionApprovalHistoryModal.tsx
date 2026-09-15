@@ -6,7 +6,7 @@ import { formatLocalDateTime } from "./timeUtils";
 
 const APPROVAL_HISTORY_PAGE_SIZE = 10;
 
-type ApprovalHistoryItem = Extract<InboxHistoryItem, { kind: "permission" }>;
+type ApprovalHistoryItem = Extract<InboxHistoryItem, { kind: "permission" | "pi-approval" }>;
 
 export function SessionApprovalHistoryModal({
   deviceId,
@@ -83,31 +83,39 @@ export function SessionApprovalHistoryModal({
 export function sessionApprovalHistory(history: InboxHistoryItem[], deviceId: string, sessionId: string): ApprovalHistoryItem[] {
   if (!Array.isArray(history) || !deviceId || !sessionId) return [];
   return history
-    .filter((item): item is ApprovalHistoryItem => (
-      item?.kind === "permission"
-      && Boolean(item.item)
-      && item.item.deviceId === deviceId
-      && item.item.sessionID === sessionId
-    ))
+    .filter((item): item is ApprovalHistoryItem => {
+      if (!item?.item || item.item.deviceId !== deviceId) return false;
+      if (item.kind === "permission") return item.item.sessionID === sessionId;
+      if (item.kind === "pi-approval") return item.item.sessionId === sessionId;
+      return false;
+    })
     .sort((left, right) => right.respondedAt - left.respondedAt || right.id.localeCompare(left.id));
 }
 
 function ApprovalHistoryCard({ approval }: { approval: ApprovalHistoryItem }) {
-  const permission = approval.item;
+  const details = approval.kind === "pi-approval"
+    ? (
+      <Text fw={700} size="sm">Pi {approval.item.tool} request handled</Text>
+    )
+    : (
+      <>
+        <Text fw={700} size="sm">{approval.item.title || "opencode permission handled"}</Text>
+        {approval.item.pattern && (
+          <Text size="xs">Pattern: <Code>{Array.isArray(approval.item.pattern) ? approval.item.pattern.join(", ") : approval.item.pattern}</Code></Text>
+        )}
+      </>
+    );
   return (
     <Card className="permission-card" padding="sm" withBorder>
       <Group justify="space-between" align="flex-start" gap="sm" wrap="nowrap">
         <Stack gap={4}>
           <Group gap="xs">
-            <Badge color="gray" variant="filled">approval</Badge>
+            <Badge color="gray" variant="filled">{approval.kind === "pi-approval" ? "Pi approval" : "approval"}</Badge>
             <Badge color={approval.response === "reject" ? "red" : "green"} variant="light">
               {approvalResponseLabel(approval.response)}
             </Badge>
           </Group>
-          <Text fw={700} size="sm">{permission.title || "opencode permission handled"}</Text>
-          {permission.pattern && (
-            <Text size="xs">Pattern: <Code>{Array.isArray(permission.pattern) ? permission.pattern.join(", ") : permission.pattern}</Code></Text>
-          )}
+          {details}
         </Stack>
         <Text c="dimmed" size="xs" style={{ whiteSpace: "nowrap" }}>
           {formatLocalDateTime(approval.respondedAt)}
@@ -120,5 +128,6 @@ function ApprovalHistoryCard({ approval }: { approval: ApprovalHistoryItem }) {
 function approvalResponseLabel(response: ApprovalHistoryItem["response"]): string {
   if (response === "once") return "Allowed once";
   if (response === "always") return "Always allowed";
+  if (response === "session") return "Allowed for session";
   return "Rejected";
 }

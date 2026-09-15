@@ -51,7 +51,9 @@ export function usePiApprovalResponses({
     setError("");
     try {
       await respondPiApproval(approval.deviceId, approval.sessionId, approval.id, decision);
-      useWebStore.getState().removePendingPiApproval(approval.id, approval.deviceId, approval.projectPath, approval.sessionId);
+      const state = useWebStore.getState();
+      state.recordInboxPiApprovalResponse(approval, decision);
+      state.removePendingPiApproval(approval.id, approval.deviceId, approval.projectPath, approval.sessionId);
     } catch (error) {
       if (error instanceof RequestError && error.status === 404) {
         useWebStore.getState().removePendingPiApproval(approval.id, approval.deviceId, approval.projectPath, approval.sessionId);

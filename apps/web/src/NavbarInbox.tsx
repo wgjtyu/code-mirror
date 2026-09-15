@@ -310,6 +310,8 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
           context={interactionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
           item={item}
         />
+      ) : item.kind === "pi-approval" ? (
+        <PiApprovalHistoryCard key={item.id} item={item} />
       ) : (
         <QuestionHistoryCard
           key={item.id}
@@ -358,6 +360,26 @@ function QuestionHistoryCard({ sessionName, item }: { sessionName: string; item:
           </Card>
         ))}
       </Stack>
+    </Card>
+  );
+}
+
+function PiApprovalHistoryCard({ item }: { item: Extract<InboxHistoryItem, { kind: "pi-approval" }> }) {
+  const approval = item.item;
+  return (
+    <Card className="permission-card" withBorder>
+      <Group justify="space-between" align="flex-start" gap="sm">
+        <Box>
+          <Group gap="xs" mb={6}>
+            <Badge color="gray" variant="filled">Pi approval</Badge>
+            <Badge color={item.response === "reject" ? "red" : "green"} variant="light">
+              {item.response === "session" ? "Allowed for session" : permissionResponseLabel(item.response)}
+            </Badge>
+          </Group>
+          <Text fw={800}>Pi {approval.tool} request handled</Text>
+        </Box>
+        <Text size="xs" c="dimmed">{formatCalendarTime(item.respondedAt)}</Text>
+      </Group>
     </Card>
   );
 }

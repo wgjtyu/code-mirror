@@ -8,6 +8,7 @@ import {
   ModelLimits,
   OpencodeProject,
   PiApproval,
+  PiApprovalDecision,
   Session,
   Todo,
 } from "./api";
@@ -100,6 +101,12 @@ export type PendingQuestion = {
   createdAt: number;
 };
 
+export type PiApprovalHistorySummary = {
+  deviceId: string;
+  sessionId: string;
+  tool: PiApproval["tool"];
+};
+
 export type InboxHistoryItem =
   | {
       id: string;
@@ -114,6 +121,13 @@ export type InboxHistoryItem =
       item: PendingQuestion;
       answers?: string[][];
       rejected?: boolean;
+      respondedAt: number;
+    }
+  | {
+      id: string;
+      kind: "pi-approval";
+      item: PiApprovalHistorySummary;
+      response: PiApprovalDecision;
       respondedAt: number;
     };
 
@@ -328,6 +342,10 @@ type WebState = {
   recordInboxPermissionResponse: (
     permission: PendingPermission,
     response: "once" | "always" | "reject",
+  ) => void;
+  recordInboxPiApprovalResponse: (
+    approval: PendingPiApproval,
+    response: PiApprovalDecision,
   ) => void;
   recordInboxQuestionResponse: (
     question: PendingQuestion,
@@ -1210,6 +1228,29 @@ export const useWebStore = create<WebState>()(
             ),
           ]),
         })),
+      recordInboxPiApprovalResponse: (approval, response) =>
+        set((state) => {
+          const respondedAt = Date.now();
+          const id = `pi-history:${encodeURIComponent(approval.deviceId)}:${encodeURIComponent(approval.sessionId)}:${respondedAt}:${state.inboxHistory.length}`;
+          return {
+            // Persist only the non-sensitive decision summary. Approval IDs,
+            // paths, commands and expiry data never enter browser storage.
+            inboxHistory: pruneInboxHistory([
+              {
+                id,
+                kind: "pi-approval",
+                item: {
+                  deviceId: approval.deviceId,
+                  sessionId: approval.sessionId,
+                  tool: approval.tool,
+                },
+                response,
+                respondedAt,
+              },
+              ...state.inboxHistory,
+            ]),
+          };
+        }),
       recordInboxQuestionResponse: (question, answers, rejected = false) =>
         set((state) => ({
           inboxHistory: pruneInboxHistory([
@@ -2329,6 +2370,35 @@ function normalizeInboxHistory(value: unknown): InboxHistoryItem[] {
                 : Date.now(),
           },
         ];
+      }
+      if (candidate.kind === "pi-approval") {
+        const summary = candidate.item as Partial<PiApprovalHistorySummary>;
+        if (
+          !summary ||
+          typeof summary.deviceId !== "string" ||
+          !summary.deviceId ||
+          typeof summary.sessionId !== "string" ||
+          !summary.sessionId ||
+          (summary.tool !== "read" && summary.tool !== "write" && summary.tool !== "edit" && summary.tool !== "bash") ||
+          (candidate.response !== "once" && candidate.response !== "session" && candidate.response !== "reject") ||
+          typeof candidate.id !== "string" ||
+          !candidate.id.startsWith("pi-history:") ||
+          candidate.id.length > 1024
+        ) return [];
+        return [{
+          id: candidate.id,
+          kind: "pi-approval",
+          item: {
+            deviceId: summary.deviceId,
+            sessionId: summary.sessionId,
+            tool: summary.tool,
+          },
+          response: candidate.response,
+          respondedAt:
+            typeof candidate.respondedAt === "number" && Number.isFinite(candidate.respondedAt)
+              ? candidate.respondedAt
+              : Date.now(),
+        }];
       }
       if (candidate.kind === "question") {
         const question = normalizePendingItems([

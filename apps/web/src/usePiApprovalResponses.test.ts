@@ -40,6 +40,16 @@ describe("usePiApprovalResponses", () => {
     await act(() => result.current.respondToPiApproval(approval, "session"));
     expect(respondPiApproval).toHaveBeenCalledWith("dev_1", "pis_1", "pia_1", "session");
     expect(useWebStore.getState().pendingPiApprovals).toEqual([]);
+    expect(useWebStore.getState().inboxHistory[0]).toMatchObject({
+      kind: "pi-approval",
+      item: { deviceId: "dev_1", sessionId: "pis_1", tool: "write" },
+      response: "session",
+    });
+    expect(useWebStore.getState().inboxHistory[0]).not.toHaveProperty("item.path");
+    const persisted = useWebStore.persist.getOptions().partialize?.(useWebStore.getState());
+    expect(JSON.stringify(persisted)).toContain("pi-approval");
+    expect(JSON.stringify(persisted)).not.toContain("/private/file.ts");
+    expect(JSON.stringify(persisted)).not.toContain("pia_1");
 
     useWebStore.setState({ pendingPiApprovals: [approval] });
     vi.mocked(respondPiApproval).mockRejectedValueOnce(new RequestError("stale", 404));

@@ -46,6 +46,30 @@ describe("SessionApprovalHistoryModal", () => {
     ]);
   });
 
+  it("includes Pi approvals by their Pi session identity", async () => {
+    const piHistory: InboxHistoryItem = {
+      id: "pi-approval_1",
+      kind: "pi-approval",
+      item: {
+        deviceId: "dev_1",
+        sessionId: "pis_1",
+        tool: "bash",
+      },
+      response: "session",
+      respondedAt: 4,
+    };
+    render(
+      <MantineProvider>
+        <SessionApprovalHistoryModal deviceId="dev_1" history={[piHistory]} sessionId="pis_1" />
+      </MantineProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "View session approval history" }));
+    const modal = await screen.findByRole("dialog");
+    expect(within(modal).getByText("Pi bash request handled")).toBeInTheDocument();
+    expect(within(modal).getByText("Allowed for session")).toBeInTheDocument();
+  });
+
   it("opens from the message-list action and paginates approval records", async () => {
     const history = Array.from({ length: 12 }, (_, index) => permissionHistory(index + 1));
     render(
