@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useParams } from "react-router";
 import { AppShell, Box, Loader, Text } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
@@ -96,7 +96,7 @@ import { usePromptAgentSelection } from "./usePromptAgentSelection";
 import { useSelectedSessionTodos } from "./useSelectedSessionTodos";
 import { useInteractionRefs } from "./useInteractionRefs";
 import { useConsoleUiState } from "./useConsoleUiState";
-import { createSessionResolution } from "./sessionResolution";
+import { buildSessionTitleIndex, createSessionResolution } from "./sessionResolution";
 import { errorMessage, isEditableTarget, upsertSession } from "./appHelpers";
 import { MobileOverlayProvider } from "./useMobileOverlayHistory";
 import {
@@ -584,6 +584,15 @@ export function App() {
     setSessionStatusDetailValue,
     refreshProjects,
   });
+  const sessionTitleIndex = useMemo(
+    () =>
+      buildSessionTitleIndex({
+        deviceId: selectedDeviceId,
+        sessions,
+        sessionResources,
+      }),
+    [selectedDeviceId, sessions, sessionResources],
+  );
   refreshSessionResourcesRef.current = refreshSessionResources;
 
     usePiRecentSessions({
@@ -2069,6 +2078,7 @@ export function App() {
     questions: devicePendingQuestions,
     opencodeProjects: derived.visibleProjects,
     sessionProjectIndex,
+    sessionTitles: sessionTitleIndex,
     ownedProjects: derived.ownedProjectsForNavbar,
     ownedSessions: derived.ownedSessionsForNavbar,
     sharedProjects: derived.sharedProjectsForNavbar,
@@ -2089,6 +2099,7 @@ export function App() {
     approvingPiApprovalAction,
     opencodeProjects: derived.visibleProjects,
     sessionProjectIndex,
+    sessionTitles: sessionTitleIndex,
     onRespondQuestion: respondToQuestion,
     onRejectQuestion: rejectQuestion,
     onRespondPermission: respondToPermission,
@@ -2190,6 +2201,7 @@ export function App() {
                   projectResources={projectResources}
                   opencodeProjects={derived.visibleProjects}
                   sessionProjectIndex={sessionProjectIndex}
+                  sessionTitles={sessionTitleIndex}
                   pendingQueueCount={inboxPresentation.next.length}
                   onRespondQuestion={respondToQuestion}
                   onRejectQuestion={rejectQuestion}

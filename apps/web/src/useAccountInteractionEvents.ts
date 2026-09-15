@@ -545,7 +545,17 @@ function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusS
                 ...(piFallbackRuntimeStatusByProjectKey[projectKey] || {}),
                 [ref.sessionId]: ref.status,
             };
-            const info = { deviceId, projectID: ref.projectId, projectPath: ref.projectPath };
+            // Preserve an already-known session title: the status index does
+            // not carry titles, and overwriting with a titleless entry would
+            // degrade Inbox cards back to raw session IDs.
+            const previous = getSessionProjectInfo(sessionProjectIndex, ref.sessionId, deviceId);
+            const title = previous?.title?.trim();
+            const info = {
+                deviceId,
+                projectID: ref.projectId || previous?.projectID,
+                projectPath: ref.projectPath || previous?.projectPath || "",
+                ...(title ? { title } : {}),
+            };
             sessionProjectIndex[sessionProjectIndexKey(deviceId, ref.sessionId)] = info;
             if (!sessionProjectIndex[ref.sessionId] || sessionProjectIndex[ref.sessionId].deviceId === deviceId) sessionProjectIndex[ref.sessionId] = info;
         }

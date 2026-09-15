@@ -151,6 +151,33 @@ describe("Pi approval presentation", () => {
     expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
   });
 
+  it("falls back to sessionTitles for the Pi approval session name when the index has no entry", () => {
+    render(
+      <MantineProvider>
+        <NavbarInboxContent
+          count={1}
+          questions={[]}
+          permissions={[]}
+          piApprovals={[approval]}
+          inboxHistory={[]}
+          projectResources={[]}
+          answeringQuestionId=""
+          approvingPermissionAction={null}
+          opencodeProjects={[]}
+          sessionProjectIndex={{}}
+          sessionTitles={{ "dev_1:pis_1": "Refactor login flow" }}
+          onRespondQuestion={vi.fn()}
+          onRejectQuestion={vi.fn()}
+          onRespondPermission={vi.fn()}
+          onRespondPiApproval={vi.fn()}
+          canRespondPiApproval={() => false}
+        />
+      </MantineProvider>,
+    );
+    expect(screen.getByText("Refactor login flow")).toBeInTheDocument();
+    expect(screen.queryByText("pis_1")).not.toBeInTheDocument();
+  });
+
   it("shows exact details only in the active card and maps shortcut 2 to session", () => {
     const onRespond = vi.fn();
     render(
@@ -1090,6 +1117,27 @@ describe("interactionSessionName", () => {
     const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
     const index = { ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Legacy title" } };
     expect(interactionSessionName(item, index)).toBe("ses_abcd...1234");
+  });
+
+  it("uses the device-scoped sessionTitles entry when the index has no title", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    expect(interactionSessionName(item, {}, { "dev_1:ses_abcdefghijklmnopqrstuvwxyz1234": "Scoped title" })).toBe("Scoped title");
+  });
+
+  it("ignores sessionTitles entries that belong to another device", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    expect(interactionSessionName(item, {}, { "dev_other:ses_abcdefghijklmnopqrstuvwxyz1234": "Other device title" })).toBe("ses_abcd...1234");
+  });
+
+  it("uses an unscoped sessionTitles entry when no device-scoped one exists", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    expect(interactionSessionName(item, {}, { ses_abcdefghijklmnopqrstuvwxyz1234: "Unscoped title" })).toBe("Unscoped title");
+  });
+
+  it("prefers the device-exact indexed title over the sessionTitles fallback", () => {
+    const item = { ...baseItem, projectPath: "", questions: [] as never, createdAt: 1 };
+    const index = { ses_abcdefghijklmnopqrstuvwxyz1234: { projectPath: "/workspace/app", title: "Indexed title", deviceId: "dev_1" } };
+    expect(interactionSessionName(item, index, { "dev_1:ses_abcdefghijklmnopqrstuvwxyz1234": "Fallback title" })).toBe("Indexed title");
   });
 });
 

@@ -218,6 +218,7 @@ export function InboxInteractionPage() {
           projectResources={inboxProps.projectResources}
           opencodeProjects={inboxProps.opencodeProjects}
           sessionProjectIndex={inboxProps.sessionProjectIndex}
+          sessionTitles={inboxProps.sessionTitles}
           onRespondQuestion={inboxProps.onRespondQuestion}
           onRejectQuestion={inboxProps.onRejectQuestion}
           onRespondPermission={inboxProps.onRespondPermission}

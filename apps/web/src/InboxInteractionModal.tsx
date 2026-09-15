@@ -17,6 +17,7 @@ export type InboxInteractionModalProps = {
   projectResources: ProjectResource[];
   opencodeProjects: OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   pendingQueueCount: number;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
@@ -34,6 +35,7 @@ export function InboxInteractionModal({
   projectResources,
   opencodeProjects,
   sessionProjectIndex,
+  sessionTitles,
   pendingQueueCount,
   onRespondQuestion,
   onRejectQuestion,
@@ -101,6 +103,7 @@ export function InboxInteractionModal({
           projectResources={projectResources}
           opencodeProjects={opencodeProjects}
           sessionProjectIndex={sessionProjectIndex}
+          sessionTitles={sessionTitles}
           onRespondQuestion={onRespondQuestion}
           onRejectQuestion={onRejectQuestion}
           onRespondPermission={onRespondPermission}

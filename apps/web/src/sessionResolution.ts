@@ -5,6 +5,7 @@ import { Session } from "./api";
 import { shortSessionID } from "./messageUtils";
 import { projectName } from "./appHelpers";
 import { useWebStore } from "./store";
+import { sessionKey } from "./sessionKeys";
 
 type SessionResolutionDeps = {
   sessionsRef: MutableRefObject<Session[]>;
@@ -80,4 +81,28 @@ export function createSessionResolution(deps: SessionResolutionDeps) {
   }
 
   return { logPermissionRequested, resolveSessionTitle, resolveNotificationContext };
+}
+
+// Builds a sessionID -> title lookup for Inbox display fallbacks. Entries are
+// keyed by `deviceId:sessionId` when the source knows the owning device
+// (store sessions belong to the selected device; sessionResources carry their
+// own deviceId), so titles never leak across devices.
+export function buildSessionTitleIndex({
+  deviceId,
+  sessions = [],
+  sessionResources = [],
+}: {
+  deviceId?: string;
+  sessions?: readonly Session[];
+  sessionResources?: readonly SessionResource[];
+}): Record<string, string> {
+  const index: Record<string, string> = {};
+  const put = (sessionID: string | undefined, title: string | undefined, scopedDeviceId?: string) => {
+    const trimmedTitle = title?.trim();
+    if (!sessionID || !trimmedTitle) return;
+    index[scopedDeviceId ? sessionKey(scopedDeviceId, sessionID) : sessionID] = trimmedTitle;
+  };
+  for (const session of sessions) put(session.id, session.title, deviceId);
+  for (const resource of sessionResources) put(resource.id, resource.title, resource.deviceId || deviceId);
+  return index;
 }

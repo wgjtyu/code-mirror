@@ -37,6 +37,7 @@ export type NavbarInboxContentProps = {
   approvingPiApprovalAction?: ApprovingPiApprovalAction;
   opencodeProjects: readonly OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
@@ -56,6 +57,7 @@ export function NavbarInboxContent({
   approvingPiApprovalAction = null,
   opencodeProjects,
   sessionProjectIndex,
+  sessionTitles,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
@@ -82,6 +84,7 @@ export function NavbarInboxContent({
         questions={questions}
         answeringQuestionId={answeringQuestionId}
         sessionProjectIndex={sessionProjectIndex}
+        sessionTitles={sessionTitles}
         onRespond={onRespondQuestion}
         onReject={onRejectQuestion}
       />
@@ -91,6 +94,7 @@ export function NavbarInboxContent({
         opencodeProjects={opencodeProjects}
         projectResources={projectResources}
         sessionProjectIndex={sessionProjectIndex}
+        sessionTitles={sessionTitles}
         onRespond={onRespondPermission}
       />
       <PiApprovalInbox
@@ -99,10 +103,11 @@ export function NavbarInboxContent({
         projectResources={projectResources}
         opencodeProjects={opencodeProjects}
         sessionProjectIndex={sessionProjectIndex}
+        sessionTitles={sessionTitles}
         onRespond={onRespondPiApproval}
         canRespond={canRespondPiApproval}
       />
-      <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} />
+      <InboxHistory history={visibleHistory} opencodeProjects={opencodeProjects} projectResources={projectResources} sessionProjectIndex={sessionProjectIndex} sessionTitles={sessionTitles} />
     </Stack>
   );
 }
@@ -119,6 +124,7 @@ export function NavbarInboxPopover({
   approvingPiApprovalAction = null,
   opencodeProjects,
   sessionProjectIndex,
+  sessionTitles,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
@@ -154,6 +160,7 @@ export function NavbarInboxPopover({
             approvingPiApprovalAction={approvingPiApprovalAction}
             opencodeProjects={opencodeProjects}
             sessionProjectIndex={sessionProjectIndex}
+            sessionTitles={sessionTitles}
             onRespondQuestion={onRespondQuestion}
             onRejectQuestion={onRejectQuestion}
             onRespondPermission={onRespondPermission}
@@ -176,6 +183,7 @@ export function InboxSingleInteraction({
   projectResources,
   opencodeProjects,
   sessionProjectIndex,
+  sessionTitles,
   onRespondQuestion,
   onRejectQuestion,
   onRespondPermission,
@@ -192,6 +200,7 @@ export function InboxSingleInteraction({
   projectResources: readonly ProjectResource[];
   opencodeProjects: readonly OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   onRespondQuestion: (question: PendingQuestion, answers: string[][]) => void;
   onRejectQuestion: (question: PendingQuestion) => void;
   onRespondPermission: (permission: PendingPermission, response: PermissionResponse) => void;
@@ -244,7 +253,7 @@ export function InboxSingleInteraction({
   if (question) {
     return (
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
-          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={interactionBusyKeyMatches(answeringQuestionId, "question", question)} sessionName={interactionSessionName(question, sessionProjectIndex)} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
+          <QuestionCard key={`question:${question.deviceId}:${question.id}`} question={question} busy={interactionBusyKeyMatches(answeringQuestionId, "question", question)} sessionName={interactionSessionName(question, sessionProjectIndex, sessionTitles)} onRespond={onRespondQuestion} onReject={onRejectQuestion} readOnly={readOnly} />
       </Stack>
     );
   }
@@ -253,7 +262,7 @@ export function InboxSingleInteraction({
       <Stack ref={rootRef} gap="md" className="inbox-single-interaction">
         <PermissionCard
           busyResponse={interactionBusyKeyMatches(approvingPermissionAction?.interactionKey || approvingPermissionAction?.id, "permission", permission) ? approvingPermissionAction?.response : undefined}
-          context={interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          context={interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
           permission={permission}
           onRespond={onRespondPermission}
           readOnly={readOnly}
@@ -268,7 +277,7 @@ export function InboxSingleInteraction({
         <PiPermissionCard
           approval={piApproval}
           busyDecision={interactionBusyKeyMatches(approvingPiApprovalAction?.interactionKey || approvingPiApprovalAction?.id, "pi-approval", piApproval) ? approvingPiApprovalAction?.decision : undefined}
-          context={interactionDisplayContext(piApproval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          context={interactionDisplayContext(piApproval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
           onRespond={onRespondPiApproval}
           readOnly={readOnly}
           showSensitiveDetails
@@ -285,7 +294,7 @@ export function InboxSingleInteraction({
   );
 }
 
-function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex }: { history: InboxHistoryItem[]; opencodeProjects: readonly OpencodeProject[]; projectResources: readonly ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo> }) {
+function InboxHistory({ history, opencodeProjects, projectResources, sessionProjectIndex, sessionTitles }: { history: InboxHistoryItem[]; opencodeProjects: readonly OpencodeProject[]; projectResources: readonly ProjectResource[]; sessionProjectIndex: Record<string, SessionProjectInfo>; sessionTitles?: Record<string, string> }) {
   const [visibleCount, setVisibleCount] = useState(INBOX_HISTORY_PAGE_SIZE);
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
   const opencodeProjectsByWorktree = useMemo(() => new Map(opencodeProjects.map((project) => [project.worktree, project])), [opencodeProjects]);
@@ -298,13 +307,13 @@ function InboxHistory({ history, opencodeProjects, projectResources, sessionProj
       {visibleHistory.map((item) => item.kind === "permission" ? (
         <PermissionHistoryCard
           key={item.id}
-          context={interactionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          context={interactionDisplayContext(item.item, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
           item={item}
         />
       ) : (
         <QuestionHistoryCard
           key={item.id}
-          sessionName={interactionSessionName(item.item, sessionProjectIndex)}
+          sessionName={interactionSessionName(item.item, sessionProjectIndex, sessionTitles)}
           item={item}
         />
       ))}
@@ -383,12 +392,14 @@ function QuestionInbox({
   questions,
   answeringQuestionId,
   sessionProjectIndex,
+  sessionTitles,
   onRespond,
   onReject,
 }: {
   questions: PendingQuestion[];
   answeringQuestionId: string;
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   onRespond: (question: PendingQuestion, answers: string[][]) => void;
   onReject: (question: PendingQuestion) => void;
 }) {
@@ -401,7 +412,7 @@ function QuestionInbox({
           key={interactionCompositeKeyForItem("question", question)}
           question={question}
           busy={interactionBusyKeyMatches(answeringQuestionId, "question", question)}
-          sessionName={interactionSessionName(question, sessionProjectIndex)}
+          sessionName={interactionSessionName(question, sessionProjectIndex, sessionTitles)}
           onRespond={onRespond}
           onReject={onReject}
         />
@@ -516,6 +527,7 @@ function PermissionInbox({
   opencodeProjects,
   projectResources,
   sessionProjectIndex,
+  sessionTitles,
   onRespond,
 }: {
   permissions: PendingPermission[];
@@ -523,6 +535,7 @@ function PermissionInbox({
   opencodeProjects: readonly OpencodeProject[];
   projectResources: readonly ProjectResource[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   onRespond: (permission: PendingPermission, response: PermissionResponse) => void;
 }) {
   const projectResourcesByDirectory = useMemo(() => new Map(projectResources.map((project) => [project.directory, project])), [projectResources]);
@@ -532,7 +545,7 @@ function PermissionInbox({
   return (
     <Stack gap="sm" mb="md">
       {permissions.map((permission) => {
-        const context = interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree);
+        const context = interactionDisplayContext(permission, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles);
         return (
           <PermissionCard
             key={interactionCompositeKeyForItem("permission", permission)}
@@ -553,6 +566,7 @@ function PiApprovalInbox({
   opencodeProjects,
   projectResources,
   sessionProjectIndex,
+  sessionTitles,
   onRespond,
   canRespond,
 }: {
@@ -561,6 +575,7 @@ function PiApprovalInbox({
   opencodeProjects: readonly OpencodeProject[];
   projectResources: readonly ProjectResource[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   onRespond?: (approval: PendingPiApproval, decision: PiApprovalDecision) => void;
   canRespond?: (approval: PendingPiApproval) => boolean;
 }) {
@@ -574,7 +589,7 @@ function PiApprovalInbox({
           key={interactionCompositeKeyForItem("pi-approval", approval)}
           approval={approval}
           busyDecision={interactionBusyKeyMatches(approvingAction?.interactionKey || approvingAction?.id, "pi-approval", approval) ? approvingAction?.decision : undefined}
-          context={interactionDisplayContext(approval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree)}
+          context={interactionDisplayContext(approval, sessionProjectIndex, projectResourcesByDirectory, opencodeProjectsByWorktree, sessionTitles)}
           onRespond={onRespond}
           readOnly={canRespond ? !canRespond(approval) : false}
         />
@@ -805,21 +820,39 @@ function toolCallID(part: MessageBundle["parts"][number]) {
     || stringPartValue(input?.callId);
 }
 
-export function interactionSessionName(item: PendingPermission | PendingPiApproval | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>): string {
+export function interactionSessionName(
+  item: PendingPermission | PendingPiApproval | PendingQuestion,
+  sessionProjectIndex: Record<string, SessionProjectInfo>,
+  sessionTitles?: Record<string, string>,
+): string {
   const sessionID = "sessionId" in item ? item.sessionId : item.sessionID;
   const info = getExactSessionProjectInfo(getSessionProjectInfo(sessionProjectIndex, sessionID, item.deviceId), item.deviceId, item.projectPath?.trim());
-  const title = info?.title?.trim();
-  return title || shortID(sessionID);
+  const indexedTitle = info?.title?.trim();
+  if (indexedTitle) return indexedTitle;
+  return sessionTitleFallback(sessionTitles, sessionID, item.deviceId) || shortID(sessionID);
 }
 
-function interactionDisplayContext(item: PendingPermission | PendingPiApproval | PendingQuestion, sessionProjectIndex: Record<string, SessionProjectInfo>, projectResourcesByDirectory: Map<string, ProjectResource>, opencodeProjectsByWorktree: Map<string, OpencodeProject>): InteractionDisplayContext {
+function sessionTitleFallback(sessionTitles: Record<string, string> | undefined, sessionID: string, deviceId: string): string {
+  if (!sessionTitles) return "";
+  const scopedTitle = deviceId ? sessionTitles[sessionKey(deviceId, sessionID)]?.trim() : "";
+  if (scopedTitle) return scopedTitle;
+  return sessionTitles[sessionID]?.trim() || "";
+}
+
+function interactionDisplayContext(
+  item: PendingPermission | PendingPiApproval | PendingQuestion,
+  sessionProjectIndex: Record<string, SessionProjectInfo>,
+  projectResourcesByDirectory: Map<string, ProjectResource>,
+  opencodeProjectsByWorktree: Map<string, OpencodeProject>,
+  sessionTitles?: Record<string, string>,
+): InteractionDisplayContext {
   const sessionID = "sessionId" in item ? item.sessionId : item.sessionID;
   const deviceInfo = getExactSessionProjectInfo(getSessionProjectInfo(sessionProjectIndex, sessionID, item.deviceId), item.deviceId, item.projectPath);
   const projectPath = item.projectPath || deviceInfo?.projectPath || "";
   const resource = projectPath ? projectResourcesByDirectory.get(projectPath) : undefined;
   const opencodeProject = projectPath ? opencodeProjectsByWorktree.get(projectPath) : undefined;
   const projectName = resource?.title?.trim() || basename(opencodeProject?.worktree || projectPath) || "Unknown project";
-  const sessionName = interactionSessionName(item, sessionProjectIndex);
+  const sessionName = interactionSessionName(item, sessionProjectIndex, sessionTitles);
   return { projectName, projectPath, sessionName };
 }
 

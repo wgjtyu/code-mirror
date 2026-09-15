@@ -46,6 +46,7 @@ export function ConsoleHeader({
   questions,
   opencodeProjects,
   sessionProjectIndex,
+  sessionTitles,
   ownedProjects,
   ownedSessions,
   sharedProjects,
@@ -88,6 +89,7 @@ export function ConsoleHeader({
   questions: PendingQuestion[];
   opencodeProjects: OpencodeProject[];
   sessionProjectIndex: Record<string, SessionProjectInfo>;
+  sessionTitles?: Record<string, string>;
   notificationHistory: NotificationHistoryItem[];
   inboxHistory: InboxHistoryItem[];
   notificationUnreadCount: number;
@@ -115,6 +117,7 @@ export function ConsoleHeader({
     approvingPiApprovalAction,
     opencodeProjects,
     sessionProjectIndex,
+    sessionTitles,
     onRespondQuestion: onRespondQuestion,
     onRejectQuestion: onRejectQuestion,
     onRespondPermission: onRespondPermission,

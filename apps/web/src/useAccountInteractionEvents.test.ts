@@ -496,6 +496,40 @@ describe("useAccountInteractionEvents", () => {
             "dev_pi:pi-project:proj_b": { pis_b: "idle" },
         });
     });
+
+    it("preserves an existing session title when the Pi status index replaces entries", () => {
+        useWebStore.setState({
+            sessionProjectIndex: {
+                "dev_pi:pis_a": { deviceId: "dev_pi", projectID: "proj_a", projectPath: "pi-project:proj_a", title: "Refactor auth" },
+                pis_a: { deviceId: "dev_pi", projectID: "proj_a", projectPath: "pi-project:proj_a", title: "Refactor auth" },
+            },
+        });
+        renderHook(() => useAccountInteractionEvents({
+            auth: "authenticated",
+            applyOpencodeInteractionEvent: vi.fn(),
+            notifyPiApprovalRequested: vi.fn(),
+        }));
+        act(() => sources[0].dispatchEvent(message("scope_replaced", {
+            scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }],
+        })));
+        act(() => sources[0].dispatchEvent(message("pi_session_status", {
+            backend: "pi",
+            deviceId: "dev_pi",
+            type: "session-status-index.replaced",
+            epoch,
+            sequence: 2,
+            refs: [
+                { backend: "pi", deviceId: "dev_pi", projectId: "proj_a", projectPath: "pi-project:proj_a", sessionId: "pis_a", status: "busy" },
+            ],
+        })));
+        expect(useWebStore.getState().sessionProjectIndex["dev_pi:pis_a"]).toMatchObject({
+            deviceId: "dev_pi",
+            projectID: "proj_a",
+            projectPath: "pi-project:proj_a",
+            title: "Refactor auth",
+        });
+        expect(useWebStore.getState().sessionProjectIndex.pis_a).toMatchObject({ title: "Refactor auth" });
+    });
 });
 
 function message(type: string, data: Record<string, unknown>) {
