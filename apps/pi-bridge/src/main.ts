@@ -604,6 +604,7 @@ export class SidecarSessionCatalog {
   private runtimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
   private chatRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
   private modelRuntimeFactory: ((manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>) | null = null
+  private modelRuntimeReload: (() => Promise<unknown>) | null = null
 
   setSessionManager(manager: SessionManagerStatic): void {
     this.sessionManager = manager
@@ -657,6 +658,25 @@ export class SidecarSessionCatalog {
 
   setModelRuntimeFactory(factory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>): void {
     this.modelRuntimeFactory = factory
+  }
+
+  setModelRuntimeReload(reload: () => Promise<unknown>): void {
+    this.modelRuntimeReload = reload
+  }
+
+  // catalogSnapshot prefers a freshly reloaded models.json snapshot when the
+  // file changed since sidecar start, because the shared chat ModelRuntime
+  // created at startup never re-reads the file afterwards. Falls back to the
+  // session's snapshot when reload is unavailable or fails.
+  private async catalogSnapshot(fallbackModelRuntime: { getAvailableSnapshot(): unknown } | null | undefined): Promise<readonly unknown[] | null> {
+    const fallback = fallbackModelRuntime?.getAvailableSnapshot() as readonly unknown[] | undefined
+    if (!this.modelRuntimeReload) return fallback ?? null
+    try {
+      const fresh = (await this.modelRuntimeReload()) as { getAvailableSnapshot(): readonly unknown[] } | null
+      return fresh ? fresh.getAvailableSnapshot() : (fallback ?? null)
+    } catch {
+      return fallback ?? null
+    }
   }
 
   // underAnyRoot reports whether candidate (canonical) is equal to or nested
@@ -1415,7 +1435,7 @@ export class SidecarSessionCatalog {
     }
     try {
       if (params.signal?.aborted) throw new Error('model list canceled')
-      const snapshot = runtime.session.modelRuntime?.getAvailableSnapshot()
+      const snapshot = await this.catalogSnapshot(runtime.session.modelRuntime)
       if (!snapshot) throw new Error('model runtime unavailable')
       const models = sanitizeModels(snapshot)
       const current = modelRef(runtime.session.model)
@@ -1442,7 +1462,7 @@ export class SidecarSessionCatalog {
   async modelSet(params: { sessionId: string; cwd: string; providerId: string; modelId: string; thinkingLevel?: PiThinkingLevel; signal?: AbortSignal }): Promise<{ model: PiModelRef }> {
     const entry = await this.chatEntry(params)
     if (entry.chatRun) throw new ModelOperationError('session_busy')
-    const snapshot = entry.runtime.session.modelRuntime?.getAvailableSnapshot()
+    const snapshot = await this.catalogSnapshot(entry.runtime.session.modelRuntime)
     const setModel = entry.runtime.session.setModel
     const setThinkingLevel = entry.runtime.session.setThinkingLevel
     if (!snapshot || !setModel || (params.thinkingLevel && !setThinkingLevel)) throw new Error('model runtime unavailable')
@@ -2383,7 +2403,7 @@ function pathContained(root: string, candidate: string): boolean {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }
 
-async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createModelRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike> }> {
+async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createModelRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; reloadChatModelRuntime: () => Promise<unknown> }> {
     await startReadyStage('sdk_import')
   let mod: unknown
   try {
@@ -2520,7 +2540,44 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
     createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime, false),
     createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, true),
     createModelRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, false),
+    reloadChatModelRuntime: createChatModelsFileWatcher(sdk as { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }; getAgentDir(): string }),
   }
+}
+
+// createChatModelsFileWatcher tracks the chat models.json file state so the
+// model catalog can rebuild a ModelRuntime when the file changes after sidecar
+// start; the shared runtime created at startup never re-reads the file. The
+// returned function returns null when the file is unchanged, and a fresh
+// (unreferenced elsewhere) ModelRuntime when it changed or appeared/disappeared.
+export function createChatModelsFileWatcher(sdk: { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }; getAgentDir(): string }): () => Promise<unknown> {
+  const modelsPath = join(sdk.getAgentDir(), 'models.json')
+  let lastState = statModelsFile(modelsPath)
+  return async function reloadIfChanged(): Promise<unknown> {
+    const nextState = statModelsFile(modelsPath)
+    if (fileStateEqual(lastState, nextState)) return null
+    const runtime = await sdk.ModelRuntime.create({
+      credentials: createStaticCredentialStore(join(sdk.getAgentDir(), 'auth.json')),
+      refreshOnCreate: false,
+      allowModelNetwork: false,
+      modelsPath: staticChatModelsPath(modelsPath),
+    })
+    lastState = nextState
+    return runtime
+  }
+}
+
+function statModelsFile(modelsPath: string): { mtimeMs: number; size: number } | null {
+  try {
+    const stats = statSync(modelsPath)
+    return { mtimeMs: stats.mtimeMs, size: stats.size }
+  } catch {
+    return null
+  }
+}
+
+function fileStateEqual(a: { mtimeMs: number; size: number } | null, b: { mtimeMs: number; size: number } | null): boolean {
+  if (a === null || b === null) return a === b
+  return a.mtimeMs === b.mtimeMs && a.size === b.size
 }
 
 type StaticCredential =
@@ -2844,12 +2901,13 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
 
 async function main(): Promise<void> {
   const broker = new ToolBroker()
-  const { version, pkg, SessionManager, createRuntimeFactory, createChatRuntimeFactory, createModelRuntimeFactory } = await verifySdk(broker)
+  const { version, pkg, SessionManager, createRuntimeFactory, createChatRuntimeFactory, createModelRuntimeFactory, reloadChatModelRuntime } = await verifySdk(broker)
   const catalog = new SidecarSessionCatalog()
   catalog.setSessionManager(SessionManager)
   catalog.setRuntimeFactory(createRuntimeFactory)
   catalog.setChatRuntimeFactory(createChatRuntimeFactory)
   catalog.setModelRuntimeFactory(createModelRuntimeFactory)
+  catalog.setModelRuntimeReload(reloadChatModelRuntime)
   const bridge = new PiBridge(version, pkg, catalog, true)
 
     await startReadyStage('ready_write')

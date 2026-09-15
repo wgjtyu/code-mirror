@@ -100,6 +100,7 @@ type UseConsoleLayoutPropsOptions = {
   messageViewport: RefObject<HTMLDivElement | null>;
   modelOptions: ModelInfo[];
   olderMessagesLoading: boolean;
+  onModelPickerOpen?: () => void;
   olderSessionsLoading: boolean;
   openProjectShare: (project: ShareableProject) => void;
   openDeviceShare: () => void;
@@ -211,6 +212,7 @@ export function buildConsoleLayoutProps({
   messageViewport,
   modelOptions,
   olderMessagesLoading,
+  onModelPickerOpen,
   olderSessionsLoading,
   openProjectShare,
   openDeviceShare,
@@ -412,6 +414,7 @@ export function buildConsoleLayoutProps({
         (piTextOnly && (sessionStatus !== "idle" || piModelChangePending)),
       modelPickerInspectable: piTextOnly,
       olderMessagesLoading,
+      onModelPickerOpen,
       onAgentChange: changePromptAgent,
       onAttachmentsChange: setPromptAttachments,
       onAttachmentError,

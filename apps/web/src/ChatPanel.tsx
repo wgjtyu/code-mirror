@@ -37,6 +37,7 @@ export function ChatPanel({
   modelPickerInspectable = false,
   modelSelectDisabled,
   olderMessagesLoading,
+  onModelPickerOpen,
   onAgentChange,
   onAttachmentsChange,
   onAttachmentError,
@@ -92,6 +93,7 @@ export function ChatPanel({
   modelPickerInspectable?: boolean;
   modelSelectDisabled: boolean;
   olderMessagesLoading: boolean;
+  onModelPickerOpen?: () => void;
   onAgentChange: (agent: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
   onAttachmentError?: (message: string) => void;
@@ -161,7 +163,10 @@ export function ChatPanel({
               disabled={models.length === 0 || (modelSelectDisabled && !modelPickerInspectable)}
               size="xs"
               variant="light"
-              onClick={() => setModelModalOpen(true)}
+              onClick={() => {
+                onModelPickerOpen?.();
+                setModelModalOpen(true);
+              }}
             >
               <span className="model-trigger-content">
                 <span className="model-trigger-label">{modelButtonLabel}</span>

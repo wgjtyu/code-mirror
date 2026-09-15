@@ -63,8 +63,37 @@ describe("usePiModelManagement", () => {
     const current = { ...options(), selectedSessionId: "ses_opencode" };
     const { result } = renderHook(() => usePiModelManagement(current));
     await act(async () => {});
-    expect(result.current).toEqual({ models: [], status: "idle" });
+    expect(result.current).toEqual({ models: [], status: "idle", refresh: expect.any(Function) });
     expect(mockedListPiModels).not.toHaveBeenCalled();
+  });
+
+  it("refresh preserves existing models while reloading the catalog", async () => {
+    const first = { models: [{ providerId: "p", modelId: "m", name: "Old" }], current: null };
+    const second = { models: [{ providerId: "p", modelId: "m2", name: "New" }], current: null };
+    const slow = deferred<typeof second>();
+    mockedListPiModels.mockResolvedValueOnce(first).mockReturnValueOnce(slow.promise);
+    const current = options();
+    const { result } = renderHook(() => usePiModelManagement(current));
+
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.models.map((model) => model.modelID)).toEqual(["m"]);
+
+    let refreshed!: () => void;
+    act(() => {
+      refreshed = result.current.refresh;
+    });
+    act(() => {
+      refreshed();
+    });
+    expect(result.current.status).toBe("loading");
+    expect(result.current.models.map((model) => model.modelID)).toEqual(["m"]);
+
+    await act(async () => {
+      slow.resolve(second);
+      await slow.promise;
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.models.map((model) => model.modelID)).toEqual(["m2"]);
   });
 
   it("maps safe metadata and applies authoritative current selection", async () => {

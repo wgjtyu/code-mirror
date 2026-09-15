@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   isAbortError,
   isValidPiSessionId,
@@ -42,8 +42,16 @@ export function usePiModelManagement({
   }
   const retryRef = useRef({ key: requestIdentity, attempts: 0 });
   if (retryRef.current.key !== requestIdentity) retryRef.current = { key: requestIdentity, attempts: 0 };
-  const [retryRevision, setRetryRevision] = useState(0);
+  const [fetchRevision, setFetchRevision] = useState(0);
   const [catalog, setCatalog] = useState<CatalogState>({ identity: "", models: [], status: "idle" });
+  const catalogRef = useRef(catalog);
+  const updateCatalog = useCallback((next: CatalogState) => {
+    catalogRef.current = next;
+    setCatalog(next);
+  }, []);
+  const refresh = useCallback(() => {
+    setFetchRevision((revision) => revision + 1);
+  }, []);
 
   useEffect(() => {
     const generation = identityRef.current.generation;
@@ -51,34 +59,38 @@ export function usePiModelManagement({
       && identityRef.current.generation === generation;
 
     if (auth !== "authenticated" || !accountId || !selectedDeviceId || !isPiSelection) {
-      setCatalog({ identity, models: [], status: "idle" });
+      updateCatalog({ identity, models: [], status: "idle" });
       return;
     }
 
+    // Preserve the previous catalog while refreshing the same identity so an
+    // explicit refresh (e.g. model picker open) does not flash an empty list.
+    const previous = catalogRef.current;
+    const isRefresh = previous.identity === identity && previous.models.length > 0;
     const controller = new AbortController();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    setCatalog({ identity, models: [], status: "loading" });
+    updateCatalog(isRefresh ? { identity, models: previous.models, status: "loading" } : { identity, models: [], status: "loading" });
     void listPiModels(selectedDeviceId, selectedSessionId, { signal: controller.signal })
       .then((response) => {
         if (!requestIsCurrent()) return;
         const normalized = normalizePiModelCatalog(response);
         if (!normalized) {
-          setCatalog({ identity, models: [], status: "error" });
+          updateCatalog(isRefresh ? { identity, models: previous.models, status: "error" } : { identity, models: [], status: "error" });
           return;
         }
         retryRef.current.attempts = 0;
         setSelectedSessionModel(selectedSessionId, normalized.current);
-        setCatalog({ identity, models: normalized.models, status: "ready" });
+        updateCatalog({ identity, models: normalized.models, status: "ready" });
       })
       .catch((error: unknown) => {
         if (!requestIsCurrent() || isAbortError(error)) return;
         const unsupported = error instanceof RequestError && error.status === 501 && error.code === "model_operation_unsupported";
-        setCatalog({ identity, models: [], status: unsupported ? "unsupported" : "error" });
+        updateCatalog(isRefresh ? { identity, models: previous.models, status: "error" } : { identity, models: [], status: unsupported ? "unsupported" : "error" });
         if (!unsupported && retryRef.current.attempts < 3) {
           const delay = 1000 * (2 ** retryRef.current.attempts);
           retryRef.current.attempts += 1;
           retryTimer = setTimeout(() => {
-            if (requestIsCurrent()) setRetryRevision((revision) => revision + 1);
+            if (requestIsCurrent()) setFetchRevision((revision) => revision + 1);
           }, delay);
         }
       });
@@ -87,11 +99,11 @@ export function usePiModelManagement({
       controller.abort();
       if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
-  }, [accountId, auth, identity, isPiSelection, requestIdentity, retryRevision, selectedDeviceId, selectedSessionId, setSelectedSessionModel]);
+  }, [accountId, auth, identity, isPiSelection, requestIdentity, fetchRevision, selectedDeviceId, selectedSessionId, setSelectedSessionModel, updateCatalog]);
 
   return auth === "authenticated" && accountId && selectedDeviceId && isPiSelection && catalog.identity === identity
-    ? { models: catalog.models, status: catalog.status }
-    : { models: [], status: "idle" as PiModelCatalogStatus };
+    ? { models: catalog.models, status: catalog.status, refresh }
+    : { models: [] as ModelInfo[], status: "idle" as PiModelCatalogStatus, refresh };
 }
 
 export function normalizePiModelCatalog(value: unknown): { models: ModelInfo[]; current: SelectedModel | undefined } | null {

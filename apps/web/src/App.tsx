@@ -1815,6 +1815,7 @@ export function App() {
     messageViewport,
     modelOptions,
     olderMessagesLoading,
+    onModelPickerOpen: piModels.refresh,
     olderSessionsLoading,
     openDeviceShare,
     openDeviceReassociation: deviceLifecycle.openRotate,
