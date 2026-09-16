@@ -481,7 +481,7 @@ func TestPiApprovalValidate(t *testing.T) {
 		{ID: "pia_edit", SessionID: "native.1", Tool: PiApprovalToolEdit, Path: `\\server\share\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: "printf 'one\\ntwo'\nprintf done", CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: PiApprovalIDPrefix + strings.Repeat("a", MaxPiApprovalIDBytes-len(PiApprovalIDPrefix)), SessionID: "native_1", Tool: PiApprovalToolRead, Path: "/" + strings.Repeat("p", MaxPiApprovalPathBytes-1), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
-		{ID: "pia_max_command", SessionID: "native_1", Tool: PiApprovalToolBash, Command: strings.Repeat("x", MaxPiApprovalCommandBytes), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
+		{ID: "pia_max_command", SessionID: "native_1", Tool: PiApprovalToolBash, Command: strings.Repeat("x", MaxPiApprovalCommandBytes), ReviewerFeedback: strings.Repeat("f", MaxPiApprovalFeedbackBytes), CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 	} {
 		if err := approval.Validate(); err != nil {
 			t.Errorf("valid approval rejected: %+v: %v", approval, err)
@@ -515,6 +515,8 @@ func TestPiApprovalValidate(t *testing.T) {
 		{"bash too long", func(a *PiApproval) {
 			a.Tool, a.Path, a.Command = PiApprovalToolBash, "", strings.Repeat("x", MaxPiApprovalCommandBytes+1)
 		}},
+		{"reviewer feedback nul", func(a *PiApproval) { a.ReviewerFeedback = "review\x00me" }},
+		{"reviewer feedback too long", func(a *PiApproval) { a.ReviewerFeedback = strings.Repeat("f", MaxPiApprovalFeedbackBytes+1) }},
 		{"bad createdAt", func(a *PiApproval) { a.CreatedAt = "now" }},
 		{"bad expiresAt", func(a *PiApproval) { a.ExpiresAt = "later" }},
 		{"equal timestamps", func(a *PiApproval) { a.ExpiresAt = a.CreatedAt }},
@@ -533,8 +535,9 @@ func TestPiApprovalValidate(t *testing.T) {
 
 func TestPiApprovalJSONIsExactAndPreservesCommands(t *testing.T) {
 	command := "  printf 'one\\ntwo'\nprintf done  \n"
+	feedback := "The command may affect files outside the workspace; please verify the target."
 	body, err := json.Marshal(PiApproval{
-		ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: command,
+		ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: command, ReviewerFeedback: feedback,
 		CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z",
 	})
 	if err != nil {
@@ -546,6 +549,9 @@ func TestPiApprovalJSONIsExactAndPreservesCommands(t *testing.T) {
 	}
 	if approval.Command != command {
 		t.Fatalf("command changed: got %q, want %q", approval.Command, command)
+	}
+	if approval.ReviewerFeedback != feedback {
+		t.Fatalf("reviewer feedback changed: got %q, want %q", approval.ReviewerFeedback, feedback)
 	}
 
 	base := `"sessionId":"native_1","tool":"read","path":"/outside/file","createdAt":"` + testNow + `","expiresAt":"2026-01-02T00:05:00Z"`

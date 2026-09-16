@@ -16,6 +16,7 @@ const approval: PendingPiApproval = {
   sessionId: "pis_1",
   tool: "write",
   path: "/private/file.ts",
+  reviewerFeedback: "The target is unrelated to the current request.",
   createdAt: "2026-08-21T09:00:00Z",
   expiresAt: "2026-08-21T09:05:00Z",
 };
@@ -49,6 +50,7 @@ describe("usePiApprovalResponses", () => {
     const persisted = useWebStore.persist.getOptions().partialize?.(useWebStore.getState());
     expect(JSON.stringify(persisted)).toContain("pi-approval");
     expect(JSON.stringify(persisted)).not.toContain("/private/file.ts");
+    expect(JSON.stringify(persisted)).not.toContain("The target is unrelated to the current request.");
     expect(JSON.stringify(persisted)).not.toContain("pia_1");
 
     useWebStore.setState({ pendingPiApprovals: [approval] });

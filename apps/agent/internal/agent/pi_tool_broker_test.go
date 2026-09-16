@@ -221,7 +221,7 @@ func TestPiApprovalIndexReplacesOnAddRespondAndExpire(t *testing.T) {
 	request := piToolRequest{ID: "pitr_index", SessionID: "native-index", CWD: "/work/project", Tool: protocol.PiApprovalToolRead}
 	result := make(chan string, 1)
 	go func() {
-		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file")
+		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file", "")
 		result <- decision
 	}()
 	approval := waitPiApproval(t, rt)
@@ -242,7 +242,7 @@ func TestPiApprovalIndexReplacesOnAddRespondAndExpire(t *testing.T) {
 
 	request.ID = "pitr_expire"
 	go func() {
-		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file")
+		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file", "")
 		result <- decision
 	}()
 	expiring := waitPiApproval(t, rt)
@@ -399,6 +399,9 @@ func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "escalated.txt")
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_escalate", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "approved by user"}})
 	approval := waitPiApproval(t, rt)
+	if approval.ReviewerFeedback != "" {
+		t.Fatalf("reviewer error leaked as model feedback: %q", approval.ReviewerFeedback)
+	}
 	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
 		t.Fatal(err)
 	}
@@ -415,6 +418,51 @@ func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 	}
 	item := history.Items[0]
 	if item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_unavailable" {
+		t.Fatalf("escalated history = %+v", item)
+	}
+}
+
+func TestPiToolBrokerLLMReviewerEscalatesWithFeedback(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	enablePiTestReviewer(t, rt)
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	target := filepath.Join(t.TempDir(), "needs-user-review.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_feedback", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "approved by user"}})
+	line := nextPiToolLine(t, sink)
+	var reviewRequest struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(line, &reviewRequest); err != nil || reviewRequest.ID == "" {
+		t.Fatalf("review request = %s, %v", line, err)
+	}
+	feedback := "The target is outside the workspace and its relationship to the request is unclear."
+	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewEscalate, Reason: feedback, ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
+	rt.deliverPending(reviewRequest.ID, piFrame{Kind: "result", ID: reviewRequest.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+
+	approval := waitPiApproval(t, rt)
+	if approval.ReviewerFeedback != feedback {
+		t.Fatalf("reviewer feedback = %q, want %q", approval.ReviewerFeedback, feedback)
+	}
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("escalated result = %#v", result)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	item := history.Items[0]
+	if item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewEscalate || item.Reason != feedback {
 		t.Fatalf("escalated history = %+v", item)
 	}
 }

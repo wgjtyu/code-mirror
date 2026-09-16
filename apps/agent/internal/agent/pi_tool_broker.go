@@ -430,6 +430,7 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		}()
 		// The reviewer selection is read per approval, so Agent settings can change
 		// it without restarting the sidecar. Session rules still win.
+		reviewerFeedback := ""
 		reviewer := r.approvalReviewer()
 		if !allowed && reviewer.Enabled {
 			outcome, reason, reviewErr := r.reviewToolApproval(ctx, req, target.target, reviewer)
@@ -445,13 +446,18 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 				allowed = true
 			case protocol.PiApprovalReviewReject:
 				return "", "approval_rejected"
+			case protocol.PiApprovalReviewEscalate:
+				// Only an explicit model escalation carries model-authored feedback
+				// into the human approval. Internal reviewer error codes remain audit
+				// metadata and are never presented as if the LLM wrote them.
+				reviewerFeedback = reason
 			}
 			if ctx.Err() != nil {
 				return "", "tool_canceled"
 			}
 		}
 		if !allowed {
-			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target)
+			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target, reviewerFeedback)
 			if waitErr != nil {
 				if errors.Is(waitErr, context.Canceled) {
 					return "", "tool_canceled"
@@ -632,17 +638,20 @@ func piApprovalAuditStatus(code string) string {
 
 var errPiApprovalExpired = errors.New("pi approval expired")
 
-func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, workspaceID, scope, target string) (string, error) {
+func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, workspaceID, scope, target, reviewerFeedback string) (string, error) {
 	now := time.Now().UTC()
 	id, err := randomPiID(protocol.PiApprovalIDPrefix)
 	if err != nil {
 		return "", err
 	}
-	approval := protocol.PiApproval{ID: id, SessionID: req.SessionID, Tool: req.Tool, CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(piApprovalTTL).Format(time.RFC3339Nano)}
+	approval := protocol.PiApproval{ID: id, SessionID: req.SessionID, Tool: req.Tool, ReviewerFeedback: reviewerFeedback, CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(piApprovalTTL).Format(time.RFC3339Nano)}
 	if req.Tool == protocol.PiApprovalToolBash {
 		approval.Command = req.Input.Command
 	} else {
 		approval.Path = target
+	}
+	if err := approval.Validate(); err != nil {
+		return "", err
 	}
 	pending := &piPendingApproval{approval: approval, cwd: req.CWD, toolID: req.ID, scope: scope, workspaceID: workspaceID, decision: make(chan string, 1), responseDone: make(chan struct{})}
 	r.mu.Lock()

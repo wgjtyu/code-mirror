@@ -92,9 +92,11 @@ when available, one hybrid device:
 17. Enable LLM approval review with a reviewer model that differs from the
     session model and run one harmless external command. Confirm the decision
     appears in the approval history with decision source `llm` and reviewer
-    outcome `allow`, `reject`, or `escalate`, and that a reviewer failure asks
-    you directly. Then change the reviewer model while a Pi chat is open and
-    confirm the next approval uses the new reviewer after saving without
+    outcome `allow`, `reject`, or `escalate`. Confirm an explicit escalation
+    shows the model's reason in the actionable approval card, while a reviewer
+    failure asks you directly without presenting its internal error code as LLM
+    feedback. Then change the reviewer model while a Pi chat is open and confirm
+    the next approval uses the new reviewer after saving without
     restarting the tunnel, reconnecting the device, or interrupting the chat.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.

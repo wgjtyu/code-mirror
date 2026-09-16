@@ -1356,6 +1356,7 @@ export type PiApproval = {
   tool: 'read' | 'write' | 'edit' | 'bash';
   path?: string;
   command?: string;
+  reviewerFeedback?: string;
   createdAt: string;
   expiresAt: string;
 };

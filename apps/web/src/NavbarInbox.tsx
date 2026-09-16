@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActionIcon, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
+import { ActionIcon, Alert, Badge, Box, Button, Card, Code, Group, Kbd, Popover, ScrollArea, Stack, Text, TextInput } from "@mantine/core";
 import { IconInbox } from "@tabler/icons-react";
 import { isEditableTarget } from "./appHelpers";
 import { MessageBundle, logFrontend, OpencodeProject, ProjectResource, type PiApprovalDecision } from "./api";
@@ -702,6 +702,11 @@ function PiPermissionCard({ approval, busyDecision, context, onRespond, readOnly
           <Text size="xs" c="dimmed" mb={4}>Command</Text>
           <Code block className="permission-command-code">{approval.command}</Code>
         </Box>
+      )}
+      {showSensitiveDetails && approval.reviewerFeedback && (
+        <Alert color="yellow" mt="sm" title="LLM reviewer requested your decision">
+          <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{approval.reviewerFeedback}</Text>
+        </Alert>
       )}
     </PermissionCardLayout>
   );

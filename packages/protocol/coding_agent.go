@@ -68,6 +68,7 @@ const (
 	MaxPiApprovalIDBytes       = 128
 	MaxPiApprovalPathBytes     = 4096
 	MaxPiApprovalCommandBytes  = 8192
+	MaxPiApprovalFeedbackBytes = 1024
 	MaxPiApprovalSnapshotBytes = 2 << 20
 	MaxPiApprovals             = 1000
 	MaxPiApprovalIndexCWDBytes = 4096
@@ -520,13 +521,14 @@ func (c PiChatCursor) Validate() error {
 type PiApprovalCursor = PiChatCursor
 
 type PiApproval struct {
-	ID        string `json:"id"`
-	SessionID string `json:"sessionId"`
-	Tool      string `json:"tool"`
-	Path      string `json:"path,omitempty"`
-	Command   string `json:"command,omitempty"`
-	CreatedAt string `json:"createdAt"`
-	ExpiresAt string `json:"expiresAt"`
+	ID               string `json:"id"`
+	SessionID        string `json:"sessionId"`
+	Tool             string `json:"tool"`
+	Path             string `json:"path,omitempty"`
+	Command          string `json:"command,omitempty"`
+	ReviewerFeedback string `json:"reviewerFeedback,omitempty"`
+	CreatedAt        string `json:"createdAt"`
+	ExpiresAt        string `json:"expiresAt"`
 }
 
 func (a PiApproval) Validate() error {
@@ -548,6 +550,9 @@ func (a PiApproval) Validate() error {
 	default:
 		return fmt.Errorf("invalid pi approval tool")
 	}
+	if len(a.ReviewerFeedback) > MaxPiApprovalFeedbackBytes || strings.Contains(a.ReviewerFeedback, "\x00") {
+		return fmt.Errorf("invalid pi approval reviewer feedback")
+	}
 	createdAt, err := time.Parse(time.RFC3339Nano, a.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("invalid pi approval createdAt: %w", err)
@@ -565,7 +570,7 @@ func (a PiApproval) Validate() error {
 func (a *PiApproval) UnmarshalJSON(data []byte) error {
 	allowed := map[string]bool{
 		"id": true, "sessionId": true, "tool": true, "path": true,
-		"command": true, "createdAt": true, "expiresAt": true,
+		"command": true, "reviewerFeedback": true, "createdAt": true, "expiresAt": true,
 	}
 	if err := checkExactObjectKeys(data, "PiApproval", allowed); err != nil {
 		return err

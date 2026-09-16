@@ -120,6 +120,7 @@ describe("Pi approval presentation", () => {
     sessionId: "pis_1",
     tool: "bash" as const,
     command: "printf private-command",
+    reviewerFeedback: "The command purpose is ambiguous; verify it before continuing.",
     createdAt: "2026-08-21T09:00:00Z",
     expiresAt: "2026-08-21T09:05:00Z",
   };
@@ -148,6 +149,7 @@ describe("Pi approval presentation", () => {
     );
     expect(screen.getByText("Pi requests tool approval")).toBeInTheDocument();
     expect(screen.queryByText(approval.command)).not.toBeInTheDocument();
+    expect(screen.queryByText(approval.reviewerFeedback)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
   });
 
@@ -200,6 +202,8 @@ describe("Pi approval presentation", () => {
       </MantineProvider>,
     );
     expect(screen.getByText(approval.command)).toBeInTheDocument();
+    expect(screen.getByText("LLM reviewer requested your decision")).toBeInTheDocument();
+    expect(screen.getByText(approval.reviewerFeedback)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Allow for session" })).toHaveAttribute("aria-keyshortcuts", "2");
     fireEvent.keyDown(window, { key: "2" });
     expect(onRespond).toHaveBeenCalledWith(approval, "session");

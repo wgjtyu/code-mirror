@@ -1475,6 +1475,7 @@ describe("web store", () => {
       sessionId: "pis_1",
       tool: "bash",
       command: "secret command",
+      reviewerFeedback: "secret reviewer feedback",
       createdAt: "2026-08-21T09:00:00Z",
       expiresAt: "2026-08-21T09:05:00Z",
     });
@@ -1485,6 +1486,7 @@ describe("web store", () => {
     expect(persisted).not.toHaveProperty("pendingPermissions");
     expect(persisted).not.toHaveProperty("pendingQuestions");
     expect(JSON.stringify(persisted)).not.toContain("secret command");
+    expect(JSON.stringify(persisted)).not.toContain("secret reviewer feedback");
     expect(useWebStore.getState().inboxHistory).toEqual([]);
     expect(useWebStore.getState().notificationHistory).toEqual([]);
   });

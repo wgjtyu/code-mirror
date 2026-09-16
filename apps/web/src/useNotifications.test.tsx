@@ -259,6 +259,7 @@ describe("useNotifications", () => {
       sessionId: "pis_1",
       tool: "bash",
       command: "printf private-command",
+      reviewerFeedback: "The command might expose a private credential.",
       createdAt: "2026-08-21T09:00:00Z",
       expiresAt: "2026-08-21T09:05:00Z",
     });
@@ -276,6 +277,7 @@ describe("useNotifications", () => {
     const notification = JSON.stringify(showNotification.mock.calls);
     expect(notification).toContain("Pi needs tool approval");
     expect(notification).not.toContain("printf private-command");
+    expect(notification).not.toContain("The command might expose a private credential.");
     expect(notification).not.toContain("/Users/alice/private/file.ts");
     expect(useWebStore.getState().notificationHistory).toEqual([]);
   });
