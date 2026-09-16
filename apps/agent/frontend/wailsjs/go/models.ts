@@ -11,6 +11,9 @@ export namespace agent {
 	    workspaceRoots: string[];
 	    updateUrl: string;
 	    autoUpdate: boolean;
+	    piApprovalReviewerEnabled: boolean;
+	    piApprovalReviewerProviderId: string;
+	    piApprovalReviewerModelId: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -28,6 +31,9 @@ export namespace agent {
 	        this.workspaceRoots = source["workspaceRoots"];
 	        this.updateUrl = source["updateUrl"];
 	        this.autoUpdate = source["autoUpdate"];
+	        this.piApprovalReviewerEnabled = source["piApprovalReviewerEnabled"];
+	        this.piApprovalReviewerProviderId = source["piApprovalReviewerProviderId"];
+	        this.piApprovalReviewerModelId = source["piApprovalReviewerModelId"];
 	    }
 	}
 
