@@ -190,6 +190,14 @@ export function ChatPanel({
               status={sessionStatus}
               terminalError={Boolean(sessionTerminalError)}
             />
+            {selectedSession?.id && (!piTextOnly || selectedSession.accessRole !== "viewer") && (
+              <SessionApprovalHistoryModal
+                agentHistory={piTextOnly}
+                deviceId={deviceId}
+                history={approvalHistory}
+                sessionId={selectedSession.id}
+              />
+            )}
             {onDeleteSession && selectedSession?.id && !stopSessionDisabled && (
               <Tooltip
                 label={
@@ -224,16 +232,6 @@ export function ChatPanel({
         </Group>
       </Group>
       {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
-      {selectedSession?.id && (!piTextOnly || selectedSession.accessRole !== "viewer") && (
-        <Group className="approval-history-action-row" justify="flex-end" mb="xs">
-          <SessionApprovalHistoryModal
-            agentHistory={piTextOnly}
-            deviceId={deviceId}
-            history={approvalHistory}
-            sessionId={selectedSession.id}
-          />
-        </Group>
-      )}
       <MessageList
         autoLoadOlderDisabled={Boolean(messagesRefreshing)}
         canPrintMessage={canPrintMessage}

@@ -261,7 +261,7 @@ describe("ChatPanel delete action", () => {
     );
   }
 
-  it("opens approval history from an icon in the message list's upper-right corner", async () => {
+  it("places approval history between idle status and delete session", async () => {
     renderPanel({
       approvalHistory: [{
         id: "permission_1",
@@ -279,9 +279,13 @@ describe("ChatPanel delete action", () => {
       }],
     });
 
+    const status = screen.getByLabelText("Idle");
     const trigger = screen.getByRole("button", { name: "View session approval history" });
+    const deleteSession = screen.getByRole("button", { name: "Delete session Session" });
     expect(trigger).toHaveTextContent("");
-    expect(trigger.closest(".approval-history-action-row")).toHaveStyle("--group-justify: flex-end");
+    expect(trigger.closest(".chat-status-icons")).toBe(status.closest(".chat-status-icons"));
+    expect(status.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(trigger.compareDocumentPosition(deleteSession) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(trigger);
     expect(await screen.findByRole("dialog")).toHaveTextContent("Approve command");
   });
