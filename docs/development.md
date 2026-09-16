@@ -152,8 +152,11 @@ compatibility data, native session IDs, and absolute workspace paths remain
 local. The `read`, `grep`, `find`, and `ls` tools are confined to the current
 workspace. Workspace-contained `write` and `edit` operations execute through
 the Agent broker; external files and every shell command require a Web Inbox
-approval. Attachments, extensions, prompt templates, and direct SDK mutation or
-shell tools remain disabled.
+approval. User extensions from `~/.pi/agent/extensions` are loaded with their
+normal local authority; project extensions, settings/package extension sources,
+attachments, prompt templates, and unbrokered built-in mutation or shell tools
+remain disabled. Extensions can still perform local actions with their own full
+process authority. See [ADR-0073](ADR/0073.enable-user-pi-extensions.md).
 
 Pi's SDK-facing `bash.timeout` parameter is measured in seconds. The bridge
 normalizes it to milliseconds for the strict reverse tool frame consumed by the

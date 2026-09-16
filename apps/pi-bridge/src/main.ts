@@ -247,8 +247,8 @@ interface SdkModule {
   ModelRuntime: { create(opts?: Record<string, unknown>): Promise<unknown> }
   getAgentDir(): string
   createAgentSessionServices(options: CreateAgentSessionServicesOptions): Promise<unknown>
-  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; noTools?: 'all'; tools?: string[]; customTools?: unknown[] }): Promise<{ session: { sessionId?: string; abort(): Promise<void> }; dispose?: () => Promise<void> }>
-  createAgentSessionRuntime(createRuntime: (options: { cwd: string; agentDir: string; sessionManager: unknown }) => Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }>, options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<unknown>
+  createAgentSessionFromServices(options: { services: unknown; sessionManager: unknown; sessionStartEvent?: unknown; noTools?: 'all'; tools?: string[]; customTools?: unknown[] }): Promise<{ session: { sessionId?: string; abort(): Promise<void>; bindExtensions(bindings: { mode: 'json' }): Promise<void>; getActiveToolNames(): string[]; setActiveToolsByName(names: string[]): void }; dispose?: () => Promise<void> }>
+  createAgentSessionRuntime(createRuntime: (options: { cwd: string; agentDir: string; sessionManager: unknown; sessionStartEvent?: unknown }) => Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }>, options: { cwd: string; agentDir: string; sessionManager: unknown; sessionStartEvent?: unknown }): Promise<unknown>
   createReadTool(cwd: string): ReadOnlyToolLike
   createGrepTool(cwd: string, options?: Record<string, unknown>): ReadOnlyToolLike
   createFindTool(cwd: string): ReadOnlyToolLike
@@ -2492,6 +2492,57 @@ function pathContained(root: string, candidate: string): boolean {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
 }
 
+export function discoverUserExtensionPaths(agentDir: string): string[] {
+  const extensionDir = join(agentDir, 'extensions')
+  let entries: Array<import('node:fs').Dirent>
+  try {
+    entries = readdirSync(extensionDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+
+  const isFile = (path: string): boolean => {
+    try {
+      return statSync(path).isFile()
+    } catch {
+      return false
+    }
+  }
+  const packageDeclaresExtensions = (path: string): boolean => {
+    try {
+      const manifest = JSON.parse(readFileSync(path, 'utf8')) as { pi?: { extensions?: unknown[] } }
+      return Array.isArray(manifest.pi?.extensions) && manifest.pi.extensions.length > 0
+    } catch {
+      return false
+    }
+  }
+
+  return entries
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') return []
+      const path = join(extensionDir, entry.name)
+      let file = entry.isFile()
+      let directory = entry.isDirectory()
+      if (entry.isSymbolicLink()) {
+        try {
+          const target = statSync(path)
+          file = target.isFile()
+          directory = target.isDirectory()
+        } catch {
+          return []
+        }
+      }
+      if (file && (entry.name.endsWith('.ts') || entry.name.endsWith('.js'))) return [path]
+      if (directory && (
+        isFile(join(path, 'index.ts')) ||
+        isFile(join(path, 'index.js')) ||
+        packageDeclaresExtensions(join(path, 'package.json'))
+      )) return [path]
+      return []
+    })
+}
+
 async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: string; SessionManager: SessionManagerStatic; createRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createChatRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; createModelRuntimeFactory: (manager: SessionManagerInstance, cwd: string) => Promise<AgentSessionRuntimeLike>; reloadChatModelRuntime: () => Promise<unknown> }> {
     await startReadyStage('sdk_import')
   let mod: unknown
@@ -2567,12 +2618,16 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
   }
 
   const createRuntimeFactoryFor = (modelRuntime: unknown, withChatTools: boolean) => async (manager: SessionManagerInstance, cwd: string): Promise<AgentSessionRuntimeLike> => {
-    const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
+    const factory = async (options: { cwd: string; agentDir: string; sessionManager: unknown; sessionStartEvent?: unknown }): Promise<{ session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }> => {
       const services = await sdk.createAgentSessionServices({
         cwd: options.cwd,
         agentDir: options.agentDir,
         modelRuntime,
         resourceLoaderOptions: {
+          // Load only the user-owned extension directory. Project extensions and
+          // settings-declared packages remain outside the bridge until project
+          // trust and package installation have a Web-mediated flow.
+          additionalExtensionPaths: discoverUserExtensionPaths(options.agentDir),
           noExtensions: true,
           noSkills: true,
           noPromptTemplates: true,
@@ -2584,17 +2639,34 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
       const created = await sdk.createAgentSessionFromServices(withChatTools ? {
         services,
         sessionManager: options.sessionManager,
-        tools: [...CHAT_TOOL_NAMES],
+        sessionStartEvent: options.sessionStartEvent,
         customTools: createChatTools(sdk, options.cwd, broker, runtimeRef),
       } : {
         services,
         sessionManager: options.sessionManager,
+        sessionStartEvent: options.sessionStartEvent,
         noTools: 'all',
       })
-      if (withChatTools && typeof created.session.sessionId === 'string') runtimeRef.sessionId = created.session.sessionId
+      if (withChatTools) {
+        // Omitting the SDK tool allowlist lets extensions register tools both at
+        // startup and dynamically. The bridge-owned tools win same-name
+        // collisions, so read/write/edit/bash keep their brokered semantics.
+        created.session.setActiveToolsByName([
+          ...new Set([...created.session.getActiveToolNames(), ...CHAT_TOOL_NAMES]),
+        ])
+        if (typeof created.session.sessionId === 'string') runtimeRef.sessionId = created.session.sessionId
+      }
+      // The bridge has no terminal UI. JSON mode gives extension hooks and
+      // commands normal lifecycle semantics while reporting ctx.hasUI=false.
+      await created.session.bindExtensions({ mode: 'json' })
       return { ...(created as object), services, diagnostics: (services as { diagnostics: unknown }).diagnostics } as { session: { id?: string; abort(): Promise<void> }; dispose(): Promise<void>; services: unknown; diagnostics: unknown }
     }
-    const runtime = await sdk.createAgentSessionRuntime(factory, { cwd, agentDir: sdk.getAgentDir(), sessionManager: manager as unknown }) as { session: AgentSessionRuntimeLike['session']; dispose: () => Promise<void> }
+    const runtime = await sdk.createAgentSessionRuntime(factory, {
+      cwd,
+      agentDir: sdk.getAgentDir(),
+      sessionManager: manager as unknown,
+      sessionStartEvent: { type: 'session_start', reason: 'startup' },
+    }) as { session: AgentSessionRuntimeLike['session']; dispose: () => Promise<void> }
     return {
       // Preserve the real AgentSession. Chat depends on its state and prompt
       // APIs, while catalog close depends on abort errors propagating unchanged.

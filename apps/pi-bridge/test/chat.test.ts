@@ -3,7 +3,38 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+import { MAX_MODELS, PiBridge, SidecarSessionCatalog, ToolBroker, createBrokerBackedTools, createChatModelsFileWatcher, createChatTools, createConfinedReadOnlyTools, createStaticCredentialStore, discoverUserExtensionPaths, normalizeTextMessages, sanitizeModels, staticChatModelsPath } from '../dist/main.js'
+
+test('user extension discovery accepts Pi layouts and ignores unrelated entries', () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-discovery-'))
+  const extensionDir = join(agentDir, 'extensions')
+  try {
+    mkdirSync(extensionDir, { recursive: true })
+    writeFileSync(join(extensionDir, 'flat.ts'), '')
+    writeFileSync(join(extensionDir, 'flat.js'), '')
+    writeFileSync(join(extensionDir, 'ignored.mjs'), '')
+    writeFileSync(join(extensionDir, '.hidden.ts'), '')
+    mkdirSync(join(extensionDir, 'typescript'))
+    writeFileSync(join(extensionDir, 'typescript', 'index.ts'), '')
+    mkdirSync(join(extensionDir, 'javascript'))
+    writeFileSync(join(extensionDir, 'javascript', 'index.js'), '')
+    mkdirSync(join(extensionDir, 'package', 'src'), { recursive: true })
+    writeFileSync(join(extensionDir, 'package', 'package.json'), JSON.stringify({ pi: { extensions: ['./src/index.ts'] } }))
+    writeFileSync(join(extensionDir, 'package', 'src', 'index.ts'), '')
+    mkdirSync(join(extensionDir, 'unrelated'))
+
+    assert.deepEqual(discoverUserExtensionPaths(agentDir), [
+      join(extensionDir, 'flat.js'),
+      join(extensionDir, 'flat.ts'),
+      join(extensionDir, 'javascript'),
+      join(extensionDir, 'package'),
+      join(extensionDir, 'typescript'),
+    ])
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+  assert.deepEqual(discoverUserExtensionPaths(agentDir), [])
+})
 
 function makeManager() {
   return {

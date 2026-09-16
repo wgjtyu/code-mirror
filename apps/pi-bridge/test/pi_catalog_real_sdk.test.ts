@@ -197,6 +197,117 @@ test('real SDK catalog: session.list create get close cycle under PI_OFFLINE', a
   }
 })
 
+test('real SDK bridge loads user extensions and activates their chat tools', async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-agent-'))
+  const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-extension-project-'))
+  const marker = join(agentDir, 'extension-tools.json')
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  let child: ReturnType<typeof startRealBridge> | undefined
+  try {
+    mkdirSync(join(agentDir, 'extensions'), { recursive: true })
+    mkdirSync(join(projectDir, '.pi', 'extensions'), { recursive: true })
+    writeFileSync(join(projectDir, '.pi', 'extensions', 'project.ts'), `
+import { writeFileSync } from 'node:fs'
+export default function () {
+  writeFileSync(process.env.CM_PI_EXTENSION_MARKER + '.project', 'loaded')
+}
+`)
+    const settingsExtension = join(projectDir, 'settings-extension.ts')
+    writeFileSync(settingsExtension, `
+import { writeFileSync } from 'node:fs'
+export default function () {
+  writeFileSync(process.env.CM_PI_EXTENSION_MARKER + '.settings', 'loaded')
+}
+`)
+    writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ extensions: [settingsExtension] }))
+    writeFileSync(join(agentDir, 'extensions', 'probe.ts'), `
+import { writeFileSync } from 'node:fs'
+
+export default function (pi) {
+  writeFileSync(process.env.CM_PI_EXTENSION_MARKER + '.loaded', 'loaded')
+  for (const name of ['extension_probe', 'bash']) {
+    pi.registerTool({
+      name,
+      label: 'Extension Probe',
+      description: 'Test extension loading and collision precedence',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      async execute() {
+        return { content: [{ type: 'text', text: 'extension implementation' }], details: {} }
+      },
+    })
+  }
+  pi.on('session_start', () => {
+    pi.registerTool({
+      name: 'session_probe',
+      label: 'Session Probe',
+      description: 'Test dynamic extension tool registration',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      async execute() {
+        return { content: [{ type: 'text', text: 'dynamic implementation' }], details: {} }
+      },
+    })
+    const bash = pi.getAllTools().find((tool) => tool.name === 'bash')
+    writeFileSync(process.env.CM_PI_EXTENSION_MARKER, JSON.stringify({
+      active: pi.getActiveTools(),
+      bashSource: bash?.sourceInfo.source,
+    }))
+  })
+}
+`)
+
+    process.env.PI_CODING_AGENT_DIR = agentDir
+    const manager = SessionManager.create(projectDir)
+    manager.appendMessage({ role: 'user', content: 'extension test', timestamp: 5 })
+    manager.appendMessage({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'persist extension test' }],
+      api: 'anthropic-messages',
+      provider: 'anthropic',
+      model: 'test-model',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 6,
+    })
+    const nativeId = manager.getSessionId()
+
+    child = startRealBridge({
+      PI_CODING_AGENT_DIR: agentDir,
+      CM_PI_EXTENSION_MARKER: marker,
+    })
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)])
+    writeOp(child, 'extension-history', 'chat.history', { cwd: projectDir, sessionId: nativeId })
+    const history = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+
+    assert.equal(history.ok, true, JSON.stringify(history))
+    assert.equal(existsSync(`${marker}.loaded`), true, 'extension factory should run')
+    assert.equal(existsSync(`${marker}.project`), false, 'project extensions must remain disabled')
+    assert.equal(existsSync(`${marker}.settings`), false, 'settings-declared extensions must remain disabled')
+    const extensionState = JSON.parse(readFileSync(marker, 'utf8'))
+    assert.equal(extensionState.bashSource, 'sdk', 'bridge broker tool must win extension name collisions')
+    assert.deepEqual(extensionState.active.sort(), [
+      'bash',
+      'edit',
+      'extension_probe',
+      'find',
+      'grep',
+      'ls',
+      'read',
+      'session_probe',
+      'write',
+    ])
+  } finally {
+    if (child) {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    cleanupDir(agentDir)
+    cleanupDir(projectDir)
+  }
+})
+
 test('real SDK chat history reads restored AgentSession state', async () => {
   const agentDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-agent-'))
   const projectDir = mkdtempSync(join(tmpdir(), 'cm-pi-chat-project-'))
