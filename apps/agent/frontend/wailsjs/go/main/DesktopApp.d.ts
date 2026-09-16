@@ -9,6 +9,8 @@ export function ConfigPath():Promise<string>;
 
 export function GetConfig():Promise<agent.Config>;
 
+export function ListPiApprovalReviewerModels():Promise<Array<main.PiReviewerModelOption>>;
+
 export function LogPath():Promise<string>;
 
 export function SaveConfig(arg1:agent.Config):Promise<void>;

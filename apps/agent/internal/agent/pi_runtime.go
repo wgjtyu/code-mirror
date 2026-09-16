@@ -45,7 +45,8 @@ const (
 	// piStopGrace bounds how long Stop waits for the child to exit naturally
 	// after stdin EOF before killing it, so the sidecar's finally {disposeAll}
 	// has a bounded window to run cleanup.
-	piStopGrace = 10 * time.Second
+	piStopGrace             = 10 * time.Second
+	piModelCatalogOperation = "model.catalog"
 	// piStopTimeout bounds how long Stop waits for reap after a kill.
 	piStopTimeout = 5 * time.Second
 	// piHungGrace bounds how long the supervisor waits after a request is
@@ -370,6 +371,7 @@ type PiRuntime struct {
 	eventRestoring      map[string]uint64
 	nextEventSubscriber uint64
 	nextEventRequest    uint64
+	nextLocalRequest    uint64
 
 	// Reverse tool requests and approval state are generation-scoped and guarded
 	// by mu. Durable session rules are intentionally not generation-scoped.
@@ -2544,6 +2546,39 @@ func (r *PiRuntime) supportsModelSelection() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.caps != nil && r.caps.ModelSelection
+}
+
+// ListModels returns the configured Pi model catalog for local Agent settings.
+// It uses an internal sidecar operation that requires no chat session and is
+// never exposed through the Cloud coding-agent protocol.
+func (r *PiRuntime) ListModels(ctx context.Context) ([]protocol.PiModel, error) {
+	r.mu.Lock()
+	if r.state != PiStateReady || r.caps == nil || !r.caps.ModelCatalog {
+		r.mu.Unlock()
+		return nil, errors.New("pi model catalog is unavailable")
+	}
+	r.nextLocalRequest++
+	requestID := fmt.Sprintf("local.model.catalog.%d", r.nextLocalRequest)
+	r.mu.Unlock()
+
+	frame, err := r.writeRequest(ctx, requestID, piModelCatalogOperation, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list Pi models: %w", err)
+	}
+	if frame.Kind != "result" || !frame.Ok || frame.Status != http.StatusOK {
+		return nil, errors.New("pi model catalog is unavailable")
+	}
+	var result protocol.PiModelListResult
+	if hasDuplicateJSONKeys(frame.Body) {
+		return nil, errors.New("pi model catalog response is invalid")
+	}
+	if err := decodeJSONExact(&result, frame.Body); err != nil {
+		return nil, errors.New("pi model catalog response is invalid")
+	}
+	if err := result.Validate(); err != nil || result.Current != nil {
+		return nil, errors.New("pi model catalog response is invalid")
+	}
+	return append([]protocol.PiModel(nil), result.Models...), nil
 }
 
 func (r *PiRuntime) supportsToolApprovals() bool {

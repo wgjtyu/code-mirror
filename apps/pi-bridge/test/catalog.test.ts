@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { SidecarSessionCatalog, activeKey } from '../dist/main.js'
+import { PiBridge, SidecarSessionCatalog, activeKey } from '../dist/main.js'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -220,6 +220,28 @@ test('regenerateSessionName persists the generated name in Pi session metadata',
     await catalog.disposeAll()
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('modelCatalog returns the refreshed configured models without requiring a session', async () => {
+  const catalog = new SidecarSessionCatalog()
+  catalog.setModelRuntimeReload(async () => ({
+    getAvailableSnapshot: () => [
+      { provider: 'provider-b', id: 'model-2', name: 'Model Two', contextWindow: 8192, maxTokens: 1024, reasoning: true },
+      { provider: 'provider-a', id: 'model-1', name: 'Model One', contextWindow: 4096, maxTokens: 512, reasoning: false },
+    ],
+  }))
+
+  const expected = {
+    models: [
+      { providerId: 'provider-b', modelId: 'model-2', name: 'Model Two', contextWindow: 8192, maxOutputTokens: 1024, reasoning: true },
+      { providerId: 'provider-a', modelId: 'model-1', name: 'Model One', contextWindow: 4096, maxOutputTokens: 512, reasoning: false },
+    ],
+    current: null,
+  }
+  assert.deepEqual(await catalog.modelCatalog({}), expected)
+  const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+  assert.deepEqual(await bridge.handle('model.catalog', {}), { status: 200, ok: true, body: expected })
+  assert.equal((await bridge.handle('model.catalog', { sessionId: 'forged' })).status, 400)
 })
 
 test('approvalReview uses the configured independent model and returns strict tri-state JSON', async () => {

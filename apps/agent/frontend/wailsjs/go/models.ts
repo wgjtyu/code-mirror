@@ -40,7 +40,26 @@ export namespace agent {
 }
 
 export namespace main {
+
+	export class PiReviewerModelOption {
+	    providerId: string;
+	    providerName?: string;
+	    modelId: string;
+	    name?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new PiReviewerModelOption(source);
+	    }
 	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.providerId = source["providerId"];
+	        this.providerName = source["providerName"];
+	        this.modelId = source["modelId"];
+	        this.name = source["name"];
+	    }
+	}
+
 	export class UpdateCheckResult {
 	    status: string;
 	

@@ -95,6 +95,7 @@ export type SidecarOperation =
   | 'chat.subscribe'
   | 'chat.unsubscribe'
   | 'model.list'
+  | 'model.catalog'
   | 'model.set'
   | 'approval.review'
   | 'diagnostics.capabilities'
@@ -1414,6 +1415,14 @@ export class SidecarSessionCatalog {
     return { canceled: true }
   }
 
+  async modelCatalog(params: { signal?: AbortSignal }): Promise<{ models: PiModelResult[]; current: null }> {
+    if (params.signal?.aborted) throw new Error('model catalog canceled')
+    const snapshot = await this.catalogSnapshot(null)
+    if (!snapshot) throw new Error('model runtime unavailable')
+    if (params.signal?.aborted) throw new Error('model catalog canceled')
+    return { models: sanitizeModels(snapshot), current: null }
+  }
+
   async modelList(params: { sessionId: string; cwd: string; signal?: AbortSignal }): Promise<{ models: PiModelResult[]; current: PiModelRef | null }> {
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (params.signal?.aborted) throw new Error('model list canceled')
@@ -2080,6 +2089,11 @@ export class PiBridge {
           const cwd = typeof params.cwd === 'string' ? params.cwd : ''
           if (!sessionId || !cwd) return { status: 400, ok: false, body: { error: 'cwd and sessionId are required' } }
           return { status: 200, ok: true, body: await this.catalog.modelList({ sessionId, cwd, signal }) }
+        }
+        case 'model.catalog': {
+          if (!this.caps.modelCatalog) return { status: 501, ok: false, body: { error: 'model catalog unavailable' } }
+          if (!hasExactKeys(params, [])) return { status: 400, ok: false, body: { error: 'invalid model.catalog params' } }
+          return { status: 200, ok: true, body: await this.catalog.modelCatalog({ signal }) }
         }
         case 'approval.review': {
           if (!this.caps.modelInvocation) return { status: 501, ok: false, body: { error: 'model invocation unavailable' } }
@@ -2870,23 +2884,24 @@ function isCancelFrame(value: unknown): value is CancelFrame {
 // scan remain residual local-memory risks that are bounded elsewhere (request
 // body limits, MAX_LINE_BYTES) but not eliminated.
 const MAX_PENDING_REQUESTS = 64
-const MAX_CONCURRENT_APPROVAL_REVIEWS = 4
+const MAX_CONCURRENT_SIDE_REQUESTS = 4
 
 // readLines reads stdio v2 frames. Ordinary requests are dispatched through a
 // serialized promise chain (one at a time) so catalog mutations are not
-// concurrent. The bounded approval.review exception runs beside the active chat
-// request because that request is blocked on the tool result being reviewed.
-// Each request carries its own AbortController registered by id. Cancel frames
-// abort the matching controller immediately. The returned promise resolves only
-// after both the queue and concurrent reviews drain.
+// concurrent. Bounded approval.review and read-only model.catalog operations
+// run beside the active chat request: approval review would otherwise deadlock,
+// while settings catalog reads must not time out behind a long prompt. Each
+// request carries its own AbortController registered by id. Cancel frames abort
+// the matching controller immediately. The returned promise resolves only after
+// both the queue and concurrent operations drain.
 export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBroker, input: Readable = stdin, write: (frame: Frame) => Promise<void> = writeFrame): Promise<void> {
     const rl = createInterface({ input, terminal: false, crlfDelay: Infinity })
   const controllers = new Map<string, AbortController>()
   let queue: Promise<void> = Promise.resolve()
   const running = new AbortController()
   const pending = { count: 0 }
-  const approvalReviews = new Set<Promise<void>>()
-  let approvalReviewError: unknown
+  const concurrentOperations = new Set<Promise<void>>()
+  let concurrentOperationError: unknown
     let readFailed = false
     try {
   for await (const line of rl) {
@@ -2941,8 +2956,9 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
         await write({ kind: 'error', id: parsed.id, error: 'too many pending requests' })
       continue
     }
-    if (parsed.operation === 'approval.review' && approvalReviews.size >= MAX_CONCURRENT_APPROVAL_REVIEWS) {
-      await writeResultFrame(parsed.id, false, 503, { error: 'approval reviewer busy' }, write)
+    const runsConcurrently = parsed.operation === 'approval.review' || parsed.operation === 'model.catalog'
+    if (runsConcurrently && concurrentOperations.size >= MAX_CONCURRENT_SIDE_REQUESTS) {
+      await writeResultFrame(parsed.id, false, 503, { error: 'concurrent operation limit reached' }, write)
       continue
     }
     const controller = new AbortController()
@@ -2951,11 +2967,10 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
     const id = parsed.id
     const op = parsed.operation
     const params = (parsed.params ?? {}) as Record<string, unknown>
-    if (op === 'approval.review') {
-      // Approval review must bypass the serialized request queue: chat.prompt
-      // is waiting for this tool result, so queueing the reviewer behind that
-      // prompt would deadlock. Reviews are separately bounded above.
-      const review = (async () => {
+    if (runsConcurrently) {
+      // Approval review and the read-only settings catalog bypass the serialized
+      // request queue. They are separately bounded above.
+      const operation = (async () => {
         try {
           if (controller.signal.aborted) {
             await write({ kind: 'result', id, ok: false, status: 499, body: { error: 'canceled' } })
@@ -2974,12 +2989,12 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
           }
         }
       })()
-      approvalReviews.add(review)
-      void review.then(
-        () => approvalReviews.delete(review),
+      concurrentOperations.add(operation)
+      void operation.then(
+        () => concurrentOperations.delete(operation),
         (error) => {
-          approvalReviews.delete(review)
-          approvalReviewError = error
+          concurrentOperations.delete(operation)
+          concurrentOperationError = error
           running.abort()
           rl.close()
         },
@@ -3034,11 +3049,11 @@ export async function readLines(bridge: Pick<PiBridge, 'handle'>, broker: ToolBr
         // cancellation-result write failure from the execution queue.
         if (readFailed) {
           await queue.catch(() => undefined)
-          await Promise.allSettled([...approvalReviews])
+          await Promise.allSettled([...concurrentOperations])
         } else {
           await queue
-          await Promise.all([...approvalReviews])
-          if (approvalReviewError) throw approvalReviewError
+          await Promise.all([...concurrentOperations])
+          if (concurrentOperationError) throw concurrentOperationError
         }
     }
 }

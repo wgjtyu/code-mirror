@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Navigate, Route, Routes } from "react-router";
-import { CheckForUpdate, ConfigPath, GetConfig, LogPath, SaveConfig, SetWindowFocused, Status, Version } from "../wailsjs/go/main/DesktopApp";
+import { CheckForUpdate, ConfigPath, GetConfig, ListPiApprovalReviewerModels, LogPath, SaveConfig, SetWindowFocused, Status, Version } from "../wailsjs/go/main/DesktopApp";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { emptyConfig } from "./constants";
 import { DashboardPage } from "./pages/DashboardPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import type { AgentConfig, AgentStatus, MessageState, PiRuntimeStatus, UpdateProgress } from "./types";
+import type { AgentConfig, AgentStatus, MessageState, PiReviewerModelOption, PiRuntimeStatus, UpdateProgress } from "./types";
 import { safeURLHost, isClearingDeviceCredential, CLEAR_CREDENTIAL_CONFIRM_MESSAGE } from "./utils/config";
 
 export function App() {
@@ -19,6 +19,11 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [message, setMessage] = useState<MessageState | null>(null);
+  const [reviewerModels, setReviewerModels] = useState<PiReviewerModelOption[]>([]);
+  const [reviewerModelsLoading, setReviewerModelsLoading] = useState(false);
+  const [reviewerModelsError, setReviewerModelsError] = useState("");
+  const [reviewerModelsRevision, setReviewerModelsRevision] = useState(0);
+  const reviewerModelsRequest = useRef(0);
 
   const [updating, setUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
@@ -38,6 +43,36 @@ export function App() {
     setUpdateProgress(progress);
     if (progress.stage === "error") setUpdating(false);
   }), []);
+
+  const piRuntime = status.piRuntime as PiRuntimeStatus | undefined;
+  const piReviewerCatalogAvailable = Boolean(
+    (config.backendKind === "pi" || config.backendKind === "hybrid")
+      && piRuntime?.state === "ready"
+      && piRuntime.capabilities?.modelCatalog
+      && piRuntime.capabilities?.modelInvocation,
+  );
+
+  useEffect(() => {
+    const request = ++reviewerModelsRequest.current;
+    if (!piReviewerCatalogAvailable) {
+      setReviewerModels([]);
+      setReviewerModelsLoading(false);
+      setReviewerModelsError("");
+      return;
+    }
+    setReviewerModelsLoading(true);
+    setReviewerModelsError("");
+    void ListPiApprovalReviewerModels().then((models) => {
+      if (reviewerModelsRequest.current !== request) return;
+      setReviewerModels([...models].sort((a, b) => a.providerId.localeCompare(b.providerId) || a.modelId.localeCompare(b.modelId)));
+    }).catch((error) => {
+      if (reviewerModelsRequest.current !== request) return;
+      setReviewerModels([]);
+      setReviewerModelsError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (reviewerModelsRequest.current === request) setReviewerModelsLoading(false);
+    });
+  }, [piReviewerCatalogAvailable, reviewerModelsRevision]);
 
   useEffect(() => {
     function handleFocus() {
@@ -147,8 +182,6 @@ export function App() {
   const runtimeAvailable = status.runtimeAvailable !== false;
   const opencodeServes = Array.isArray(status.opencodeServes) ? status.opencodeServes : [];
 
-  const piRuntime = status.piRuntime as PiRuntimeStatus | undefined;
-
   const dashboardProps = {
     cloudHost,
     config,
@@ -182,6 +215,11 @@ export function App() {
     updating,
     updateProgress,
     checkForUpdate,
+    reviewerModels,
+    reviewerModelsLoading,
+    reviewerModelsError,
+    piReviewerCatalogAvailable,
+    reloadReviewerModels: () => setReviewerModelsRevision((revision) => revision + 1),
   };
 
   return (

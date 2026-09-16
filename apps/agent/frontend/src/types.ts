@@ -14,6 +14,13 @@ export type AgentConfig = {
    piApprovalReviewerModelId: string;
  };
 
+export type PiReviewerModelOption = {
+  providerId: string;
+  providerName?: string;
+  modelId: string;
+  name?: string;
+};
+
 export type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting" | "invalid_config";
 
 export type UpdateProgress = {

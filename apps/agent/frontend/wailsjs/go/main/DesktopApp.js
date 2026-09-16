@@ -14,6 +14,10 @@ export function GetConfig() {
   return window['go']['main']['DesktopApp']['GetConfig']();
 }
 
+export function ListPiApprovalReviewerModels() {
+  return window['go']['main']['DesktopApp']['ListPiApprovalReviewerModels']();
+}
+
 export function LogPath() {
   return window['go']['main']['DesktopApp']['LogPath']();
 }

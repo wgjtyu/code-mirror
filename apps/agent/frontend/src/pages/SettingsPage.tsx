@@ -1,7 +1,7 @@
 import type { Dispatch, FormEvent, SetStateAction } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConnectionCard } from "../components/ConnectionCard";
-import type { AgentConfig, ConnectionStatus, MessageState, UpdateProgress } from "../types";
+import type { AgentConfig, ConnectionStatus, MessageState, PiReviewerModelOption, UpdateProgress } from "../types";
 
 export type SettingsPageProps = {
   cloudHost: string;
@@ -22,11 +22,21 @@ export type SettingsPageProps = {
   updating: boolean;
   updateProgress: UpdateProgress | null;
   checkForUpdate: () => Promise<void>;
+  reviewerModels: PiReviewerModelOption[];
+  reviewerModelsLoading: boolean;
+  reviewerModelsError: string;
+  piReviewerCatalogAvailable: boolean;
+  reloadReviewerModels: () => void;
 };
 
 export function SettingsPage(props: SettingsPageProps) {
-  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate } = props;
+  const { config, configured, connectionReady, connectionStatus, runtimeAvailable, cloudHost, message, reloading, reload, save, saving, setConfig, setWorkspaceRoots, version, workspaceRoots, updating, updateProgress, checkForUpdate, reviewerModels, reviewerModelsLoading, reviewerModelsError, piReviewerCatalogAvailable, reloadReviewerModels } = props;
   const navigate = useNavigate();
+  const providers = reviewerModels.filter((model, index) => reviewerModels.findIndex((candidate) => candidate.providerId === model.providerId) === index);
+  const providerModels = reviewerModels.filter((model) => model.providerId === config.piApprovalReviewerProviderId);
+  const configuredProviderAvailable = providers.some((model) => model.providerId === config.piApprovalReviewerProviderId);
+  const configuredModelAvailable = providerModels.some((model) => model.modelId === config.piApprovalReviewerModelId);
+  const reviewerSelectDisabled = !config.piApprovalReviewerEnabled || reviewerModelsLoading || !piReviewerCatalogAvailable || reviewerModels.length === 0;
 
   async function cancel() {
     await reload();
@@ -118,29 +128,58 @@ export function SettingsPage(props: SettingsPageProps) {
                   <input
                     type="checkbox"
                     checked={config.piApprovalReviewerEnabled}
-                    onChange={(event) => setConfig({ ...config, piApprovalReviewerEnabled: event.target.checked })}
+                    disabled={!config.piApprovalReviewerEnabled && (reviewerModelsLoading || !piReviewerCatalogAvailable || reviewerModels.length === 0)}
+                    onChange={(event) => {
+                      const enabled = event.target.checked;
+                      const selectedAvailable = reviewerModels.some((model) => model.providerId === config.piApprovalReviewerProviderId && model.modelId === config.piApprovalReviewerModelId);
+                      const fallback = reviewerModels[0];
+                      setConfig({
+                        ...config,
+                        piApprovalReviewerEnabled: enabled,
+                        piApprovalReviewerProviderId: enabled && !selectedAvailable && fallback ? fallback.providerId : config.piApprovalReviewerProviderId,
+                        piApprovalReviewerModelId: enabled && !selectedAvailable && fallback ? fallback.modelId : config.piApprovalReviewerModelId,
+                      });
+                    }}
                   />{" "}
                   Enable LLM approval review
                 </span>
               </label>
               <label className="field">
-                <span>Reviewer Provider ID</span>
-                <input
+                <span>Reviewer Provider</span>
+                <select
                   value={config.piApprovalReviewerProviderId}
-                  onChange={(event) => setConfig({ ...config, piApprovalReviewerProviderId: event.target.value })}
-                  placeholder="anthropic"
-                  disabled={!config.piApprovalReviewerEnabled}
-                />
+                  onChange={(event) => {
+                    const providerId = event.target.value;
+                    const firstModel = reviewerModels.find((model) => model.providerId === providerId);
+                    setConfig({ ...config, piApprovalReviewerProviderId: providerId, piApprovalReviewerModelId: firstModel?.modelId ?? "" });
+                  }}
+                  disabled={reviewerSelectDisabled}
+                >
+                  {!config.piApprovalReviewerProviderId && <option value="">Select a provider</option>}
+                  {config.piApprovalReviewerProviderId && !configuredProviderAvailable && <option value={config.piApprovalReviewerProviderId}>{config.piApprovalReviewerProviderId} (unavailable)</option>}
+                  {providers.map((model) => <option key={model.providerId} value={model.providerId}>{model.providerName ? `${model.providerName} (${model.providerId})` : model.providerId}</option>)}
+                </select>
               </label>
               <label className="field">
-                <span>Reviewer Model ID</span>
-                <input
+                <span>Reviewer Model</span>
+                <select
                   value={config.piApprovalReviewerModelId}
                   onChange={(event) => setConfig({ ...config, piApprovalReviewerModelId: event.target.value })}
-                  placeholder="claude-sonnet-4-5"
-                  disabled={!config.piApprovalReviewerEnabled}
-                />
+                  disabled={reviewerSelectDisabled || !config.piApprovalReviewerProviderId}
+                >
+                  {!config.piApprovalReviewerModelId && <option value="">Select a model</option>}
+                  {config.piApprovalReviewerModelId && !configuredModelAvailable && <option value={config.piApprovalReviewerModelId}>{config.piApprovalReviewerModelId} (unavailable)</option>}
+                  {providerModels.map((model) => <option key={`${model.providerId}/${model.modelId}`} value={model.modelId}>{model.name ? `${model.name} (${model.modelId})` : model.modelId}</option>)}
+                </select>
               </label>
+              <div className="actions">
+                <button type="button" className="secondary" onClick={reloadReviewerModels} disabled={reviewerModelsLoading || !piReviewerCatalogAvailable}>
+                  {reviewerModelsLoading ? "Loading models..." : "Reload models"}
+                </button>
+              </div>
+              {!reviewerModelsLoading && reviewerModelsError && <p className="message error">Could not load Pi models: {reviewerModelsError}</p>}
+              {!reviewerModelsLoading && !reviewerModelsError && !piReviewerCatalogAvailable && <p className="message">Start a Pi runtime with model invocation support to select a reviewer.</p>}
+              {!reviewerModelsLoading && piReviewerCatalogAvailable && reviewerModels.length === 0 && <p className="message">No configured Pi models are available.</p>}
             </div>
           </section>
         )}

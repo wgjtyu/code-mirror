@@ -599,7 +599,7 @@ test('tool broker settles asynchronous shared-writer failures without retaining 
     canceledBroker.shutdown()
 })
 
-test('readLines runs bounded approval review outside the serialized chat request queue', async () => {
+test('readLines runs bounded reviewer and model catalog operations outside the serialized chat request queue', async () => {
     const input = new PassThrough()
     const written: Frame[] = []
     let releaseChat!: () => void
@@ -613,8 +613,9 @@ test('readLines runs bounded approval review outside the serialized chat request
             chatFinished = true
             return { ok: true, status: 200, body: { accepted: true } }
         }
-        assert.equal(operation, 'approval.review')
-        return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v1' } }
+        if (operation === 'approval.review') return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v1' } }
+        assert.equal(operation, 'model.catalog')
+        return { ok: true, status: 200, body: { models: [], current: null } }
     } }
     const broker = new ToolBroker()
     const reading = readLines(bridge, broker, input, async (frame) => { written.push(frame) })
@@ -622,6 +623,8 @@ test('readLines runs bounded approval review outside the serialized chat request
     await waitFor(() => chatStarted)
     input.write(JSON.stringify({ type: 'request', id: 'review', operation: 'approval.review', params: {} }) + '\n')
     await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'review'))
+    input.write(JSON.stringify({ type: 'request', id: 'catalog', operation: 'model.catalog', params: {} }) + '\n')
+    await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'catalog'))
     assert.equal(chatFinished, false)
     releaseChat()
     await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'chat'))

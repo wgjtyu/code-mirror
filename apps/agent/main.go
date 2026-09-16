@@ -60,6 +60,13 @@ type UpdateCheckResult struct {
 	Status string `json:"status"`
 }
 
+type PiReviewerModelOption struct {
+	ProviderID   string `json:"providerId"`
+	ProviderName string `json:"providerName,omitempty"`
+	ModelID      string `json:"modelId"`
+	Name         string `json:"name,omitempty"`
+}
+
 func NewDesktopApp(logger *zap.Logger, logPath string) *DesktopApp {
 	if logger == nil {
 		logger = zap.L()
@@ -197,6 +204,30 @@ func (a *DesktopApp) GetConfig() agent.Config {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.config
+}
+
+func (a *DesktopApp) ListPiApprovalReviewerModels() ([]PiReviewerModelOption, error) {
+	a.mu.Lock()
+	ctx := a.ctx
+	router := a.router
+	a.mu.Unlock()
+	if ctx == nil || router == nil {
+		return nil, fmt.Errorf("Pi runtime is unavailable")
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	models, err := router.ListPiModels(requestCtx)
+	if err != nil {
+		return nil, err
+	}
+	options := make([]PiReviewerModelOption, len(models))
+	for i, model := range models {
+		options[i] = PiReviewerModelOption{
+			ProviderID: model.ProviderID, ProviderName: model.ProviderName,
+			ModelID: model.ModelID, Name: model.Name,
+		}
+	}
+	return options, nil
 }
 
 func (a *DesktopApp) SaveConfig(config agent.Config) error {

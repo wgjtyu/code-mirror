@@ -664,6 +664,38 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 	}
 }
 
+func TestPiRuntimeListsLocalModelCatalogWithoutSession(t *testing.T) {
+	rt, sink, _ := newPiToolTestRuntime(t, t.TempDir(), filepath.Join(t.TempDir(), "state.db"))
+	rt.mu.Lock()
+	rt.caps.ModelCatalog = true
+	rt.mu.Unlock()
+
+	type outcome struct {
+		models []protocol.PiModel
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		models, err := rt.ListModels(context.Background())
+		done <- outcome{models: models, err: err}
+	}()
+	line := nextPiToolLine(t, sink)
+	var request struct {
+		ID        string         `json:"id"`
+		Operation string         `json:"operation"`
+		Params    map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(line, &request); err != nil || request.ID == "" || request.Operation != piModelCatalogOperation || len(request.Params) != 0 {
+		t.Fatalf("model catalog request = %s, %v", line, err)
+	}
+	body, _ := json.Marshal(protocol.PiModelListResult{Models: []protocol.PiModel{{ProviderID: "provider-a", ProviderName: "Provider A", ModelID: "model-1", Name: "Model One"}}})
+	rt.deliverPending(request.ID, piFrame{Kind: "result", ID: request.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+	result := <-done
+	if result.err != nil || len(result.models) != 1 || result.models[0].ProviderID != "provider-a" || result.models[0].ModelID != "model-1" {
+		t.Fatalf("model catalog = %+v, %v", result.models, result.err)
+	}
+}
+
 func TestPiRuntimeModelInvocationCapabilityMatchesProtocol(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

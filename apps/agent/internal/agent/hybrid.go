@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -120,6 +121,21 @@ func (rt *BackendRouter) PiStatus() PiRuntimeStatus {
 		return PiRuntimeStatus{State: PiStateStopped}
 	}
 	return rt.pi.Status()
+}
+
+// ListPiModels safely keeps the router generation alive while the local
+// desktop settings UI reads the Pi model catalog.
+func (rt *BackendRouter) ListPiModels(ctx context.Context) ([]protocol.PiModel, error) {
+	rt.mu.Lock()
+	if rt.stopped || rt.pi == nil {
+		rt.mu.Unlock()
+		return nil, errors.New("pi runtime is unavailable")
+	}
+	rt.active++
+	pi := rt.pi
+	rt.mu.Unlock()
+	defer rt.decrementActive()
+	return pi.ListModels(ctx)
 }
 
 // Handle dispatches a tunnel request to the correct backend.
