@@ -153,7 +153,7 @@ func writeScript(t *testing.T, body string) string {
 }
 
 func readyFrame() string {
-	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v9","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":false,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v9"}}`
+	return `{"kind":"ready","version":"v22.19.0","protocolVersion":"pi-bridge.v9","sdkVersion":"0.84.1","capabilities":{"health":true,"chat":true,"events":true,"direct":false,"modelCatalog":true,"modelSelection":true,"modelInvocation":true,"readOnlyTools":true,"workspaceMutationTools":true,"toolApprovals":true,"projects":true,"sessionCatalog":true,"sessionCreate":true,"sessionClose":true,"multiProject":true,"sdkPackage":"@earendil-works/pi-coding-agent","sdkVersion":"0.84.1","protocolVersion":"pi-bridge.v9"}}`
 }
 
 func TestFakeBridgeReadyHandshake(t *testing.T) {
@@ -601,7 +601,7 @@ func TestPiRuntimeReadyVersionHandshake(t *testing.T) {
 			SDKVersion:      piExpectedSDKVersion,
 			Capabilities: &PiRuntimeCapabilities{
 				Health: true, Chat: true, Events: true, Direct: false,
-				ModelCatalog: true, ModelSelection: true, ModelInvocation: false, ReadOnlyTools: true, Projects: true, SessionCatalog: true,
+				ModelCatalog: true, ModelSelection: true, ModelInvocation: true, ReadOnlyTools: true, Projects: true, SessionCatalog: true,
 				WorkspaceMutationTools: true, ToolApprovals: true,
 				SessionCreate: true, SessionClose: true, MultiProject: true,
 				SDKPackage: piSDKPackage, SDKVersion: piExpectedSDKVersion,
@@ -664,8 +664,38 @@ func TestPiRuntimeAcceptsV5WithoutToolCapability(t *testing.T) {
 	}
 }
 
+func TestPiRuntimeModelInvocationCapabilityMatchesProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		protocolVersion string
+		modelInvocation bool
+		wantValid       bool
+	}{
+		{name: "v9 advertises invocation", protocolVersion: piProtocolVersion, modelInvocation: true, wantValid: true},
+		{name: "older v9 omits invocation", protocolVersion: piProtocolVersion, modelInvocation: false, wantValid: true},
+		{name: "v8 has no invocation", protocolVersion: piBrokerProtocolVersion, modelInvocation: false, wantValid: true},
+		{name: "v8 cannot advertise invocation", protocolVersion: piBrokerProtocolVersion, modelInvocation: true, wantValid: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.ReplaceAll(readyFrame(), piProtocolVersion, tc.protocolVersion)
+			if !tc.modelInvocation {
+				raw = strings.Replace(raw, `"modelInvocation":true`, `"modelInvocation":false`, 1)
+			}
+			frame, err := decodeFrameStrict([]byte(raw))
+			if err != nil {
+				t.Fatalf("decode ready frame: %v", err)
+			}
+			rt := newTestRuntime(t, Config{})
+			if got := rt.validateReadyLocked(frame); got != tc.wantValid {
+				t.Fatalf("validateReadyLocked() = %v, want %v", got, tc.wantValid)
+			}
+		})
+	}
+}
+
 func TestPiRuntimeAcceptsV6WithoutStartupStageFrames(t *testing.T) {
 	legacy := strings.ReplaceAll(readyFrame(), "pi-bridge.v9", "pi-bridge.v6")
+	legacy = strings.Replace(legacy, `"modelInvocation":true`, `"modelInvocation":false`, 1)
 	legacy = strings.ReplaceAll(legacy, `,"workspaceMutationTools":true,"toolApprovals":true`, "")
 	frame, err := decodeFrameStrict([]byte(legacy))
 	if err != nil {

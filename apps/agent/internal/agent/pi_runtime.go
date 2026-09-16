@@ -1571,10 +1571,15 @@ func (r *PiRuntime) validateReadyLocked(frame piFrame) bool {
 	if frame.ProtocolVersion == piProtocolVersion || frame.ProtocolVersion == piBrokerProtocolVersion {
 		brokerCapsOK = caps.WorkspaceMutationTools && caps.ToolApprovals
 	}
+	// v9 introduced optional direct model invocation for the approval reviewer.
+	// Keep accepting an older v9 bridge that advertises false; the broker will
+	// then fail closed to human approval. Older protocol versions must never
+	// advertise the capability because they do not define approval.review.
+	modelInvocationOK := !caps.ModelInvocation || frame.ProtocolVersion == piProtocolVersion
 	return protocolOK &&
 		frame.SDKVersion == piExpectedSDKVersion &&
 		caps.Health == true && caps.Chat == true && caps.Events == true && caps.Direct == false &&
-		modelCapsOK && caps.ModelInvocation == false && toolCapsOK && brokerCapsOK &&
+		modelCapsOK && modelInvocationOK && toolCapsOK && brokerCapsOK &&
 		caps.Projects == true && caps.SessionCatalog == true && caps.SessionCreate == true && caps.SessionClose == true && caps.MultiProject == true &&
 		caps.SDKPackage == piSDKPackage &&
 		caps.SDKVersion == piExpectedSDKVersion &&
