@@ -425,6 +425,48 @@ func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 	}
 }
 
+func TestPiToolBrokerLLMReviewerInvalidResponseIsRecorded(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	enablePiTestReviewer(t, rt)
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	target := filepath.Join(t.TempDir(), "invalid-review.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_invalid", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "requires user review"}})
+	line := nextPiToolLine(t, sink)
+	var reviewRequest struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(line, &reviewRequest); err != nil || reviewRequest.ID == "" {
+		t.Fatalf("review request = %s, %v", line, err)
+	}
+	body, _ := json.Marshal(map[string]string{"error": "reviewer_invalid_response"})
+	rt.deliverPending(reviewRequest.ID, piFrame{Kind: "result", ID: reviewRequest.ID, Ok: false, Status: http.StatusBadGateway, Body: body}, 1)
+	approval := waitPiApproval(t, rt)
+	if approval.ReviewerFeedback != "" {
+		t.Fatalf("reviewer error leaked as model feedback: %q", approval.ReviewerFeedback)
+	}
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
+		t.Fatalf("result after invalid review = %#v", result)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	if item := history.Items[0]; item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_invalid_response" {
+		t.Fatalf("invalid reviewer history = %+v", item)
+	}
+}
+
 func TestPiToolBrokerLLMReviewerUsesConfiguredTimeout(t *testing.T) {
 	root := t.TempDir()
 	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))

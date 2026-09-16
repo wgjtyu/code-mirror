@@ -248,6 +248,7 @@ test('approvalReview uses the configured independent model and accepts only allo
   const root = mkdtempSync(join(tmpdir(), 'cm-pi-approval-review-'))
   let reviewContext: unknown
   let reviewHeaders: Record<string, string | null> | undefined
+  let reviewerMaxTokens: number | undefined
   let reviewerResponse = '{"decision":"allow","reason":"Matches the requested test run."}'
   const manager = {
     getSessionId: () => 'native_review',
@@ -274,9 +275,10 @@ test('approvalReview uses the configured independent model and accepts only allo
       model: primary,
       modelRuntime: {
         getAvailableSnapshot: () => [reviewer],
-        completeSimple: async (model: unknown, context: unknown, options?: { transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }) => {
+        completeSimple: async (model: unknown, context: unknown, options?: { maxTokens?: number; transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }) => {
           assert.equal(model, reviewer)
           reviewContext = context
+          reviewerMaxTokens = options?.maxTokens
           reviewHeaders = await options?.transformHeaders?.({ existing: 'header' })
           return { content: [{ type: 'text', text: reviewerResponse }] }
         },
@@ -301,6 +303,7 @@ test('approvalReview uses the configured independent model and accepts only allo
     assert.match(JSON.stringify(reviewContext), /decision must be allow or escalate/i)
     assert.doesNotMatch(JSON.stringify(reviewContext), /decision must be allow, reject/i)
     assert.match(JSON.stringify(reviewContext), /Run the focused tests/)
+    assert.equal(reviewerMaxTokens, 1024)
     assert.deepEqual(reviewHeaders, { existing: 'header', 'x-opencode-session': 'native_review' })
     assert.equal(extensionRunner.getModel(), primary, 'reviewer model context must be restored after header hooks')
 
@@ -319,6 +322,12 @@ test('approvalReview uses the configured independent model and accepts only allo
     }), /invalid decision/)
 
     const bridge = new PiBridge('0.84.1', '@earendil-works/pi-coding-agent', catalog, true)
+    const invalidResponse = await bridge.handle('approval.review', {
+      cwd: root, sessionId: 'native_review', providerId: 'review-provider', modelId: 'review-model',
+      tool: 'bash', command: 'npm test -- focused', policy: 'balanced-v2',
+    })
+    assert.deepEqual(invalidResponse, { status: 502, ok: false, body: { error: 'reviewer_invalid_response' } })
+
     const legacyPolicy = await bridge.handle('approval.review', {
       cwd: root, sessionId: 'native_review', providerId: 'review-provider', modelId: 'review-model',
       tool: 'bash', command: 'npm test -- focused', policy: 'balanced-v1',

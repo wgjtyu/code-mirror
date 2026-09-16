@@ -586,6 +586,12 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 		return "", "", err
 	}
 	if frame.Kind != "result" || !frame.Ok || frame.Status != http.StatusOK || len(frame.Body) == 0 {
+		var failure struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(frame.Body, &failure) == nil && failure.Error == "reviewer_invalid_response" {
+			return "", "", errors.New(failure.Error)
+		}
 		return "", "", errors.New("reviewer_failed")
 	}
 	var result piApprovalReviewResult

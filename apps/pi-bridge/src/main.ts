@@ -190,6 +190,10 @@ class ModelOperationError extends Error {
   }
 }
 
+class ApprovalReviewResponseError extends Error {
+  readonly code = 'reviewer_invalid_response'
+}
+
 interface ActiveEntry {
   runtime: AgentSessionRuntimeLike
   nativeId: string
@@ -459,27 +463,27 @@ function normalizeGeneratedSessionName(response: unknown): string {
 }
 
 function parseApprovalReviewResponse(response: unknown): { decision: 'allow' | 'escalate'; reason: string } {
-  if (!response || typeof response !== 'object') throw new Error('reviewer returned no response')
+  if (!response || typeof response !== 'object') throw new ApprovalReviewResponseError('reviewer returned no response')
   const content = (response as { content?: unknown }).content
-  if (!Array.isArray(content)) throw new Error('reviewer returned no content')
+  if (!Array.isArray(content)) throw new ApprovalReviewResponseError('reviewer returned no content')
   const text = content
     .filter((part): part is { type: 'text'; text: string } => Boolean(part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' && typeof (part as { text?: unknown }).text === 'string'))
     .map((part) => part.text)
     .join('')
     .trim()
-  if (!text || Buffer.byteLength(text, 'utf8') > 2048) throw new Error('reviewer returned invalid content')
+  if (!text || Buffer.byteLength(text, 'utf8') > 2048) throw new ApprovalReviewResponseError('reviewer returned invalid content')
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    throw new Error('reviewer returned invalid JSON')
+    throw new ApprovalReviewResponseError('reviewer returned invalid JSON')
   }
   const record = asRecord(parsed)
   if (!record || !hasExactKeys(record, ['decision', 'reason']) || (record.decision !== 'allow' && record.decision !== 'escalate') || typeof record.reason !== 'string') {
-    throw new Error('reviewer returned invalid decision')
+    throw new ApprovalReviewResponseError('reviewer returned invalid decision')
   }
   const reason = truncateUtf8(record.reason.replace(/\s+/g, ' ').trim(), 1024)
-  if (!reason || reason.includes('\x00')) throw new Error('reviewer returned invalid reason')
+  if (!reason || reason.includes('\x00')) throw new ApprovalReviewResponseError('reviewer returned invalid reason')
   return { decision: record.decision, reason }
 }
 
@@ -1560,7 +1564,7 @@ export class SidecarSessionCatalog {
       }],
     }, {
       signal: params.signal,
-      maxTokens: 180,
+      maxTokens: 1024,
       reasoning: 'off',
       ...(extensionRunner ? {
         transformHeaders: (headers: Record<string, string | null>) => this.reviewerProviderHeaders(entry.runtime.session, model, headers),
@@ -2196,6 +2200,7 @@ export class PiBridge {
       }
     } catch (err) {
       if (err instanceof ModelOperationError) return { status: 409, ok: false, body: { error: err.code } }
+      if (err instanceof ApprovalReviewResponseError) return { status: 502, ok: false, body: { error: err.code } }
       return { status: 500, ok: false, body: { error: (err as Error).message } }
     }
   }
