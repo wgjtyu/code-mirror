@@ -154,6 +154,40 @@ describe("useAccountInteractionEvents", () => {
         expect(accountInteractionCovers("opencode", "dev_background")).toBe(false);
     });
 
+    it("presents actionable Pi approvals from the initial baseline without replaying desktop notifications", async () => {
+        vi.mocked(listPiApprovals).mockResolvedValue({ approvals: [approval], cursor: { epoch, sequence: 1 } });
+        const notify = vi.fn();
+        const discovered = vi.fn();
+        useWebStore.setState({
+            sessionProjectIndex: {
+                pis_background: { deviceId: "dev_pi", projectID: "proj_pi", projectPath: "/workspace/pi" },
+            },
+        });
+        renderHook(() => useAccountInteractionEvents({
+            auth: "authenticated",
+            applyOpencodeInteractionEvent: vi.fn(),
+            notifyPiApprovalRequested: notify,
+            onApprovalDiscovered: discovered,
+        }));
+
+        act(() => sources[0].dispatchEvent(message("scope_replaced", {
+            scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }],
+        })));
+        act(() => sources[0].dispatchEvent(message("pi_approval_index", {
+            backend: "pi",
+            deviceId: "dev_pi",
+            type: "approval-index.replaced",
+            refs: [{ backend: "pi", deviceId: "dev_pi", projectId: "proj_pi", sessionId: "pis_background", pendingCount: 1 }],
+        })));
+
+        await waitFor(() => expect(useWebStore.getState().pendingPiApprovals).toEqual([
+            expect.objectContaining({ id: "pia_background", deviceId: "dev_pi", projectPath: "/workspace/pi" }),
+        ]));
+        expect(notify).not.toHaveBeenCalled();
+        expect(discovered).toHaveBeenCalledOnce();
+        expect(discovered).toHaveBeenCalledWith(expect.objectContaining({ id: "pia_background" }));
+    });
+
     it("loads exact Pi approval details after a replacement index retries a failed snapshot", async () => {
         vi.mocked(listPiApprovals)
             .mockRejectedValueOnce(new Error("offline"))
@@ -203,7 +237,8 @@ describe("useAccountInteractionEvents", () => {
         ]));
         expect(listPiApprovals).toHaveBeenNthCalledWith(2, "dev_pi", "pis_background", expect.objectContaining({ signal: expect.any(AbortSignal) }));
         expect(notify).not.toHaveBeenCalled();
-        expect(discovered).not.toHaveBeenCalled();
+        expect(discovered).toHaveBeenCalledOnce();
+        expect(discovered).toHaveBeenCalledWith(expect.objectContaining({ id: "pia_background" }));
         expect(accountInteractionCovers("pi", "dev_pi")).toBe(true);
     });
 

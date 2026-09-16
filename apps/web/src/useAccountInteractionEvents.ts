@@ -124,14 +124,16 @@ export function useAccountInteractionEvents({
                         projectID: target.projectId || undefined,
                     }));
                     if (!store.replacePendingPiApprovals(target.deviceId, target.sessionId, approvals, snapshot.cursor, expectedCursor)) return true;
-                    if (discover) {
-                        for (const approval of approvals) {
-                            const identity = interactionCompositeKeyForItem("pi-approval", approval);
-                            if (!known.has(identity)) {
-                                notifyRef.current(approval);
-                                discoveredRef.current?.(approval);
-                            }
-                        }
+                    for (const approval of approvals) {
+                        const identity = interactionCompositeKeyForItem("pi-approval", approval);
+                        if (known.has(identity)) continue;
+                        // A baseline snapshot must not replay desktop notifications,
+                        // but every still-actionable approval must enter the in-app
+                        // presentation queue. Otherwise the first approval observed
+                        // after a page load or account-event reconnect remains only in
+                        // the Inbox store and its decision modal never opens.
+                        if (discover) notifyRef.current(approval);
+                        discoveredRef.current?.(approval);
                     }
                     return true;
                 } catch {
