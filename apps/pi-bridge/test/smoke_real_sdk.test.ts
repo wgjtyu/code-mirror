@@ -152,6 +152,24 @@ test('real SDK bridge: capabilities and health queries via operation/params', as
   }
 })
 
+test('real SDK bridge: model catalog is available immediately after ready', async () => {
+  const child = startRealBridge()
+  try {
+    const { next } = readLines(child)
+    await Promise.race([next(), failAfter(15000)]) // ready
+    child.stdin.write(JSON.stringify({ type: 'request', id: 'catalog', operation: 'model.catalog', params: {} }) + '\n')
+    const catalog = JSON.parse(await Promise.race([next(), failAfter(10000)]))
+    assert.equal(catalog.kind, 'result')
+    assert.equal(catalog.ok, true)
+    assert.equal(catalog.status, 200)
+    assert.equal(Array.isArray(catalog.body.models), true)
+    assert.equal(catalog.body.current, null)
+  } finally {
+    child.kill()
+    await waitForExit(child)
+  }
+})
+
 test('real SDK bridge: PI_OFFLINE honored (v2)', async () => {
   const child = startRealBridge()
   try {

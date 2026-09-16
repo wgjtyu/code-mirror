@@ -2629,7 +2629,10 @@ async function verifySdk(broker: ToolBroker): Promise<{ version: string; pkg: st
     createRuntimeFactory: createRuntimeFactoryFor(sharedModelRuntime, false),
     createChatRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, true),
     createModelRuntimeFactory: createRuntimeFactoryFor(chatModelRuntime, false),
-    reloadChatModelRuntime: createChatModelsFileWatcher(sdk as { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<ReloadableModelRuntime> }; getAgentDir(): string }),
+    reloadChatModelRuntime: createChatModelsFileWatcher(
+      sdk as { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<ReloadableModelRuntime> }; getAgentDir(): string },
+      chatModelRuntime as ReloadableModelRuntime,
+    ),
   }
 }
 
@@ -2640,14 +2643,19 @@ type ReloadableModelRuntime = {
 
 // createChatModelsFileWatcher tracks the chat models.json file state so the
 // model catalog can rebuild a ModelRuntime when the file changes after sidecar
-// start; the shared runtime created at startup never re-reads the file. Once a
-// replacement runtime is created, keep returning it until a newer replacement
-// succeeds instead of falling back to the stale startup runtime. Concurrent
-// callers share one reload attempt.
-export function createChatModelsFileWatcher(sdk: { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<ReloadableModelRuntime> }; getAgentDir(): string }): () => Promise<unknown> {
+// start; the shared runtime created at startup never re-reads the file. The
+// startup runtime is the initial snapshot: without it, an unchanged models.json
+// would return null forever and the sessionless model.catalog operation would
+// report "model runtime unavailable". Once a replacement runtime is created,
+// keep returning it until a newer replacement succeeds. Concurrent callers
+// share one reload attempt.
+export function createChatModelsFileWatcher(
+  sdk: { ModelRuntime: { create(opts?: Record<string, unknown>): Promise<ReloadableModelRuntime> }; getAgentDir(): string },
+  initialRuntime: ReloadableModelRuntime,
+): () => Promise<unknown> {
   const modelsPath = join(sdk.getAgentDir(), 'models.json')
   let lastState = readModelsFileState(modelsPath)
-  let latestRuntime: unknown = null
+  let latestRuntime: unknown = initialRuntime
   let reloadPromise: Promise<unknown> | null = null
   return async function reloadIfChanged(): Promise<unknown> {
     const nextState = readModelsFileState(modelsPath)

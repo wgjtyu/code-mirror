@@ -342,6 +342,7 @@ test('chat models watcher keeps returning the latest runtime after config reload
   let refreshes = 0
   try {
     writeFileSync(modelsPath, JSON.stringify({ providers: {} }))
+    const initial = { generation: 0, getAvailableSnapshot: () => [{ provider: 'initial', id: 'model', reasoning: false }], refresh: async () => {} }
     const reload = createChatModelsFileWatcher({
       getAgentDir: () => dir,
       ModelRuntime: {
@@ -351,9 +352,18 @@ test('chat models watcher keeps returning the latest runtime after config reload
           return runtime
         },
       },
-    })
+    }, initial)
 
-    assert.equal(await reload(), null)
+    // An unchanged file must expose the startup runtime immediately. The
+    // sessionless model.catalog path has no session runtime to fall back to.
+    assert.equal(await reload(), initial)
+    assert.equal(created.length, 0)
+    const initialCatalog = new SidecarSessionCatalog()
+    initialCatalog.setModelRuntimeReload(reload)
+    const listed = await initialCatalog.modelCatalog({})
+    assert.deepEqual(listed.models.map((model) => ({ providerId: model.providerId, modelId: model.modelId })), [{ providerId: 'initial', modelId: 'model' }])
+    assert.equal(listed.current, null)
+
     writeFileSync(modelsPath, JSON.stringify({ providers: { local: { apiKey: 'literal', models: [{ id: 'new-model' }] } } }))
     const refreshed = await reload() as { generation: number }
     assert.equal(refreshed.generation, 1)
@@ -385,6 +395,7 @@ test('chat models watcher does not cache an invalid replacement catalog', async 
     let attempts = 0
     try {
         writeFileSync(modelsPath, JSON.stringify({ providers: {} }))
+        const initial = { generation: 0, getAvailableSnapshot: () => [], refresh: async () => {} }
         const reload = createChatModelsFileWatcher({
             getAgentDir: () => dir,
             ModelRuntime: {
@@ -399,7 +410,7 @@ test('chat models watcher does not cache an invalid replacement catalog', async 
                     return { generation: attempts, getAvailableSnapshot: () => snapshot, refresh: async () => {} }
                 },
             },
-        })
+        }, initial)
 
         writeFileSync(modelsPath, JSON.stringify({ providers: { local: { models: [{ id: 'changed' }] } } }))
         await assert.rejects(() => reload(), /invalid model catalog/)
