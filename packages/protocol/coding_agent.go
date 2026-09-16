@@ -28,6 +28,7 @@ const (
 	PiOpApprovalList          = "approval.list"
 	PiOpApprovalRespond       = "approval.respond"
 	PiOpApprovalClear         = "approval.clear"
+	PiOpApprovalHistory       = "approval.history"
 )
 
 const (
@@ -74,6 +75,9 @@ const (
 	MaxPiApprovalIndexEntries  = 1000
 	MaxPiStatusIndexBytes      = 256 << 10
 	MaxPiStatusIndexEntries    = 1000
+	MaxPiApprovalHistoryItems  = 100
+	MaxPiApprovalHistoryTotal  = 10000
+	MaxPiApprovalErrorBytes    = 256
 )
 
 const (
@@ -618,6 +622,175 @@ func validatePiApprovalSessionID(sessionID string) error {
 func validatePiApprovalDecision(decision string) error {
 	if decision != PiApprovalDecisionOnce && decision != PiApprovalDecisionSession && decision != PiApprovalDecisionReject {
 		return fmt.Errorf("invalid pi approval decision")
+	}
+	return nil
+}
+
+const (
+	PiApprovalSourceUser        = "user"
+	PiApprovalSourceSessionRule = "session_rule"
+	PiApprovalSourceLLM         = "llm"
+	PiApprovalSourcePolicy      = "policy"
+
+	PiApprovalStatusPending   = "pending"
+	PiApprovalStatusRunning   = "running"
+	PiApprovalStatusSucceeded = "succeeded"
+	PiApprovalStatusFailed    = "failed"
+	PiApprovalStatusCanceled  = "canceled"
+	PiApprovalStatusTimedOut  = "timed_out"
+	PiApprovalStatusRejected  = "rejected"
+	PiApprovalStatusExpired   = "expired"
+)
+
+// PiApprovalHistoryItem is the durable Agent-side audit record for a tool call
+// governed by approval. Mutation contents and tool output are deliberately not
+// included; Path and Command are the complete persisted approval scope.
+type PiApprovalHistoryItem struct {
+	ID             string `json:"id"`
+	SessionID      string `json:"sessionId"`
+	Tool           string `json:"tool"`
+	Path           string `json:"path,omitempty"`
+	Command        string `json:"command,omitempty"`
+	Decision       string `json:"decision,omitempty"`
+	DecisionSource string `json:"decisionSource,omitempty"`
+	Status         string `json:"status"`
+	Error          string `json:"error,omitempty"`
+	RequestedAt    string `json:"requestedAt"`
+	DecidedAt      string `json:"decidedAt,omitempty"`
+	StartedAt      string `json:"startedAt,omitempty"`
+	FinishedAt     string `json:"finishedAt,omitempty"`
+	DurationMs     int64  `json:"durationMs,omitempty"`
+	ProviderID     string `json:"providerId,omitempty"`
+	ModelID        string `json:"modelId,omitempty"`
+	Policy         string `json:"policy,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+func (item PiApprovalHistoryItem) Validate() error {
+	if !validPiToolRequestAuditID(item.ID) {
+		return fmt.Errorf("invalid pi approval history id")
+	}
+	if err := validatePiApprovalSessionID(item.SessionID); err != nil {
+		return err
+	}
+	switch item.Tool {
+	case PiApprovalToolRead, PiApprovalToolWrite, PiApprovalToolEdit:
+		if item.Command != "" || len(item.Path) > MaxPiApprovalPathBytes || strings.Contains(item.Path, "\x00") || !isCleanWirePath(item.Path) {
+			return fmt.Errorf("invalid pi approval history file scope")
+		}
+	case PiApprovalToolBash:
+		if item.Path != "" || item.Command == "" || len(item.Command) > MaxPiApprovalCommandBytes || strings.Contains(item.Command, "\x00") {
+			return fmt.Errorf("invalid pi approval history command")
+		}
+	default:
+		return fmt.Errorf("invalid pi approval history tool")
+	}
+	if item.Decision != "" {
+		if err := validatePiApprovalDecision(item.Decision); err != nil {
+			return err
+		}
+	}
+	if item.DecisionSource != "" && item.DecisionSource != PiApprovalSourceUser && item.DecisionSource != PiApprovalSourceSessionRule && item.DecisionSource != PiApprovalSourceLLM && item.DecisionSource != PiApprovalSourcePolicy {
+		return fmt.Errorf("invalid pi approval decision source")
+	}
+	if (item.Decision == "") != (item.DecisionSource == "") {
+		return fmt.Errorf("incomplete pi approval decision")
+	}
+	if item.DecisionSource == PiApprovalSourceSessionRule && item.Decision != PiApprovalDecisionSession {
+		return fmt.Errorf("invalid pi session-rule decision")
+	}
+	switch item.Status {
+	case PiApprovalStatusPending, PiApprovalStatusRunning, PiApprovalStatusSucceeded, PiApprovalStatusFailed, PiApprovalStatusCanceled, PiApprovalStatusTimedOut, PiApprovalStatusRejected, PiApprovalStatusExpired:
+	default:
+		return fmt.Errorf("invalid pi approval history status")
+	}
+	if len(item.Error) > MaxPiApprovalErrorBytes || strings.Contains(item.Error, "\x00") || item.DurationMs < 0 {
+		return fmt.Errorf("invalid pi approval history result")
+	}
+	requested, err := time.Parse(time.RFC3339Nano, item.RequestedAt)
+	if err != nil {
+		return fmt.Errorf("invalid pi approval history requestedAt")
+	}
+	parseOptional := func(name, value string) (time.Time, error) {
+		if value == "" {
+			return time.Time{}, nil
+		}
+		parsed, parseErr := time.Parse(time.RFC3339Nano, value)
+		if parseErr != nil || parsed.Before(requested) {
+			return time.Time{}, fmt.Errorf("invalid pi approval history %s", name)
+		}
+		return parsed, nil
+	}
+	decided, err := parseOptional("decidedAt", item.DecidedAt)
+	if err != nil {
+		return err
+	}
+	started, err := parseOptional("startedAt", item.StartedAt)
+	if err != nil {
+		return err
+	}
+	finished, err := parseOptional("finishedAt", item.FinishedAt)
+	if err != nil {
+		return err
+	}
+	if !decided.IsZero() && !started.IsZero() && started.Before(decided) || !started.IsZero() && !finished.IsZero() && finished.Before(started) || !decided.IsZero() && !finished.IsZero() && finished.Before(decided) {
+		return fmt.Errorf("invalid pi approval history timestamp order")
+	}
+	if item.Status == PiApprovalStatusPending && (!decided.IsZero() || !started.IsZero() || !finished.IsZero()) {
+		return fmt.Errorf("pending pi approval history has lifecycle timestamps")
+	}
+	if item.Status == PiApprovalStatusRunning && (item.Decision == "" || started.IsZero() || !finished.IsZero()) {
+		return fmt.Errorf("invalid running pi approval history")
+	}
+	if item.Status == PiApprovalStatusSucceeded && (item.Decision == "" || started.IsZero() || finished.IsZero()) {
+		return fmt.Errorf("invalid successful pi approval history")
+	}
+	if item.Status == PiApprovalStatusRejected && (item.Decision != PiApprovalDecisionReject || decided.IsZero() || !started.IsZero() || finished.IsZero()) {
+		return fmt.Errorf("invalid rejected pi approval history")
+	}
+	if item.Status != PiApprovalStatusPending && item.Status != PiApprovalStatusRunning && finished.IsZero() {
+		return fmt.Errorf("terminal pi approval history is unfinished")
+	}
+	for _, value := range []string{item.ProviderID, item.ModelID, item.Policy, item.Reason} {
+		if len(value) > 1024 || strings.Contains(value, "\x00") {
+			return fmt.Errorf("invalid pi approval automation metadata")
+		}
+	}
+	return nil
+}
+
+func validPiToolRequestAuditID(id string) bool {
+	if len(id) <= len("pitr_") || len(id) > MaxPiApprovalIDBytes || !strings.HasPrefix(id, "pitr_") {
+		return false
+	}
+	for _, char := range id[len("pitr_"):] {
+		if !(char >= 'a' && char <= 'z') && !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') && char != '_' && char != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+type PiApprovalHistoryResult struct {
+	Items  []PiApprovalHistoryItem `json:"items"`
+	Offset int                     `json:"offset"`
+	Total  int                     `json:"total"`
+}
+
+func (result PiApprovalHistoryResult) Validate(expectedSessionID ...string) error {
+	if len(expectedSessionID) > 1 {
+		return fmt.Errorf("too many expected pi approval history session IDs")
+	}
+	if result.Items == nil || len(result.Items) > MaxPiApprovalHistoryItems || result.Offset < 0 || result.Total < result.Offset+len(result.Items) || result.Total > MaxPiApprovalHistoryTotal {
+		return fmt.Errorf("invalid pi approval history result")
+	}
+	for _, item := range result.Items {
+		if err := item.Validate(); err != nil {
+			return err
+		}
+		if len(expectedSessionID) == 1 && item.SessionID != expectedSessionID[0] {
+			return fmt.Errorf("pi approval history sessionId mismatch")
+		}
 	}
 	return nil
 }
@@ -1261,6 +1434,8 @@ type PiAgentCommand struct {
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 	ApprovalID    string `json:"approvalId,omitempty"`
 	Decision      string `json:"decision,omitempty"`
+	Offset        int    `json:"offset,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
 }
 
 func (c PiAgentCommand) Validate() error {
@@ -1328,6 +1503,13 @@ func (c PiAgentCommand) Validate() error {
 		if err := (PiModelRef{ProviderID: c.ProviderID, ModelID: c.ModelID, ThinkingLevel: c.ThinkingLevel}).Validate(); err != nil {
 			return err
 		}
+	case PiOpApprovalHistory:
+		if c.Cwd == "" || c.NativeID == "" || c.Offset < 0 || c.Limit < 1 || c.Limit > MaxPiApprovalHistoryItems {
+			return fmt.Errorf("invalid approval.history request")
+		}
+		if c.Title != "" || c.Prompt != "" || c.ProviderID != "" || c.ModelID != "" || c.ThinkingLevel != "" || c.ApprovalID != "" || c.Decision != "" || len(c.NativeID) > MaxPiNativeIDBytes || strings.ContainsAny(c.NativeID, "\x00\n\r\t /\\") {
+			return fmt.Errorf("invalid approval.history scope")
+		}
 	case PiOpApprovalRespond:
 		if c.Cwd == "" || c.NativeID == "" || c.ApprovalID == "" || c.Decision == "" {
 			return fmt.Errorf("cwd, nativeId, approvalId and decision required")
@@ -1349,6 +1531,9 @@ func (c PiAgentCommand) Validate() error {
 	}
 	if c.Operation != PiOpApprovalRespond && (c.ApprovalID != "" || c.Decision != "") {
 		return fmt.Errorf("approval fields not allowed")
+	}
+	if c.Operation != PiOpApprovalHistory && (c.Offset != 0 || c.Limit != 0) {
+		return fmt.Errorf("pagination fields not allowed")
 	}
 	if c.Cwd != "" && !isCleanWirePath(c.Cwd) {
 		return fmt.Errorf("cwd must be absolute and clean")

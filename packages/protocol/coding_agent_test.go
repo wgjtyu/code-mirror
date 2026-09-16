@@ -788,6 +788,20 @@ func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 			t.Errorf("%s accepted approvalId", operation)
 		}
 	}
+	historyCommand := PiAgentCommand{Operation: PiOpApprovalHistory, Cwd: "/work/project", NativeID: "native_1", Offset: 10, Limit: 10}
+	if err := historyCommand.Validate(); err != nil {
+		t.Fatalf("valid approval.history rejected: %v", err)
+	}
+	for _, invalid := range []PiAgentCommand{
+		{Operation: PiOpApprovalHistory, Cwd: "/work/project", NativeID: "native_1"},
+		{Operation: PiOpApprovalHistory, Cwd: "/work/project", NativeID: "native_1", Limit: MaxPiApprovalHistoryItems + 1},
+		{Operation: PiOpApprovalHistory, Cwd: "/work/project", NativeID: "native_1", Offset: -1, Limit: 10},
+	} {
+		if err := invalid.Validate(); err == nil {
+			t.Errorf("invalid approval.history accepted: %+v", invalid)
+		}
+	}
+
 	for _, decision := range []string{PiApprovalDecisionOnce, PiApprovalDecisionSession, PiApprovalDecisionReject} {
 		command := PiAgentCommand{
 			Operation: PiOpApprovalRespond, Cwd: "/work/project", NativeID: "native_1",

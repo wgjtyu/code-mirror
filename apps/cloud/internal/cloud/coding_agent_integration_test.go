@@ -184,6 +184,16 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 				})
 			}
 			resp.Body = approvalListBody
+		case protocol.PiOpApprovalHistory:
+			now := "2026-01-01T00:00:00Z"
+			resp.Body, _ = json.Marshal(protocol.PiApprovalHistoryResult{
+				Items: []protocol.PiApprovalHistoryItem{{
+					ID: "pitr_audit", SessionID: cmd.NativeID, Tool: protocol.PiApprovalToolBash, Command: "printf private-command",
+					Decision: protocol.PiApprovalDecisionSession, DecisionSource: protocol.PiApprovalSourceSessionRule,
+					Status: protocol.PiApprovalStatusSucceeded, RequestedAt: now, DecidedAt: now, StartedAt: now, FinishedAt: now,
+				}},
+				Offset: cmd.Offset, Total: 1,
+			})
 		case protocol.PiOpApprovalRespond:
 			a.mu.Lock()
 			approvalError := a.approvalError
@@ -828,6 +838,21 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 			t.Fatalf("approval sessionId = %q, want %q", approval.SessionID, seededSessionID)
 		}
 	}
+	historyRec := httptest.NewRecorder()
+	historyReq := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"approval.history","sessionId":"`+seededSessionID+`","offset":0,"limit":10}`))
+	historyReq.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(historyRec, historyReq)
+	if historyRec.Code != http.StatusOK {
+		t.Fatalf("owner approval.history status = %d, body: %s", historyRec.Code, historyRec.Body.String())
+	}
+	var history protocol.PiApprovalHistoryResult
+	if err := json.NewDecoder(historyRec.Body).Decode(&history); err != nil || history.Validate(seededSessionID) != nil || len(history.Items) != 1 || history.Items[0].DecisionSource != protocol.PiApprovalSourceSessionRule {
+		t.Fatalf("owner approval.history invalid: %+v err=%v", history, err)
+	}
+	if strings.Contains(historyRec.Body.String(), seededNative) {
+		t.Fatalf("approval.history exposed native session ID: %s", historyRec.Body.String())
+	}
+
 	var sessionRows int
 	if err := server.resources.db.QueryRow("SELECT COUNT(*) FROM pi_sessions WHERE id = ?", seededSessionID).Scan(&sessionRows); err != nil || sessionRows != 1 {
 		t.Fatalf("approval.list changed Cloud session persistence: rows=%d err=%v", sessionRows, err)
@@ -840,8 +865,10 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		{protocol.PiOpSessionNameRegenerate, `{"operation":"session.name.regenerate","sessionId":"` + seededSessionID + `"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"` + seededSessionID + `","approvalId":"pia_read","decision":"once"}`},
 		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"` + seededSessionID + `"}`},
+		{protocol.PiOpApprovalHistory, `{"operation":"approval.history","sessionId":"` + seededSessionID + `","offset":0,"limit":10}`},
 	}
 	for _, mutation := range viewerMutations {
+		before := len(strictAgent.envelopesWithOperation(mutation.operation))
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(mutation.body))
 		request.AddCookie(memberCookie)
@@ -849,8 +876,8 @@ func TestEndToEndSessionGrantViewerAndOperator(t *testing.T) {
 		if recorder.Code != http.StatusForbidden {
 			t.Fatalf("viewer %s status = %d, want 403: %s", mutation.operation, recorder.Code, recorder.Body.String())
 		}
-		if got := len(strictAgent.envelopesWithOperation(mutation.operation)); got != 0 {
-			t.Fatalf("viewer %s reached tunnel %d time(s)", mutation.operation, got)
+		if got := len(strictAgent.envelopesWithOperation(mutation.operation)); got != before {
+			t.Fatalf("viewer %s reached tunnel: before=%d after=%d", mutation.operation, before, got)
 		}
 	}
 

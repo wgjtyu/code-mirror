@@ -310,6 +310,23 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 	if result := nextPiToolResult(t, sink2); !result.OK {
 		t.Fatalf("persisted result = %#v", result)
 	}
+	store, err := rt2.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root2, 0, 10)
+	if err != nil || history.Total != 4 {
+		t.Fatalf("approval history = %+v, %v", history, err)
+	}
+	var automatic *protocol.PiApprovalHistoryItem
+	for index := range history.Items {
+		if history.Items[index].ID == "pitr_persisted" {
+			automatic = &history.Items[index]
+		}
+	}
+	if automatic == nil || automatic.DecisionSource != protocol.PiApprovalSourceSessionRule || automatic.Decision != protocol.PiApprovalDecisionSession || automatic.Status != protocol.PiApprovalStatusSucceeded {
+		t.Fatalf("session-rule audit = %+v", automatic)
+	}
 }
 
 func TestPiToolBrokerCreatesNestedExternalWrite(t *testing.T) {

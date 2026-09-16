@@ -164,6 +164,10 @@ func TestCodingAgentRequestDecodeViolations(t *testing.T) {
 		{"approval.clear missing sessionId", `{"operation":"approval.clear"}`, http.StatusBadRequest},
 		{"approval.clear native sessionId", `{"operation":"approval.clear","sessionId":"native_1"}`, http.StatusBadRequest},
 		{"approval.clear with approvalId", `{"operation":"approval.clear","sessionId":"pis_abc","approvalId":"pia_1"}`, http.StatusBadRequest},
+		{"approval.history missing offset", `{"operation":"approval.history","sessionId":"pis_abc","limit":10}`, http.StatusBadRequest},
+		{"approval.history missing limit", `{"operation":"approval.history","sessionId":"pis_abc","offset":0}`, http.StatusBadRequest},
+		{"approval.history negative offset", `{"operation":"approval.history","sessionId":"pis_abc","offset":-1,"limit":10}`, http.StatusBadRequest},
+		{"approval.history oversized limit", `{"operation":"approval.history","sessionId":"pis_abc","offset":0,"limit":101}`, http.StatusBadRequest},
 		{"trailing json", `{"operation":"project.list"}{}`, http.StatusBadRequest},
 		{"trailing garbage", `{"operation":"project.list"}garbage`, http.StatusBadRequest},
 		{"duplicate keys", `{"operation":"project.list","operation":"session.list"}`, http.StatusBadRequest},
@@ -203,6 +207,7 @@ func TestDecodePiApprovalRequestsAcceptsCanonicalDecisions(t *testing.T) {
 	}{
 		{protocol.PiOpApprovalList, `{"operation":"approval.list","sessionId":"pis_session"}`},
 		{protocol.PiOpApprovalClear, `{"operation":"approval.clear","sessionId":"pis_session"}`},
+		{protocol.PiOpApprovalHistory, `{"operation":"approval.history","sessionId":"pis_session","offset":0,"limit":10}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"once"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"session"}`},
 		{protocol.PiOpApprovalRespond, `{"operation":"approval.respond","sessionId":"pis_session","approvalId":"pia_1","decision":"reject"}`},
@@ -258,10 +263,12 @@ func TestCodingAgentApprovalWrongDeviceSessionIsNotFound(t *testing.T) {
 	admin := currentUser(t, server, cookie)
 	otherSession := insertPiEventSession(t, server, *otherDev, admin.ID, "/other/cwd", "native_other")
 
-	for _, operation := range []string{protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear} {
+	for _, operation := range []string{protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory} {
 		body := `{"operation":"` + operation + `","sessionId":"` + otherSession.ID + `"}`
 		if operation == protocol.PiOpApprovalRespond {
 			body = `{"operation":"approval.respond","sessionId":"` + otherSession.ID + `","approvalId":"pia_1","decision":"once"}`
+		} else if operation == protocol.PiOpApprovalHistory {
+			body = `{"operation":"approval.history","sessionId":"` + otherSession.ID + `","offset":0,"limit":10}`
 		}
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(body))

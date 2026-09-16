@@ -355,7 +355,7 @@ func (r *PiRuntime) runToolRequest(ctx context.Context, req piToolRequest, gen i
 	}
 }
 
-func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (string, string) {
+func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolRequest) (output, code string) {
 	r.mu.Lock()
 	scope, ok := r.sessionScopes[newPiApprovalSessionKey(req.SessionID, req.CWD)]
 	stable := ok && r.toolSessionStableLocked(scope)
@@ -383,10 +383,40 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		defer bound.Close()
 	}
 	if external {
-		allowed, storeErr := r.piApprovalAllowed(req, scope.identity, approvalScope)
+		store, storeErr := r.ensurePiApprovalStore()
 		if storeErr != nil {
 			return "", "tool_broker_unavailable"
 		}
+		allowed, storeErr := store.IsAllowed(r.config.DeviceID, req.SessionID, req.CWD, scope.identity, req.Tool, approvalScope)
+		if storeErr != nil {
+			return "", "tool_broker_unavailable"
+		}
+		now := time.Now().UTC()
+		audit := protocol.PiApprovalHistoryItem{
+			ID: req.ID, SessionID: req.SessionID, Tool: req.Tool,
+			Status: protocol.PiApprovalStatusPending, RequestedAt: now.Format(time.RFC3339Nano),
+		}
+		if req.Tool == protocol.PiApprovalToolBash {
+			audit.Command = req.Input.Command
+		} else {
+			audit.Path = target.target
+		}
+		if allowed {
+			audit.Decision = protocol.PiApprovalDecisionSession
+			audit.DecisionSource = protocol.PiApprovalSourceSessionRule
+			audit.Status = protocol.PiApprovalStatusRunning
+			audit.DecidedAt, audit.StartedAt = audit.RequestedAt, audit.RequestedAt
+		}
+		if storeErr = store.RecordHistory(r.config.DeviceID, req.SessionID, req.CWD, audit); storeErr != nil {
+			r.logger.Warn("pi approval history start failed", zap.String("requestID", req.ID), zap.Error(storeErr))
+			return "", "tool_broker_unavailable"
+		}
+		defer func() {
+			status := piApprovalAuditStatus(code)
+			if err := store.CompleteHistory(r.config.DeviceID, req.ID, status, code, time.Now().UTC()); err != nil {
+				r.logger.Warn("pi approval history completion failed", zap.String("requestID", req.ID), zap.Error(err))
+			}
+		}()
 		if !allowed {
 			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target)
 			if waitErr != nil {
@@ -422,7 +452,6 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 			return "", "tool_failed"
 		}
 	}
-	var output string
 	switch req.Tool {
 	case protocol.PiApprovalToolRead:
 		output, err = executePiRead(bound.file, req.Input.Offset, req.Input.Limit)
@@ -445,6 +474,23 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		return "", "tool_failed"
 	}
 	return output, ""
+}
+
+func piApprovalAuditStatus(code string) string {
+	switch code {
+	case "":
+		return protocol.PiApprovalStatusSucceeded
+	case "tool_canceled":
+		return protocol.PiApprovalStatusCanceled
+	case "tool_timed_out":
+		return protocol.PiApprovalStatusTimedOut
+	case "approval_rejected":
+		return protocol.PiApprovalStatusRejected
+	case "approval_expired":
+		return protocol.PiApprovalStatusExpired
+	default:
+		return protocol.PiApprovalStatusFailed
+	}
 }
 
 var errPiApprovalExpired = errors.New("pi approval expired")
@@ -536,7 +582,7 @@ func (r *PiRuntime) ensurePiApprovalStore() (*PiApprovalStore, error) {
 }
 
 func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protocol.PiAgentCommand) (protocol.Envelope, bool) {
-	if cmd.Operation != protocol.PiOpApprovalList && cmd.Operation != protocol.PiOpApprovalRespond && cmd.Operation != protocol.PiOpApprovalClear {
+	if cmd.Operation != protocol.PiOpApprovalList && cmd.Operation != protocol.PiOpApprovalRespond && cmd.Operation != protocol.PiOpApprovalClear && cmd.Operation != protocol.PiOpApprovalHistory {
 		return protocol.Envelope{}, false
 	}
 	response := protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse}
@@ -555,6 +601,18 @@ func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protoco
 			response.Error = err.Error()
 		} else {
 			response.Body, _ = json.Marshal(protocol.PiApprovalRespondResult{Ok: true, ApprovalID: cmd.ApprovalID})
+		}
+	case protocol.PiOpApprovalHistory:
+		store, err := r.ensurePiApprovalStore()
+		var result protocol.PiApprovalHistoryResult
+		if err == nil {
+			result, err = store.ListHistory(r.config.DeviceID, cmd.NativeID, cmd.Cwd, cmd.Offset, cmd.Limit)
+		}
+		if err != nil {
+			response.Status, response.OK, response.Error = http.StatusServiceUnavailable, false, "pi approval history unavailable"
+		} else {
+			response.Status, response.OK = http.StatusOK, true
+			response.Body, _ = json.Marshal(result)
 		}
 	case protocol.PiOpApprovalClear:
 		r.mu.Lock()
@@ -622,6 +680,18 @@ func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, e
 		if err != nil {
 			r.mu.Unlock()
 			return http.StatusServiceUnavailable, errors.New("pi approval store unavailable")
+		}
+	}
+	if r.config.DeviceID != "" {
+		store, storeErr := r.ensurePiApprovalStore()
+		if storeErr != nil {
+			r.mu.Unlock()
+			return http.StatusServiceUnavailable, errors.New("pi approval store unavailable")
+		}
+		if err := store.DecideHistory(r.config.DeviceID, pending.toolID, decision, protocol.PiApprovalSourceUser, time.Now().UTC()); err != nil {
+			r.logger.Warn("pi approval decision history failed", zap.String("requestID", pending.toolID), zap.Error(err))
+			r.mu.Unlock()
+			return http.StatusServiceUnavailable, errors.New("pi approval history unavailable")
 		}
 	}
 	delete(r.approvals, id)
@@ -860,7 +930,7 @@ func (r *PiRuntime) toolSessionStableLocked(scope piToolSessionScope) bool {
 	return true
 }
 
-func (r *PiRuntime) cleanupToolSession(sessionID, cwd string) error {
+func (r *PiRuntime) cleanupToolSession(sessionID, cwd string, deleteHistory bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.config.DeviceID != "" {
@@ -868,7 +938,12 @@ func (r *PiRuntime) cleanupToolSession(sessionID, cwd string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := store.DeleteSession(r.config.DeviceID, sessionID, cwd); err != nil {
+		if deleteHistory {
+			_, err = store.DeleteSession(r.config.DeviceID, sessionID, cwd)
+		} else {
+			_, err = store.ClearSession(r.config.DeviceID, sessionID, cwd)
+		}
+		if err != nil {
 			return err
 		}
 	}

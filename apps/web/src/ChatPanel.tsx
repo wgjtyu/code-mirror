@@ -224,9 +224,10 @@ export function ChatPanel({
         </Group>
       </Group>
       {messagesRefreshing && <Progress aria-label="Refreshing messages" animated color="blue" mb="sm" radius="xl" size="xs" striped value={100} />}
-      {selectedSession?.id && (
+      {selectedSession?.id && (!piTextOnly || selectedSession.accessRole !== "viewer") && (
         <Group className="approval-history-action-row" justify="flex-end" mb="xs">
           <SessionApprovalHistoryModal
+            agentHistory={piTextOnly}
             deviceId={deviceId}
             history={approvalHistory}
             sessionId={selectedSession.id}

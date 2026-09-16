@@ -2451,7 +2451,7 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 	if cmd.Operation == protocol.PiOpModelSet && !r.supportsModelSelection() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi model selection is not supported by this sidecar"}, nil
 	}
-	if (cmd.Operation == protocol.PiOpApprovalList || cmd.Operation == protocol.PiOpApprovalRespond || cmd.Operation == protocol.PiOpApprovalClear) && !r.supportsToolApprovals() {
+	if (cmd.Operation == protocol.PiOpApprovalList || cmd.Operation == protocol.PiOpApprovalRespond || cmd.Operation == protocol.PiOpApprovalClear || cmd.Operation == protocol.PiOpApprovalHistory) && !r.supportsToolApprovals() {
 		return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusNotImplemented, OK: false, Error: "pi tool approvals are not supported by this sidecar"}, nil
 	}
 	if cmd.Operation == protocol.PiOpChatPrompt || cmd.Operation == protocol.PiOpChatCancel {
@@ -2506,7 +2506,7 @@ func (r *PiRuntime) handleCodingAgent(ctx context.Context, request protocol.Enve
 		return response, err
 	}
 	if (cmd.Operation == protocol.PiOpSessionClose || cmd.Operation == protocol.PiOpSessionDelete) && response.OK {
-		if err := r.cleanupToolSession(cmd.NativeID, cmd.Cwd); err != nil {
+		if err := r.cleanupToolSession(cmd.NativeID, cmd.Cwd, cmd.Operation == protocol.PiOpSessionDelete); err != nil {
 			return protocol.Envelope{ID: request.ID, Type: protocol.MessageTypeResponse, Status: http.StatusServiceUnavailable, OK: false, Error: "pi approval cleanup unavailable"}, nil
 		}
 	}
@@ -2557,7 +2557,7 @@ func validateCodingAgentEnvelopeScope(request protocol.Envelope, cmd protocol.Pi
 		if request.ProjectPath != "" || request.ProjectID != "" {
 			return fmt.Errorf("project.list must not carry project path/ID")
 		}
-	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear:
+	case protocol.PiOpSessionList, protocol.PiOpSessionCreate, protocol.PiOpSessionGet, protocol.PiOpSessionClose, protocol.PiOpSessionDelete, protocol.PiOpSessionNameRegenerate, protocol.PiOpChatHistory, protocol.PiOpChatPrompt, protocol.PiOpChatCancel, protocol.PiOpModelList, protocol.PiOpModelSet, protocol.PiOpApprovalList, protocol.PiOpApprovalRespond, protocol.PiOpApprovalClear, protocol.PiOpApprovalHistory:
 		if request.ProjectID == "" {
 			return fmt.Errorf("%s requires projectId", cmd.Operation)
 		}

@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"code-mirror/packages/protocol"
 	_ "modernc.org/sqlite"
 )
 
@@ -67,6 +69,54 @@ func TestPiApprovalStoreDoesNotPersistPlaintextScope(t *testing.T) {
 		if bytes.Contains(databaseBytes, []byte(plaintext)) {
 			t.Fatalf("database contains plaintext scope %q", plaintext)
 		}
+	}
+}
+
+func TestPiApprovalStorePersistsPaginatedAuditLifecycle(t *testing.T) {
+	store := openTestPiApprovalStore(t, filepath.Join(t.TempDir(), "state.db"))
+	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
+	requested := time.Now().UTC().Add(-time.Second)
+	for index, command := range []string{"first command", "second command"} {
+		item := protocol.PiApprovalHistoryItem{
+			ID: fmt.Sprintf("pitr_%d", index), SessionID: "session-a", Tool: protocol.PiApprovalToolBash,
+			Command: command, Status: protocol.PiApprovalStatusPending, RequestedAt: requested.Add(time.Duration(index) * time.Millisecond).Format(time.RFC3339Nano),
+		}
+		if err := store.RecordHistory("device-a", "session-a", cwd, item); err != nil {
+			t.Fatalf("record history: %v", err)
+		}
+		decided := requested.Add(100 * time.Millisecond)
+		if err := store.DecideHistory("device-a", item.ID, protocol.PiApprovalDecisionOnce, protocol.PiApprovalSourceUser, decided); err != nil {
+			t.Fatalf("decide history: %v", err)
+		}
+		if err := store.CompleteHistory("device-a", item.ID, protocol.PiApprovalStatusSucceeded, "", decided.Add(25*time.Millisecond)); err != nil {
+			t.Fatalf("complete history: %v", err)
+		}
+	}
+
+	first, err := store.ListHistory("device-a", "session-a", cwd, 0, 1)
+	if err != nil || first.Total != 2 || len(first.Items) != 1 || first.Items[0].Command != "second command" {
+		t.Fatalf("first audit page = %+v, %v", first, err)
+	}
+	if first.Items[0].DecisionSource != protocol.PiApprovalSourceUser || first.Items[0].Status != protocol.PiApprovalStatusSucceeded || first.Items[0].DurationMs != 25 {
+		t.Fatalf("audit lifecycle = %+v", first.Items[0])
+	}
+	second, err := store.ListHistory("device-a", "session-a", cwd, 1, 1)
+	if err != nil || len(second.Items) != 1 || second.Items[0].Command != "first command" {
+		t.Fatalf("second audit page = %+v, %v", second, err)
+	}
+	if _, err := store.ClearSession("device-a", "session-a", cwd); err != nil {
+		t.Fatal(err)
+	}
+	preserved, err := store.ListHistory("device-a", "session-a", cwd, 0, 10)
+	if err != nil || preserved.Total != 2 {
+		t.Fatalf("clear removed audit history: %+v, %v", preserved, err)
+	}
+	if _, err := store.DeleteSession("device-a", "session-a", cwd); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := store.ListHistory("device-a", "session-a", cwd, 0, 10)
+	if err != nil || deleted.Total != 0 {
+		t.Fatalf("session deletion retained audit history: %+v, %v", deleted, err)
 	}
 }
 

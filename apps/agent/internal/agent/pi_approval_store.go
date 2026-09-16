@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"code-mirror/packages/protocol"
 )
 
 const (
@@ -19,6 +21,7 @@ const (
 	maxPiApprovalCWDBytes       = 4096
 	maxPiApprovalScopeBytes     = 64 << 10
 	maxPiWorkspaceIdentityBytes = 1024
+	piApprovalHistoryRetention  = 30 * 24 * time.Hour
 )
 
 var errPiApprovalStoreClosed = errors.New("pi approval store is closed")
@@ -152,6 +155,30 @@ CREATE TABLE IF NOT EXISTS pi_session_approval_rules_v2 (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_pi_session_approval_rules_v2_device_session
   ON pi_session_approval_rules_v2(device_id, native_session_id, canonical_cwd);
+CREATE TABLE IF NOT EXISTS pi_approval_history_v1 (
+  device_id TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  canonical_cwd TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  tool_kind TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '',
+  command TEXT NOT NULL DEFAULT '',
+  decision TEXT NOT NULL DEFAULT '',
+  decision_source TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL,
+  error_code TEXT NOT NULL DEFAULT '',
+  requested_at INTEGER NOT NULL,
+  decided_at INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL DEFAULT 0,
+  finished_at INTEGER NOT NULL DEFAULT 0,
+  provider_id TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '',
+  policy TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (device_id, request_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_pi_approval_history_v1_session_time
+  ON pi_approval_history_v1(device_id, native_session_id, canonical_cwd, requested_at DESC, request_id DESC);
 `)
 	if err != nil {
 		return fmt.Errorf("migrate pi approval database: %w", err)
@@ -226,8 +253,23 @@ WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?
 	return present == 1, nil
 }
 
-// DeleteSession removes every approval for one exact session identity and
-// returns the number of deleted rules.
+// ClearSession removes session grants but deliberately preserves audit history.
+func (s *PiApprovalStore) ClearSession(deviceID, nativeSessionID, canonicalCWD string) (int64, error) {
+	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
+		return 0, err
+	}
+	if err := s.ready(); err != nil {
+		return 0, err
+	}
+	result, err := s.db.Exec(`DELETE FROM pi_session_approval_rules_v2 WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?`, deviceID, nativeSessionID, canonicalCWD)
+	if err != nil {
+		return 0, fmt.Errorf("clear pi session approvals: %w", err)
+	}
+	return result.RowsAffected()
+}
+
+// DeleteSession removes both grants and audit history when the session itself
+// is deleted. Both removals commit atomically.
 func (s *PiApprovalStore) DeleteSession(deviceID, nativeSessionID, canonicalCWD string) (int64, error) {
 	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
 		return 0, err
@@ -235,24 +277,134 @@ func (s *PiApprovalStore) DeleteSession(deviceID, nativeSessionID, canonicalCWD 
 	if err := s.ready(); err != nil {
 		return 0, err
 	}
-	result, err := s.db.Exec(`
-DELETE FROM pi_session_approval_rules_v2
-WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?`,
-		deviceID, nativeSessionID, canonicalCWD,
-	)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin pi session approval deletion: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`DELETE FROM pi_session_approval_rules_v2 WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?`, deviceID, nativeSessionID, canonicalCWD)
 	if err != nil {
 		return 0, fmt.Errorf("delete pi session approvals: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM pi_approval_history_v1 WHERE device_id = ? AND native_session_id = ? AND canonical_cwd = ?`, deviceID, nativeSessionID, canonicalCWD); err != nil {
+		return 0, fmt.Errorf("delete pi approval history: %w", err)
 	}
 	deleted, err := result.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("count deleted pi session approvals: %w", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit pi session approval deletion: %w", err)
+	}
 	return deleted, nil
 }
 
-// ClearSession is an alias for DeleteSession for lifecycle cleanup callers.
-func (s *PiApprovalStore) ClearSession(deviceID, nativeSessionID, canonicalCWD string) (int64, error) {
-	return s.DeleteSession(deviceID, nativeSessionID, canonicalCWD)
+func (s *PiApprovalStore) RecordHistory(deviceID, nativeSessionID, canonicalCWD string, item protocol.PiApprovalHistoryItem) error {
+	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
+		return err
+	}
+	if err := item.Validate(); err != nil || item.SessionID != nativeSessionID {
+		return errors.New("invalid pi approval history item")
+	}
+	requested, _ := time.Parse(time.RFC3339Nano, item.RequestedAt)
+	decided := parsePiHistoryTime(item.DecidedAt)
+	started := parsePiHistoryTime(item.StartedAt)
+	finished := parsePiHistoryTime(item.FinishedAt)
+	_, err := s.db.Exec(`INSERT INTO pi_approval_history_v1
+(device_id,native_session_id,canonical_cwd,request_id,tool_kind,path,command,decision,decision_source,status,error_code,requested_at,decided_at,started_at,finished_at,provider_id,model_id,policy,reason)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, deviceID, nativeSessionID, canonicalCWD, item.ID, item.Tool, item.Path, item.Command, item.Decision, item.DecisionSource, item.Status, item.Error, requested.UnixNano(), decided, started, finished, item.ProviderID, item.ModelID, item.Policy, item.Reason)
+	if err != nil {
+		return fmt.Errorf("record pi approval history: %w", err)
+	}
+	return s.pruneHistory(deviceID)
+}
+
+func (s *PiApprovalStore) DecideHistory(deviceID, requestID, decision, source string, at time.Time) error {
+	started, finished := at.UnixNano(), int64(0)
+	status := protocol.PiApprovalStatusRunning
+	if decision == protocol.PiApprovalDecisionReject {
+		started, finished, status = 0, at.UnixNano(), protocol.PiApprovalStatusRejected
+	}
+	result, err := s.db.Exec(`UPDATE pi_approval_history_v1 SET decision=?, decision_source=?, decided_at=?, started_at=?, finished_at=?, status=? WHERE device_id=? AND request_id=?`, decision, source, at.UnixNano(), started, finished, status, deviceID, requestID)
+	if err != nil {
+		return fmt.Errorf("update pi approval decision history: %w", err)
+	}
+	if rows, _ := result.RowsAffected(); rows != 1 {
+		return errors.New("pi approval history item not found")
+	}
+	return nil
+}
+
+func (s *PiApprovalStore) CompleteHistory(deviceID, requestID, status, errorCode string, at time.Time) error {
+	result, err := s.db.Exec(`UPDATE pi_approval_history_v1 SET status=?, error_code=?, finished_at=? WHERE device_id=? AND request_id=?`, status, errorCode, at.UnixNano(), deviceID, requestID)
+	if err != nil {
+		return fmt.Errorf("complete pi approval history: %w", err)
+	}
+	if rows, _ := result.RowsAffected(); rows != 1 {
+		return errors.New("pi approval history item not found")
+	}
+	return nil
+}
+
+func (s *PiApprovalStore) ListHistory(deviceID, nativeSessionID, canonicalCWD string, offset, limit int) (protocol.PiApprovalHistoryResult, error) {
+	if err := validatePiApprovalSession(deviceID, nativeSessionID, canonicalCWD); err != nil {
+		return protocol.PiApprovalHistoryResult{}, err
+	}
+	if offset < 0 || limit < 1 || limit > protocol.MaxPiApprovalHistoryItems {
+		return protocol.PiApprovalHistoryResult{}, errors.New("invalid pi approval history page")
+	}
+	var total int
+	if err := s.db.QueryRow(`SELECT count(*) FROM pi_approval_history_v1 WHERE device_id=? AND native_session_id=? AND canonical_cwd=?`, deviceID, nativeSessionID, canonicalCWD).Scan(&total); err != nil {
+		return protocol.PiApprovalHistoryResult{}, fmt.Errorf("count pi approval history: %w", err)
+	}
+	rows, err := s.db.Query(`SELECT request_id,tool_kind,path,command,decision,decision_source,status,error_code,requested_at,decided_at,started_at,finished_at,provider_id,model_id,policy,reason FROM pi_approval_history_v1 WHERE device_id=? AND native_session_id=? AND canonical_cwd=? ORDER BY requested_at DESC, request_id DESC LIMIT ? OFFSET ?`, deviceID, nativeSessionID, canonicalCWD, limit, offset)
+	if err != nil {
+		return protocol.PiApprovalHistoryResult{}, fmt.Errorf("list pi approval history: %w", err)
+	}
+	defer rows.Close()
+	items := make([]protocol.PiApprovalHistoryItem, 0, limit)
+	for rows.Next() {
+		var item protocol.PiApprovalHistoryItem
+		var requested, decided, started, finished int64
+		item.SessionID = nativeSessionID
+		if err := rows.Scan(&item.ID, &item.Tool, &item.Path, &item.Command, &item.Decision, &item.DecisionSource, &item.Status, &item.Error, &requested, &decided, &started, &finished, &item.ProviderID, &item.ModelID, &item.Policy, &item.Reason); err != nil {
+			return protocol.PiApprovalHistoryResult{}, err
+		}
+		item.RequestedAt = formatPiHistoryTime(requested)
+		item.DecidedAt, item.StartedAt, item.FinishedAt = formatPiHistoryTime(decided), formatPiHistoryTime(started), formatPiHistoryTime(finished)
+		if started > 0 && finished >= started {
+			item.DurationMs = (finished - started) / int64(time.Millisecond)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return protocol.PiApprovalHistoryResult{}, err
+	}
+	return protocol.PiApprovalHistoryResult{Items: items, Offset: offset, Total: total}, nil
+}
+
+func (s *PiApprovalStore) pruneHistory(deviceID string) error {
+	cutoff := time.Now().UTC().Add(-piApprovalHistoryRetention).UnixNano()
+	if _, err := s.db.Exec(`DELETE FROM pi_approval_history_v1 WHERE device_id=? AND requested_at<?`, deviceID, cutoff); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM pi_approval_history_v1 WHERE device_id=? AND request_id IN (SELECT request_id FROM pi_approval_history_v1 WHERE device_id=? ORDER BY requested_at DESC, request_id DESC LIMIT -1 OFFSET ?)`, deviceID, deviceID, protocol.MaxPiApprovalHistoryTotal)
+	return err
+}
+
+func parsePiHistoryTime(value string) int64 {
+	if value == "" {
+		return 0
+	}
+	parsed, _ := time.Parse(time.RFC3339Nano, value)
+	return parsed.UnixNano()
+}
+
+func formatPiHistoryTime(value int64) string {
+	if value == 0 {
+		return ""
+	}
+	return time.Unix(0, value).UTC().Format(time.RFC3339Nano)
 }
 
 // PruneOtherDevices removes approvals belonging to every device identity other
@@ -264,13 +416,24 @@ func (s *PiApprovalStore) PruneOtherDevices(currentDeviceID string) (int64, erro
 	if err := s.ready(); err != nil {
 		return 0, err
 	}
-	result, err := s.db.Exec(`DELETE FROM pi_session_approval_rules_v2 WHERE device_id <> ?`, currentDeviceID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("begin pi approval pruning: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`DELETE FROM pi_session_approval_rules_v2 WHERE device_id <> ?`, currentDeviceID)
 	if err != nil {
 		return 0, fmt.Errorf("prune pi approvals for other devices: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM pi_approval_history_v1 WHERE device_id <> ?`, currentDeviceID); err != nil {
+		return 0, fmt.Errorf("prune pi approval history for other devices: %w", err)
 	}
 	deleted, err := result.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("count pruned pi approvals: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit pi approval pruning: %w", err)
 	}
 	return deleted, nil
 }

@@ -1337,7 +1337,8 @@ export type PiCodingAgentOperation =
   | 'model.set'
   | 'approval.list'
   | 'approval.respond'
-  | 'approval.clear';
+  | 'approval.clear'
+  | 'approval.history';
 
 export type PiToolCall = {
   id: string;
@@ -1361,6 +1362,27 @@ export type PiApproval = {
 export type PiApprovalCursor = PiChatCursor;
 export type PiApprovalList = { approvals: PiApproval[]; cursor: PiApprovalCursor };
 export type PiApprovalDecision = 'once' | 'session' | 'reject';
+export type PiApprovalHistoryItem = {
+  id: string;
+  sessionId: string;
+  tool: 'read' | 'write' | 'edit' | 'bash';
+  path?: string;
+  command?: string;
+  decision?: PiApprovalDecision;
+  decisionSource?: 'user' | 'session_rule' | 'llm' | 'policy';
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'timed_out' | 'rejected' | 'expired';
+  error?: string;
+  requestedAt: string;
+  decidedAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  providerId?: string;
+  modelId?: string;
+  policy?: string;
+  reason?: string;
+};
+export type PiApprovalHistory = { items: PiApprovalHistoryItem[]; offset: number; total: number };
 export type PiApprovalEvent = PiApprovalCursor & {
   type: 'approval.replaced' | 'approval.resync';
   sessionId: string;
@@ -1396,7 +1418,8 @@ export type PiCodingAgentRequest =
   | { operation: 'model.set'; sessionId: string; providerId: string; modelId: string; thinkingLevel: PiThinkingLevel }
   | { operation: 'approval.list'; sessionId: string }
   | { operation: 'approval.respond'; sessionId: string; approvalId: string; decision: PiApprovalDecision }
-  | { operation: 'approval.clear'; sessionId: string };
+  | { operation: 'approval.clear'; sessionId: string }
+  | { operation: 'approval.history'; sessionId: string; offset: number; limit: number };
 
 async function piCodingAgentSend<T>(
   deviceId: string,
@@ -1542,6 +1565,44 @@ export async function clearPiApprovals(deviceId: string, sessionId: string, opti
   }
 }
 
+export async function listPiApprovalHistory(deviceId: string, sessionId: string, offset: number, limit: number, options: RequestSignalOptions = {}): Promise<PiApprovalHistory> {
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+    throw new Error('invalid approval history page');
+  }
+  const data = await piCodingAgentSend<unknown>(deviceId, { operation: 'approval.history', sessionId, offset, limit }, options);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('coding-agent approval.history response is malformed');
+  const result = data as Record<string, unknown>;
+  if (Object.keys(result).some((key) => !['items', 'offset', 'total'].includes(key)) || !Array.isArray(result.items) || result.offset !== offset || !Number.isSafeInteger(result.total) || Number(result.total) < offset + result.items.length || Number(result.total) > 10_000 || result.items.length > limit) {
+    throw new Error('coding-agent approval.history response is malformed');
+  }
+  const items = result.items.map((item) => parsePiApprovalHistoryItem(item, sessionId));
+  if (items.some((item) => item === null)) throw new Error('coding-agent approval.history response is malformed');
+  return { items: items as PiApprovalHistoryItem[], offset, total: Number(result.total) };
+}
+
+function parsePiApprovalHistoryItem(value: unknown, sessionId: string): PiApprovalHistoryItem | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const item = value as Record<string, unknown>;
+  const allowed = new Set(['id', 'sessionId', 'tool', 'path', 'command', 'decision', 'decisionSource', 'status', 'error', 'requestedAt', 'decidedAt', 'startedAt', 'finishedAt', 'durationMs', 'providerId', 'modelId', 'policy', 'reason']);
+  if (Object.keys(item).some((key) => !allowed.has(key)) || typeof item.id !== 'string' || !item.id.startsWith('pitr_') || item.sessionId !== sessionId) return null;
+  if (!['read', 'write', 'edit', 'bash'].includes(String(item.tool)) || !['pending', 'running', 'succeeded', 'failed', 'canceled', 'timed_out', 'rejected', 'expired'].includes(String(item.status))) return null;
+  if (typeof item.requestedAt !== 'string' || !Number.isFinite(Date.parse(item.requestedAt))) return null;
+  if (item.decision !== undefined && !['once', 'session', 'reject'].includes(String(item.decision))) return null;
+  if (item.decisionSource !== undefined && !['user', 'session_rule', 'llm', 'policy'].includes(String(item.decisionSource))) return null;
+  if ((item.decision === undefined) !== (item.decisionSource === undefined)) return null;
+  if (item.tool === 'bash') {
+    if (typeof item.command !== 'string' || !item.command || item.path !== undefined) return null;
+  } else if (typeof item.path !== 'string' || !item.path || item.command !== undefined) return null;
+  for (const key of ['decidedAt', 'startedAt', 'finishedAt'] as const) {
+    if (item[key] !== undefined && (typeof item[key] !== 'string' || !Number.isFinite(Date.parse(String(item[key]))))) return null;
+  }
+  if (item.durationMs !== undefined && (!Number.isSafeInteger(item.durationMs) || Number(item.durationMs) < 0)) return null;
+  for (const key of ['error', 'providerId', 'modelId', 'policy', 'reason'] as const) {
+    if (item[key] !== undefined && typeof item[key] !== 'string') return null;
+  }
+  return item as PiApprovalHistoryItem;
+}
+
 export async function listPiModels(
   deviceId: string,
   sessionId: string,
@@ -1602,6 +1663,7 @@ export function isValidPiOperation(value: unknown): value is PiCodingAgentOperat
     value === 'model.set' ||
     value === 'approval.list' ||
     value === 'approval.respond' ||
-    value === 'approval.clear'
+    value === 'approval.clear' ||
+    value === 'approval.history'
   );
 }

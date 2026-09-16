@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SessionApprovalHistoryModal, sessionApprovalHistory } from "./SessionApprovalHistoryModal";
 import type { InboxHistoryItem } from "./store";
 
@@ -68,6 +68,34 @@ describe("SessionApprovalHistoryModal", () => {
     const modal = await screen.findByRole("dialog");
     expect(within(modal).getByText("Pi bash request handled")).toBeInTheDocument();
     expect(within(modal).getByText("Allowed for session")).toBeInTheDocument();
+  });
+
+  it("loads complete Pi audit details from the Agent", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      items: [{
+        id: "pitr_auto", sessionId: "pis_1", tool: "bash", command: "npm test -- --run",
+        decision: "session", decisionSource: "session_rule", status: "succeeded",
+        requestedAt: "2026-08-21T09:00:00Z", decidedAt: "2026-08-21T09:00:00Z",
+        startedAt: "2026-08-21T09:00:00Z", finishedAt: "2026-08-21T09:00:02Z", durationMs: 2000,
+      }],
+      offset: 0,
+      total: 1,
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <MantineProvider>
+        <SessionApprovalHistoryModal agentHistory deviceId="dev_1" history={[]} sessionId="pis_1" />
+      </MantineProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "View session approval history" }));
+    const modal = await screen.findByRole("dialog");
+    expect(await within(modal).findByText("npm test -- --run")).toBeInTheDocument();
+    expect(within(modal).getByText("Session authorization")).toBeInTheDocument();
+    expect(within(modal).getByText("succeeded")).toBeInTheDocument();
+    expect(within(modal).getByText("2000 ms")).toBeInTheDocument();
+    const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
+    expect(JSON.parse(String(call[1].body))).toEqual({ operation: "approval.history", sessionId: "pis_1", offset: 0, limit: 10 });
   });
 
   it("opens from the message-list action and paginates approval records", async () => {
