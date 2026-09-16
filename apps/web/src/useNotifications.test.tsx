@@ -41,7 +41,6 @@ describe("useNotifications", () => {
 
   it("clears pending OpenCode task state without presenting a client-produced notification", () => {
     useWebStore.setState({ soundAlertsEnabled: false });
-    const createTaskNotification = vi.fn();
     useWebStore.getState().addPendingTaskSession("ses_1", { title: "Build checkout flow", projectPath: "/workspace/app" });
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
@@ -50,13 +49,11 @@ describe("useNotifications", () => {
       resolveSessionTitle: () => "Fallback title",
       scrollMessagesToEnd: vi.fn(),
       sessionsRef: { current: [] },
-      createTaskNotification,
     }));
 
     result.current.notifyTaskCompleted("ses_1");
 
     expect(showNotification).not.toHaveBeenCalled();
-    expect(createTaskNotification).not.toHaveBeenCalled();
     expect(useWebStore.getState().pendingTaskSessionIds).toEqual([]);
     expect(useWebStore.getState().pendingTaskSessions).toEqual({});
     expect(useWebStore.getState().recentIdleSessions.ses_1).toMatchObject({
@@ -69,13 +66,12 @@ describe("useNotifications", () => {
     expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });
 
-  it("creates a Cloud-backed completion notification for a Pi task", () => {
+  it("leaves Pi completion history to the Cloud-owned durable watch", () => {
     useWebStore.getState().addPendingTaskSession("pis_1", {
       title: "Build checkout flow",
-      projectPath: "/workspace/app",
+      projectPath: "pi-project:proj_1",
       deviceId: "dev_1",
     });
-    const createTaskNotification = vi.fn();
     const { result } = renderHook(() => useNotifications({
       notifiedPermissionIdsRef: { current: new Set() },
       notifiedQuestionIdsRef: { current: new Set() },
@@ -83,42 +79,18 @@ describe("useNotifications", () => {
       resolveSessionTitle: () => "Fallback title",
       scrollMessagesToEnd: vi.fn(),
       sessionsRef: { current: [] },
-      createTaskNotification,
     }));
 
     result.current.notifyTaskCompleted("pis_1");
 
-    expect(createTaskNotification).toHaveBeenCalledOnce();
-    expect(createTaskNotification).toHaveBeenCalledWith(expect.objectContaining({
-      sourceKey: expect.stringMatching(/^pi-task:dev_1:pis_1:/),
-      kind: "success",
-      title: "app / Build checkout flow is idle",
-      message: "",
-      color: "green",
-      target: { deviceId: "dev_1", projectPath: "/workspace/app", sessionID: "pis_1" },
-    }));
     expect(useWebStore.getState().pendingTaskSessionIds).not.toContain("pis_1");
-  });
-
-  it("bounds and sanitizes a Pi completion notification title", () => {
-    useWebStore.getState().addPendingTaskSession("pis_1", { title: "fallback", deviceId: "dev_1" });
-    const createTaskNotification = vi.fn();
-    const { result } = renderHook(() => useNotifications({
-      notifiedPermissionIdsRef: { current: new Set() },
-      notifiedQuestionIdsRef: { current: new Set() },
-      resolveNotificationContext: () => ({ projectName: `project\n${"中".repeat(100)}`, sessionName: "session\u0000\u202etitle" }),
-      resolveSessionTitle: () => "fallback",
-      scrollMessagesToEnd: vi.fn(),
-      sessionsRef: { current: [] },
-      createTaskNotification,
-    }));
-
-    result.current.notifyTaskCompleted("pis_1");
-
-    const title = createTaskNotification.mock.calls[0]?.[0].title as string;
-    expect(new TextEncoder().encode(title).byteLength).toBeLessThanOrEqual(200);
-    expect(title).not.toMatch(/[\p{Cc}\p{Cf}]/u);
-    expect(title).toMatch(/ is idle$/);
+    expect(useWebStore.getState().recentIdleSessions.pis_1).toMatchObject({
+      sessionID: "pis_1",
+      title: "Build checkout flow",
+      projectPath: "pi-project:proj_1",
+    });
+    expect(useWebStore.getState().notificationHistory).toEqual([]);
+    expect(useWebStore.getState().notificationUnreadCount).toBe(0);
   });
 
   it("uses a specific session id for the recent-idle marker", () => {

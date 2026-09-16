@@ -293,9 +293,12 @@ func TestPiPromptWatchRetainsBusyIdleRaceUntilConfirmation(t *testing.T) {
 	if got := watchNotificationCount(t, server, user.ID, watch.SourceKey); got != 1 {
 		t.Fatalf("confirmed Pi watch notifications = %d, want 1", got)
 	}
-	var projectPath, sessionID string
-	if err := server.pushDB.QueryRow("SELECT project_path, session_id FROM notifications WHERE user_id = ? AND source_key = ?", user.ID, watch.SourceKey).Scan(&projectPath, &sessionID); err != nil {
+	var notificationTitle, projectPath, sessionID string
+	if err := server.pushDB.QueryRow("SELECT title, project_path, session_id FROM notifications WHERE user_id = ? AND source_key = ?", user.ID, watch.SourceKey).Scan(&notificationTitle, &projectPath, &sessionID); err != nil {
 		t.Fatal(err)
+	}
+	if notificationTitle != "pi-app / Pi task is idle" {
+		t.Fatalf("Pi notification title = %q", notificationTitle)
 	}
 	if projectPath != "pi-project:proj_pi" || sessionID != watch.SessionID || projectPath == watch.RuntimeProjectPath || sessionID == watch.OpencodeSessionID {
 		t.Fatalf("Pi notification target = project %q session %q", projectPath, sessionID)
@@ -743,6 +746,14 @@ func TestIdleWatchNotificationTitleSemantics(t *testing.T) {
 	watch.ProjectID = "/workspace/deep/nested/project"
 	if title := idleWatchNotificationTitle(watch, "Nested title"); title != "project / Nested title is idle" {
 		t.Fatalf("nested project title = %q", title)
+	}
+	// Pi keeps its opaque project key for navigation but renders only the
+	// sanitized runtime-path basename as the user-facing project label.
+	watch.BackendKind = protocol.BackendKindPi
+	watch.ProjectID = "pi-project:projmeta_52a05bd42c7f48f2f3a4ed676bb8f2f6"
+	watch.RuntimeProjectPath = "/workspace/code-mirror"
+	if title := idleWatchNotificationTitle(watch, "Pi task"); title != "code-mirror / Pi task is idle" {
+		t.Fatalf("Pi project title = %q", title)
 	}
 }
 

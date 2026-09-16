@@ -1158,7 +1158,14 @@ func (s *Server) removeWatchAfterDeniedTx(tx *sql.Tx, watch promptWatch) (bool, 
 // splits a multi-byte character, and never gains doubled separator or suffix
 // spaces.
 func idleWatchNotificationTitle(watch promptWatch, latestTitle string) string {
-	projectLabel := boundedTitleField(projectBasename(watch.ProjectID), idleProjectLabelMaxBytes)
+	projectSource := watch.ProjectID
+	if watchBackendKind(watch) == protocol.BackendKindPi {
+		// Pi's ProjectID is an opaque navigation key (`pi-project:projmeta_*`),
+		// not a user-facing label. The runtime path remains Cloud-private; only
+		// its sanitized basename is used in the generic completion title.
+		projectSource = watch.RuntimeProjectPath
+	}
+	projectLabel := boundedTitleField(projectBasename(projectSource), idleProjectLabelMaxBytes)
 	sessionLabel := boundedTitleField(resolveSessionLabel(watch, latestTitle), idleSessionLabelMaxBytes)
 	title := sessionLabel + idleTitleSuffix
 	if projectLabel != "" {
