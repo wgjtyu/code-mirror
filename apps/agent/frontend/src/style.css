@@ -787,7 +787,8 @@ p {
 }
 
 input,
-textarea {
+textarea,
+select {
   width: 100%;
   border: 1px solid #dbeafe;
   border-radius: 14px;
@@ -798,6 +799,22 @@ textarea {
   outline: none;
   box-shadow: 0 1px 0 rgba(15, 23, 42, 0.02);
   transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+
+select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #1d4ed8 50%), linear-gradient(135deg, #1d4ed8 50%, transparent 50%);
+  background-position: right 18px center, right 12px center;
+  background-size: 6px 6px, 6px 6px;
+  background-repeat: no-repeat;
+  padding-right: 38px;
+  cursor: pointer;
+}
+
+select:disabled {
+  cursor: not-allowed;
+  color: #64748b;
+  background-color: #f8fbff;
 }
 
 textarea {
@@ -811,7 +828,8 @@ textarea::placeholder {
 }
 
 input:focus,
-textarea:focus {
+textarea:focus,
+select:focus {
   border-color: #2563eb;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
@@ -824,14 +842,36 @@ textarea:focus {
   border: 1px solid #dbeafe;
   border-radius: 16px;
   background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
-  padding: 13px 14px;
+  padding: 14px 16px;
   cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+
+.toggle-card:hover:not(.disabled) {
+  border-color: #93c5fd;
+  background: linear-gradient(180deg, #ffffff 0%, #eff6ff 100%);
+}
+
+.toggle-card:has(input:focus-visible) {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 .toggle-card input {
-  width: 18px;
-  height: 18px;
+  /* Native checkbox appearance ignores author border/background/border-radius,
+     so only the sizing, spacing, cursor, and accent color are set here. */
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
   accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.toggle-card input:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
 }
 
 .toggle-card span {
@@ -847,6 +887,15 @@ textarea:focus {
 .toggle-card small {
   color: #64748b;
   font-weight: 700;
+}
+
+.toggle-card.disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.toggle-card.disabled input {
+  cursor: not-allowed;
 }
 
 .actions {

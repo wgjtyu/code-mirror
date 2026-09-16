@@ -37,6 +37,13 @@ export function SettingsPage(props: SettingsPageProps) {
   const configuredProviderAvailable = providers.some((model) => model.providerId === config.piApprovalReviewerProviderId);
   const configuredModelAvailable = providerModels.some((model) => model.modelId === config.piApprovalReviewerModelId);
   const reviewerSelectDisabled = !config.piApprovalReviewerEnabled || reviewerModelsLoading || !piReviewerCatalogAvailable || reviewerModels.length === 0;
+  const reviewerToggleDisabled = !config.piApprovalReviewerEnabled && (reviewerModelsLoading || !piReviewerCatalogAvailable || reviewerModels.length === 0);
+  const selectedReviewer = reviewerModels.find((model) => model.providerId === config.piApprovalReviewerProviderId && model.modelId === config.piApprovalReviewerModelId);
+  const reviewerToggleHint = config.piApprovalReviewerEnabled
+    ? selectedReviewer
+      ? `Reviewing with ${selectedReviewer.name || selectedReviewer.modelId} (${selectedReviewer.providerName || selectedReviewer.providerId})`
+      : "Select a provider and model below"
+    : "External-file and shell approvals always ask you directly.";
 
   async function cancel() {
     await reload();
@@ -123,25 +130,26 @@ export function SettingsPage(props: SettingsPageProps) {
               <p>Use a separate configured Pi model to review external-file and shell approvals. Recent conversation text and the exact command or path are sent to that provider. The reviewer may allow once, reject, or escalate to a person; failures always escalate.</p>
             </div>
             <div className="field-grid">
-              <label className="field wide">
+              <label className={`toggle-card${reviewerToggleDisabled ? " disabled" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={config.piApprovalReviewerEnabled}
+                  disabled={reviewerToggleDisabled}
+                  onChange={(event) => {
+                    const enabled = event.target.checked;
+                    const selectedAvailable = reviewerModels.some((model) => model.providerId === config.piApprovalReviewerProviderId && model.modelId === config.piApprovalReviewerModelId);
+                    const fallback = reviewerModels[0];
+                    setConfig({
+                      ...config,
+                      piApprovalReviewerEnabled: enabled,
+                      piApprovalReviewerProviderId: enabled && !selectedAvailable && fallback ? fallback.providerId : config.piApprovalReviewerProviderId,
+                      piApprovalReviewerModelId: enabled && !selectedAvailable && fallback ? fallback.modelId : config.piApprovalReviewerModelId,
+                    });
+                  }}
+                />
                 <span>
-                  <input
-                    type="checkbox"
-                    checked={config.piApprovalReviewerEnabled}
-                    disabled={!config.piApprovalReviewerEnabled && (reviewerModelsLoading || !piReviewerCatalogAvailable || reviewerModels.length === 0)}
-                    onChange={(event) => {
-                      const enabled = event.target.checked;
-                      const selectedAvailable = reviewerModels.some((model) => model.providerId === config.piApprovalReviewerProviderId && model.modelId === config.piApprovalReviewerModelId);
-                      const fallback = reviewerModels[0];
-                      setConfig({
-                        ...config,
-                        piApprovalReviewerEnabled: enabled,
-                        piApprovalReviewerProviderId: enabled && !selectedAvailable && fallback ? fallback.providerId : config.piApprovalReviewerProviderId,
-                        piApprovalReviewerModelId: enabled && !selectedAvailable && fallback ? fallback.modelId : config.piApprovalReviewerModelId,
-                      });
-                    }}
-                  />{" "}
-                  Enable LLM approval review
+                  <strong>Enable LLM approval review</strong>
+                  <small>{reviewerToggleHint}</small>
                 </span>
               </label>
               <label className="field">
