@@ -930,12 +930,11 @@ func resolvePiToolPath(cwd, requested string, write bool) (piResolvedToolPath, e
 	}
 	lexical := requested
 	if !filepath.IsAbs(lexical) {
-		lexical = filepath.Join(cwd, lexical)
-		clean := filepath.Clean(lexical)
-		if !pathContainedNative(cwd, clean) {
-			return piResolvedToolPath{}, errors.New("relative path traversal")
-		}
-		lexical = clean
+		// Resolve relative paths against the session cwd even when they leave the
+		// workspace. authorizeAndExecuteTool classifies the canonical target as
+		// external and sends it through the normal approval flow; rejecting ../
+		// here would bypass that flow while an equivalent absolute path works.
+		lexical = filepath.Clean(filepath.Join(cwd, lexical))
 	} else {
 		lexical = filepath.Clean(lexical)
 	}

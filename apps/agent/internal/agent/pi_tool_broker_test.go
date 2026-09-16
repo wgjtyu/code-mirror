@@ -330,6 +330,66 @@ func TestPiToolBrokerCreatesNestedExternalWrite(t *testing.T) {
 	}
 }
 
+func TestPiToolBrokerRelativePathsOutsideWorkspaceUseApproval(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(parent, "workspace")
+	if err := os.Mkdir(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(parent, "outside.txt")
+	if err := os.WriteFile(target, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rt, sink, root := newPiToolTestRuntime(t, workspace, filepath.Join(t.TempDir(), "state.db"))
+	relative := filepath.Join("..", filepath.Base(target))
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_relative_read", SessionID: "session-test", CWD: root, Tool: "read", Input: piToolInput{Path: relative}})
+	readApproval := waitPiApproval(t, rt)
+	if readApproval.Path != target {
+		t.Fatalf("read approval path = %q, want %q", readApproval.Path, target)
+	}
+	if status, err := rt.respondApproval("session-test", root, readApproval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+		t.Fatalf("approve relative read = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "outside" {
+		t.Fatalf("relative read result = %#v", result)
+	}
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_relative_edit", SessionID: "session-test", CWD: root, Tool: "edit", Input: piToolInput{Path: relative, Edits: []piToolEdit{{OldText: "outside", NewText: "edited"}}}})
+	editApproval := waitPiApproval(t, rt)
+	if editApproval.Path != target {
+		t.Fatalf("edit approval path = %q, want %q", editApproval.Path, target)
+	}
+	if status, err := rt.respondApproval("session-test", root, editApproval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+		t.Fatalf("approve relative edit = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("relative edit result = %#v", result)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "edited" {
+		t.Fatalf("edited external file = %q, %v", data, err)
+	}
+
+	created := filepath.Join(parent, "created.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_relative_write", SessionID: "session-test", CWD: root, Tool: "write", Input: piToolInput{Path: filepath.Join("..", filepath.Base(created)), Content: "created"}})
+	writeApproval := waitPiApproval(t, rt)
+	if writeApproval.Path != created {
+		t.Fatalf("write approval path = %q, want %q", writeApproval.Path, created)
+	}
+	if status, err := rt.respondApproval("session-test", root, writeApproval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
+		t.Fatalf("approve relative write = %d, %v", status, err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("relative write result = %#v", result)
+	}
+	if data, err := os.ReadFile(created); err != nil || string(data) != "created" {
+		t.Fatalf("created external file = %q, %v", data, err)
+	}
+}
+
 func TestPiToolBrokerBashPendingAndCancel(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell assertion is POSIX-specific")
