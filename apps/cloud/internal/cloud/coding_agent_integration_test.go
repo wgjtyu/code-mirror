@@ -33,6 +33,7 @@ type fakePiAgent struct {
 	modelSetStatus      int
 	modelListBody       json.RawMessage
 	modelSetBody        json.RawMessage
+	piSubscriptionID    string
 	approvalListBody    json.RawMessage
 	approvalRespondBody json.RawMessage
 	approvalClearBody   json.RawMessage
@@ -71,6 +72,18 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 		var req protocol.Envelope
 		if err := wsjson.Read(context.Background(), ws, &req); err != nil {
 			return
+		}
+		if req.Path == "/event" && req.Target == protocol.RouteTargetPi {
+			a.mu.Lock()
+			if req.Method == http.MethodGet {
+				a.piSubscriptionID = req.SubscriptionID
+			} else if req.Method == http.MethodDelete && a.piSubscriptionID == req.SubscriptionID {
+				a.piSubscriptionID = ""
+			}
+			a.envelopes = append(a.envelopes, req)
+			a.mu.Unlock()
+			writeFrame(ws, protocol.Envelope{ID: req.ID, Type: protocol.MessageTypeResponse, OK: true, Status: http.StatusOK})
+			continue
 		}
 		if a.strictEnvelope {
 			if err := validateFakeEnvelope(req); err != nil {
@@ -144,6 +157,8 @@ func (a *fakePiAgent) handle(ws *websocket.Conn) {
 			delete(a.created, cmd.NativeID)
 			a.mu.Unlock()
 			resp.Body = json.RawMessage(`{"ok":true,"sessionId":"` + cmd.NativeID + `"}`)
+		case protocol.PiOpChatPrompt:
+			resp.Body = json.RawMessage(`{"accepted":true}`)
 		case protocol.PiOpModelList:
 			a.mu.Lock()
 			modelListBody := append(json.RawMessage(nil), a.modelListBody...)
@@ -478,6 +493,37 @@ func TestEndToEndPiCatalogHTTPFakeAgent(t *testing.T) {
 		t.Fatalf("session.get status = %d, body: %s", rec4.Code, rec4.Body.String())
 	}
 	assertNoLeak(t, rec4.Body)
+
+	promptRecorder := httptest.NewRecorder()
+	promptRequest := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"chat.prompt","sessionId":"`+sessionID+`","prompt":"finish in background"}`))
+	promptRequest.AddCookie(adminCookie)
+	server.Handler().ServeHTTP(promptRecorder, promptRequest)
+	if promptRecorder.Code != http.StatusOK {
+		t.Fatalf("chat.prompt status = %d, body: %s", promptRecorder.Code, promptRecorder.Body.String())
+	}
+	var watchBackend, watchSessionID, watchNativeID, watchRuntimePath, watchProjectPath string
+	var watchConfirmed int
+	if err := server.pushDB.QueryRow(`SELECT backend_kind, session_id, opencode_session_id, runtime_project_path, project_id, confirmed FROM prompt_watches WHERE device_id = ?`, dev.ID).Scan(&watchBackend, &watchSessionID, &watchNativeID, &watchRuntimePath, &watchProjectPath, &watchConfirmed); err != nil {
+		t.Fatalf("read Pi prompt watch: %v", err)
+	}
+	if watchBackend != string(protocol.BackendKindPi) || watchSessionID != sessionID || watchNativeID == "" || watchRuntimePath != projectCwd || watchProjectPath != "pi-project:"+projectID || watchConfirmed != 1 {
+		t.Fatalf("Pi prompt watch = backend %q session %q native %q runtime %q project %q confirmed %d", watchBackend, watchSessionID, watchNativeID, watchRuntimePath, watchProjectPath, watchConfirmed)
+	}
+	fakeAgent.mu.Lock()
+	var eventIndex, promptIndex = -1, -1
+	for i, envelope := range fakeAgent.envelopes {
+		if envelope.Path == "/event" && envelope.Method == http.MethodGet && envelope.Target == protocol.RouteTargetPi && eventIndex < 0 {
+			eventIndex = i
+		}
+		var command protocol.PiAgentCommand
+		if json.Unmarshal(envelope.Body, &command) == nil && command.Operation == protocol.PiOpChatPrompt && promptIndex < 0 {
+			promptIndex = i
+		}
+	}
+	fakeAgent.mu.Unlock()
+	if eventIndex < 0 || promptIndex < 0 || eventIndex >= promptIndex {
+		t.Fatalf("Pi observer/prompt order = event %d prompt %d", eventIndex, promptIndex)
+	}
 
 	rec5 := httptest.NewRecorder()
 	req5 := httptest.NewRequest(http.MethodPost, "/api/devices/"+dev.ID+"/coding-agent", strings.NewReader(`{"operation":"session.close","sessionId":"`+sessionID+`"}`))

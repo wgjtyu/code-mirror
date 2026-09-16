@@ -602,8 +602,10 @@ func splitNonEmpty(value string, sep string) []string {
 }
 
 // collectAffectedWatchIDs returns the prompt_watches.id values for watches
-// whose session_id OR opencode_session_id matches any session ID in the union.
-// The watch's device_id must equal the supplied deviceID so a sibling
+// whose canonical session_id matches the union, plus legacy OpenCode watches
+// whose backend-native ID matches it. Pi native IDs are workspace-scoped and
+// must never be matched without their cwd tuple. The watch's device_id must
+// equal the supplied deviceID so a sibling
 // device's watches are never collected. The caller MUST hold notifications.mu.
 func (s *Server) collectAffectedWatchIDs(ctx context.Context, sessionIDs []string, deviceID string) ([]string, error) {
 	if s.resources == nil || s.resources.db == nil || len(sessionIDs) == 0 {
@@ -621,7 +623,7 @@ func (s *Server) collectAffectedWatchIDs(ctx context.Context, sessionIDs []strin
 	rows, err := s.resources.db.QueryContext(ctx, `
 SELECT DISTINCT id FROM prompt_watches
 WHERE device_id = ?
-  AND (session_id IN (`+placeholders+`) OR (opencode_session_id IN (`+placeholders+`) AND opencode_session_id != ''))`,
+  AND (session_id IN (`+placeholders+`) OR (backend_kind = 'opencode' AND opencode_session_id IN (`+placeholders+`) AND opencode_session_id != ''))`,
 		args...)
 	if err != nil {
 		return nil, err

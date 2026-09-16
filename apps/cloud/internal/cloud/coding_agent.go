@@ -327,6 +327,29 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	var activePromptWatch promptWatch
+	if operation == protocol.PiOpChatPrompt {
+		sessionToken, valid := s.authSessionTokenForRequest(r)
+		if !valid {
+			unlockDevice()
+			unlockPiOperation()
+			unlockUser()
+			writeError(w, http.StatusUnauthorized, "unauthorized", "authentication required")
+			return
+		}
+		watchCtx, watchCancel := context.WithTimeout(r.Context(), 10*time.Second)
+		watch, watchErr := s.beginPiPromptWatch(watchCtx, user, sessionToken, deviceID, authCtx, tunnel)
+		watchCancel()
+		if watchErr != nil {
+			unlockDevice()
+			unlockPiOperation()
+			unlockUser()
+			writeError(w, http.StatusServiceUnavailable, "idle_watch_unavailable", "could not establish idle notification watch")
+			return
+		}
+		activePromptWatch = watch
+	}
+
 	forward := protocol.Envelope{
 		Type:        protocol.MessageTypeRequest,
 		Method:      http.MethodPost,
@@ -344,6 +367,7 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 
 	response, err := tunnel.request(ctx, forward)
 	if err != nil {
+		s.cancelPromptAsyncWatch(activePromptWatch)
 		unlockDevice()
 		unlockPiOperation()
 		unlockUser()
@@ -351,6 +375,9 @@ func (s *Server) handleDeviceCodingAgent(w http.ResponseWriter, r *http.Request)
 		writeError(w, status, code, "coding-agent request failed")
 		return
 	}
+	watchResponse := response
+	watchResponse.OK = response.OK && response.Status >= 200 && response.Status < 300
+	s.confirmPromptAsyncWatch(activePromptWatch, watchResponse)
 	if !response.OK || response.Status < 200 || response.Status >= 300 {
 		unlockDevice()
 		unlockPiOperation()

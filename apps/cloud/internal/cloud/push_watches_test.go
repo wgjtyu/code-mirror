@@ -24,23 +24,32 @@ import (
 )
 
 type idlePushAgent struct {
-	conn           *websocket.Conn
-	ctx            context.Context
-	writeMu        sync.Mutex
-	mu             sync.Mutex
-	subscriptionID string
-	respond        func(protocol.Envelope) protocol.Envelope
+	conn            *websocket.Conn
+	ctx             context.Context
+	writeMu         sync.Mutex
+	mu              sync.Mutex
+	subscriptionID  string
+	subscriptionIDs map[protocol.RouteTarget]string
+	respond         func(protocol.Envelope) protocol.Envelope
 }
 
 func runIdlePushAgent(t *testing.T, ctx context.Context, serverURL string, deviceID string, token string, respond func(protocol.Envelope) protocol.Envelope) *idlePushAgent {
 	t.Helper()
+	return runIdlePushAgentBackend(t, ctx, serverURL, deviceID, token, "", respond)
+}
+
+func runIdlePushAgentBackend(t *testing.T, ctx context.Context, serverURL string, deviceID string, token string, backendKind string, respond func(protocol.Envelope) protocol.Envelope) *idlePushAgent {
+	t.Helper()
 	address := "ws" + strings.TrimPrefix(serverURL, "http") + "/agent/connect?deviceId=" + url.QueryEscape(deviceID)
+	if backendKind != "" {
+		address += "&backendKind=" + url.QueryEscape(backendKind)
+	}
 	headers := http.Header{"Authorization": []string{"Bearer " + token}}
 	conn, _, err := websocket.Dial(ctx, address, &websocket.DialOptions{HTTPHeader: headers})
 	if err != nil {
 		t.Fatalf("dial idle push agent: %v", err)
 	}
-	agent := &idlePushAgent{conn: conn, ctx: ctx, respond: respond}
+	agent := &idlePushAgent{conn: conn, ctx: ctx, respond: respond, subscriptionIDs: make(map[protocol.RouteTarget]string)}
 	go agent.loop()
 	return agent
 }
@@ -56,7 +65,10 @@ func (a *idlePushAgent) loop() {
 		}
 		if request.Path == "/event" && request.Method == http.MethodGet {
 			a.mu.Lock()
-			a.subscriptionID = request.SubscriptionID
+			a.subscriptionIDs[request.Target] = request.SubscriptionID
+			if request.Target == protocol.RouteTargetOpencode {
+				a.subscriptionID = request.SubscriptionID
+			}
 			a.mu.Unlock()
 		}
 		var response protocol.Envelope
@@ -105,6 +117,12 @@ func (a *idlePushAgent) hasEventSubscription() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.subscriptionID != ""
+}
+
+func (a *idlePushAgent) hasTargetSubscription(target protocol.RouteTarget) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.subscriptionIDs[target] != ""
 }
 
 func randomWatchID(t *testing.T) string {
@@ -203,6 +221,108 @@ func watchOutboxCount(t *testing.T, server *Server, userID string, watchID strin
 	return count
 }
 
+func piStatusIndexForWatch(t *testing.T, nativeID, cwd, status string, sequence uint64) protocol.Envelope {
+	t.Helper()
+	body, err := json.Marshal(protocol.PiSessionStatusIndexEvent{
+		Type:     protocol.PiSessionStatusIndexEventReplaced,
+		Epoch:    "abcdefghijklmnop",
+		Sequence: sequence,
+		Refs: []protocol.PiSessionStatusIndexRef{{
+			SessionID: nativeID,
+			Cwd:       cwd,
+			Status:    status,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return protocol.Envelope{Event: "pi-session-status-index", Body: body}
+}
+
+func TestPiPromptWatchRetainsBusyIdleRaceUntilConfirmation(t *testing.T) {
+	server, cookie, user, device := newCompletionTestServer(t)
+	server.promptWatchCoordinator.stopCoordinator()
+	now := time.Now().UTC()
+	watch := promptWatch{
+		ID:                 randomWatchID(t),
+		UserID:             user.ID,
+		AuthSessionID:      cookie.Value,
+		DeviceID:           device.ID,
+		ProjectID:          "pi-project:proj_pi",
+		SessionID:          "pis_completion",
+		OpencodeSessionID:  "native_completion",
+		BackendKind:        protocol.BackendKindPi,
+		RuntimeProjectPath: "/workspace/pi-app",
+		SessionTitle:       "Pi task",
+		CreatedAt:          now,
+		ExpiresAt:          now.Add(promptWatchTTL),
+	}
+	watch.SourceKey = "task:" + watch.ID
+	if err := server.promptWatchStore.insert(watch); err != nil {
+		t.Fatal(err)
+	}
+
+	// The observer's pre-prompt idle baseline cannot complete an unconfirmed
+	// watch until a matching busy state proves this run was observed.
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, watch.OpencodeSessionID, watch.RuntimeProjectPath, "idle", 1))
+	baseline, ok, err := server.promptWatchStore.findByID(watch.ID)
+	if err != nil || !ok || baseline.IdleObserved {
+		t.Fatalf("baseline idle retained as completion: %+v ok=%v err=%v", baseline, ok, err)
+	}
+
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, watch.OpencodeSessionID, watch.RuntimeProjectPath, "busy", 2))
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, watch.OpencodeSessionID, watch.RuntimeProjectPath, "idle", 3))
+	observed, ok, err := server.promptWatchStore.findByID(watch.ID)
+	if err != nil || !ok || !observed.RunObserved || !observed.IdleObserved || observed.Confirmed {
+		t.Fatalf("Pi race state = %+v ok=%v err=%v", observed, ok, err)
+	}
+	if got := watchNotificationCount(t, server, user.ID, watch.SourceKey); got != 0 {
+		t.Fatalf("unconfirmed Pi watch created %d notifications", got)
+	}
+
+	if err := server.promptWatchStore.confirm(watch.ID); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, ok, err := server.promptWatchStore.findByID(watch.ID)
+	if err != nil || !ok || !confirmed.Confirmed {
+		t.Fatalf("confirmed Pi watch = %+v ok=%v err=%v", confirmed, ok, err)
+	}
+	if !server.promptWatchCoordinator.reconcileWatch(confirmed, "test-pi-confirm") {
+		t.Fatal("confirmed Pi idle watch did not reconcile")
+	}
+	if got := watchNotificationCount(t, server, user.ID, watch.SourceKey); got != 1 {
+		t.Fatalf("confirmed Pi watch notifications = %d, want 1", got)
+	}
+	var projectPath, sessionID string
+	if err := server.pushDB.QueryRow("SELECT project_path, session_id FROM notifications WHERE user_id = ? AND source_key = ?", user.ID, watch.SourceKey).Scan(&projectPath, &sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if projectPath != "pi-project:proj_pi" || sessionID != watch.SessionID || projectPath == watch.RuntimeProjectPath || sessionID == watch.OpencodeSessionID {
+		t.Fatalf("Pi notification target = project %q session %q", projectPath, sessionID)
+	}
+
+	// A confirmed watch recovered after restart can trust the first fresh full
+	// status replacement. It does not require the pre-crash busy transition to
+	// have survived in memory.
+	recovered := watch
+	recovered.ID = randomWatchID(t)
+	recovered.SourceKey = "task:" + recovered.ID
+	recovered.SessionID = "pis_recovered"
+	recovered.OpencodeSessionID = "native_recovered"
+	recovered.RunObserved = false
+	recovered.IdleObserved = false
+	if err := server.promptWatchStore.insert(recovered); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.promptWatchStore.confirm(recovered.ID); err != nil {
+		t.Fatal(err)
+	}
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, recovered.OpencodeSessionID, recovered.RuntimeProjectPath, "idle", 4))
+	if got := watchNotificationCount(t, server, user.ID, recovered.SourceKey); got != 1 {
+		t.Fatalf("recovered confirmed Pi watch notifications = %d, want 1", got)
+	}
+}
+
 func TestNewServerDiscardsUnconfirmedWatchesAndKeepsConfirmed(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "cloud.db")
 	first := newTestCloudServer(t, Config{Username: "admin", Password: "secret", DBPath: dbPath})
@@ -265,6 +385,44 @@ func TestTunnelConnectWithoutWatchesCreatesNoAgentSubscriptions(t *testing.T) {
 	if bridgeCount != 0 {
 		t.Fatalf("tunnel connect without watches created %d Agent event bridges", bridgeCount)
 	}
+}
+
+func TestHybridDeviceMaintainsIndependentPromptWatchObservers(t *testing.T) {
+	server := newTestCloudServer(t, Config{Username: "admin", Password: "secret"})
+	cookie := login(t, server)
+	created := createDeviceForTestBackend(t, server, cookie, "hybrid", string(protocol.BackendKindHybrid))
+	testServer := httptest.NewServer(server.Handler())
+	defer testServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := runIdlePushAgentBackend(t, ctx, testServer.URL, created.Device.ID, created.Token, string(protocol.BackendKindHybrid), nil)
+	waitForTunnel(t, server, created.Device.ID)
+
+	insertWatchForTest(t, server, currentUser(t, server, cookie).ID, cookie.Value, created.Device.ID, "ses_hybrid", true)
+	now := time.Now().UTC()
+	piWatch := promptWatch{
+		ID: randomWatchID(t), UserID: currentUser(t, server, cookie).ID, AuthSessionID: cookie.Value,
+		DeviceID: created.Device.ID, ProjectID: "pi-project:proj_hybrid", SessionID: "pis_hybrid",
+		OpencodeSessionID: "native_hybrid", BackendKind: protocol.BackendKindPi, RuntimeProjectPath: "/workspace/hybrid",
+		CreatedAt: now, ExpiresAt: now.Add(promptWatchTTL),
+	}
+	piWatch.SourceKey = "task:" + piWatch.ID
+	if err := server.promptWatchStore.insert(piWatch); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.promptWatchStore.confirm(piWatch.ID); err != nil {
+		t.Fatal(err)
+	}
+	server.schedulePromptWatchReconciliation(created.Device.ID)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if agent.hasTargetSubscription(protocol.RouteTargetOpencode) && agent.hasTargetSubscription(protocol.RouteTargetPi) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("hybrid observers = opencode %v Pi %v", agent.hasTargetSubscription(protocol.RouteTargetOpencode), agent.hasTargetSubscription(protocol.RouteTargetPi))
 }
 
 func TestPromptAsyncWatchOrderingConfirmsOnlyOnOK(t *testing.T) {

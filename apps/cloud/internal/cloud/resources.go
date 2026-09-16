@@ -876,7 +876,8 @@ func (s *resourceStore) beginPreliminaryDelete(ctx context.Context, rootID strin
 	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT DISTINCT COALESCE(opencode_session_id, '') FROM prompt_watches
-WHERE session_id IN (`+placeholders+`) OR opencode_session_id IN (`+placeholders+`)`,
+WHERE backend_kind = 'opencode'
+  AND (session_id IN (`+placeholders+`) OR opencode_session_id IN (`+placeholders+`))`,
 		append(args, args...)...)
 	if err != nil {
 		return preliminary, err

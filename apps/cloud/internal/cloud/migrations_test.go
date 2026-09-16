@@ -23,10 +23,10 @@ func TestCloudMigrationsCreateTables(t *testing.T) {
 		}
 	}
 
-	if count := testMigrationCount(t, db); count != 25 {
-		t.Fatalf("expected 25 applied migrations, got %d", count)
+	if count := testMigrationCount(t, db); count != 26 {
+		t.Fatalf("expected 26 applied migrations, got %d", count)
 	}
-	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created", "idx_pi_sessions_device_id", "idx_pi_sessions_project_id", "idx_pi_sessions_native_id"} {
+	for _, index := range []string{"idx_session_preferences_project", "idx_session_preferences_session", "idx_notifications_user_created", "idx_notifications_user_unread", "idx_notifications_deleted_at", "idx_web_push_subscriptions_user", "idx_web_push_subscriptions_session", "idx_prompt_watches_confirmed_device", "idx_prompt_watches_user_unconfirmed", "idx_prompt_watches_backend_device", "idx_push_outbox_pending", "idx_push_outbox_subscription", "idx_push_outbox_notification", "idx_push_outbox_deliveries_outbox", "idx_prompt_watches_session", "idx_prompt_watches_user", "idx_push_outbox_state_updated", "idx_push_outbox_deliveries_created", "idx_push_outbox_subscription_session", "idx_push_outbox_pending_created", "idx_pi_sessions_device_id", "idx_pi_sessions_project_id", "idx_pi_sessions_native_id"} {
 		if !testIndexExists(t, db, index) {
 			t.Fatalf("expected index %s to exist", index)
 		}
@@ -44,8 +44,8 @@ func TestCloudMigrationsAreIdempotent(t *testing.T) {
 		t.Fatalf("run migrations again: %v", err)
 	}
 
-	if count := testMigrationCount(t, db); count != 25 {
-		t.Fatalf("expected 25 applied migrations after rerun, got %d", count)
+	if count := testMigrationCount(t, db); count != 26 {
+		t.Fatalf("expected 26 applied migrations after rerun, got %d", count)
 	}
 }
 
@@ -114,8 +114,8 @@ func TestFixOpencodeMetadataOwnerMigration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	if len(migrations) != 25 {
-		t.Fatalf("expected 25 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 26 {
+		t.Fatalf("expected 26 embedded migrations, got %d", len(migrations))
 	}
 	if err := runCloudMigrationList(context.Background(), db, migrations[:11]); err != nil {
 		t.Fatalf("run base migrations: %v", err)
@@ -241,6 +241,35 @@ func TestPromptWatchSessionTitleMigrationDefaultsLegacyWatchesEmpty(t *testing.T
 	}
 }
 
+func TestPiPromptWatchMigrationDefaultsLegacyRows(t *testing.T) {
+	db := openTestCloudDB(t)
+	defer db.Close()
+	migrations, err := embeddedCloudMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[:25]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key) VALUES ('watch_pre026', 'usr_1', 'ses_1', 'dev_1', '/workspace/app', 'ses_id', 'ses_id', 1, 'now', 'later', 'task:watch_pre026')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCloudMigrationList(context.Background(), db, migrations[25:26]); err != nil {
+		t.Fatal(err)
+	}
+	var backend, runtimePath string
+	var runObserved, idleObserved int
+	if err := db.QueryRow(`SELECT backend_kind, runtime_project_path, run_observed, idle_observed FROM prompt_watches WHERE id = 'watch_pre026'`).Scan(&backend, &runtimePath, &runObserved, &idleObserved); err != nil {
+		t.Fatal(err)
+	}
+	if backend != "opencode" || runtimePath != "" || runObserved != 0 || idleObserved != 0 {
+		t.Fatalf("legacy watch defaults = backend %q path %q run %d idle %d", backend, runtimePath, runObserved, idleObserved)
+	}
+	if _, err := db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, backend_kind) VALUES ('watch_bad026', 'usr_1', 'ses_1', 'dev_1', '/workspace/app', 'ses_bad', 'ses_bad', 1, 'now', 'later', 'task:watch_bad026', 'hybrid')`); err == nil {
+		t.Fatal("invalid prompt watch backend accepted")
+	}
+}
+
 func TestCloudMigrationsRejectChecksumDrift(t *testing.T) {
 	db := openTestCloudDB(t)
 	defer db.Close()
@@ -261,8 +290,8 @@ func TestDeviceBackendKindMigrationDefaultsLegacyRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 25 {
-		t.Fatalf("expected 25 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 26 {
+		t.Fatalf("expected 26 embedded migrations, got %d", len(migrations))
 	}
 
 	if err := runCloudMigrationList(context.Background(), db, migrations[:22]); err != nil {
@@ -395,8 +424,8 @@ func TestHybridBackendMigrationPreservesSeededData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 25 {
-		t.Fatalf("expected 25 embedded migrations, got %d", len(migrations))
+	if len(migrations) != 26 {
+		t.Fatalf("expected 26 embedded migrations, got %d", len(migrations))
 	}
 
 	// Apply migrations through 024 (index 23, 0-based).
@@ -513,7 +542,7 @@ INSERT INTO resource_grants (id, resource_type, resource_id, user_id, role, crea
 	b := readBefore()
 
 	// Apply migration 025.
-	if err := runCloudMigrationList(context.Background(), db, migrations[24:]); err != nil {
+	if err := runCloudMigrationList(context.Background(), db, migrations[24:25]); err != nil {
 		t.Fatalf("run migration 025: %v", err)
 	}
 

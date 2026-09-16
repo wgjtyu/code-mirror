@@ -17,13 +17,17 @@ import (
 )
 
 type promptWatch struct {
-	ID                string
-	UserID            string
-	AuthSessionID     string
-	DeviceID          string
-	ProjectID         string
-	SessionID         string
-	OpencodeSessionID string
+	ID                 string
+	UserID             string
+	AuthSessionID      string
+	DeviceID           string
+	ProjectID          string
+	SessionID          string
+	OpencodeSessionID  string
+	BackendKind        protocol.BackendKind
+	RuntimeProjectPath string
+	RunObserved        bool
+	IdleObserved       bool
 	// SessionTitle is the sanitized, bounded snapshot of the Cloud session
 	// resource title taken when the watch was created (ADR-0041). It survives
 	// restart with the confirmed watch and is used as the completion title
@@ -52,9 +56,10 @@ func (s *promptWatchStore) insert(watch promptWatch) error {
 	// Defensively bound the snapshot so a hand-crafted or legacy value can
 	// never exceed the durable title budget (ADR-0041).
 	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
-	_, err := s.db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := s.db.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title, backend_kind, runtime_project_path, run_observed, idle_observed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,
-		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey, watch.SessionTitle)
+		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey, watch.SessionTitle,
+		watchBackendKind(watch), watch.RuntimeProjectPath, boolToInt(watch.RunObserved), boolToInt(watch.IdleObserved))
 	return err
 }
 
@@ -101,11 +106,20 @@ func (s *promptWatchStore) deleteUnconfirmedForUser(userID string) error {
 	return err
 }
 
+const promptWatchSelectColumns = `id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title, backend_kind, runtime_project_path, run_observed, idle_observed`
+
+func watchBackendKind(watch promptWatch) protocol.BackendKind {
+	if watch.BackendKind == protocol.BackendKindPi {
+		return protocol.BackendKindPi
+	}
+	return protocol.BackendKindOpencode
+}
+
 func (s *promptWatchStore) confirmed(deviceID string) ([]promptWatch, error) {
 	if s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? AND device_id = ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano), deviceID)
+	rows, err := s.db.Query(`SELECT `+promptWatchSelectColumns+` FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? AND device_id = ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano), deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +139,7 @@ func (s *promptWatchStore) allConfirmed() ([]promptWatch, error) {
 	if s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.Query(`SELECT `+promptWatchSelectColumns+` FROM prompt_watches WHERE confirmed = 1 AND completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +159,7 @@ func (s *promptWatchStore) allActive() ([]promptWatch, error) {
 	if s.db == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
+	rows, err := s.db.Query(`SELECT `+promptWatchSelectColumns+` FROM prompt_watches WHERE completed_at IS NULL AND expires_at > ? ORDER BY created_at`, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +184,31 @@ func (s *promptWatchStore) hasActive(deviceID string) (bool, error) {
 	return count > 0, err
 }
 
+func (s *promptWatchStore) hasActiveBackend(deviceID string, backend protocol.BackendKind) (bool, error) {
+	if s.db == nil {
+		return false, nil
+	}
+	var count int
+	err := s.db.QueryRow("SELECT COUNT(*) FROM prompt_watches WHERE device_id = ? AND backend_kind = ? AND completed_at IS NULL AND expires_at > ?", deviceID, backend, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&count)
+	return count > 0, err
+}
+
+func (s *promptWatchStore) observePiStatus(watchID string, status string) error {
+	if s.db == nil {
+		return nil
+	}
+	switch status {
+	case "busy":
+		_, err := s.db.Exec("UPDATE prompt_watches SET run_observed = 1 WHERE id = ? AND backend_kind = 'pi' AND completed_at IS NULL", watchID)
+		return err
+	case "idle":
+		_, err := s.db.Exec("UPDATE prompt_watches SET idle_observed = 1 WHERE id = ? AND backend_kind = 'pi' AND (run_observed = 1 OR confirmed = 1) AND completed_at IS NULL", watchID)
+		return err
+	default:
+		return nil
+	}
+}
+
 func (s *promptWatchStore) complete(watchIDs []string) error {
 	if s.db == nil || len(watchIDs) == 0 {
 		return nil
@@ -190,7 +229,7 @@ func (s *promptWatchStore) findByID(watchID string) (promptWatch, bool, error) {
 	if s.db == nil {
 		return promptWatch{}, false, errors.New("watch store unavailable")
 	}
-	row := s.db.QueryRow(`SELECT id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, confirmed_at, completed_at, source_key, session_title FROM prompt_watches WHERE id = ?`, watchID)
+	row := s.db.QueryRow(`SELECT `+promptWatchSelectColumns+` FROM prompt_watches WHERE id = ?`, watchID)
 	watch, err := scanPromptWatch(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return promptWatch{}, false, nil
@@ -203,15 +242,19 @@ func (s *promptWatchStore) findByID(watchID string) (promptWatch, bool, error) {
 
 func scanPromptWatch(scanner interface{ Scan(dest ...any) error }) (promptWatch, error) {
 	var watch promptWatch
-	var confirmed int
+	var confirmed, runObserved, idleObserved int
+	var backendKind string
 	var createdAt, expiresAt, confirmedAt, completedAt sql.NullString
-	if err := scanner.Scan(&watch.ID, &watch.UserID, &watch.AuthSessionID, &watch.DeviceID, &watch.ProjectID, &watch.SessionID, &watch.OpencodeSessionID, &confirmed, &createdAt, &expiresAt, &confirmedAt, &completedAt, &watch.SourceKey, &watch.SessionTitle); err != nil {
+	if err := scanner.Scan(&watch.ID, &watch.UserID, &watch.AuthSessionID, &watch.DeviceID, &watch.ProjectID, &watch.SessionID, &watch.OpencodeSessionID, &confirmed, &createdAt, &expiresAt, &confirmedAt, &completedAt, &watch.SourceKey, &watch.SessionTitle, &backendKind, &watch.RuntimeProjectPath, &runObserved, &idleObserved); err != nil {
 		return promptWatch{}, err
 	}
 	// Normalize the scanned snapshot so downstream code never sees an
 	// oversized or unsanitized value from a legacy or hand-crafted row.
 	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
+	watch.BackendKind = protocol.BackendKind(backendKind)
 	watch.Confirmed = confirmed != 0
+	watch.RunObserved = runObserved != 0
+	watch.IdleObserved = idleObserved != 0
 	if createdAt.Valid && createdAt.String != "" {
 		watch.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt.String)
 	}
@@ -311,6 +354,7 @@ type promptWatchCoordinator struct {
 	stopped      chan struct{}
 	reconcileNow chan string
 	observers    map[string]*promptWatchObserver
+	piObservers  map[string]*promptWatchObserver
 	// recovering tracks devices whose Agent event stream lost continuity (a
 	// detected sequence gap, an epoch rotation, or a failed observer
 	// establishment). They are reconciled against authoritative session status
@@ -360,6 +404,7 @@ func newPromptWatchCoordinator(server *Server) *promptWatchCoordinator {
 		stopped:          make(chan struct{}),
 		reconcileNow:     make(chan string, 64),
 		observers:        make(map[string]*promptWatchObserver),
+		piObservers:      make(map[string]*promptWatchObserver),
 		recovering:       make(map[string]time.Time),
 		recoveryActivity: make(map[string]uint64),
 		recoveryBackoff:  recoveryBackoff,
@@ -404,9 +449,14 @@ func (c *promptWatchCoordinator) run() {
 	defer func() {
 		c.mu.Lock()
 		observers := c.observers
+		piObservers := c.piObservers
 		c.observers = make(map[string]*promptWatchObserver)
+		c.piObservers = make(map[string]*promptWatchObserver)
 		c.mu.Unlock()
 		for _, observer := range observers {
+			observer.release()
+		}
+		for _, observer := range piObservers {
 			observer.release()
 		}
 		close(c.stopped)
@@ -626,6 +676,49 @@ func (c *promptWatchCoordinator) ensureDevice(ctx context.Context, deviceID stri
 	return nil
 }
 
+func (c *promptWatchCoordinator) ensurePiDevice(ctx context.Context, deviceID string, tunnel *agentTunnel) error {
+	if c == nil || c.server == nil || tunnel == nil {
+		return errors.New("Pi idle watch observer unavailable")
+	}
+	c.mu.Lock()
+	existing := c.piObservers[deviceID]
+	if existing != nil && existing.tunnel == tunnel {
+		c.mu.Unlock()
+		return nil
+	}
+	c.mu.Unlock()
+
+	events, release, err := c.server.piEventBridges.subscribe(ctx, deviceID, tunnel, c.server.events)
+	if err != nil {
+		return err
+	}
+	observer := &promptWatchObserver{tunnel: tunnel, release: release}
+	c.mu.Lock()
+	stale := c.piObservers[deviceID]
+	c.piObservers[deviceID] = observer
+	c.mu.Unlock()
+	if stale != nil {
+		stale.release()
+	}
+	go c.consumePiObserver(deviceID, observer, events)
+	return nil
+}
+
+func (c *promptWatchCoordinator) consumePiObserver(deviceID string, observer *promptWatchObserver, events <-chan protocol.Envelope) {
+	for event := range events {
+		c.server.observePiStatusIndex(deviceID, event)
+	}
+	c.mu.Lock()
+	if c.piObservers[deviceID] == observer {
+		delete(c.piObservers, deviceID)
+	}
+	c.mu.Unlock()
+	active, err := c.server.promptWatchStore.hasActiveBackend(deviceID, protocol.BackendKindPi)
+	if err == nil && active {
+		c.scheduleReconciliation(deviceID)
+	}
+}
+
 func (c *promptWatchCoordinator) consumeObserver(deviceID string, observer *promptWatchObserver, events <-chan protocol.Envelope) {
 	c.resetObserverCursor(deviceID)
 	// The attach reconciliation is authoritative; if it fails transiently (or an
@@ -661,18 +754,24 @@ func (c *promptWatchCoordinator) ensureCurrentDevice(deviceID string) {
 	if tunnel == nil {
 		return
 	}
-	// The Cloud-owned Agent event subscriber exists only while the device has a
-	// live watch. Without this guard, every tunnel reconnect would establish a
-	// bridge subscription (an Agent /event request) even when nothing is being
-	// watched, leaking bridges and disturbing tunnel request ordering.
-	active, err := c.server.promptWatchStore.hasActive(deviceID)
-	if err != nil || !active {
+	// Cloud-owned Agent event subscribers exist only while their backend has a
+	// live watch. Hybrid devices may need both streams at once.
+	openCodeActive, openCodeErr := c.server.promptWatchStore.hasActiveBackend(deviceID, protocol.BackendKindOpencode)
+	piActive, piErr := c.server.promptWatchStore.hasActiveBackend(deviceID, protocol.BackendKindPi)
+	if openCodeErr != nil || piErr != nil || (!openCodeActive && !piActive) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := c.ensureDevice(ctx, deviceID, tunnel); err != nil {
-		zap.L().Warn("could not establish idle watch observer", zap.String("deviceID", deviceID), zap.Error(err))
+	if openCodeActive {
+		if err := c.ensureDevice(ctx, deviceID, tunnel); err != nil {
+			zap.L().Warn("could not establish idle watch observer", zap.String("deviceID", deviceID), zap.Error(err))
+		}
+	}
+	if piActive {
+		if err := c.ensurePiDevice(ctx, deviceID, tunnel); err != nil {
+			zap.L().Warn("could not establish Pi idle watch observer", zap.String("deviceID", deviceID), zap.Error(err))
+		}
 	}
 }
 
@@ -684,16 +783,31 @@ func (c *promptWatchCoordinator) maintainObservers() {
 	if err != nil {
 		return
 	}
-	active := make(map[string]struct{}, len(watches))
+	openCodeActive := make(map[string]struct{}, len(watches))
+	piActive := make(map[string]struct{}, len(watches))
+	devices := make(map[string]struct{}, len(watches))
 	for _, watch := range watches {
-		active[watch.DeviceID] = struct{}{}
-		c.ensureCurrentDevice(watch.DeviceID)
+		devices[watch.DeviceID] = struct{}{}
+		if watchBackendKind(watch) == protocol.BackendKindPi {
+			piActive[watch.DeviceID] = struct{}{}
+		} else {
+			openCodeActive[watch.DeviceID] = struct{}{}
+		}
+	}
+	for deviceID := range devices {
+		c.ensureCurrentDevice(deviceID)
 	}
 	c.mu.Lock()
 	var stale []*promptWatchObserver
 	for deviceID, observer := range c.observers {
-		if _, ok := active[deviceID]; !ok {
+		if _, ok := openCodeActive[deviceID]; !ok {
 			delete(c.observers, deviceID)
+			stale = append(stale, observer)
+		}
+	}
+	for deviceID, observer := range c.piObservers {
+		if _, ok := piActive[deviceID]; !ok {
+			delete(c.piObservers, deviceID)
 			stale = append(stale, observer)
 		}
 	}
@@ -707,15 +821,27 @@ func (c *promptWatchCoordinator) releaseIfUnused(deviceID string) {
 	if c == nil || c.server == nil || c.server.promptWatchStore == nil {
 		return
 	}
-	active, err := c.server.promptWatchStore.hasActive(deviceID)
-	if err != nil || active {
+	openCodeActive, openCodeErr := c.server.promptWatchStore.hasActiveBackend(deviceID, protocol.BackendKindOpencode)
+	piActive, piErr := c.server.promptWatchStore.hasActiveBackend(deviceID, protocol.BackendKindPi)
+	if openCodeErr != nil || piErr != nil {
 		return
 	}
 	c.mu.Lock()
-	observer := c.observers[deviceID]
-	delete(c.observers, deviceID)
+	var stale []*promptWatchObserver
+	if !openCodeActive {
+		if observer := c.observers[deviceID]; observer != nil {
+			stale = append(stale, observer)
+		}
+		delete(c.observers, deviceID)
+	}
+	if !piActive {
+		if observer := c.piObservers[deviceID]; observer != nil {
+			stale = append(stale, observer)
+		}
+		delete(c.piObservers, deviceID)
+	}
 	c.mu.Unlock()
-	if observer != nil {
+	for _, observer := range stale {
 		observer.release()
 	}
 }
@@ -826,6 +952,12 @@ func (c *promptWatchCoordinator) markRecoveryActivity(deviceID string) bool {
 func (c *promptWatchCoordinator) reconcileWatch(watch promptWatch, reason string) bool {
 	if c.server == nil {
 		return false
+	}
+	if watchBackendKind(watch) == protocol.BackendKindPi {
+		if watch.IdleObserved {
+			return c.completeConfirmedWatch(watch, reason)
+		}
+		return true
 	}
 	status, ok := c.server.sessionStatusForWatch(watch)
 	if !ok {
@@ -943,7 +1075,7 @@ func (s *Server) completeWatchAndNotify(watch promptWatch, reason string) (bool,
 	if !s.authSessionValidTx(tx, watch.UserID, watch.AuthSessionID) {
 		return s.removeWatchAfterDeniedTx(tx, watch)
 	}
-	result, err := tx.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watch.OpencodeSessionID)
+	result, err := tx.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND backend_kind = ? AND runtime_project_path = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watchBackendKind(watch), watch.RuntimeProjectPath, watch.OpencodeSessionID)
 	if err != nil {
 		return false, err
 	}
@@ -1003,7 +1135,7 @@ func (s *Server) removeWatchAfterDeniedTx(tx *sql.Tx, watch promptWatch) (bool, 
 	if tx == nil {
 		return false, nil
 	}
-	result, err := tx.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watch.OpencodeSessionID)
+	result, err := tx.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND backend_kind = ? AND runtime_project_path = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watchBackendKind(watch), watch.RuntimeProjectPath, watch.OpencodeSessionID)
 	if err != nil {
 		return false, err
 	}
@@ -1196,7 +1328,7 @@ func (s *Server) removeWatchAfterDenied(watch promptWatch) (bool, error) {
 	if s == nil || s.pushDB == nil {
 		return false, nil
 	}
-	result, err := s.pushDB.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watch.OpencodeSessionID)
+	result, err := s.pushDB.Exec("DELETE FROM prompt_watches WHERE user_id = ? AND device_id = ? AND backend_kind = ? AND runtime_project_path = ? AND opencode_session_id = ? AND confirmed = 1 AND completed_at IS NULL", watch.UserID, watch.DeviceID, watchBackendKind(watch), watch.RuntimeProjectPath, watch.OpencodeSessionID)
 	if err != nil {
 		return false, err
 	}
@@ -1278,11 +1410,20 @@ func (s *Server) insertWatchValidatingSession(watch promptWatch) error {
 			return err
 		}
 		defer release()
-		if s.resources != nil && s.resources.db != nil && watch.SessionID != "" {
-			var tombstoned int
-			if terr := s.resources.db.QueryRow("SELECT COUNT(*) FROM session_deletion_tombstones WHERE session_id = ? AND device_id = ?", watch.SessionID, watch.DeviceID).Scan(&tombstoned); terr == nil && tombstoned > 0 {
-				return errors.New("session was deleted before watch could be registered")
-			}
+	}
+	return s.insertWatchValidatingSessionLocked(watch)
+}
+
+// insertWatchValidatingSessionLocked is used by Pi coding-agent operations,
+// whose handler already holds the device lock through authorization and RPC.
+func (s *Server) insertWatchValidatingSessionLocked(watch promptWatch) error {
+	if s == nil || s.pushDB == nil {
+		return errors.New("watch store unavailable")
+	}
+	if s.resources != nil && s.resources.db != nil && watch.SessionID != "" {
+		var tombstoned int
+		if err := s.resources.db.QueryRow("SELECT COUNT(*) FROM session_deletion_tombstones WHERE session_id = ? AND device_id = ?", watch.SessionID, watch.DeviceID).Scan(&tombstoned); err == nil && tombstoned > 0 {
+			return errors.New("session was deleted before watch could be registered")
 		}
 	}
 	tx, err := s.pushDB.Begin()
@@ -1294,12 +1435,59 @@ func (s *Server) insertWatchValidatingSession(watch promptWatch) error {
 		return errors.New("auth session is no longer valid")
 	}
 	watch.SessionTitle = boundedTitleSnapshot(watch.SessionTitle)
-	if _, err := tx.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	if _, err := tx.Exec(`INSERT INTO prompt_watches (id, user_id, auth_session_token, device_id, project_id, session_id, opencode_session_id, confirmed, created_at, expires_at, source_key, session_title, backend_kind, runtime_project_path, run_observed, idle_observed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		watch.ID, watch.UserID, watch.AuthSessionID, watch.DeviceID, watch.ProjectID, watch.SessionID, watch.OpencodeSessionID,
-		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey, watch.SessionTitle); err != nil {
+		boolToInt(watch.Confirmed), watch.CreatedAt.UTC().Format(time.RFC3339Nano), watch.ExpiresAt.UTC().Format(time.RFC3339Nano), watch.SourceKey, watch.SessionTitle,
+		watchBackendKind(watch), watch.RuntimeProjectPath, boolToInt(watch.RunObserved), boolToInt(watch.IdleObserved)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *Server) observePiStatusIndex(deviceID string, envelope protocol.Envelope) {
+	if s == nil || s.promptWatchCoordinator == nil || s.promptWatchStore == nil || !validPiSessionStatusIndexEnvelope(envelope) {
+		return
+	}
+	var event protocol.PiSessionStatusIndexEvent
+	if err := decodeJSONStrict(&event, envelope.Body); err != nil {
+		return
+	}
+	statuses := make(map[string]string, len(event.Refs))
+	for _, ref := range event.Refs {
+		statuses[ref.Cwd+"\x00"+ref.SessionID] = ref.Status
+	}
+	watches, err := s.promptWatchStore.allActive()
+	if err != nil {
+		zap.L().Warn("could not list Pi prompt watches", zap.String("deviceID", deviceID), zap.Error(err))
+		return
+	}
+	latestByUserAndRuntime := make(map[string]promptWatch)
+	for _, watch := range watches {
+		if watch.DeviceID != deviceID || watchBackendKind(watch) != protocol.BackendKindPi {
+			continue
+		}
+		status := statuses[watch.RuntimeProjectPath+"\x00"+watch.OpencodeSessionID]
+		if status == "" {
+			continue
+		}
+		if err := s.promptWatchStore.observePiStatus(watch.ID, status); err != nil {
+			zap.L().Warn("could not record Pi prompt watch status", zap.String("watchID", watch.ID), zap.Error(err))
+			continue
+		}
+		if status == "idle" && (watch.Confirmed || watch.RunObserved) {
+			watch.IdleObserved = true
+			if watch.Confirmed {
+				key := watch.UserID + "\x00" + watch.RuntimeProjectPath + "\x00" + watch.OpencodeSessionID
+				if current, ok := latestByUserAndRuntime[key]; !ok || watch.CreatedAt.After(current.CreatedAt) {
+					latestByUserAndRuntime[key] = watch
+				}
+			}
+		}
+	}
+	for _, watch := range latestByUserAndRuntime {
+		s.promptWatchCoordinator.completeConfirmedWatch(watch, "pi-status-index")
+	}
+	s.promptWatchCoordinator.releaseIfUnused(deviceID)
 }
 
 func (s *Server) observeIdleEvent(deviceID string, event protocol.Envelope) {
@@ -1343,7 +1531,7 @@ func (s *Server) completeMatchingWatches(deviceID, sessionID, reason string) {
 	}
 	latestByUser := make(map[string]promptWatch)
 	for _, watch := range watches {
-		if watch.OpencodeSessionID != sessionID {
+		if watchBackendKind(watch) != protocol.BackendKindOpencode || watch.OpencodeSessionID != sessionID {
 			continue
 		}
 		if current, ok := latestByUser[watch.UserID]; !ok || watch.CreatedAt.After(current.CreatedAt) {
