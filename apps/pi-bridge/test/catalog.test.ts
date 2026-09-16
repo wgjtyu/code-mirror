@@ -247,6 +247,7 @@ test('modelCatalog returns the refreshed configured models without requiring a s
 test('approvalReview uses the configured independent model and accepts only allow or escalate', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cm-pi-approval-review-'))
   let reviewContext: unknown
+  let reviewHeaders: Record<string, string | null> | undefined
   let reviewerResponse = '{"decision":"allow","reason":"Matches the requested test run."}'
   const manager = {
     getSessionId: () => 'native_review',
@@ -263,11 +264,18 @@ test('approvalReview uses the configured independent model and accepts only allo
       model: { provider: 'main-provider', id: 'main-model' },
       modelRuntime: {
         getAvailableSnapshot: () => [reviewer],
-        completeSimple: async (model: unknown, context: unknown) => {
+        completeSimple: async (model: unknown, context: unknown, options?: { transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }) => {
           assert.equal(model, reviewer)
           reviewContext = context
+          reviewHeaders = await options?.transformHeaders?.({ existing: 'header' })
           return { content: [{ type: 'text', text: reviewerResponse }] }
         },
+      },
+      extensionRunner: {
+        emitBeforeProviderHeaders: async (headers: Record<string, string | null>) => ({
+          ...headers,
+          'x-opencode-session': manager.getSessionId(),
+        }),
       },
       state: { messages: [{ role: 'user', content: 'Run the focused tests', timestamp: Date.now() }] },
     },
@@ -288,6 +296,7 @@ test('approvalReview uses the configured independent model and accepts only allo
     assert.match(JSON.stringify(reviewContext), /decision must be allow or escalate/i)
     assert.doesNotMatch(JSON.stringify(reviewContext), /decision must be allow, reject/i)
     assert.match(JSON.stringify(reviewContext), /Run the focused tests/)
+    assert.deepEqual(reviewHeaders, { existing: 'header', 'x-opencode-session': 'native_review' })
 
     reviewerResponse = '{"decision":"escalate","reason":"A person must verify the target."}'
     assert.deepEqual(await catalog.approvalReview({
