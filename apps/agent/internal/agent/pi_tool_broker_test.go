@@ -85,7 +85,7 @@ func dispatchPiTool(t *testing.T, rt *PiRuntime, req piToolRequest) {
 // a configured reviewer do not have to mutate the runtime config directly.
 func enablePiTestReviewer(t *testing.T, rt *PiRuntime) {
 	t.Helper()
-	if err := rt.SetApprovalReviewer(true, "review-provider", "review-model"); err != nil {
+	if err := rt.SetApprovalReviewer(true, "review-provider", "review-model", DefaultPiApprovalReviewerTimeoutSeconds); err != nil {
 		t.Fatalf("set approval reviewer: %v", err)
 	}
 }
@@ -422,6 +422,46 @@ func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 	item := history.Items[0]
 	if item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_unavailable" {
 		t.Fatalf("escalated history = %+v", item)
+	}
+}
+
+func TestPiToolBrokerLLMReviewerUsesConfiguredTimeout(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	enablePiTestReviewer(t, rt)
+	rt.reviewerMu.Lock()
+	rt.reviewer.Timeout = 25 * time.Millisecond
+	rt.reviewerMu.Unlock()
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	target := filepath.Join(t.TempDir(), "timed-out-review.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_timeout", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "requires user review"}})
+	_ = nextPiToolLine(t, sink)
+	approval := waitPiApproval(t, rt)
+	if approval.ReviewerFeedback != "" {
+		t.Fatalf("reviewer timeout leaked as model feedback: %q", approval.ReviewerFeedback)
+	}
+	if canceled := nextPiToolResult(t, sink); canceled.Type != "cancel" {
+		t.Fatalf("review timeout cancel = %#v", canceled)
+	}
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
+		t.Fatalf("result after timed-out review = %#v", result)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	if item := history.Items[0]; item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_timed_out" {
+		t.Fatalf("timed-out review history = %+v", item)
 	}
 }
 
@@ -997,34 +1037,37 @@ func TestPiRuntimeV9V8AndV7BrokerCapabilities(t *testing.T) {
 var _ io.WriteCloser = (*piToolResultSink)(nil)
 
 func TestPiRuntimeSetApprovalReviewerValidatesAndReplaces(t *testing.T) {
-	seeded := NewPiRuntime(Config{PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "provider", PiApprovalReviewerModelID: "model"}, zap.NewNop())
-	if got := seeded.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" {
+	seeded := NewPiRuntime(Config{PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "provider", PiApprovalReviewerModelID: "model", PiApprovalReviewerTimeoutSeconds: 45}, zap.NewNop())
+	if got := seeded.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" || got.Timeout != 45*time.Second {
 		t.Fatalf("constructor reviewer = %+v", got)
 	}
 
 	rt := NewPiRuntime(Config{}, zap.NewNop())
-	if got := rt.approvalReviewer(); got.Enabled {
-		t.Fatalf("reviewer enabled without configuration: %+v", got)
+	if got := rt.approvalReviewer(); got.Enabled || got.Timeout != DefaultPiApprovalReviewerTimeoutSeconds*time.Second {
+		t.Fatalf("reviewer without configuration = %+v", got)
 	}
-	if err := rt.SetApprovalReviewer(true, "bad provider", "model"); err == nil {
+	if err := rt.SetApprovalReviewer(true, "bad provider", "model", 30); err == nil {
 		t.Fatal("expected an invalid provider to be rejected")
 	}
-	if err := rt.SetApprovalReviewer(true, "provider", ""); err == nil {
+	if err := rt.SetApprovalReviewer(true, "provider", "", 30); err == nil {
 		t.Fatal("expected a missing model to be rejected")
 	}
-	if got := rt.approvalReviewer(); got.Enabled || got.ProviderID != "" || got.ModelID != "" {
+	if err := rt.SetApprovalReviewer(true, "provider", "model", MaxPiApprovalReviewerTimeoutSeconds+1); err == nil {
+		t.Fatal("expected an invalid timeout to be rejected")
+	}
+	if got := rt.approvalReviewer(); got.Enabled || got.ProviderID != "" || got.ModelID != "" || got.Timeout != DefaultPiApprovalReviewerTimeoutSeconds*time.Second {
 		t.Fatalf("invalid update mutated the reviewer: %+v", got)
 	}
-	if err := rt.SetApprovalReviewer(true, "provider", "model"); err != nil {
+	if err := rt.SetApprovalReviewer(true, "provider", "model", 60); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" {
+	if got := rt.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" || got.Timeout != time.Minute {
 		t.Fatalf("reviewer = %+v", got)
 	}
-	if err := rt.SetApprovalReviewer(false, "", ""); err != nil {
+	if err := rt.SetApprovalReviewer(false, "", "", 15); err != nil {
 		t.Fatal(err)
 	}
-	if got := rt.approvalReviewer(); got.Enabled {
+	if got := rt.approvalReviewer(); got.Enabled || got.Timeout != 15*time.Second {
 		t.Fatalf("reviewer not disabled: %+v", got)
 	}
 }

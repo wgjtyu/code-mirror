@@ -96,9 +96,10 @@ when available, one hybrid device:
     approval card, and that only the person handling that card can reject the
     request. Exercise a legacy sidecar `reject` response and confirm the Agent
     normalizes it to human escalation. A reviewer failure must ask you directly
-    without presenting its internal error code as LLM feedback. Then change the
-    reviewer model while a Pi chat is open and confirm
-    the next approval uses the new reviewer after saving without
+    without presenting its internal error code as LLM feedback. Set the review
+    timeout to a short value and confirm an overdue review escalates to a person,
+    then change both the timeout and reviewer model while a Pi chat is open and
+    confirm the next approval uses the new settings after saving without
     restarting the tunnel, reconnecting the device, or interrupting the chat.
 
 The release playbook fails if the update URL is missing or invalid. The Agent checks for a newer release after startup and verifies the downloaded executable before replacement.

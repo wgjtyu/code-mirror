@@ -32,7 +32,6 @@ const (
 	piToolShellMinTimeoutMS   = 1
 	piToolShellMaxTimeoutMS   = int(piToolShellDefaultTimeout / time.Millisecond)
 	piApprovalTTL             = 5 * time.Minute
-	piApprovalReviewTimeout   = 30 * time.Second
 	piApprovalReviewPolicy    = "balanced-v2"
 	piDecisionTombstoneMax    = 256
 	piApprovalDecisionExpired = "expired"
@@ -513,10 +512,10 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 	return output, ""
 }
 
-// piApprovalReviewerSettings is the live Pi approval reviewer selection stored
-// on a running PiRuntime. It is replaced by SetApprovalReviewer when Agent
-// settings change, so the reviewer can be reconfigured without restarting the
-// tunnel or the sidecar.
+// piApprovalReviewerSettings is the live Pi approval reviewer configuration
+// stored on a running PiRuntime. It is replaced by SetApprovalReviewer when
+// Agent settings change, so the reviewer can be reconfigured without restarting
+// the tunnel or the sidecar.
 //
 // No field is persisted here: the Agent configuration file stays the single
 // source of truth, and a replacement router rebuilds this value from config.
@@ -524,10 +523,11 @@ type piApprovalReviewerSettings struct {
 	Enabled    bool
 	ProviderID string
 	ModelID    string
+	Timeout    time.Duration
 }
 
-// approvalReviewer returns the current reviewer selection. Callers take one
-// snapshot per approval so the request, the response validation, and the audit
+// approvalReviewer returns the current reviewer configuration. Callers take one
+// snapshot per approval so the request, timeout, response validation, and audit
 // record all describe the same reviewer.
 func (r *PiRuntime) approvalReviewer() piApprovalReviewerSettings {
 	r.reviewerMu.RLock()
@@ -535,18 +535,22 @@ func (r *PiRuntime) approvalReviewer() piApprovalReviewerSettings {
 	return r.reviewer
 }
 
-// SetApprovalReviewer replaces the live reviewer selection. An enabled reviewer
-// must name a valid model reference, and an invalid replacement leaves the
-// previous selection untouched. The reviewer only influences the next single
+// SetApprovalReviewer replaces the live reviewer configuration. An enabled
+// reviewer must name a valid model reference, and an invalid replacement leaves
+// the previous selection untouched. The reviewer only influences the next single
 // approval; this never grants or refreshes a session rule.
-func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string) error {
+func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string, timeoutSeconds int) error {
 	if enabled {
 		if err := (protocol.PiModelRef{ProviderID: providerID, ModelID: modelID}).Validate(); err != nil {
 			return fmt.Errorf("invalid Pi approval reviewer model: %w", err)
 		}
 	}
+	timeoutSeconds, err := normalizePiApprovalReviewerTimeoutSeconds(timeoutSeconds)
+	if err != nil {
+		return err
+	}
 	r.reviewerMu.Lock()
-	r.reviewer = piApprovalReviewerSettings{Enabled: enabled, ProviderID: providerID, ModelID: modelID}
+	r.reviewer = piApprovalReviewerSettings{Enabled: enabled, ProviderID: providerID, ModelID: modelID, Timeout: time.Duration(timeoutSeconds) * time.Second}
 	r.reviewerMu.Unlock()
 	return nil
 }
@@ -575,7 +579,7 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 	if err != nil {
 		return "", "", err
 	}
-	reviewCtx, cancel := context.WithTimeout(ctx, piApprovalReviewTimeout)
+	reviewCtx, cancel := context.WithTimeout(ctx, reviewer.Timeout)
 	defer cancel()
 	frame, err := r.writeRequest(reviewCtx, id, "approval.review", body)
 	if err != nil {

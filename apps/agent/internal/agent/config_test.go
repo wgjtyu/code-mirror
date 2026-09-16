@@ -23,6 +23,9 @@ func TestLoadConfigReturnsDefaultsWhenMissing(t *testing.T) {
 	if len(config.WorkspaceRoots) != 0 {
 		t.Fatalf("expected no default workspace roots, got %v", config.WorkspaceRoots)
 	}
+	if config.PiApprovalReviewerTimeoutSeconds != DefaultPiApprovalReviewerTimeoutSeconds {
+		t.Fatalf("reviewer timeout = %d, want %d", config.PiApprovalReviewerTimeoutSeconds, DefaultPiApprovalReviewerTimeoutSeconds)
+	}
 }
 
 func TestSaveConfigRoundTrip(t *testing.T) {
@@ -30,13 +33,14 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	workspaceRoot := t.TempDir()
 
 	config := Config{
-		CloudURL:       "https://cloud.example.com",
-		DeviceID:       "dev_123",
-		DeviceToken:    "token_123",
-		BackendKind:    "pi",
-		WorkspaceRoots: []string{workspaceRoot},
-		UpdateURL:      "https://cloud.example.com/agent_version",
-		AutoUpdate:     true,
+		CloudURL:                         "https://cloud.example.com",
+		DeviceID:                         "dev_123",
+		DeviceToken:                      "token_123",
+		BackendKind:                      "pi",
+		WorkspaceRoots:                   []string{workspaceRoot},
+		UpdateURL:                        "https://cloud.example.com/agent_version",
+		AutoUpdate:                       true,
+		PiApprovalReviewerTimeoutSeconds: 75,
 	}
 	if err := SaveConfig(config); err != nil {
 		t.Fatalf("save config: %v", err)
@@ -57,6 +61,9 @@ func TestSaveConfigRoundTrip(t *testing.T) {
 	}
 	if !loaded.AutoUpdate || loaded.UpdateURL != config.UpdateURL {
 		t.Fatalf("update settings did not round-trip: %#v", loaded)
+	}
+	if loaded.PiApprovalReviewerTimeoutSeconds != 75 {
+		t.Fatalf("reviewer timeout did not round-trip: %#v", loaded)
 	}
 }
 
@@ -97,7 +104,7 @@ func TestValidateConfig(t *testing.T) {
 	if err := ValidateConfig(Config{BackendKind: "bogus"}); err == nil {
 		t.Fatal("bogus backendKind should be invalid")
 	}
-	validReviewer := Config{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet"}
+	validReviewer := Config{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet", PiApprovalReviewerTimeoutSeconds: MaxPiApprovalReviewerTimeoutSeconds}
 	if err := ValidateConfig(validReviewer); err != nil {
 		t.Fatalf("valid Pi reviewer rejected: %v", err)
 	}
@@ -105,6 +112,8 @@ func TestValidateConfig(t *testing.T) {
 		{BackendKind: "opencode", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet"},
 		{BackendKind: "pi", PiApprovalReviewerEnabled: true},
 		{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "bad provider", PiApprovalReviewerModelID: "model"},
+		{BackendKind: "pi", PiApprovalReviewerTimeoutSeconds: -1},
+		{BackendKind: "pi", PiApprovalReviewerTimeoutSeconds: MaxPiApprovalReviewerTimeoutSeconds + 1},
 	} {
 		if err := ValidateConfig(invalid); err == nil {
 			t.Fatalf("invalid Pi reviewer accepted: %+v", invalid)
@@ -131,6 +140,9 @@ func TestLoadConfigDefaultsMissingBackendKindToOpencode(t *testing.T) {
 	config := LoadConfig()
 	if config.BackendKind != "opencode" {
 		t.Fatalf("expected legacy config backendKind to default to opencode, got %q", config.BackendKind)
+	}
+	if config.PiApprovalReviewerTimeoutSeconds != DefaultPiApprovalReviewerTimeoutSeconds {
+		t.Fatalf("legacy config reviewer timeout = %d, want %d", config.PiApprovalReviewerTimeoutSeconds, DefaultPiApprovalReviewerTimeoutSeconds)
 	}
 }
 

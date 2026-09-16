@@ -12,6 +12,7 @@ export type AgentConfig = {
    piApprovalReviewerEnabled: boolean;
    piApprovalReviewerProviderId: string;
    piApprovalReviewerModelId: string;
+   piApprovalReviewerTimeoutSeconds: number;
  };
 
 export type PiReviewerModelOption = {

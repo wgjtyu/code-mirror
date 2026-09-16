@@ -70,14 +70,15 @@ func TestReviewerOnlyChange(t *testing.T) {
 	// Only the Pi approval reviewer is applied to the live runtime, so a change
 	// limited to those fields must not restart the tunnel and Pi runtime.
 	base := agent.Config{
-		BackendKind:                  "pi",
-		CloudURL:                     "https://cloud.example",
-		DeviceID:                     "device",
-		DeviceToken:                  "token",
-		WorkspaceRoots:               []string{"/tmp/workspace"},
-		PiApprovalReviewerEnabled:    true,
-		PiApprovalReviewerProviderID: "provider",
-		PiApprovalReviewerModelID:    "model",
+		BackendKind:                      "pi",
+		CloudURL:                         "https://cloud.example",
+		DeviceID:                         "device",
+		DeviceToken:                      "token",
+		WorkspaceRoots:                   []string{"/tmp/workspace"},
+		PiApprovalReviewerEnabled:        true,
+		PiApprovalReviewerProviderID:     "provider",
+		PiApprovalReviewerModelID:        "model",
+		PiApprovalReviewerTimeoutSeconds: 30,
 	}
 	cfg := func(mutate func(*agent.Config)) agent.Config {
 		c := base
@@ -100,6 +101,7 @@ func TestReviewerOnlyChange(t *testing.T) {
 		{name: "reviewer cleared", previous: base, next: disabled, wantOnly: true},
 		{name: "reviewer model", previous: base, next: cfg(func(c *agent.Config) { c.PiApprovalReviewerModelID = "other-model" }), wantOnly: true},
 		{name: "reviewer provider", previous: base, next: cfg(func(c *agent.Config) { c.PiApprovalReviewerProviderID = "other-provider" }), wantOnly: true},
+		{name: "reviewer timeout", previous: base, next: cfg(func(c *agent.Config) { c.PiApprovalReviewerTimeoutSeconds = 60 }), wantOnly: true},
 		{name: "cloud url", previous: base, next: cfg(func(c *agent.Config) { c.CloudURL = "https://other.example" }), wantOnly: false},
 		{name: "device token", previous: base, next: cfg(func(c *agent.Config) { c.DeviceToken = "other-token" }), wantOnly: false},
 		{name: "backend kind", previous: base, next: cfg(func(c *agent.Config) { c.BackendKind = "hybrid" }), wantOnly: false},

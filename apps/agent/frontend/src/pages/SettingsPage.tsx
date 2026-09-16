@@ -180,6 +180,19 @@ export function SettingsPage(props: SettingsPageProps) {
                   {providerModels.map((model) => <option key={`${model.providerId}/${model.modelId}`} value={model.modelId}>{model.name ? `${model.name} (${model.modelId})` : model.modelId}</option>)}
                 </select>
               </label>
+              <label className="field">
+                <span>Review Timeout (seconds)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  step={1}
+                  required={config.piApprovalReviewerEnabled}
+                  disabled={!config.piApprovalReviewerEnabled}
+                  value={config.piApprovalReviewerTimeoutSeconds}
+                  onChange={(event) => setConfig({ ...config, piApprovalReviewerTimeoutSeconds: Number(event.target.value) })}
+                />
+              </label>
               <div className="actions">
                 <button type="button" className="secondary" onClick={reloadReviewerModels} disabled={reviewerModelsLoading || !piReviewerCatalogAvailable}>
                   {reviewerModelsLoading ? "Loading models..." : "Reload models"}

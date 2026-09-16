@@ -387,9 +387,9 @@ type PiRuntime struct {
 	approvalStoreOpened   bool
 	approvalStoreErr      error
 
-	// reviewer is the live Pi approval reviewer selection. It is mutable after
-	// construction (guarded by reviewerMu) because it is read for each approval,
-	// so Agent settings can change the reviewer without restarting the tunnel or
+	// reviewer is the live Pi approval reviewer configuration. It is mutable
+	// after construction (guarded by reviewerMu) because it is read for each
+	// approval, so Agent settings can change it without restarting the tunnel or
 	// this sidecar.
 	reviewerMu sync.RWMutex
 	reviewer   piApprovalReviewerSettings
@@ -430,6 +430,13 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 	if logger == nil {
 		logger = zap.L()
 	}
+	reviewerTimeoutSeconds, err := normalizePiApprovalReviewerTimeoutSeconds(config.PiApprovalReviewerTimeoutSeconds)
+	if err != nil {
+		// Runtime construction normally receives validated config. Keep direct
+		// library/test callers fail-closed with the default rather than creating
+		// a non-positive or unbounded review context.
+		reviewerTimeoutSeconds = DefaultPiApprovalReviewerTimeoutSeconds
+	}
 	rt := &PiRuntime{
 		config:             config,
 		logger:             logger,
@@ -451,6 +458,7 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 			Enabled:    config.PiApprovalReviewerEnabled,
 			ProviderID: config.PiApprovalReviewerProviderID,
 			ModelID:    config.PiApprovalReviewerModelID,
+			Timeout:    time.Duration(reviewerTimeoutSeconds) * time.Second,
 		},
 	}
 	// Launch hook. Per-instance and overridable for tests.

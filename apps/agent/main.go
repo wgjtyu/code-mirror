@@ -236,7 +236,7 @@ func (a *DesktopApp) ListPiApprovalReviewerModels() ([]PiReviewerModelOption, er
 //
 // Changes confined to the Pi approval reviewer are applied to the live Pi
 // runtime instead of restarting: the reviewer is read for each approval, so
-// selecting a different reviewer model does not need to drop running sessions,
+// changing the reviewer model or timeout does not need to drop running sessions,
 // in-flight chats, or the tunnel connection. Every other field still takes
 // effect only through a restart, so changing any of them restarts as before.
 func (a *DesktopApp) SaveConfig(config agent.Config) (bool, error) {
@@ -255,7 +255,7 @@ func (a *DesktopApp) SaveConfig(config agent.Config) (bool, error) {
 	if reviewerOnly {
 		a.mu.Unlock()
 		if router != nil {
-			applied, err := router.SetPiApprovalReviewer(next.PiApprovalReviewerEnabled, next.PiApprovalReviewerProviderID, next.PiApprovalReviewerModelID)
+			applied, err := router.SetPiApprovalReviewer(next.PiApprovalReviewerEnabled, next.PiApprovalReviewerProviderID, next.PiApprovalReviewerModelID, next.PiApprovalReviewerTimeoutSeconds)
 			if err != nil {
 				a.logger.Error("pi approval reviewer update failed", zap.Error(err))
 				a.emitStatus()
@@ -289,6 +289,7 @@ func withoutReviewerConfig(config agent.Config) agent.Config {
 	config.PiApprovalReviewerEnabled = false
 	config.PiApprovalReviewerProviderID = ""
 	config.PiApprovalReviewerModelID = ""
+	config.PiApprovalReviewerTimeoutSeconds = 0
 	return config
 }
 

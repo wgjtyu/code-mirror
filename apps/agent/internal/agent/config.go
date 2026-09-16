@@ -71,6 +71,12 @@ func isPiBridgeWrapper(path string) bool {
 
 var Version = "dev"
 
+const (
+	DefaultPiApprovalReviewerTimeoutSeconds = 30
+	MinPiApprovalReviewerTimeoutSeconds     = 1
+	MaxPiApprovalReviewerTimeoutSeconds     = 300
+)
+
 type Config struct {
 	CloudURL     string `json:"cloudUrl"`
 	DeviceID     string `json:"deviceId"`
@@ -84,13 +90,14 @@ type Config struct {
 	PiBridgePath     string `json:"-"`
 	PiApprovalDBPath string `json:"-"`
 
-	PortBase                     int      `json:"portBase"`
-	WorkspaceRoots               []string `json:"workspaceRoots"`
-	UpdateURL                    string   `json:"updateUrl"`
-	AutoUpdate                   bool     `json:"autoUpdate"`
-	PiApprovalReviewerEnabled    bool     `json:"piApprovalReviewerEnabled"`
-	PiApprovalReviewerProviderID string   `json:"piApprovalReviewerProviderId"`
-	PiApprovalReviewerModelID    string   `json:"piApprovalReviewerModelId"`
+	PortBase                         int      `json:"portBase"`
+	WorkspaceRoots                   []string `json:"workspaceRoots"`
+	UpdateURL                        string   `json:"updateUrl"`
+	AutoUpdate                       bool     `json:"autoUpdate"`
+	PiApprovalReviewerEnabled        bool     `json:"piApprovalReviewerEnabled"`
+	PiApprovalReviewerProviderID     string   `json:"piApprovalReviewerProviderId"`
+	PiApprovalReviewerModelID        string   `json:"piApprovalReviewerModelId"`
+	PiApprovalReviewerTimeoutSeconds int      `json:"piApprovalReviewerTimeoutSeconds"`
 }
 
 func LoadConfig() Config {
@@ -141,6 +148,9 @@ func ValidateConfig(config Config) error {
 	if !protocol.IsValidBackendKind(protocol.BackendKind(kind)) {
 		return fmt.Errorf("invalid backendKind %q", config.BackendKind)
 	}
+	if _, err := normalizePiApprovalReviewerTimeoutSeconds(config.PiApprovalReviewerTimeoutSeconds); err != nil {
+		return err
+	}
 	if config.PiApprovalReviewerEnabled {
 		if kind != string(protocol.BackendKindPi) && kind != string(protocol.BackendKindHybrid) {
 			return fmt.Errorf("Pi approval reviewer requires a Pi backend")
@@ -162,9 +172,10 @@ func ConfigPath() (string, error) {
 
 func DefaultConfig() Config {
 	return Config{
-		OpencodePath: "opencode",
-		OpencodeHost: "127.0.0.1",
-		PortBase:     4096,
+		OpencodePath:                     "opencode",
+		OpencodeHost:                     "127.0.0.1",
+		PortBase:                         4096,
+		PiApprovalReviewerTimeoutSeconds: DefaultPiApprovalReviewerTimeoutSeconds,
 	}
 }
 
@@ -181,6 +192,19 @@ func (c *Config) applyDefaults() {
 	if c.PortBase == 0 {
 		c.PortBase = 4096
 	}
+	if c.PiApprovalReviewerTimeoutSeconds == 0 {
+		c.PiApprovalReviewerTimeoutSeconds = DefaultPiApprovalReviewerTimeoutSeconds
+	}
+}
+
+func normalizePiApprovalReviewerTimeoutSeconds(value int) (int, error) {
+	if value == 0 {
+		return DefaultPiApprovalReviewerTimeoutSeconds, nil
+	}
+	if value < MinPiApprovalReviewerTimeoutSeconds || value > MaxPiApprovalReviewerTimeoutSeconds {
+		return 0, fmt.Errorf("Pi approval reviewer timeout must be between %d and %d seconds", MinPiApprovalReviewerTimeoutSeconds, MaxPiApprovalReviewerTimeoutSeconds)
+	}
+	return value, nil
 }
 
 func (c *Config) normalizeWorkspaceRoots() {

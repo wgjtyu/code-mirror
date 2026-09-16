@@ -138,13 +138,13 @@ func (rt *BackendRouter) ListPiModels(ctx context.Context) ([]protocol.PiModel, 
 	return pi.ListModels(ctx)
 }
 
-// SetPiApprovalReviewer applies a new Pi approval reviewer selection to the
-// live sidecar. The reviewer is read for each approval, so a settings change
+// SetPiApprovalReviewer applies new Pi approval reviewer settings to the live
+// sidecar. The reviewer is read for each approval, so a settings change
 // takes effect immediately without restarting the tunnel or the sidecar, which
 // would drop running sessions. It reports whether a Pi runtime was present to
 // update; a stopped or absent runtime needs no update because the next start
 // reads the persisted configuration.
-func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID string) (bool, error) {
+func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID string, timeoutSeconds int) (bool, error) {
 	rt.mu.Lock()
 	if rt.stopped || rt.pi == nil {
 		rt.mu.Unlock()
@@ -154,7 +154,7 @@ func (rt *BackendRouter) SetPiApprovalReviewer(enabled bool, providerID, modelID
 	pi := rt.pi
 	rt.mu.Unlock()
 	defer rt.decrementActive()
-	return true, pi.SetApprovalReviewer(enabled, providerID, modelID)
+	return true, pi.SetApprovalReviewer(enabled, providerID, modelID, timeoutSeconds)
 }
 
 // Handle dispatches a tunnel request to the correct backend.
