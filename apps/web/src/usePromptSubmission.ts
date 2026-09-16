@@ -178,12 +178,23 @@ export function usePromptSubmission({
     try {
       if (isValidPiSessionId(requestSessionId)) {
         const submissionToken = beginPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId);
+        const runtimeProjectPath = selectedSession?.directory || requestDirectory;
         try {
           markTaskPending();
+          // A newly established Cloud observer emits the session's pre-prompt
+          // idle baseline before chat.prompt reaches Pi. Publish the local busy
+          // intent first so that baseline cannot flash Idle over a submitted run.
+          if (identityIsCurrent()) setSessionStatus("busy");
+          useWebStore.getState().setPiSessionRuntimeStatus(requestDeviceId, runtimeProjectPath, requestSessionId, "busy");
           await promptPiChat(requestDeviceId, requestSessionId, requestText);
         } catch (error) {
           endPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);
-          if (currentUserIdRef.current === requestUserId) useWebStore.getState().removePendingTaskSession(requestSessionId);
+          if (currentUserIdRef.current === requestUserId) {
+            const store = useWebStore.getState();
+            store.removePendingTaskSession(requestSessionId);
+            store.setPiSessionRuntimeStatus(requestDeviceId, runtimeProjectPath, requestSessionId, "idle");
+            if (identityIsCurrent()) setSessionStatus("idle");
+          }
           throw error;
         }
         acceptPiPromptSubmission(requestUserId, requestDeviceId, requestSessionId, submissionToken);

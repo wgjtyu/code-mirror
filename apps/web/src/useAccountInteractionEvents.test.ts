@@ -6,6 +6,7 @@ import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
 import { accountInteractionCovers } from "./accountInteractionCoverage";
 import { subscribePiSessionActivity } from "./piSessionActivity";
 import { capturePiChatRequest, commitPiChatSnapshot } from "./piChatCache";
+import { beginPiPromptSubmission, endPiPromptSubmission } from "./piPromptTracking";
 
 vi.mock("./api", async (importOriginal) => {
     const actual = await importOriginal<typeof import("./api")>();
@@ -495,6 +496,35 @@ describe("useAccountInteractionEvents", () => {
             "dev_pi:pi-project:proj_a": { pis_a: "idle" },
             "dev_pi:pi-project:proj_b": { pis_b: "idle" },
         });
+    });
+
+    it("keeps a locally submitted Pi session busy across the pre-prompt idle baseline", () => {
+        useWebStore.setState({ currentUserId: "user-a" });
+        renderHook(() => useAccountInteractionEvents({
+            auth: "authenticated",
+            applyOpencodeInteractionEvent: vi.fn(),
+            notifyPiApprovalRequested: vi.fn(),
+        }));
+        act(() => sources[0].dispatchEvent(message("scope_replaced", {
+            scopes: [{ backend: "pi", deviceId: "dev_pi", fullDevice: true }],
+        })));
+        const token = beginPiPromptSubmission("user-a", "dev_pi", "pis_a");
+        try {
+            act(() => sources[0].dispatchEvent(message("pi_session_status", {
+                backend: "pi",
+                deviceId: "dev_pi",
+                type: "session-status-index.replaced",
+                epoch,
+                sequence: 2,
+                refs: [{
+                    backend: "pi", deviceId: "dev_pi", projectId: "proj_a",
+                    projectPath: "pi-project:proj_a", sessionId: "pis_a", status: "idle",
+                }],
+            })));
+            expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_pi:pi-project:proj_a"]).toEqual({ pis_a: "busy" });
+        } finally {
+            endPiPromptSubmission("user-a", "dev_pi", "pis_a", token);
+        }
     });
 
     it("preserves an existing session title when the Pi status index replaces entries", () => {

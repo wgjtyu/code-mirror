@@ -149,6 +149,27 @@ describe("usePromptSubmission Pi chat", () => {
     hook.unmount();
   });
 
+  it("marks Pi busy before prompt acceptance so the idle baseline cannot flash", async () => {
+    let resolvePrompt!: () => void;
+    vi.mocked(promptPiChat).mockReturnValue(new Promise<void>((resolve) => { resolvePrompt = resolve; }));
+    const setSessionStatus = vi.fn();
+    const hook = setup({
+      activeDirectory: "pi-project:proj_a",
+      projectPathInput: "pi-project:proj_a",
+      selectedSessionId: "pis_1",
+      setSessionStatus,
+    });
+    useWebStore.setState({ selectedSessionId: "pis_1", activeProjectPath: "pi-project:proj_a" });
+
+    let submission!: Promise<void>;
+    act(() => { submission = hook.result.current.submitPrompt(); });
+    expect(setSessionStatus).toHaveBeenCalledWith("busy");
+    expect(useWebStore.getState().piFallbackRuntimeStatusByProjectKey["dev-1:pi-project:proj_a"]).toEqual({ pis_1: "busy" });
+
+    await act(async () => { resolvePrompt(); await submission; });
+    hook.unmount();
+  });
+
   it("marks Pi tasks before prompt acceptance and removes failed submissions", async () => {
     let rejectPrompt!: (error: Error) => void;
     vi.mocked(promptPiChat).mockReturnValue(new Promise((_, reject) => { rejectPrompt = reject; }));

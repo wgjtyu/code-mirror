@@ -294,6 +294,7 @@ describe("usePiRealtimeEventStream approvals", () => {
     useWebStore.setState({ currentUserId: "user-a" });
     const token = beginPiPromptSubmission("user-a", "dev_1", "pis_1");
     const notifyTaskCompleted = vi.fn();
+    const setSessionStatus = vi.fn();
     renderHook(() => usePiRealtimeEventStream({
       auth: "authenticated",
       backendKind: "pi",
@@ -303,7 +304,7 @@ describe("usePiRealtimeEventStream approvals", () => {
       selectedSessionIdRef: { current: "pis_1" },
       activeProjectPathRef: { current: "pi-project:proj_1" },
       setEventState: vi.fn(),
-      setSessionStatus: vi.fn(),
+      setSessionStatus,
       refreshSnapshot: vi.fn().mockResolvedValue({ epoch, sequence: 1 }),
       scrollMessagesToEndIfNearBottom: vi.fn(),
       notifyTaskCompleted,
@@ -314,6 +315,8 @@ describe("usePiRealtimeEventStream approvals", () => {
       type: "chat.replaced", sessionId: "pis_1", epoch, sequence: 2, status: "idle", messages: [],
     } }) }));
     expect(notifyTaskCompleted).not.toHaveBeenCalled();
+    expect(setSessionStatus).toHaveBeenLastCalledWith("busy");
+    expect(useWebStore.getState().sessionRuntimeStatusByProjectKey["dev_1:pi-project:proj_1"]).toEqual({ pis_1: "busy" });
     acceptPiPromptSubmission("user-a", "dev_1", "pis_1", token);
     sources[0].dispatchEvent(new MessageEvent("pi", { data: JSON.stringify({ body: {
       type: "chat.replaced", sessionId: "pis_1", epoch, sequence: 3, status: "idle", messages: [],

@@ -102,8 +102,15 @@ export function usePiRealtimeEventStream({
       } else {
           cursor = replacement;
       }
-      const status = cursor.status;
-      if (!status) return false;
+      const observedStatus = cursor.status;
+      if (!observedStatus) return false;
+      // A fresh completion observer can replay the pre-prompt idle snapshot
+      // while chat.prompt is still awaiting acceptance. It advances the chat
+      // cursor, but must not replace the optimistic busy presentation.
+      const status = observedStatus === "idle"
+        && isPiPromptSubmissionInFlight(trustedUserId, trustedDeviceId, trustedSessionId)
+        ? "busy"
+        : observedStatus;
       setSessionStatusRef.current(status);
       setRuntimeStatus(status);
       const promptSubmission = acceptedPiPromptSubmission(trustedUserId, trustedDeviceId, trustedSessionId);

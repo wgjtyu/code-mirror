@@ -8,6 +8,7 @@ import { type PendingPiApproval, useWebStore } from "./store";
 import type { OpencodeEvent, SessionStatusType } from "./useOpencodeEvents";
 import { prunePiChatScopes } from "./piChatCache";
 import { publishPiSessionActivity } from "./piSessionActivity";
+import { isPiPromptSubmissionInFlight } from "./piPromptTracking";
 import { addAccountInteractionCoverage, clearAccountInteractionCoverage, removeAccountInteractionCoverage } from "./accountInteractionCoverage";
 
 type AccountInteractionBackend = "opencode" | "pi";
@@ -537,13 +538,21 @@ function replacePiRuntimeStatusSnapshot(deviceId: string, refs: PiSessionStatusS
         const sessionProjectIndex = { ...store.sessionProjectIndex };
         for (const ref of refs) {
             const projectKey = `${deviceId}:${ref.projectPath}`;
+            // The first status index created for a prompt observer describes
+            // the state before that prompt was forwarded. Keep the optimistic
+            // busy state until prompt acceptance/reconciliation establishes a
+            // post-submission status.
+            const status = ref.status === "idle"
+                && isPiPromptSubmissionInFlight(store.currentUserId, deviceId, ref.sessionId)
+                ? "busy"
+                : ref.status;
             sessionRuntimeStatusByProjectKey[projectKey] = {
                 ...(sessionRuntimeStatusByProjectKey[projectKey] || {}),
-                [ref.sessionId]: ref.status,
+                [ref.sessionId]: status,
             };
             piFallbackRuntimeStatusByProjectKey[projectKey] = {
                 ...(piFallbackRuntimeStatusByProjectKey[projectKey] || {}),
-                [ref.sessionId]: ref.status,
+                [ref.sessionId]: status,
             };
             // Preserve an already-known session title: the status index does
             // not carry titles, and overwriting with a titleless entry would
