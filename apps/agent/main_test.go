@@ -66,6 +66,62 @@ func TestRuntimeStateFor(t *testing.T) {
 	}
 }
 
+func TestReviewerOnlyChange(t *testing.T) {
+	// Only the Pi approval reviewer is applied to the live runtime, so a change
+	// limited to those fields must not restart the tunnel and Pi runtime.
+	base := agent.Config{
+		BackendKind:                  "pi",
+		CloudURL:                     "https://cloud.example",
+		DeviceID:                     "device",
+		DeviceToken:                  "token",
+		WorkspaceRoots:               []string{"/tmp/workspace"},
+		PiApprovalReviewerEnabled:    true,
+		PiApprovalReviewerProviderID: "provider",
+		PiApprovalReviewerModelID:    "model",
+	}
+	cfg := func(mutate func(*agent.Config)) agent.Config {
+		c := base
+		mutate(&c)
+		return c
+	}
+	disabled := cfg(func(c *agent.Config) {
+		c.PiApprovalReviewerEnabled = false
+		c.PiApprovalReviewerProviderID = ""
+		c.PiApprovalReviewerModelID = ""
+	})
+	tests := []struct {
+		name     string
+		previous agent.Config
+		next     agent.Config
+		wantOnly bool
+	}{
+		{name: "identical", previous: base, next: base, wantOnly: true},
+		{name: "reviewer enabled from empty", previous: disabled, next: base, wantOnly: true},
+		{name: "reviewer cleared", previous: base, next: disabled, wantOnly: true},
+		{name: "reviewer model", previous: base, next: cfg(func(c *agent.Config) { c.PiApprovalReviewerModelID = "other-model" }), wantOnly: true},
+		{name: "reviewer provider", previous: base, next: cfg(func(c *agent.Config) { c.PiApprovalReviewerProviderID = "other-provider" }), wantOnly: true},
+		{name: "cloud url", previous: base, next: cfg(func(c *agent.Config) { c.CloudURL = "https://other.example" }), wantOnly: false},
+		{name: "device token", previous: base, next: cfg(func(c *agent.Config) { c.DeviceToken = "other-token" }), wantOnly: false},
+		{name: "backend kind", previous: base, next: cfg(func(c *agent.Config) { c.BackendKind = "hybrid" }), wantOnly: false},
+		{name: "workspace roots", previous: base, next: cfg(func(c *agent.Config) { c.WorkspaceRoots = []string{"/tmp/workspace", "/tmp/other"} }), wantOnly: false},
+		{name: "cleared workspace roots", previous: base, next: cfg(func(c *agent.Config) { c.WorkspaceRoots = nil }), wantOnly: false},
+		{name: "reviewer plus roots", previous: base, next: cfg(func(c *agent.Config) {
+			c.PiApprovalReviewerModelID = "other-model"
+			c.WorkspaceRoots = []string{"/tmp/workspace", "/tmp/other"}
+		}), wantOnly: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := reviewerOnlyChange(tt.previous, tt.next); got != tt.wantOnly {
+				t.Fatalf("reviewerOnlyChange = %v, want %v", got, tt.wantOnly)
+			}
+			if got := reviewerOnlyChange(tt.next, tt.previous); got != tt.wantOnly {
+				t.Fatalf("reviewerOnlyChange reversed = %v, want %v", got, tt.wantOnly)
+			}
+		})
+	}
+}
+
 func TestRuntimeAvailableForHybrid(t *testing.T) {
 	pi := agent.Config{BackendKind: string(protocol.BackendKindPi)}
 	oc := agent.Config{BackendKind: string(protocol.BackendKindOpencode)}

@@ -19,4 +19,4 @@ export function isClearingDeviceCredential(loaded: DeviceCredentialFields, next:
 }
 
 export const CLEAR_CREDENTIAL_CONFIRM_MESSAGE =
-  "You are clearing one or more device credentials (Cloud URL, Device ID, Device Token). Clearing any device credential disconnects this Agent and stops the tunnel.\n\nProceed with Save & Restart Tunnel?";
+  "You are clearing one or more device credentials (Cloud URL, Device ID, Device Token). Clearing any device credential disconnects this Agent and stops the tunnel.\n\nProceed with Save & Apply?";

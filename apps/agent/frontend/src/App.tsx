@@ -139,14 +139,19 @@ export function App() {
           return false;
         }
       }
-      await SaveConfig(nextConfig);
+      const restarted = await SaveConfig(nextConfig);
       loadedCredentials.current = {
         cloudUrl: nextConfig.cloudUrl ?? "",
         deviceId: nextConfig.deviceId ?? "",
         deviceToken: nextConfig.deviceToken ?? "",
       };
       setConfig(nextConfig);
-      setMessage({ tone: "success", text: "Saved. Tunnel restarted with the latest configuration." });
+      setMessage({
+        tone: "success",
+        text: restarted
+          ? "Saved. Tunnel restarted with the latest configuration."
+          : "Saved. Pi approval reviewer applied without restarting the tunnel.",
+      });
       setStatus(await Status() as AgentStatus);
       return true;
     } catch (error) {

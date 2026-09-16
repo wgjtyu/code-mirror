@@ -387,6 +387,13 @@ type PiRuntime struct {
 	approvalStoreOpened   bool
 	approvalStoreErr      error
 
+	// reviewer is the live Pi approval reviewer selection. It is mutable after
+	// construction (guarded by reviewerMu) because it is read for each approval,
+	// so Agent settings can change the reviewer without restarting the tunnel or
+	// this sidecar.
+	reviewerMu sync.RWMutex
+	reviewer   piApprovalReviewerSettings
+
 	// launchFn starts the sidecar child with explicit paths. Per-instance and
 	// overridable so tests inject a controllable fake (e.g. a blocking launch)
 	// without global mutation.
@@ -440,6 +447,11 @@ func NewPiRuntimeWithDiagnostics(config Config, logger *zap.Logger, diagnostics 
 		approvalDecisions:  make(map[string]piApprovalDecisionTombstone),
 		workspaceRootInfos: make(map[string]os.FileInfo),
 		hungGrace:          piHungGrace,
+		reviewer: piApprovalReviewerSettings{
+			Enabled:    config.PiApprovalReviewerEnabled,
+			ProviderID: config.PiApprovalReviewerProviderID,
+			ModelID:    config.PiApprovalReviewerModelID,
+		},
 	}
 	// Launch hook. Per-instance and overridable for tests.
 	rt.launchFn = realLaunchProcessPaths

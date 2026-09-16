@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -427,12 +428,15 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 				r.logger.Warn("pi approval history completion failed", zap.String("requestID", req.ID), zap.Error(err))
 			}
 		}()
-		if !allowed && r.config.PiApprovalReviewerEnabled {
-			outcome, reason, reviewErr := r.reviewToolApproval(ctx, req, target.target)
+		// The reviewer selection is read per approval, so Agent settings can change
+		// it without restarting the sidecar. Session rules still win.
+		reviewer := r.approvalReviewer()
+		if !allowed && reviewer.Enabled {
+			outcome, reason, reviewErr := r.reviewToolApproval(ctx, req, target.target, reviewer)
 			if reviewErr != nil {
 				outcome, reason = protocol.PiApprovalReviewError, piApprovalReviewErrorCode(reviewErr)
 			}
-			if err := store.RecordReview(r.config.DeviceID, req.ID, outcome, r.config.PiApprovalReviewerProviderID, r.config.PiApprovalReviewerModelID, piApprovalReviewPolicy, reason, time.Now().UTC()); err != nil {
+			if err := store.RecordReview(r.config.DeviceID, req.ID, outcome, reviewer.ProviderID, reviewer.ModelID, piApprovalReviewPolicy, reason, time.Now().UTC()); err != nil {
 				r.logger.Warn("pi approval review history failed", zap.String("requestID", req.ID), zap.Error(err))
 				return "", "tool_broker_unavailable"
 			}
@@ -505,7 +509,45 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 	return output, ""
 }
 
-func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, target string) (string, string, error) {
+// piApprovalReviewerSettings is the live Pi approval reviewer selection stored
+// on a running PiRuntime. It is replaced by SetApprovalReviewer when Agent
+// settings change, so the reviewer can be reconfigured without restarting the
+// tunnel or the sidecar.
+//
+// No field is persisted here: the Agent configuration file stays the single
+// source of truth, and a replacement router rebuilds this value from config.
+type piApprovalReviewerSettings struct {
+	Enabled    bool
+	ProviderID string
+	ModelID    string
+}
+
+// approvalReviewer returns the current reviewer selection. Callers take one
+// snapshot per approval so the request, the response validation, and the audit
+// record all describe the same reviewer.
+func (r *PiRuntime) approvalReviewer() piApprovalReviewerSettings {
+	r.reviewerMu.RLock()
+	defer r.reviewerMu.RUnlock()
+	return r.reviewer
+}
+
+// SetApprovalReviewer replaces the live reviewer selection. An enabled reviewer
+// must name a valid model reference, and an invalid replacement leaves the
+// previous selection untouched. The reviewer only influences the next single
+// approval; this never grants or refreshes a session rule.
+func (r *PiRuntime) SetApprovalReviewer(enabled bool, providerID, modelID string) error {
+	if enabled {
+		if err := (protocol.PiModelRef{ProviderID: providerID, ModelID: modelID}).Validate(); err != nil {
+			return fmt.Errorf("invalid Pi approval reviewer model: %w", err)
+		}
+	}
+	r.reviewerMu.Lock()
+	r.reviewer = piApprovalReviewerSettings{Enabled: enabled, ProviderID: providerID, ModelID: modelID}
+	r.reviewerMu.Unlock()
+	return nil
+}
+
+func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, target string, reviewer piApprovalReviewerSettings) (string, string, error) {
 	r.mu.Lock()
 	available := r.state == PiStateReady && r.caps != nil && r.caps.ModelInvocation
 	r.mu.Unlock()
@@ -513,8 +555,8 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 		return "", "", errors.New("reviewer_unavailable")
 	}
 	params := map[string]any{
-		"cwd": req.CWD, "sessionId": req.SessionID, "providerId": r.config.PiApprovalReviewerProviderID,
-		"modelId": r.config.PiApprovalReviewerModelID, "tool": req.Tool, "policy": piApprovalReviewPolicy,
+		"cwd": req.CWD, "sessionId": req.SessionID, "providerId": reviewer.ProviderID,
+		"modelId": reviewer.ModelID, "tool": req.Tool, "policy": piApprovalReviewPolicy,
 	}
 	if req.Tool == protocol.PiApprovalToolBash {
 		params["command"] = req.Input.Command
@@ -549,7 +591,7 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 	if result.Decision != protocol.PiApprovalReviewAllow && result.Decision != protocol.PiApprovalReviewReject && result.Decision != protocol.PiApprovalReviewEscalate {
 		return "", "", errors.New("reviewer_invalid_response")
 	}
-	if result.ProviderID != r.config.PiApprovalReviewerProviderID || result.ModelID != r.config.PiApprovalReviewerModelID || result.Policy != piApprovalReviewPolicy || result.Reason == "" || len(result.Reason) > 1024 || strings.ContainsRune(result.Reason, '\x00') {
+	if result.ProviderID != reviewer.ProviderID || result.ModelID != reviewer.ModelID || result.Policy != piApprovalReviewPolicy || result.Reason == "" || len(result.Reason) > 1024 || strings.ContainsRune(result.Reason, '\x00') {
 		return "", "", errors.New("reviewer_invalid_response")
 	}
 	return result.Decision, result.Reason, nil

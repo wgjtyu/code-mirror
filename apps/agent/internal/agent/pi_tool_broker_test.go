@@ -80,6 +80,16 @@ func dispatchPiTool(t *testing.T, rt *PiRuntime, req piToolRequest) {
 	rt.handleToolRequest(req, piGen{gen: 1, ch: &genChannels{}})
 }
 
+// enablePiTestReviewer turns on the test reviewer on a live runtime. Saving the
+// Agent settings at runtime calls the same entry point, so tests that only need
+// a configured reviewer do not have to mutate the runtime config directly.
+func enablePiTestReviewer(t *testing.T, rt *PiRuntime) {
+	t.Helper()
+	if err := rt.SetApprovalReviewer(true, "review-provider", "review-model"); err != nil {
+		t.Fatalf("set approval reviewer: %v", err)
+	}
+}
+
 func nextPiToolLine(t *testing.T, sink *piToolResultSink) []byte {
 	t.Helper()
 	select {
@@ -342,9 +352,7 @@ func TestPiToolBrokerLLMReviewerAllowsOnceAndRecordsDecision(t *testing.T) {
 	}
 	root := t.TempDir()
 	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
-	rt.config.PiApprovalReviewerEnabled = true
-	rt.config.PiApprovalReviewerProviderID = "review-provider"
-	rt.config.PiApprovalReviewerModelID = "review-model"
+	enablePiTestReviewer(t, rt)
 	rt.mu.Lock()
 	rt.caps.ModelInvocation = true
 	rt.mu.Unlock()
@@ -386,9 +394,7 @@ func TestPiToolBrokerLLMReviewerAllowsOnceAndRecordsDecision(t *testing.T) {
 func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 	root := t.TempDir()
 	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
-	rt.config.PiApprovalReviewerEnabled = true
-	rt.config.PiApprovalReviewerProviderID = "review-provider"
-	rt.config.PiApprovalReviewerModelID = "review-model"
+	enablePiTestReviewer(t, rt)
 
 	target := filepath.Join(t.TempDir(), "escalated.txt")
 	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_escalate", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "approved by user"}})
@@ -416,9 +422,7 @@ func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
 func TestPiToolBrokerLLMReviewerRejectsWithoutUserApproval(t *testing.T) {
 	root := t.TempDir()
 	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
-	rt.config.PiApprovalReviewerEnabled = true
-	rt.config.PiApprovalReviewerProviderID = "review-provider"
-	rt.config.PiApprovalReviewerModelID = "review-model"
+	enablePiTestReviewer(t, rt)
 	rt.mu.Lock()
 	rt.caps.ModelInvocation = true
 	rt.mu.Unlock()
@@ -922,3 +926,82 @@ func TestPiRuntimeV9V8AndV7BrokerCapabilities(t *testing.T) {
 }
 
 var _ io.WriteCloser = (*piToolResultSink)(nil)
+
+func TestPiRuntimeSetApprovalReviewerValidatesAndReplaces(t *testing.T) {
+	seeded := NewPiRuntime(Config{PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "provider", PiApprovalReviewerModelID: "model"}, zap.NewNop())
+	if got := seeded.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" {
+		t.Fatalf("constructor reviewer = %+v", got)
+	}
+
+	rt := NewPiRuntime(Config{}, zap.NewNop())
+	if got := rt.approvalReviewer(); got.Enabled {
+		t.Fatalf("reviewer enabled without configuration: %+v", got)
+	}
+	if err := rt.SetApprovalReviewer(true, "bad provider", "model"); err == nil {
+		t.Fatal("expected an invalid provider to be rejected")
+	}
+	if err := rt.SetApprovalReviewer(true, "provider", ""); err == nil {
+		t.Fatal("expected a missing model to be rejected")
+	}
+	if got := rt.approvalReviewer(); got.Enabled || got.ProviderID != "" || got.ModelID != "" {
+		t.Fatalf("invalid update mutated the reviewer: %+v", got)
+	}
+	if err := rt.SetApprovalReviewer(true, "provider", "model"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.approvalReviewer(); !got.Enabled || got.ProviderID != "provider" || got.ModelID != "model" {
+		t.Fatalf("reviewer = %+v", got)
+	}
+	if err := rt.SetApprovalReviewer(false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.approvalReviewer(); got.Enabled {
+		t.Fatalf("reviewer not disabled: %+v", got)
+	}
+}
+
+func TestPiToolBrokerLLMReviewerAppliesLiveWithoutRestart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+
+	// Without a reviewer the first command needs a person.
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_live_before", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf before"}})
+	approval := waitPiApproval(t, rt)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "before" {
+		t.Fatalf("unreviewed result = %#v", result)
+	}
+
+	// Enabling the reviewer on this same runtime, as saving Agent settings does,
+	// must change the next approval without restarting the sidecar or session.
+	enablePiTestReviewer(t, rt)
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_live_after", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf after"}})
+	line := nextPiToolLine(t, sink)
+	var reviewRequest struct {
+		ID        string `json:"id"`
+		Operation string `json:"operation"`
+	}
+	if err := json.Unmarshal(line, &reviewRequest); err != nil || reviewRequest.Operation != "approval.review" || reviewRequest.ID == "" {
+		t.Fatalf("review request = %s, %v", line, err)
+	}
+	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewAllow, Reason: "Command matches the requested output.", ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
+	rt.deliverPending(reviewRequest.ID, piFrame{Kind: "result", ID: reviewRequest.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "after" {
+		t.Fatalf("reviewed result = %#v", result)
+	}
+	rt.mu.Lock()
+	pending := len(rt.approvals)
+	rt.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("live reviewer created %d user approvals", pending)
+	}
+}

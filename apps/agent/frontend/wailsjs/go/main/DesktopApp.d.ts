@@ -13,7 +13,7 @@ export function ListPiApprovalReviewerModels():Promise<Array<main.PiReviewerMode
 
 export function LogPath():Promise<string>;
 
-export function SaveConfig(arg1:agent.Config):Promise<void>;
+export function SaveConfig(arg1:agent.Config):Promise<boolean>;
 
 export function SetWindowFocused(arg1:boolean):Promise<void>;
 

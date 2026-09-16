@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"sync"
 	"time"
@@ -230,22 +231,65 @@ func (a *DesktopApp) ListPiApprovalReviewerModels() ([]PiReviewerModelOption, er
 	return options, nil
 }
 
-func (a *DesktopApp) SaveConfig(config agent.Config) error {
+// SaveConfig persists the configuration and applies it to the running Agent. It
+// reports whether the tunnel and Pi runtime were restarted.
+//
+// Changes confined to the Pi approval reviewer are applied to the live Pi
+// runtime instead of restarting: the reviewer is read for each approval, so
+// selecting a different reviewer model does not need to drop running sessions,
+// in-flight chats, or the tunnel connection. Every other field still takes
+// effect only through a restart, so changing any of them restarts as before.
+func (a *DesktopApp) SaveConfig(config agent.Config) (bool, error) {
 	if err := agent.SaveConfig(config); err != nil {
 		a.logger.Error("agent config save failed", zap.Error(err))
-		return err
+		return false, err
 	}
 
 	a.mu.Lock()
+	previous := a.config
 	a.config = agent.LoadConfig()
-	a.logger.Info("agent config saved", zap.String("cloudURL", a.config.CloudURL), zap.String("deviceID", a.config.DeviceID), zap.Int("workspaceRootCount", len(a.config.WorkspaceRoots)), zap.Bool("autoUpdate", a.config.AutoUpdate))
+	next := a.config
+	router := a.router
+	reviewerOnly := reviewerOnlyChange(previous, next)
+	a.logger.Info("agent config saved", zap.String("cloudURL", next.CloudURL), zap.String("deviceID", next.DeviceID), zap.Int("workspaceRootCount", len(next.WorkspaceRoots)), zap.Bool("autoUpdate", next.AutoUpdate), zap.Bool("reviewerOnlyChange", reviewerOnly))
+	if reviewerOnly {
+		a.mu.Unlock()
+		if router != nil {
+			applied, err := router.SetPiApprovalReviewer(next.PiApprovalReviewerEnabled, next.PiApprovalReviewerProviderID, next.PiApprovalReviewerModelID)
+			if err != nil {
+				a.logger.Error("pi approval reviewer update failed", zap.Error(err))
+				a.emitStatus()
+				return false, err
+			}
+			if !applied {
+				a.logger.Info("pi approval reviewer saved without a live runtime")
+			}
+		}
+		a.emitStatus()
+		return false, nil
+	}
 	detached := a.restartLocked()
 	a.mu.Unlock()
 	if detached != nil {
 		detached.Stop()
 	}
 	a.emitStatus()
-	return nil
+	return true, nil
+}
+
+// reviewerOnlyChange reports whether next differs from previous only in the Pi
+// approval reviewer fields, which are applied to the live runtime.
+func reviewerOnlyChange(previous, next agent.Config) bool {
+	return reflect.DeepEqual(withoutReviewerConfig(previous), withoutReviewerConfig(next))
+}
+
+// withoutReviewerConfig clears the live-applicable Pi approval reviewer fields
+// so two configurations can be compared for restart-relevant differences.
+func withoutReviewerConfig(config agent.Config) agent.Config {
+	config.PiApprovalReviewerEnabled = false
+	config.PiApprovalReviewerProviderID = ""
+	config.PiApprovalReviewerModelID = ""
+	return config
 }
 
 func (a *DesktopApp) ConfigPath() (string, error) {

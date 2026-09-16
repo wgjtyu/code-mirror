@@ -127,7 +127,7 @@ export function SettingsPage(props: SettingsPageProps) {
           <section className="form-section">
             <div className="section-copy">
               <h3>Pi Approval Reviewer</h3>
-              <p>Use a separate configured Pi model to review external-file and shell approvals. Recent conversation text and the exact command or path are sent to that provider. The reviewer may allow once, reject, or escalate to a person; failures always escalate.</p>
+              <p>Use a separate configured Pi model to review external-file and shell approvals. Recent conversation text and the exact command or path are sent to that provider. The reviewer may allow once, reject, or escalate to a person; failures always escalate. Changes here apply on save without restarting the tunnel.</p>
             </div>
             <div className="field-grid">
               <label className={`toggle-card${reviewerToggleDisabled ? " disabled" : ""}`}>
@@ -230,7 +230,7 @@ export function SettingsPage(props: SettingsPageProps) {
         </section>
 
         <div className="actions">
-          <button type="submit" disabled={saving}>{saving ? "Saving..." : "Save & Restart Tunnel"}</button>
+          <button type="submit" disabled={saving}>{saving ? "Saving..." : "Save & Apply"}</button>
           {message ? <p className={`message ${message.tone}`}>{message.text}</p> : null}
         </div>
       </form>
