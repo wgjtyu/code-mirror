@@ -133,6 +133,8 @@ export type Frame =
 type ReadyStage = 'sdk_import' | 'sdk_validate' | 'model_runtime_create' | 'ready_write'
 type ReadyStageOutcome = 'started' | 'succeeded' | 'failed'
 
+const reviewerHeaderTransformTails = new WeakMap<object, Promise<void>>()
+
 interface AgentSessionRuntimeLike {
   session: {
     id?: string
@@ -1497,6 +1499,35 @@ export class SidecarSessionCatalog {
     }
   }
 
+  private async reviewerProviderHeaders(session: AgentSessionRuntimeLike['session'], model: unknown, headers: Record<string, string | null>): Promise<Record<string, string | null>> {
+    const runner = session.extensionRunner
+    if (!runner) return headers
+
+    // ExtensionContext.model normally resolves to the primary session model.
+    // approval.review invokes ModelRuntime directly with a different model, so
+    // scope the runner's context model to that reviewer while its header hooks
+    // execute. The pinned SDK stores this resolver as a mutable runner field.
+    // Serialize reviewer transforms because one assistant turn may request
+    // several approval-controlled tools in parallel.
+    const runnerInternals = runner as unknown as { getModel?: () => unknown }
+    if (typeof runnerInternals.getModel !== 'function') return runner.emitBeforeProviderHeaders(headers)
+    const previousTail = reviewerHeaderTransformTails.get(runner) ?? Promise.resolve()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const queued = previousTail.catch(() => undefined).then(() => gate)
+    reviewerHeaderTransformTails.set(runner, queued)
+    await previousTail.catch(() => undefined)
+    const previousGetModel = runnerInternals.getModel
+    runnerInternals.getModel = () => model
+    try {
+      return await runner.emitBeforeProviderHeaders(headers)
+    } finally {
+      runnerInternals.getModel = previousGetModel
+      release()
+      if (reviewerHeaderTransformTails.get(runner) === queued) reviewerHeaderTransformTails.delete(runner)
+    }
+  }
+
   async approvalReview(params: { sessionId: string; cwd: string; providerId: string; modelId: string; tool: BrokerToolName; path?: string; command?: string; policy: string; signal?: AbortSignal }): Promise<{ decision: 'allow' | 'escalate'; reason: string; providerId: string; modelId: string; policy: string }> {
     const entry = this.activeEntry(params.cwd, params.sessionId)
     if (!entry?.chatReady || entry.closing || params.signal?.aborted) throw new Error('approval reviewer unavailable')
@@ -1532,7 +1563,7 @@ export class SidecarSessionCatalog {
       maxTokens: 180,
       reasoning: 'off',
       ...(extensionRunner ? {
-        transformHeaders: (headers: Record<string, string | null>) => extensionRunner.emitBeforeProviderHeaders(headers),
+        transformHeaders: (headers: Record<string, string | null>) => this.reviewerProviderHeaders(entry.runtime.session, model, headers),
       } : {}),
     })
     const result = parseApprovalReviewResponse(response)

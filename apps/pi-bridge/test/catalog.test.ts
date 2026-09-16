@@ -254,14 +254,24 @@ test('approvalReview uses the configured independent model and accepts only allo
     getCwd: () => root,
     appendSessionInfo: () => 'session-info',
   }
+  const primary = { provider: 'main-provider', id: 'main-model' }
   const reviewer = { provider: 'review-provider', id: 'review-model' }
+  const extensionRunner = {
+    getModel: () => primary as unknown,
+    async emitBeforeProviderHeaders(headers: Record<string, string | null>) {
+      const model = this.getModel() as { provider?: string }
+      return model.provider === reviewer.provider
+        ? { ...headers, 'x-opencode-session': manager.getSessionId() }
+        : headers
+    },
+  }
   const catalog = new SidecarSessionCatalog()
   catalog.setSessionManager({ create: () => manager, open: () => manager, list: async () => [], listAll: async () => [] } as never)
   catalog.setRuntimeFactory(async () => ({ session: { abort: async () => undefined }, dispose: async () => undefined }) as never)
   catalog.setChatRuntimeFactory(async () => ({
     session: {
       abort: async () => undefined,
-      model: { provider: 'main-provider', id: 'main-model' },
+      model: primary,
       modelRuntime: {
         getAvailableSnapshot: () => [reviewer],
         completeSimple: async (model: unknown, context: unknown, options?: { transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }) => {
@@ -271,12 +281,7 @@ test('approvalReview uses the configured independent model and accepts only allo
           return { content: [{ type: 'text', text: reviewerResponse }] }
         },
       },
-      extensionRunner: {
-        emitBeforeProviderHeaders: async (headers: Record<string, string | null>) => ({
-          ...headers,
-          'x-opencode-session': manager.getSessionId(),
-        }),
-      },
+      extensionRunner,
       state: { messages: [{ role: 'user', content: 'Run the focused tests', timestamp: Date.now() }] },
     },
     dispose: async () => undefined,
@@ -297,6 +302,7 @@ test('approvalReview uses the configured independent model and accepts only allo
     assert.doesNotMatch(JSON.stringify(reviewContext), /decision must be allow, reject/i)
     assert.match(JSON.stringify(reviewContext), /Run the focused tests/)
     assert.deepEqual(reviewHeaders, { existing: 'header', 'x-opencode-session': 'native_review' })
+    assert.equal(extensionRunner.getModel(), primary, 'reviewer model context must be restored after header hooks')
 
     reviewerResponse = '{"decision":"escalate","reason":"A person must verify the target."}'
     assert.deepEqual(await catalog.approvalReview({
