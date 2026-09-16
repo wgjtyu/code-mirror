@@ -613,7 +613,7 @@ test('readLines runs bounded reviewer and model catalog operations outside the s
             chatFinished = true
             return { ok: true, status: 200, body: { accepted: true } }
         }
-        if (operation === 'approval.review') return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v1' } }
+        if (operation === 'approval.review') return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v2' } }
         assert.equal(operation, 'model.catalog')
         return { ok: true, status: 200, body: { models: [], current: null } }
     } }

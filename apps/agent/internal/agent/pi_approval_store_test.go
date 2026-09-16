@@ -163,6 +163,28 @@ func TestPiApprovalStoreRecordsLLMReviewAndHumanEscalation(t *testing.T) {
 	}
 }
 
+func TestPiApprovalStoreBalancedV2RejectIsInvalid(t *testing.T) {
+	store := openTestPiApprovalStore(t, filepath.Join(t.TempDir(), "state.db"))
+	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
+	now := time.Now().UTC()
+	if err := store.RecordHistory("device-a", "session-a", cwd, protocol.PiApprovalHistoryItem{
+		ID: "pitr_v2_reject", SessionID: "session-a", Tool: protocol.PiApprovalToolBash, Command: "rm -rf build",
+		Status: protocol.PiApprovalStatusPending, RequestedAt: now.Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordReview("device-a", "pitr_v2_reject", protocol.PiApprovalReviewReject, "anthropic", "review-model", "balanced-v2", "Destructive command.", now); err == nil {
+		t.Fatal("balanced-v2 reviewer rejection was recorded")
+	}
+	history, err := store.ListHistory("device-a", "session-a", cwd, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	if item := history.Items[0]; item.Decision != "" || item.ReviewerOutcome != "" || item.Status != protocol.PiApprovalStatusPending {
+		t.Fatalf("invalid rejection mutated history = %+v", item)
+	}
+}
+
 func TestPiApprovalStoreExactMatchSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	cwd := canonicalPiApprovalTestDir(t, t.TempDir())

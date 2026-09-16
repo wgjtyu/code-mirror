@@ -380,6 +380,9 @@ func (s *PiApprovalStore) RecordReview(deviceID, requestID, outcome, providerID,
 	if outcome != protocol.PiApprovalReviewAllow && outcome != protocol.PiApprovalReviewReject && outcome != protocol.PiApprovalReviewEscalate && outcome != protocol.PiApprovalReviewError {
 		return errors.New("invalid pi approval review outcome")
 	}
+	if outcome == protocol.PiApprovalReviewReject && policy != "balanced-v1" {
+		return errors.New("pi approval reviewer cannot reject under this policy")
+	}
 	if policy == "" || len(policy) > 1024 || len(reason) > 1024 || strings.ContainsRune(policy, '\x00') || strings.ContainsRune(reason, '\x00') {
 		return errors.New("invalid pi approval review metadata")
 	}

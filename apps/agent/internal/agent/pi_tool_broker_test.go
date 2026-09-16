@@ -362,8 +362,11 @@ func TestPiToolBrokerLLMReviewerAllowsOnceAndRecordsDecision(t *testing.T) {
 	var reviewRequest struct {
 		ID        string `json:"id"`
 		Operation string `json:"operation"`
+		Params    struct {
+			Policy string `json:"policy"`
+		} `json:"params"`
 	}
-	if err := json.Unmarshal(line, &reviewRequest); err != nil || reviewRequest.Operation != "approval.review" || reviewRequest.ID == "" {
+	if err := json.Unmarshal(line, &reviewRequest); err != nil || reviewRequest.Operation != "approval.review" || reviewRequest.ID == "" || reviewRequest.Params.Policy != "balanced-v2" {
 		t.Fatalf("review request = %s, %v", line, err)
 	}
 	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewAllow, Reason: "Command matches the requested output.", ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
@@ -467,7 +470,7 @@ func TestPiToolBrokerLLMReviewerEscalatesWithFeedback(t *testing.T) {
 	}
 }
 
-func TestPiToolBrokerLLMReviewerRejectsWithoutUserApproval(t *testing.T) {
+func TestPiToolBrokerLegacyLLMRejectEscalatesToUser(t *testing.T) {
 	root := t.TempDir()
 	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
 	enablePiTestReviewer(t, rt)
@@ -475,8 +478,8 @@ func TestPiToolBrokerLLMReviewerRejectsWithoutUserApproval(t *testing.T) {
 	rt.caps.ModelInvocation = true
 	rt.mu.Unlock()
 
-	target := filepath.Join(t.TempDir(), "rejected.txt")
-	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_reject", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "blocked"}})
+	target := filepath.Join(t.TempDir(), "user-rejected.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_legacy_llm_reject", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "blocked by user"}})
 	line := nextPiToolLine(t, sink)
 	var request struct {
 		ID string `json:"id"`
@@ -484,19 +487,37 @@ func TestPiToolBrokerLLMReviewerRejectsWithoutUserApproval(t *testing.T) {
 	if err := json.Unmarshal(line, &request); err != nil || request.ID == "" {
 		t.Fatalf("review request = %s", line)
 	}
-	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewReject, Reason: "Target is unrelated to the workspace request.", ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
+	feedback := "Target is unrelated to the workspace request."
+	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewReject, Reason: feedback, ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
 	rt.deliverPending(request.ID, piFrame{Kind: "result", ID: request.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
-	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
-		t.Fatalf("rejected result = %#v", result)
+
+	approval := waitPiApproval(t, rt)
+	if approval.ReviewerFeedback != feedback {
+		t.Fatalf("legacy reject feedback = %q, want %q", approval.ReviewerFeedback, feedback)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
-		t.Fatalf("rejected target exists: %v", err)
+		t.Fatalf("target exists before user decision: %v", err)
 	}
-	rt.mu.Lock()
-	pending := len(rt.approvals)
-	rt.mu.Unlock()
-	if pending != 0 {
-		t.Fatalf("LLM rejection created %d user approvals", pending)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionReject); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
+		t.Fatalf("user-rejected result = %#v", result)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("user-rejected target exists: %v", err)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	item := history.Items[0]
+	if item.DecisionSource != protocol.PiApprovalSourceUser || item.Decision != protocol.PiApprovalDecisionReject || item.ReviewerOutcome != protocol.PiApprovalReviewEscalate || item.Reason != feedback {
+		t.Fatalf("legacy reject escalation history = %+v", item)
 	}
 }
 

@@ -646,7 +646,10 @@ const (
 	PiApprovalStatusRejected  = "rejected"
 	PiApprovalStatusExpired   = "expired"
 
-	PiApprovalReviewAllow    = "allow"
+	PiApprovalReviewAllow = "allow"
+	// PiApprovalReviewReject is retained for balanced-v1 audit compatibility.
+	// balanced-v2 reviewers cannot reject; Agents normalize legacy reject
+	// responses to escalation before recording or deciding a live request.
 	PiApprovalReviewReject   = "reject"
 	PiApprovalReviewEscalate = "escalate"
 	PiApprovalReviewError    = "error"

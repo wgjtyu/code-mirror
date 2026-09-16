@@ -33,7 +33,7 @@ const (
 	piToolShellMaxTimeoutMS   = int(piToolShellDefaultTimeout / time.Millisecond)
 	piApprovalTTL             = 5 * time.Minute
 	piApprovalReviewTimeout   = 30 * time.Second
-	piApprovalReviewPolicy    = "balanced-v1"
+	piApprovalReviewPolicy    = "balanced-v2"
 	piDecisionTombstoneMax    = 256
 	piApprovalDecisionExpired = "expired"
 )
@@ -444,8 +444,6 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 			switch outcome {
 			case protocol.PiApprovalReviewAllow:
 				allowed = true
-			case protocol.PiApprovalReviewReject:
-				return "", "approval_rejected"
 			case protocol.PiApprovalReviewEscalate:
 				// Only an explicit model escalation carries model-authored feedback
 				// into the human approval. Internal reviewer error codes remain audit
@@ -599,6 +597,12 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 	}
 	if result.ProviderID != reviewer.ProviderID || result.ModelID != reviewer.ModelID || result.Policy != piApprovalReviewPolicy || result.Reason == "" || len(result.Reason) > 1024 || strings.ContainsRune(result.Reason, '\x00') {
 		return "", "", errors.New("reviewer_invalid_response")
+	}
+	if result.Decision == protocol.PiApprovalReviewReject {
+		// Older sidecars allowed reject. Never grant that model response denial
+		// authority: normalize it to a human escalation and preserve its reason as
+		// reviewer feedback. New sidecars reject this output at their parser.
+		return protocol.PiApprovalReviewEscalate, result.Reason, nil
 	}
 	return result.Decision, result.Reason, nil
 }

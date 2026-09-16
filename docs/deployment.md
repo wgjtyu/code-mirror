@@ -91,11 +91,13 @@ when available, one hybrid device:
     seconds is rejected, and a timed-out command reports only `tool_timed_out`.
 17. Enable LLM approval review with a reviewer model that differs from the
     session model and run one harmless external command. Confirm the decision
-    appears in the approval history with decision source `llm` and reviewer
-    outcome `allow`, `reject`, or `escalate`. Confirm an explicit escalation
-    shows the model's reason in the actionable approval card, while a reviewer
-    failure asks you directly without presenting its internal error code as LLM
-    feedback. Then change the reviewer model while a Pi chat is open and confirm
+    appears in the approval history with reviewer outcome `allow` or `escalate`.
+    Confirm an explicit escalation shows the model's reason in the actionable
+    approval card, and that only the person handling that card can reject the
+    request. Exercise a legacy sidecar `reject` response and confirm the Agent
+    normalizes it to human escalation. A reviewer failure must ask you directly
+    without presenting its internal error code as LLM feedback. Then change the
+    reviewer model while a Pi chat is open and confirm
     the next approval uses the new reviewer after saving without
     restarting the tunnel, reconnecting the device, or interrupting the chat.
 
