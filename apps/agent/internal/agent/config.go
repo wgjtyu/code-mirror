@@ -80,13 +80,17 @@ type Config struct {
 	OpencodeHost string `json:"opencodeHost"`
 	// These fields are test/development-only launch overrides. They are not
 	// persisted or exposed to users; production uses automatic discovery.
-	PiNodePath       string   `json:"-"`
-	PiBridgePath     string   `json:"-"`
-	PiApprovalDBPath string   `json:"-"`
-	PortBase         int      `json:"portBase"`
-	WorkspaceRoots   []string `json:"workspaceRoots"`
-	UpdateURL        string   `json:"updateUrl"`
-	AutoUpdate       bool     `json:"autoUpdate"`
+	PiNodePath       string `json:"-"`
+	PiBridgePath     string `json:"-"`
+	PiApprovalDBPath string `json:"-"`
+
+	PortBase                     int      `json:"portBase"`
+	WorkspaceRoots               []string `json:"workspaceRoots"`
+	UpdateURL                    string   `json:"updateUrl"`
+	AutoUpdate                   bool     `json:"autoUpdate"`
+	PiApprovalReviewerEnabled    bool     `json:"piApprovalReviewerEnabled"`
+	PiApprovalReviewerProviderID string   `json:"piApprovalReviewerProviderId"`
+	PiApprovalReviewerModelID    string   `json:"piApprovalReviewerModelId"`
 }
 
 func LoadConfig() Config {
@@ -136,6 +140,14 @@ func ValidateConfig(config Config) error {
 	}
 	if !protocol.IsValidBackendKind(protocol.BackendKind(kind)) {
 		return fmt.Errorf("invalid backendKind %q", config.BackendKind)
+	}
+	if config.PiApprovalReviewerEnabled {
+		if kind != string(protocol.BackendKindPi) && kind != string(protocol.BackendKindHybrid) {
+			return fmt.Errorf("Pi approval reviewer requires a Pi backend")
+		}
+		if err := (protocol.PiModelRef{ProviderID: config.PiApprovalReviewerProviderID, ModelID: config.PiApprovalReviewerModelID}).Validate(); err != nil {
+			return fmt.Errorf("invalid Pi approval reviewer model: %w", err)
+		}
 	}
 	return nil
 }

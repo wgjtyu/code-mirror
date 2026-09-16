@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -79,19 +80,25 @@ func dispatchPiTool(t *testing.T, rt *PiRuntime, req piToolRequest) {
 	rt.handleToolRequest(req, piGen{gen: 1, ch: &genChannels{}})
 }
 
-func nextPiToolResult(t *testing.T, sink *piToolResultSink) testPiToolResult {
+func nextPiToolLine(t *testing.T, sink *piToolResultSink) []byte {
 	t.Helper()
 	select {
 	case line := <-sink.lines:
-		var result testPiToolResult
-		if err := json.Unmarshal(line, &result); err != nil {
-			t.Fatalf("decode tool result: %v", err)
-		}
-		return result
+		return line
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for tool result")
-		return testPiToolResult{}
+		t.Fatal("timed out waiting for Pi tool line")
+		return nil
 	}
+}
+
+func nextPiToolResult(t *testing.T, sink *piToolResultSink) testPiToolResult {
+	t.Helper()
+	line := nextPiToolLine(t, sink)
+	var result testPiToolResult
+	if err := json.Unmarshal(line, &result); err != nil {
+		t.Fatalf("decode tool result: %v", err)
+	}
+	return result
 }
 
 func waitPiApproval(t *testing.T, rt *PiRuntime) protocol.PiApproval {
@@ -326,6 +333,118 @@ func TestPiToolBrokerExternalOnceSessionRejectAndPersistence(t *testing.T) {
 	}
 	if automatic == nil || automatic.DecisionSource != protocol.PiApprovalSourceSessionRule || automatic.Decision != protocol.PiApprovalDecisionSession || automatic.Status != protocol.PiApprovalStatusSucceeded {
 		t.Fatalf("session-rule audit = %+v", automatic)
+	}
+}
+
+func TestPiToolBrokerLLMReviewerAllowsOnceAndRecordsDecision(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell assertion is POSIX-specific")
+	}
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	rt.config.PiApprovalReviewerEnabled = true
+	rt.config.PiApprovalReviewerProviderID = "review-provider"
+	rt.config.PiApprovalReviewerModelID = "review-model"
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_allow", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolBash, Input: piToolInput{Command: "printf reviewed"}})
+	line := nextPiToolLine(t, sink)
+	var reviewRequest struct {
+		ID        string `json:"id"`
+		Operation string `json:"operation"`
+	}
+	if err := json.Unmarshal(line, &reviewRequest); err != nil || reviewRequest.Operation != "approval.review" || reviewRequest.ID == "" {
+		t.Fatalf("review request = %s, %v", line, err)
+	}
+	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewAllow, Reason: "Command matches the requested output.", ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
+	rt.deliverPending(reviewRequest.ID, piFrame{Kind: "result", ID: reviewRequest.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "reviewed" {
+		t.Fatalf("reviewed result = %#v", result)
+	}
+	rt.mu.Lock()
+	pending := len(rt.approvals)
+	rt.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("LLM allow created %d user approvals", pending)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	item := history.Items[0]
+	if item.DecisionSource != protocol.PiApprovalSourceLLM || item.Decision != protocol.PiApprovalDecisionOnce || item.ReviewerOutcome != protocol.PiApprovalReviewAllow || item.ProviderID != "review-provider" || item.Status != protocol.PiApprovalStatusSucceeded {
+		t.Fatalf("LLM approval history = %+v", item)
+	}
+}
+
+func TestPiToolBrokerLLMReviewerUnavailableEscalatesToUser(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	rt.config.PiApprovalReviewerEnabled = true
+	rt.config.PiApprovalReviewerProviderID = "review-provider"
+	rt.config.PiApprovalReviewerModelID = "review-model"
+
+	target := filepath.Join(t.TempDir(), "escalated.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_escalate", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "approved by user"}})
+	approval := waitPiApproval(t, rt)
+	if _, err := rt.respondApproval("session-test", root, approval.ID, protocol.PiApprovalDecisionOnce); err != nil {
+		t.Fatal(err)
+	}
+	if result := nextPiToolResult(t, sink); !result.OK {
+		t.Fatalf("escalated result = %#v", result)
+	}
+	store, err := rt.ensurePiApprovalStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-test", "session-test", root, 0, 10)
+	if err != nil || len(history.Items) != 1 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	item := history.Items[0]
+	if item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_unavailable" {
+		t.Fatalf("escalated history = %+v", item)
+	}
+}
+
+func TestPiToolBrokerLLMReviewerRejectsWithoutUserApproval(t *testing.T) {
+	root := t.TempDir()
+	rt, sink, root := newPiToolTestRuntime(t, root, filepath.Join(t.TempDir(), "state.db"))
+	rt.config.PiApprovalReviewerEnabled = true
+	rt.config.PiApprovalReviewerProviderID = "review-provider"
+	rt.config.PiApprovalReviewerModelID = "review-model"
+	rt.mu.Lock()
+	rt.caps.ModelInvocation = true
+	rt.mu.Unlock()
+
+	target := filepath.Join(t.TempDir(), "rejected.txt")
+	dispatchPiTool(t, rt, piToolRequest{ID: "pitr_llm_reject", SessionID: "session-test", CWD: root, Tool: protocol.PiApprovalToolWrite, Input: piToolInput{Path: target, Content: "blocked"}})
+	line := nextPiToolLine(t, sink)
+	var request struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(line, &request); err != nil || request.ID == "" {
+		t.Fatalf("review request = %s", line)
+	}
+	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewReject, Reason: "Target is unrelated to the workspace request.", ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
+	rt.deliverPending(request.ID, piFrame{Kind: "result", ID: request.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
+	if result := nextPiToolResult(t, sink); result.OK || result.Error != "approval_rejected" {
+		t.Fatalf("rejected result = %#v", result)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("rejected target exists: %v", err)
+	}
+	rt.mu.Lock()
+	pending := len(rt.approvals)
+	rt.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("LLM rejection created %d user approvals", pending)
 	}
 }
 

@@ -26,8 +26,9 @@ const (
 
 var errPiApprovalStoreClosed = errors.New("pi approval store is closed")
 
-// PiApprovalStore persists exact, session-scoped Pi tool approvals. Raw tool
-// scopes are hashed before they reach SQLite and are never stored in the DB.
+// PiApprovalStore persists exact session grants and bounded approval audit
+// history. Grant scopes are hashed; audit history deliberately stores the exact
+// command or canonical external path, but never file contents or tool output.
 type PiApprovalStore struct {
 	db *sql.DB
 }
@@ -175,6 +176,7 @@ CREATE TABLE IF NOT EXISTS pi_approval_history_v1 (
   model_id TEXT NOT NULL DEFAULT '',
   policy TEXT NOT NULL DEFAULT '',
   reason TEXT NOT NULL DEFAULT '',
+  reviewer_outcome TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (device_id, request_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_pi_approval_history_v1_session_time
@@ -182,6 +184,9 @@ CREATE INDEX IF NOT EXISTS idx_pi_approval_history_v1_session_time
 `)
 	if err != nil {
 		return fmt.Errorf("migrate pi approval database: %w", err)
+	}
+	if err := ensurePiApprovalHistoryReviewerColumn(ctx, conn); err != nil {
+		return err
 	}
 	if legacyTableExists {
 		if _, err := conn.ExecContext(ctx, `DELETE FROM pi_session_approval_rules_v2`); err != nil {
@@ -192,6 +197,36 @@ CREATE INDEX IF NOT EXISTS idx_pi_approval_history_v1_session_time
 		return fmt.Errorf("commit pi approval migration: %w", err)
 	}
 	committed = true
+	return nil
+}
+
+func ensurePiApprovalHistoryReviewerColumn(ctx context.Context, conn *sql.Conn) error {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(pi_approval_history_v1)`)
+	if err != nil {
+		return fmt.Errorf("inspect pi approval history columns: %w", err)
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan pi approval history columns: %w", err)
+		}
+		if name == "reviewer_outcome" {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close pi approval history columns: %w", err)
+	}
+	if found {
+		return nil
+	}
+	if _, err := conn.ExecContext(ctx, `ALTER TABLE pi_approval_history_v1 ADD COLUMN reviewer_outcome TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add pi approval reviewer outcome: %w", err)
+	}
 	return nil
 }
 
@@ -311,8 +346,8 @@ func (s *PiApprovalStore) RecordHistory(deviceID, nativeSessionID, canonicalCWD 
 	started := parsePiHistoryTime(item.StartedAt)
 	finished := parsePiHistoryTime(item.FinishedAt)
 	_, err := s.db.Exec(`INSERT INTO pi_approval_history_v1
-(device_id,native_session_id,canonical_cwd,request_id,tool_kind,path,command,decision,decision_source,status,error_code,requested_at,decided_at,started_at,finished_at,provider_id,model_id,policy,reason)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, deviceID, nativeSessionID, canonicalCWD, item.ID, item.Tool, item.Path, item.Command, item.Decision, item.DecisionSource, item.Status, item.Error, requested.UnixNano(), decided, started, finished, item.ProviderID, item.ModelID, item.Policy, item.Reason)
+(device_id,native_session_id,canonical_cwd,request_id,tool_kind,path,command,decision,decision_source,status,error_code,requested_at,decided_at,started_at,finished_at,provider_id,model_id,policy,reason,reviewer_outcome)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, deviceID, nativeSessionID, canonicalCWD, item.ID, item.Tool, item.Path, item.Command, item.Decision, item.DecisionSource, item.Status, item.Error, requested.UnixNano(), decided, started, finished, item.ProviderID, item.ModelID, item.Policy, item.Reason, item.ReviewerOutcome)
 	if err != nil {
 		return fmt.Errorf("record pi approval history: %w", err)
 	}
@@ -328,6 +363,38 @@ func (s *PiApprovalStore) DecideHistory(deviceID, requestID, decision, source st
 	result, err := s.db.Exec(`UPDATE pi_approval_history_v1 SET decision=?, decision_source=?, decided_at=?, started_at=?, finished_at=?, status=? WHERE device_id=? AND request_id=?`, decision, source, at.UnixNano(), started, finished, status, deviceID, requestID)
 	if err != nil {
 		return fmt.Errorf("update pi approval decision history: %w", err)
+	}
+	if rows, _ := result.RowsAffected(); rows != 1 {
+		return errors.New("pi approval history item not found")
+	}
+	return nil
+}
+
+func (s *PiApprovalStore) RecordReview(deviceID, requestID, outcome, providerID, modelID, policy, reason string, at time.Time) error {
+	if err := validatePiApprovalIdentity("device ID", deviceID); err != nil {
+		return err
+	}
+	if err := (protocol.PiModelRef{ProviderID: providerID, ModelID: modelID}).Validate(); err != nil {
+		return err
+	}
+	if outcome != protocol.PiApprovalReviewAllow && outcome != protocol.PiApprovalReviewReject && outcome != protocol.PiApprovalReviewEscalate && outcome != protocol.PiApprovalReviewError {
+		return errors.New("invalid pi approval review outcome")
+	}
+	if policy == "" || len(policy) > 1024 || len(reason) > 1024 || strings.ContainsRune(policy, '\x00') || strings.ContainsRune(reason, '\x00') {
+		return errors.New("invalid pi approval review metadata")
+	}
+	query := `UPDATE pi_approval_history_v1 SET provider_id=?,model_id=?,policy=?,reason=?,reviewer_outcome=? WHERE device_id=? AND request_id=?`
+	args := []any{providerID, modelID, policy, reason, outcome, deviceID, requestID}
+	if outcome == protocol.PiApprovalReviewAllow {
+		query = `UPDATE pi_approval_history_v1 SET provider_id=?,model_id=?,policy=?,reason=?,reviewer_outcome=?,decision=?,decision_source=?,decided_at=?,started_at=?,status=? WHERE device_id=? AND request_id=?`
+		args = []any{providerID, modelID, policy, reason, outcome, protocol.PiApprovalDecisionOnce, protocol.PiApprovalSourceLLM, at.UnixNano(), at.UnixNano(), protocol.PiApprovalStatusRunning, deviceID, requestID}
+	} else if outcome == protocol.PiApprovalReviewReject {
+		query = `UPDATE pi_approval_history_v1 SET provider_id=?,model_id=?,policy=?,reason=?,reviewer_outcome=?,decision=?,decision_source=?,decided_at=?,finished_at=?,status=? WHERE device_id=? AND request_id=?`
+		args = []any{providerID, modelID, policy, reason, outcome, protocol.PiApprovalDecisionReject, protocol.PiApprovalSourceLLM, at.UnixNano(), at.UnixNano(), protocol.PiApprovalStatusRejected, deviceID, requestID}
+	}
+	result, err := s.db.Exec(query, args...)
+	if err != nil {
+		return fmt.Errorf("record pi approval review: %w", err)
 	}
 	if rows, _ := result.RowsAffected(); rows != 1 {
 		return errors.New("pi approval history item not found")
@@ -357,7 +424,7 @@ func (s *PiApprovalStore) ListHistory(deviceID, nativeSessionID, canonicalCWD st
 	if err := s.db.QueryRow(`SELECT count(*) FROM pi_approval_history_v1 WHERE device_id=? AND native_session_id=? AND canonical_cwd=?`, deviceID, nativeSessionID, canonicalCWD).Scan(&total); err != nil {
 		return protocol.PiApprovalHistoryResult{}, fmt.Errorf("count pi approval history: %w", err)
 	}
-	rows, err := s.db.Query(`SELECT request_id,tool_kind,path,command,decision,decision_source,status,error_code,requested_at,decided_at,started_at,finished_at,provider_id,model_id,policy,reason FROM pi_approval_history_v1 WHERE device_id=? AND native_session_id=? AND canonical_cwd=? ORDER BY requested_at DESC, request_id DESC LIMIT ? OFFSET ?`, deviceID, nativeSessionID, canonicalCWD, limit, offset)
+	rows, err := s.db.Query(`SELECT request_id,tool_kind,path,command,decision,decision_source,status,error_code,requested_at,decided_at,started_at,finished_at,provider_id,model_id,policy,reason,reviewer_outcome FROM pi_approval_history_v1 WHERE device_id=? AND native_session_id=? AND canonical_cwd=? ORDER BY requested_at DESC, request_id DESC LIMIT ? OFFSET ?`, deviceID, nativeSessionID, canonicalCWD, limit, offset)
 	if err != nil {
 		return protocol.PiApprovalHistoryResult{}, fmt.Errorf("list pi approval history: %w", err)
 	}
@@ -367,7 +434,7 @@ func (s *PiApprovalStore) ListHistory(deviceID, nativeSessionID, canonicalCWD st
 		var item protocol.PiApprovalHistoryItem
 		var requested, decided, started, finished int64
 		item.SessionID = nativeSessionID
-		if err := rows.Scan(&item.ID, &item.Tool, &item.Path, &item.Command, &item.Decision, &item.DecisionSource, &item.Status, &item.Error, &requested, &decided, &started, &finished, &item.ProviderID, &item.ModelID, &item.Policy, &item.Reason); err != nil {
+		if err := rows.Scan(&item.ID, &item.Tool, &item.Path, &item.Command, &item.Decision, &item.DecisionSource, &item.Status, &item.Error, &requested, &decided, &started, &finished, &item.ProviderID, &item.ModelID, &item.Policy, &item.Reason, &item.ReviewerOutcome); err != nil {
 			return protocol.PiApprovalHistoryResult{}, err
 		}
 		item.RequestedAt = formatPiHistoryTime(requested)

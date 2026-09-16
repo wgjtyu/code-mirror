@@ -139,9 +139,10 @@ function AgentApprovalHistoryCard({ item }: { item: PiApprovalHistoryItem }) {
           <HistoryField label="Duration" value={item.durationMs === undefined ? "—" : `${item.durationMs} ms`} />
           <HistoryField label="Request ID" value={item.id} />
         </Group>
-        {(item.providerId || item.modelId || item.policy || item.reason) && (
+        {(item.providerId || item.modelId || item.policy || item.reason || item.reviewerOutcome) && (
           <Stack gap={2}>
             {(item.providerId || item.modelId) && <Text size="xs">Automation: {[item.providerId, item.modelId].filter(Boolean).join(" / ")}</Text>}
+            {item.reviewerOutcome && <Text size="xs">Reviewer outcome: {item.reviewerOutcome}</Text>}
             {item.policy && <Text size="xs">Policy: {item.policy}</Text>}
             {item.reason && <Text size="xs">Reason: {item.reason}</Text>}
           </Stack>

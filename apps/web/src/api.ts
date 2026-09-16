@@ -1381,6 +1381,7 @@ export type PiApprovalHistoryItem = {
   modelId?: string;
   policy?: string;
   reason?: string;
+  reviewerOutcome?: 'allow' | 'reject' | 'escalate' | 'error';
 };
 export type PiApprovalHistory = { items: PiApprovalHistoryItem[]; offset: number; total: number };
 export type PiApprovalEvent = PiApprovalCursor & {
@@ -1583,7 +1584,7 @@ export async function listPiApprovalHistory(deviceId: string, sessionId: string,
 function parsePiApprovalHistoryItem(value: unknown, sessionId: string): PiApprovalHistoryItem | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
-  const allowed = new Set(['id', 'sessionId', 'tool', 'path', 'command', 'decision', 'decisionSource', 'status', 'error', 'requestedAt', 'decidedAt', 'startedAt', 'finishedAt', 'durationMs', 'providerId', 'modelId', 'policy', 'reason']);
+  const allowed = new Set(['id', 'sessionId', 'tool', 'path', 'command', 'decision', 'decisionSource', 'status', 'error', 'requestedAt', 'decidedAt', 'startedAt', 'finishedAt', 'durationMs', 'providerId', 'modelId', 'policy', 'reason', 'reviewerOutcome']);
   if (Object.keys(item).some((key) => !allowed.has(key)) || typeof item.id !== 'string' || !item.id.startsWith('pitr_') || item.sessionId !== sessionId) return null;
   if (!['read', 'write', 'edit', 'bash'].includes(String(item.tool)) || !['pending', 'running', 'succeeded', 'failed', 'canceled', 'timed_out', 'rejected', 'expired'].includes(String(item.status))) return null;
   if (typeof item.requestedAt !== 'string' || !Number.isFinite(Date.parse(item.requestedAt))) return null;
@@ -1600,6 +1601,7 @@ function parsePiApprovalHistoryItem(value: unknown, sessionId: string): PiApprov
   for (const key of ['error', 'providerId', 'modelId', 'policy', 'reason'] as const) {
     if (item[key] !== undefined && typeof item[key] !== 'string') return null;
   }
+  if (item.reviewerOutcome !== undefined && !['allow', 'reject', 'escalate', 'error'].includes(String(item.reviewerOutcome))) return null;
   return item as PiApprovalHistoryItem;
 }
 

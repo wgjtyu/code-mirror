@@ -97,6 +97,19 @@ func TestValidateConfig(t *testing.T) {
 	if err := ValidateConfig(Config{BackendKind: "bogus"}); err == nil {
 		t.Fatal("bogus backendKind should be invalid")
 	}
+	validReviewer := Config{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet"}
+	if err := ValidateConfig(validReviewer); err != nil {
+		t.Fatalf("valid Pi reviewer rejected: %v", err)
+	}
+	for _, invalid := range []Config{
+		{BackendKind: "opencode", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "anthropic", PiApprovalReviewerModelID: "claude-sonnet"},
+		{BackendKind: "pi", PiApprovalReviewerEnabled: true},
+		{BackendKind: "pi", PiApprovalReviewerEnabled: true, PiApprovalReviewerProviderID: "bad provider", PiApprovalReviewerModelID: "model"},
+	} {
+		if err := ValidateConfig(invalid); err == nil {
+			t.Fatalf("invalid Pi reviewer accepted: %+v", invalid)
+		}
+	}
 }
 
 func TestLoadConfigDefaultsMissingBackendKindToOpencode(t *testing.T) {

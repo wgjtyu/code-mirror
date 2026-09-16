@@ -9,6 +9,9 @@ export type AgentConfig = {
    workspaceRoots: string[];
    updateUrl: string;
    autoUpdate: boolean;
+   piApprovalReviewerEnabled: boolean;
+   piApprovalReviewerProviderId: string;
+   piApprovalReviewerModelId: string;
  };
 
 export type ConnectionStatus = "not_configured" | "connecting" | "connected" | "disconnected" | "reconnecting" | "invalid_config";

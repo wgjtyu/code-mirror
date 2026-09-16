@@ -120,6 +120,49 @@ func TestPiApprovalStorePersistsPaginatedAuditLifecycle(t *testing.T) {
 	}
 }
 
+func TestPiApprovalStoreRecordsLLMReviewAndHumanEscalation(t *testing.T) {
+	store := openTestPiApprovalStore(t, filepath.Join(t.TempDir(), "state.db"))
+	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
+	now := time.Now().UTC().Add(-time.Second)
+	for _, id := range []string{"pitr_llm", "pitr_escalated"} {
+		if err := store.RecordHistory("device-a", "session-a", cwd, protocol.PiApprovalHistoryItem{
+			ID: id, SessionID: "session-a", Tool: protocol.PiApprovalToolBash, Command: "go test ./...",
+			Status: protocol.PiApprovalStatusPending, RequestedAt: now.Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.RecordReview("device-a", "pitr_llm", protocol.PiApprovalReviewAllow, "anthropic", "review-model", "balanced-v1", "Focused test command is relevant.", now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteHistory("device-a", "pitr_llm", protocol.PiApprovalStatusSucceeded, "", now.Add(2*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordReview("device-a", "pitr_escalated", protocol.PiApprovalReviewEscalate, "anthropic", "review-model", "balanced-v1", "Command scope is ambiguous.", now.Add(time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DecideHistory("device-a", "pitr_escalated", protocol.PiApprovalDecisionOnce, protocol.PiApprovalSourceUser, now.Add(2*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteHistory("device-a", "pitr_escalated", protocol.PiApprovalStatusSucceeded, "", now.Add(3*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	history, err := store.ListHistory("device-a", "session-a", cwd, 0, 10)
+	if err != nil || len(history.Items) != 2 {
+		t.Fatalf("history = %+v, %v", history, err)
+	}
+	byID := map[string]protocol.PiApprovalHistoryItem{}
+	for _, item := range history.Items {
+		byID[item.ID] = item
+	}
+	if item := byID["pitr_llm"]; item.DecisionSource != protocol.PiApprovalSourceLLM || item.Decision != protocol.PiApprovalDecisionOnce || item.ReviewerOutcome != protocol.PiApprovalReviewAllow {
+		t.Fatalf("LLM item = %+v", item)
+	}
+	if item := byID["pitr_escalated"]; item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewEscalate || item.ProviderID != "anthropic" {
+		t.Fatalf("escalated item = %+v", item)
+	}
+}
+
 func TestPiApprovalStoreExactMatchSurvivesReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	cwd := canonicalPiApprovalTestDir(t, t.TempDir())
@@ -428,6 +471,47 @@ func TestPiApprovalStoreConcurrentAllowAndCheck(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+}
+
+func TestPiApprovalStoreMigratesReviewerOutcomeColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE pi_approval_history_v1 (
+  device_id TEXT NOT NULL, native_session_id TEXT NOT NULL, canonical_cwd TEXT NOT NULL,
+  request_id TEXT NOT NULL, tool_kind TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', command TEXT NOT NULL DEFAULT '',
+  decision TEXT NOT NULL DEFAULT '', decision_source TEXT NOT NULL DEFAULT '', status TEXT NOT NULL,
+  error_code TEXT NOT NULL DEFAULT '', requested_at INTEGER NOT NULL, decided_at INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER NOT NULL DEFAULT 0, provider_id TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '', policy TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (device_id, request_id)
+) WITHOUT ROWID`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store := openTestPiApprovalStore(t, path)
+	rows, err := store.db.Query(`PRAGMA table_info(pi_approval_history_v1)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			t.Fatal(err)
+		}
+		found = found || name == "reviewer_outcome"
+	}
+	if !found {
+		t.Fatal("reviewer_outcome column was not added")
 	}
 }
 

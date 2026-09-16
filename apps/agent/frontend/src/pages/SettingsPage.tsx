@@ -106,6 +106,45 @@ export function SettingsPage(props: SettingsPageProps) {
           </label>
         </section>
 
+        {(config.backendKind === "pi" || config.backendKind === "hybrid") && (
+          <section className="form-section">
+            <div className="section-copy">
+              <h3>Pi Approval Reviewer</h3>
+              <p>Use a separate configured Pi model to review external-file and shell approvals. Recent conversation text and the exact command or path are sent to that provider. The reviewer may allow once, reject, or escalate to a person; failures always escalate.</p>
+            </div>
+            <div className="field-grid">
+              <label className="field wide">
+                <span>
+                  <input
+                    type="checkbox"
+                    checked={config.piApprovalReviewerEnabled}
+                    onChange={(event) => setConfig({ ...config, piApprovalReviewerEnabled: event.target.checked })}
+                  />{" "}
+                  Enable LLM approval review
+                </span>
+              </label>
+              <label className="field">
+                <span>Reviewer Provider ID</span>
+                <input
+                  value={config.piApprovalReviewerProviderId}
+                  onChange={(event) => setConfig({ ...config, piApprovalReviewerProviderId: event.target.value })}
+                  placeholder="anthropic"
+                  disabled={!config.piApprovalReviewerEnabled}
+                />
+              </label>
+              <label className="field">
+                <span>Reviewer Model ID</span>
+                <input
+                  value={config.piApprovalReviewerModelId}
+                  onChange={(event) => setConfig({ ...config, piApprovalReviewerModelId: event.target.value })}
+                  placeholder="claude-sonnet-4-5"
+                  disabled={!config.piApprovalReviewerEnabled}
+                />
+              </label>
+            </div>
+          </section>
+        )}
+
          {(config.backendKind === "opencode" || config.backendKind === "hybrid") && (
            <section className="form-section">
              <div className="section-copy">

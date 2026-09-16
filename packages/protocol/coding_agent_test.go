@@ -777,6 +777,32 @@ func TestPiApprovalIndexEventIsStrictAndMetadataOnly(t *testing.T) {
 	}
 }
 
+func TestPiApprovalHistoryValidatesLLMReviewerOutcome(t *testing.T) {
+	base := PiApprovalHistoryItem{
+		ID: "pitr_review", SessionID: "native_1", Tool: PiApprovalToolBash, Command: "go test ./...",
+		Decision: PiApprovalDecisionOnce, DecisionSource: PiApprovalSourceLLM, Status: PiApprovalStatusSucceeded,
+		RequestedAt: "2026-01-01T00:00:00Z", DecidedAt: "2026-01-01T00:00:01Z", StartedAt: "2026-01-01T00:00:01Z", FinishedAt: "2026-01-01T00:00:02Z",
+		ProviderID: "anthropic", ModelID: "review-model", Policy: "balanced-v1", Reason: "Relevant command.", ReviewerOutcome: PiApprovalReviewAllow,
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid LLM review rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*PiApprovalHistoryItem){
+		"missing outcome":                func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = "" },
+		"reject mismatch":                func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = PiApprovalReviewReject },
+		"escalate as final LLM decision": func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = PiApprovalReviewEscalate },
+		"unknown outcome":                func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = "maybe" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			item := base
+			mutate(&item)
+			if err := item.Validate(); err == nil {
+				t.Fatal("invalid LLM review accepted")
+			}
+		})
+	}
+}
+
 func TestPiApprovalCommandsAreStrictlyScoped(t *testing.T) {
 	for _, operation := range []string{PiOpApprovalList, PiOpApprovalClear} {
 		command := PiAgentCommand{Operation: operation, Cwd: "/work/project", NativeID: "native_1"}

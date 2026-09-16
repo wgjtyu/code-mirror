@@ -31,6 +31,8 @@ const (
 	piToolShellMinTimeoutMS   = 1
 	piToolShellMaxTimeoutMS   = int(piToolShellDefaultTimeout / time.Millisecond)
 	piApprovalTTL             = 5 * time.Minute
+	piApprovalReviewTimeout   = 30 * time.Second
+	piApprovalReviewPolicy    = "balanced-v1"
 	piDecisionTombstoneMax    = 256
 	piApprovalDecisionExpired = "expired"
 )
@@ -99,6 +101,14 @@ type piApprovalDecisionTombstone struct {
 	sessionID string
 	cwd       string
 	decision  string
+}
+
+type piApprovalReviewResult struct {
+	Decision   string `json:"decision"`
+	Reason     string `json:"reason"`
+	ProviderID string `json:"providerId"`
+	ModelID    string `json:"modelId"`
+	Policy     string `json:"policy"`
 }
 
 type piResolvedToolPath struct {
@@ -417,6 +427,25 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 				r.logger.Warn("pi approval history completion failed", zap.String("requestID", req.ID), zap.Error(err))
 			}
 		}()
+		if !allowed && r.config.PiApprovalReviewerEnabled {
+			outcome, reason, reviewErr := r.reviewToolApproval(ctx, req, target.target)
+			if reviewErr != nil {
+				outcome, reason = protocol.PiApprovalReviewError, piApprovalReviewErrorCode(reviewErr)
+			}
+			if err := store.RecordReview(r.config.DeviceID, req.ID, outcome, r.config.PiApprovalReviewerProviderID, r.config.PiApprovalReviewerModelID, piApprovalReviewPolicy, reason, time.Now().UTC()); err != nil {
+				r.logger.Warn("pi approval review history failed", zap.String("requestID", req.ID), zap.Error(err))
+				return "", "tool_broker_unavailable"
+			}
+			switch outcome {
+			case protocol.PiApprovalReviewAllow:
+				allowed = true
+			case protocol.PiApprovalReviewReject:
+				return "", "approval_rejected"
+			}
+			if ctx.Err() != nil {
+				return "", "tool_canceled"
+			}
+		}
 		if !allowed {
 			decision, waitErr := r.waitForToolApproval(ctx, req, scope.identity, approvalScope, target.target)
 			if waitErr != nil {
@@ -474,6 +503,72 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		return "", "tool_failed"
 	}
 	return output, ""
+}
+
+func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, target string) (string, string, error) {
+	r.mu.Lock()
+	available := r.state == PiStateReady && r.caps != nil && r.caps.ModelInvocation
+	r.mu.Unlock()
+	if !available {
+		return "", "", errors.New("reviewer_unavailable")
+	}
+	params := map[string]any{
+		"cwd": req.CWD, "sessionId": req.SessionID, "providerId": r.config.PiApprovalReviewerProviderID,
+		"modelId": r.config.PiApprovalReviewerModelID, "tool": req.Tool, "policy": piApprovalReviewPolicy,
+	}
+	if req.Tool == protocol.PiApprovalToolBash {
+		params["command"] = req.Input.Command
+	} else {
+		params["path"] = target
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		return "", "", err
+	}
+	id, err := randomPiID("pirv_")
+	if err != nil {
+		return "", "", err
+	}
+	reviewCtx, cancel := context.WithTimeout(ctx, piApprovalReviewTimeout)
+	defer cancel()
+	frame, err := r.writeRequest(reviewCtx, id, "approval.review", body)
+	if err != nil {
+		return "", "", err
+	}
+	if frame.Kind != "result" || !frame.Ok || frame.Status != http.StatusOK || len(frame.Body) == 0 {
+		return "", "", errors.New("reviewer_failed")
+	}
+	var result piApprovalReviewResult
+	if err := decodeJSONExact(&result, frame.Body); err != nil {
+		return "", "", errors.New("reviewer_invalid_response")
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(frame.Body, &fields) != nil || expectSingleKey(fields, "decision", "reason", "providerId", "modelId", "policy") != nil {
+		return "", "", errors.New("reviewer_invalid_response")
+	}
+	if result.Decision != protocol.PiApprovalReviewAllow && result.Decision != protocol.PiApprovalReviewReject && result.Decision != protocol.PiApprovalReviewEscalate {
+		return "", "", errors.New("reviewer_invalid_response")
+	}
+	if result.ProviderID != r.config.PiApprovalReviewerProviderID || result.ModelID != r.config.PiApprovalReviewerModelID || result.Policy != piApprovalReviewPolicy || result.Reason == "" || len(result.Reason) > 1024 || strings.ContainsRune(result.Reason, '\x00') {
+		return "", "", errors.New("reviewer_invalid_response")
+	}
+	return result.Decision, result.Reason, nil
+}
+
+func piApprovalReviewErrorCode(err error) string {
+	if errors.Is(err, context.Canceled) {
+		return "reviewer_canceled"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "reviewer_timed_out"
+	}
+	message := err.Error()
+	for _, code := range []string{"reviewer_unavailable", "reviewer_failed", "reviewer_invalid_response"} {
+		if strings.Contains(message, code) {
+			return code
+		}
+	}
+	return "reviewer_failed"
 }
 
 func piApprovalAuditStatus(code string) string {

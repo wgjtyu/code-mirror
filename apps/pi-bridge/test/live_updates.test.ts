@@ -599,6 +599,37 @@ test('tool broker settles asynchronous shared-writer failures without retaining 
     canceledBroker.shutdown()
 })
 
+test('readLines runs bounded approval review outside the serialized chat request queue', async () => {
+    const input = new PassThrough()
+    const written: Frame[] = []
+    let releaseChat!: () => void
+    const chatGate = new Promise<void>((resolve) => { releaseChat = resolve })
+    let chatStarted = false
+    let chatFinished = false
+    const bridge: Pick<PiBridge, 'handle'> = { async handle(operation) {
+        if (operation === 'chat.prompt') {
+            chatStarted = true
+            await chatGate
+            chatFinished = true
+            return { ok: true, status: 200, body: { accepted: true } }
+        }
+        assert.equal(operation, 'approval.review')
+        return { ok: true, status: 200, body: { decision: 'allow', reason: 'safe', providerId: 'p', modelId: 'm', policy: 'balanced-v1' } }
+    } }
+    const broker = new ToolBroker()
+    const reading = readLines(bridge, broker, input, async (frame) => { written.push(frame) })
+    input.write(JSON.stringify({ type: 'request', id: 'chat', operation: 'chat.prompt', params: {} }) + '\n')
+    await waitFor(() => chatStarted)
+    input.write(JSON.stringify({ type: 'request', id: 'review', operation: 'approval.review', params: {} }) + '\n')
+    await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'review'))
+    assert.equal(chatFinished, false)
+    releaseChat()
+    await waitFor(() => written.some((frame) => frame.kind === 'result' && frame.id === 'chat'))
+    input.end()
+    await reading
+    broker.shutdown()
+})
+
 for (const exit of ['error frame failure', 'input failure', 'EOF', 'queue failure'] as const) {
     test(`readLines cancels, shuts down and drains on ${exit} without masking the original error`, async () => {
         const input = new PassThrough()

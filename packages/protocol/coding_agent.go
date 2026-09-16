@@ -640,30 +640,36 @@ const (
 	PiApprovalStatusTimedOut  = "timed_out"
 	PiApprovalStatusRejected  = "rejected"
 	PiApprovalStatusExpired   = "expired"
+
+	PiApprovalReviewAllow    = "allow"
+	PiApprovalReviewReject   = "reject"
+	PiApprovalReviewEscalate = "escalate"
+	PiApprovalReviewError    = "error"
 )
 
 // PiApprovalHistoryItem is the durable Agent-side audit record for a tool call
 // governed by approval. Mutation contents and tool output are deliberately not
 // included; Path and Command are the complete persisted approval scope.
 type PiApprovalHistoryItem struct {
-	ID             string `json:"id"`
-	SessionID      string `json:"sessionId"`
-	Tool           string `json:"tool"`
-	Path           string `json:"path,omitempty"`
-	Command        string `json:"command,omitempty"`
-	Decision       string `json:"decision,omitempty"`
-	DecisionSource string `json:"decisionSource,omitempty"`
-	Status         string `json:"status"`
-	Error          string `json:"error,omitempty"`
-	RequestedAt    string `json:"requestedAt"`
-	DecidedAt      string `json:"decidedAt,omitempty"`
-	StartedAt      string `json:"startedAt,omitempty"`
-	FinishedAt     string `json:"finishedAt,omitempty"`
-	DurationMs     int64  `json:"durationMs,omitempty"`
-	ProviderID     string `json:"providerId,omitempty"`
-	ModelID        string `json:"modelId,omitempty"`
-	Policy         string `json:"policy,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	ID              string `json:"id"`
+	SessionID       string `json:"sessionId"`
+	Tool            string `json:"tool"`
+	Path            string `json:"path,omitempty"`
+	Command         string `json:"command,omitempty"`
+	Decision        string `json:"decision,omitempty"`
+	DecisionSource  string `json:"decisionSource,omitempty"`
+	Status          string `json:"status"`
+	Error           string `json:"error,omitempty"`
+	RequestedAt     string `json:"requestedAt"`
+	DecidedAt       string `json:"decidedAt,omitempty"`
+	StartedAt       string `json:"startedAt,omitempty"`
+	FinishedAt      string `json:"finishedAt,omitempty"`
+	DurationMs      int64  `json:"durationMs,omitempty"`
+	ProviderID      string `json:"providerId,omitempty"`
+	ModelID         string `json:"modelId,omitempty"`
+	Policy          string `json:"policy,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	ReviewerOutcome string `json:"reviewerOutcome,omitempty"`
 }
 
 func (item PiApprovalHistoryItem) Validate() error {
@@ -754,6 +760,14 @@ func (item PiApprovalHistoryItem) Validate() error {
 	for _, value := range []string{item.ProviderID, item.ModelID, item.Policy, item.Reason} {
 		if len(value) > 1024 || strings.Contains(value, "\x00") {
 			return fmt.Errorf("invalid pi approval automation metadata")
+		}
+	}
+	if item.ReviewerOutcome != "" && item.ReviewerOutcome != PiApprovalReviewAllow && item.ReviewerOutcome != PiApprovalReviewReject && item.ReviewerOutcome != PiApprovalReviewEscalate && item.ReviewerOutcome != PiApprovalReviewError {
+		return fmt.Errorf("invalid pi approval reviewer outcome")
+	}
+	if item.DecisionSource == PiApprovalSourceLLM {
+		if (item.ReviewerOutcome != PiApprovalReviewAllow && item.ReviewerOutcome != PiApprovalReviewReject) || (item.ReviewerOutcome == PiApprovalReviewAllow && item.Decision != PiApprovalDecisionOnce) || (item.ReviewerOutcome == PiApprovalReviewReject && item.Decision != PiApprovalDecisionReject) {
+			return fmt.Errorf("invalid pi approval LLM decision")
 		}
 	}
 	return nil

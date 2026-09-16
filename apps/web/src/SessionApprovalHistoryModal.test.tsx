@@ -74,7 +74,8 @@ describe("SessionApprovalHistoryModal", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       items: [{
         id: "pitr_auto", sessionId: "pis_1", tool: "bash", command: "npm test -- --run",
-        decision: "session", decisionSource: "session_rule", status: "succeeded",
+        decision: "once", decisionSource: "llm", status: "succeeded",
+        reviewerOutcome: "allow", providerId: "anthropic", modelId: "review-model", policy: "balanced-v1", reason: "Focused test command is relevant.",
         requestedAt: "2026-08-21T09:00:00Z", decidedAt: "2026-08-21T09:00:00Z",
         startedAt: "2026-08-21T09:00:00Z", finishedAt: "2026-08-21T09:00:02Z", durationMs: 2000,
       }],
@@ -91,7 +92,9 @@ describe("SessionApprovalHistoryModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "View session approval history" }));
     const modal = await screen.findByRole("dialog");
     expect(await within(modal).findByText("npm test -- --run")).toBeInTheDocument();
-    expect(within(modal).getByText("Session authorization")).toBeInTheDocument();
+    expect(within(modal).getByText("Third-party LLM")).toBeInTheDocument();
+    expect(within(modal).getByText("Reviewer outcome: allow")).toBeInTheDocument();
+    expect(within(modal).getByText("Reason: Focused test command is relevant.")).toBeInTheDocument();
     expect(within(modal).getByText("succeeded")).toBeInTheDocument();
     expect(within(modal).getByText("2000 ms")).toBeInTheDocument();
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];

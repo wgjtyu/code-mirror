@@ -611,7 +611,7 @@ test('real SDK catalog: malformed/unknown/oversized requests handled safely', as
   }
 })
 
-test('real SDK catalog: v9 capabilities report broker-backed tools without model invocation', async () => {
+test('real SDK catalog: v9 capabilities report broker-backed tools and model invocation', async () => {
   const child = startRealBridge()
   try {
     const { next } = readLines(child)
@@ -622,7 +622,7 @@ test('real SDK catalog: v9 capabilities report broker-backed tools without model
     assert.equal(ready.capabilities.direct, false)
     assert.equal(ready.capabilities.modelCatalog, true)
     assert.equal(ready.capabilities.modelSelection, true)
-    assert.equal(ready.capabilities.modelInvocation, false)
+    assert.equal(ready.capabilities.modelInvocation, true)
     assert.equal(ready.capabilities.projects, true)
     assert.equal(ready.capabilities.sessionCatalog, true)
     assert.equal(ready.capabilities.sessionCreate, true)

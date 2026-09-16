@@ -11,4 +11,7 @@ export const emptyConfig: AgentConfig = {
   workspaceRoots: [],
   updateUrl: "",
   autoUpdate: false,
+  piApprovalReviewerEnabled: false,
+  piApprovalReviewerProviderId: "",
+  piApprovalReviewerModelId: "",
 };
