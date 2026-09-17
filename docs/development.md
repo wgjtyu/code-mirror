@@ -161,10 +161,11 @@ process authority. See [ADR-0073](ADR/0073.enable-user-pi-extensions.md).
 Pi's SDK-facing `bash.timeout` parameter is measured in seconds. The bridge
 normalizes it to milliseconds for the strict reverse tool frame consumed by the
 Agent. An omitted timeout runs for at most 120 seconds; an explicit timeout may
-request up to 120 seconds. Approval wait time is separate and does not reduce the
-shell execution budget. The Agent returns bounded error categories such as
-`tool_timed_out`, `approval_expired`, and `approval_rejected` without exposing
-the command or its output.
+request up to 120 seconds. Human approval waiting has no timeout and does not
+reduce the shell execution budget; cancellation or runtime/session shutdown
+still cancels the pending request. The Agent returns bounded error categories
+such as `tool_timed_out` and `approval_rejected` without exposing the command or
+its output.
 
 ## Verification
 

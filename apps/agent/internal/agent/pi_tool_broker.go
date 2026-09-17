@@ -31,10 +31,8 @@ const (
 	piToolShellDefaultTimeout = 120 * time.Second
 	piToolShellMinTimeoutMS   = 1
 	piToolShellMaxTimeoutMS   = int(piToolShellDefaultTimeout / time.Millisecond)
-	piApprovalTTL             = 5 * time.Minute
 	piApprovalReviewPolicy    = "balanced-v2"
 	piDecisionTombstoneMax    = 256
-	piApprovalDecisionExpired = "expired"
 )
 
 type piToolEdit struct {
@@ -461,16 +459,10 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 				if errors.Is(waitErr, context.Canceled) {
 					return "", "tool_canceled"
 				}
-				if errors.Is(waitErr, errPiApprovalExpired) {
-					return "", "approval_expired"
-				}
 				return "", "tool_broker_busy"
 			}
 			if decision == protocol.PiApprovalDecisionReject {
 				return "", "approval_rejected"
-			}
-			if decision == piApprovalDecisionExpired {
-				return "", "approval_expired"
 			}
 		}
 	}
@@ -678,15 +670,13 @@ func piApprovalAuditStatus(code string) string {
 	}
 }
 
-var errPiApprovalExpired = errors.New("pi approval expired")
-
 func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, workspaceID, scope, target, reviewerFeedback string) (string, error) {
 	now := time.Now().UTC()
 	id, err := randomPiID(protocol.PiApprovalIDPrefix)
 	if err != nil {
 		return "", err
 	}
-	approval := protocol.PiApproval{ID: id, SessionID: req.SessionID, Tool: req.Tool, ReviewerFeedback: reviewerFeedback, CreatedAt: now.Format(time.RFC3339Nano), ExpiresAt: now.Add(piApprovalTTL).Format(time.RFC3339Nano)}
+	approval := protocol.PiApproval{ID: id, SessionID: req.SessionID, Tool: req.Tool, ReviewerFeedback: reviewerFeedback, CreatedAt: now.Format(time.RFC3339Nano)}
 	if req.Tool == protocol.PiApprovalToolBash {
 		approval.Command = req.Input.Command
 	} else {
@@ -705,17 +695,12 @@ func (r *PiRuntime) waitForToolApproval(ctx context.Context, req piToolRequest, 
 	r.emitApprovalSnapshotLocked(req.SessionID, req.CWD)
 	r.emitApprovalIndexSnapshotLocked()
 	r.mu.Unlock()
-	timer := time.NewTimer(piApprovalTTL)
-	defer timer.Stop()
 	select {
 	case decision := <-pending.decision:
 		return decision, nil
 	case <-ctx.Done():
 		r.removePendingApproval(id, pending)
 		return "", context.Canceled
-	case <-timer.C:
-		r.removePendingApproval(id, pending)
-		return "", errPiApprovalExpired
 	}
 }
 
@@ -823,7 +808,6 @@ func (r *PiRuntime) handleApprovalCommand(request protocol.Envelope, cmd protoco
 }
 
 func (r *PiRuntime) approvalListLocked(sessionID, cwd string) protocol.PiApprovalListResult {
-	r.pruneExpiredApprovalsLocked(time.Now().UTC())
 	cursor := r.approvalCursorLocked(sessionID, cwd)
 	approvals := make([]protocol.PiApproval, 0)
 	for _, pending := range r.approvals {
@@ -849,14 +833,6 @@ func (r *PiRuntime) respondApproval(sessionID, cwd, id, decision string) (int, e
 	}
 	pending := r.approvals[id]
 	if pending == nil || pending.approval.SessionID != sessionID || pending.cwd != cwd {
-		r.mu.Unlock()
-		return http.StatusNotFound, errors.New("approval not found")
-	}
-	if expires, _ := time.Parse(time.RFC3339Nano, pending.approval.ExpiresAt); !expires.After(time.Now().UTC()) {
-		delete(r.approvals, id)
-		close(pending.responseDone)
-		r.emitApprovalSnapshotLocked(sessionID, cwd)
-		r.emitApprovalIndexSnapshotLocked()
 		r.mu.Unlock()
 		return http.StatusNotFound, errors.New("approval not found")
 	}
@@ -901,25 +877,6 @@ func (r *PiRuntime) addApprovalTombstoneLocked(id string, tombstone piApprovalDe
 		oldest := r.approvalDecisionOrder[0]
 		r.approvalDecisionOrder = r.approvalDecisionOrder[1:]
 		delete(r.approvalDecisions, oldest)
-	}
-}
-
-func (r *PiRuntime) pruneExpiredApprovalsLocked(now time.Time) {
-	changed := make(map[piApprovalSessionKey]struct{})
-	for id, pending := range r.approvals {
-		expires, err := time.Parse(time.RFC3339Nano, pending.approval.ExpiresAt)
-		if err == nil && !expires.After(now) {
-			delete(r.approvals, id)
-			pending.decision <- piApprovalDecisionExpired
-			close(pending.responseDone)
-			changed[newPiApprovalSessionKey(pending.approval.SessionID, pending.cwd)] = struct{}{}
-		}
-	}
-	for key := range changed {
-		r.emitApprovalSnapshotLocked(key.sessionID, key.cwd)
-	}
-	if len(changed) > 0 {
-		r.emitApprovalIndexSnapshotLocked()
 	}
 }
 

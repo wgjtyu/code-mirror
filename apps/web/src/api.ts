@@ -1358,7 +1358,7 @@ export type PiApproval = {
   command?: string;
   reviewerFeedback?: string;
   createdAt: string;
-  expiresAt: string;
+  expiresAt?: string;
 };
 export type PiApprovalCursor = PiChatCursor;
 export type PiApprovalList = { approvals: PiApproval[]; cursor: PiApprovalCursor };

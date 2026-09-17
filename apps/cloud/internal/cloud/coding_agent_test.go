@@ -858,7 +858,7 @@ func TestPiApprovalAgentResponsesAreStrictAndCanonical(t *testing.T) {
 	nativeID := "native_approval"
 	canonicalID := "pis_canonical"
 	feedback := "The target is outside the workspace and needs a person to verify its purpose."
-	validList := `{"approvals":[{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/secret.txt","reviewerFeedback":"` + feedback + `","createdAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:05:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`
+	validList := `{"approvals":[{"id":"pia_read","sessionId":"native_approval","tool":"read","path":"/outside/secret.txt","reviewerFeedback":"` + feedback + `","createdAt":"2026-01-01T00:00:00Z"}],"cursor":{"epoch":"abcdefghijklmnop","sequence":1}}`
 	recorder := httptest.NewRecorder()
 	if err := respondPiApprovalList(recorder, json.RawMessage(validList), nativeID, canonicalID); err != nil {
 		t.Fatalf("respond approval.list: %v", err)

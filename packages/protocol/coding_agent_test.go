@@ -477,6 +477,7 @@ func validPiApproval() PiApproval {
 func TestPiApprovalValidate(t *testing.T) {
 	for _, approval := range []PiApproval{
 		validPiApproval(),
+		{ID: "pia_no_expiry", SessionID: "native_1", Tool: PiApprovalToolRead, Path: "/outside/file.go", CreatedAt: testNow},
 		{ID: "pia_write", SessionID: "pis_canonical", Tool: PiApprovalToolWrite, Path: `C:\outside\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: "pia_edit", SessionID: "native.1", Tool: PiApprovalToolEdit, Path: `\\server\share\file.go`, CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},
 		{ID: "pia_bash", SessionID: "native_1", Tool: PiApprovalToolBash, Command: "printf 'one\\ntwo'\nprintf done", CreatedAt: testNow, ExpiresAt: "2026-01-02T00:05:00Z"},

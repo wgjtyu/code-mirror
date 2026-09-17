@@ -212,7 +212,7 @@ func TestPiApprovalIndexBackpressureKeepsLatestReplacement(t *testing.T) {
 	}
 }
 
-func TestPiApprovalIndexReplacesOnAddRespondAndExpire(t *testing.T) {
+func TestPiApprovalIndexReplacesOnAddRespondAndCancelWithoutExpiry(t *testing.T) {
 	rt := NewPiRuntime(Config{}, zap.NewNop())
 	events := make(chan protocol.Envelope, 16)
 	rt.mu.Lock()
@@ -230,6 +230,9 @@ func TestPiApprovalIndexReplacesOnAddRespondAndExpire(t *testing.T) {
 	if len(added.Refs) != 1 || added.Refs[0].PendingCount != 1 {
 		t.Fatal("add replacement did not contain pending scope")
 	}
+	if approval.ExpiresAt != "" {
+		t.Fatalf("human approval unexpectedly expires at %q", approval.ExpiresAt)
+	}
 	if status, err := rt.respondApproval(request.SessionID, request.CWD, approval.ID, protocol.PiApprovalDecisionOnce); err != nil || status != 200 {
 		t.Fatal("approval response failed")
 	}
@@ -241,25 +244,30 @@ func TestPiApprovalIndexReplacesOnAddRespondAndExpire(t *testing.T) {
 		t.Fatal("approval decision was not delivered")
 	}
 
-	request.ID = "pitr_expire"
+	request.ID = "pitr_cancel"
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		decision, _ := rt.waitForToolApproval(context.Background(), request, "workspace", "/outside/file", "/outside/file", "")
+		decision, _ := rt.waitForToolApproval(ctx, request, "workspace", "/outside/file", "/outside/file", "")
 		result <- decision
 	}()
-	expiring := waitPiApproval(t, rt)
+	pending := waitPiApproval(t, rt)
 	createdAgain := nextPiApprovalIndex(t, events)
-	rt.mu.Lock()
-	pending := rt.approvals[expiring.ID]
-	pending.approval.CreatedAt = time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339Nano)
-	pending.approval.ExpiresAt = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
-	_ = rt.approvalListLocked(request.SessionID, request.CWD)
-	rt.mu.Unlock()
-	expired := nextPiApprovalIndex(t, events)
-	if len(expired.Refs) != 0 || expired.Sequence <= createdAgain.Sequence {
-		t.Fatal("expiration replacement did not clear pending scope")
+	if pending.ExpiresAt != "" {
+		t.Fatalf("human approval unexpectedly expires at %q", pending.ExpiresAt)
 	}
-	if decision := <-result; decision != piApprovalDecisionExpired {
-		t.Fatal("expiration decision was not delivered")
+	rt.mu.Lock()
+	listed := rt.approvalListLocked(request.SessionID, request.CWD)
+	rt.mu.Unlock()
+	if len(listed.Approvals) != 1 || listed.Approvals[0].ID != pending.ID {
+		t.Fatal("pending approval disappeared without a decision or cancellation")
+	}
+	cancel()
+	canceled := nextPiApprovalIndex(t, events)
+	if len(canceled.Refs) != 0 || canceled.Sequence <= createdAgain.Sequence {
+		t.Fatal("cancellation replacement did not clear pending scope")
+	}
+	if decision := <-result; decision != "" {
+		t.Fatalf("canceled approval delivered decision %q", decision)
 	}
 }
 

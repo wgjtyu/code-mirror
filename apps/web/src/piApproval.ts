@@ -12,10 +12,17 @@ export function parsePiApproval(value: unknown): PiApproval | null {
   if (typeof value.id !== "string" || !/^pia_[A-Za-z0-9_-]+$/.test(value.id) || utf8Bytes(value.id) > 128) return null;
   if (!validSessionId(value.sessionId)) return null;
   if (value.tool !== "read" && value.tool !== "write" && value.tool !== "edit" && value.tool !== "bash") return null;
-  if (typeof value.createdAt !== "string" || typeof value.expiresAt !== "string" || !rfc3339.test(value.createdAt) || !rfc3339.test(value.expiresAt)) return null;
+  if (typeof value.createdAt !== "string" || !rfc3339.test(value.createdAt)) return null;
   const createdAt = Date.parse(value.createdAt);
-  const expiresAt = Date.parse(value.expiresAt);
-  if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= createdAt) return null;
+  if (!Number.isFinite(createdAt)) return null;
+  let expiresAt: string | undefined;
+  if ("expiresAt" in value) {
+    if (typeof value.expiresAt !== "string" || !rfc3339.test(value.expiresAt)) return null;
+    const parsedExpiresAt = Date.parse(value.expiresAt);
+    if (!Number.isFinite(parsedExpiresAt) || parsedExpiresAt <= createdAt) return null;
+    expiresAt = value.expiresAt;
+  }
+  const expiry = expiresAt === undefined ? {} : { expiresAt };
   let reviewerFeedback: string | undefined;
   if ("reviewerFeedback" in value) {
     if (typeof value.reviewerFeedback !== "string" || value.reviewerFeedback.includes("\0") || utf8Bytes(value.reviewerFeedback) > 1024) return null;
@@ -24,10 +31,10 @@ export function parsePiApproval(value: unknown): PiApproval | null {
   const feedback = reviewerFeedback === undefined ? {} : { reviewerFeedback };
   if (value.tool === "bash") {
     if ("path" in value || typeof value.command !== "string" || !value.command || value.command.includes("\0") || utf8Bytes(value.command) > 8192) return null;
-    return { id: value.id, sessionId: value.sessionId, tool: value.tool, command: value.command, ...feedback, createdAt: value.createdAt, expiresAt: value.expiresAt };
+    return { id: value.id, sessionId: value.sessionId, tool: value.tool, command: value.command, ...feedback, createdAt: value.createdAt, ...expiry };
   }
   if ("command" in value || typeof value.path !== "string" || !validAbsoluteWirePath(value.path) || utf8Bytes(value.path) > 4096) return null;
-  return { id: value.id, sessionId: value.sessionId, tool: value.tool, path: value.path, ...feedback, createdAt: value.createdAt, expiresAt: value.expiresAt };
+  return { id: value.id, sessionId: value.sessionId, tool: value.tool, path: value.path, ...feedback, createdAt: value.createdAt, ...expiry };
 }
 
 export function parsePiApprovalCursor(value: unknown): PiApprovalCursor | null {

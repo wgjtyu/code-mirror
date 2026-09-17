@@ -19,6 +19,12 @@ describe("Pi approval protocol parsing", () => {
     expect(parsePiApproval({ ...base, tool: "bash", command: "npm test" })).toMatchObject({ tool: "bash", command: "npm test" });
   });
 
+  it("accepts approvals without an expiry", () => {
+    const { expiresAt: _expiresAt, ...withoutExpiry } = approval;
+    expect(parsePiApproval(withoutExpiry)).toEqual(withoutExpiry);
+    expect(parsePiApprovalList({ approvals: [withoutExpiry], cursor }, approval.sessionId)).toEqual({ approvals: [withoutExpiry], cursor });
+  });
+
   it("accepts and preserves bounded reviewer escalation feedback", () => {
     const reviewerFeedback = "r".repeat(1024);
     const escalated = { ...approval, reviewerFeedback };

@@ -528,7 +528,7 @@ type PiApproval struct {
 	Command          string `json:"command,omitempty"`
 	ReviewerFeedback string `json:"reviewerFeedback,omitempty"`
 	CreatedAt        string `json:"createdAt"`
-	ExpiresAt        string `json:"expiresAt"`
+	ExpiresAt        string `json:"expiresAt,omitempty"`
 }
 
 func (a PiApproval) Validate() error {
@@ -557,12 +557,14 @@ func (a PiApproval) Validate() error {
 	if err != nil {
 		return fmt.Errorf("invalid pi approval createdAt: %w", err)
 	}
-	expiresAt, err := time.Parse(time.RFC3339Nano, a.ExpiresAt)
-	if err != nil {
-		return fmt.Errorf("invalid pi approval expiresAt: %w", err)
-	}
-	if !expiresAt.After(createdAt) {
-		return fmt.Errorf("pi approval expiresAt must be after createdAt")
+	if a.ExpiresAt != "" {
+		expiresAt, err := time.Parse(time.RFC3339Nano, a.ExpiresAt)
+		if err != nil {
+			return fmt.Errorf("invalid pi approval expiresAt: %w", err)
+		}
+		if !expiresAt.After(createdAt) {
+			return fmt.Errorf("pi approval expiresAt must be after createdAt")
+		}
 	}
 	return nil
 }
@@ -584,7 +586,7 @@ func (a *PiApproval) UnmarshalJSON(data []byte) error {
 	if err := decodeExactJSONValue(data, &fields); err != nil {
 		return err
 	}
-	for _, required := range []string{"id", "sessionId", "tool", "createdAt", "expiresAt"} {
+	for _, required := range []string{"id", "sessionId", "tool", "createdAt"} {
 		if value, ok := fields[required]; !ok || bytes.Equal(value, []byte("null")) {
 			return fmt.Errorf("PiApproval missing or null required field %q", required)
 		}
