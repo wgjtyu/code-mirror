@@ -156,7 +156,12 @@ func (s *Server) beginPiPromptWatch(ctx context.Context, user User, authSessionT
 		ExpiresAt:          now.Add(promptWatchTTL),
 		SourceKey:          "task:watch_" + token[:16],
 	}
+	// The Pi subscription can deliver its initial idle replacement after the
+	// prompt RPC has already been accepted. Arm the watch before insertion so
+	// that delayed baseline cannot be mistaken for this prompt's completion.
+	s.promptWatchCoordinator.armPiWatchBaseline(watch.ID)
 	if err := s.insertWatchValidatingSessionLocked(watch); err != nil {
+		s.promptWatchCoordinator.clearPiWatchBaseline(watch.ID)
 		s.promptWatchCoordinator.releaseIfUnused(deviceID)
 		return promptWatch{}, err
 	}
@@ -184,6 +189,7 @@ func (s *Server) cancelPromptAsyncWatch(watch promptWatch) {
 	}
 	_ = s.promptWatchStore.deleteUnconfirmed(watch.ID)
 	if s.promptWatchCoordinator != nil {
+		s.promptWatchCoordinator.clearPiWatchBaseline(watch.ID)
 		s.promptWatchCoordinator.releaseIfUnused(watch.DeviceID)
 	}
 }

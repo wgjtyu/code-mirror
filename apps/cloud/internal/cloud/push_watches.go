@@ -355,6 +355,13 @@ type promptWatchCoordinator struct {
 	reconcileNow chan string
 	observers    map[string]*promptWatchObserver
 	piObservers  map[string]*promptWatchObserver
+	// piBaselinePending identifies watches created while this Cloud process is
+	// running whose first matching Pi status replacement may still be the
+	// subscription's pre-prompt baseline. A first idle replacement is consumed
+	// without completing the watch; a first busy replacement arms the normal
+	// busy-to-idle completion path. Recovered watches are intentionally absent
+	// so restart reconciliation can still trust an authoritative idle snapshot.
+	piBaselinePending map[string]time.Time
 	// recovering tracks devices whose Agent event stream lost continuity (a
 	// detected sequence gap, an epoch rotation, or a failed observer
 	// establishment). They are reconciled against authoritative session status
@@ -399,17 +406,52 @@ type promptWatchObserver struct {
 
 func newPromptWatchCoordinator(server *Server) *promptWatchCoordinator {
 	return &promptWatchCoordinator{
-		server:           server,
-		stop:             make(chan struct{}),
-		stopped:          make(chan struct{}),
-		reconcileNow:     make(chan string, 64),
-		observers:        make(map[string]*promptWatchObserver),
-		piObservers:      make(map[string]*promptWatchObserver),
-		recovering:       make(map[string]time.Time),
-		recoveryActivity: make(map[string]uint64),
-		recoveryBackoff:  recoveryBackoff,
-		cursors:          make(map[string]*deviceEventCursor),
+		server:            server,
+		stop:              make(chan struct{}),
+		stopped:           make(chan struct{}),
+		reconcileNow:      make(chan string, 64),
+		observers:         make(map[string]*promptWatchObserver),
+		piObservers:       make(map[string]*promptWatchObserver),
+		piBaselinePending: make(map[string]time.Time),
+		recovering:        make(map[string]time.Time),
+		recoveryActivity:  make(map[string]uint64),
+		recoveryBackoff:   recoveryBackoff,
+		cursors:           make(map[string]*deviceEventCursor),
 	}
+}
+
+func (c *promptWatchCoordinator) armPiWatchBaseline(watchID string) {
+	if c == nil || watchID == "" {
+		return
+	}
+	c.mu.Lock()
+	c.piBaselinePending[watchID] = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *promptWatchCoordinator) clearPiWatchBaseline(watchID string) {
+	if c == nil || watchID == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.piBaselinePending, watchID)
+	c.mu.Unlock()
+}
+
+// consumePiWatchBaseline reports whether an idle replacement is the first
+// matching status observed for a newly created watch and must therefore be
+// treated as the pre-prompt baseline instead of completion.
+func (c *promptWatchCoordinator) consumePiWatchBaseline(watchID, status string) bool {
+	if c == nil || watchID == "" || (status != "busy" && status != "idle") {
+		return false
+	}
+	c.mu.Lock()
+	_, pending := c.piBaselinePending[watchID]
+	if pending {
+		delete(c.piBaselinePending, watchID)
+	}
+	c.mu.Unlock()
+	return pending && status == "idle"
 }
 
 func (c *promptWatchCoordinator) start() {
@@ -798,6 +840,12 @@ func (c *promptWatchCoordinator) maintainObservers() {
 		c.ensureCurrentDevice(deviceID)
 	}
 	c.mu.Lock()
+	baselineCutoff := time.Now().Add(-promptWatchTTL)
+	for watchID, armedAt := range c.piBaselinePending {
+		if armedAt.Before(baselineCutoff) {
+			delete(c.piBaselinePending, watchID)
+		}
+	}
 	var stale []*promptWatchObserver
 	for deviceID, observer := range c.observers {
 		if _, ok := openCodeActive[deviceID]; !ok {
@@ -1475,6 +1523,9 @@ func (s *Server) observePiStatusIndex(deviceID string, envelope protocol.Envelop
 		}
 		status := statuses[watch.RuntimeProjectPath+"\x00"+watch.OpencodeSessionID]
 		if status == "" {
+			continue
+		}
+		if s.promptWatchCoordinator.consumePiWatchBaseline(watch.ID, status) {
 			continue
 		}
 		if err := s.promptWatchStore.observePiStatus(watch.ID, status); err != nil {

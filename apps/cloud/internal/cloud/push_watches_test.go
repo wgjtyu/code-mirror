@@ -304,6 +304,35 @@ func TestPiPromptWatchRetainsBusyIdleRaceUntilConfirmation(t *testing.T) {
 		t.Fatalf("Pi notification target = project %q session %q", projectPath, sessionID)
 	}
 
+	// The subscription baseline may arrive only after chat.prompt has returned
+	// and the watch is confirmed. That delayed idle is still pre-prompt state,
+	// so it must not consume the watch; the later busy-to-idle transition does.
+	delayed := watch
+	delayed.ID = randomWatchID(t)
+	delayed.SourceKey = "task:" + delayed.ID
+	delayed.SessionID = "pis_delayed_baseline"
+	delayed.OpencodeSessionID = "native_delayed_baseline"
+	server.promptWatchCoordinator.armPiWatchBaseline(delayed.ID)
+	if err := server.promptWatchStore.insert(delayed); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.promptWatchStore.confirm(delayed.ID); err != nil {
+		t.Fatal(err)
+	}
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, delayed.OpencodeSessionID, delayed.RuntimeProjectPath, "idle", 4))
+	if got := watchNotificationCount(t, server, user.ID, delayed.SourceKey); got != 0 {
+		t.Fatalf("delayed Pi baseline created %d notifications", got)
+	}
+	pending, ok, err := server.promptWatchStore.findByID(delayed.ID)
+	if err != nil || !ok || pending.IdleObserved || !pending.Confirmed {
+		t.Fatalf("watch consumed by delayed Pi baseline: %+v ok=%v err=%v", pending, ok, err)
+	}
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, delayed.OpencodeSessionID, delayed.RuntimeProjectPath, "busy", 5))
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, delayed.OpencodeSessionID, delayed.RuntimeProjectPath, "idle", 6))
+	if got := watchNotificationCount(t, server, user.ID, delayed.SourceKey); got != 1 {
+		t.Fatalf("delayed-baseline Pi watch notifications = %d, want 1", got)
+	}
+
 	// A confirmed watch recovered after restart can trust the first fresh full
 	// status replacement. It does not require the pre-crash busy transition to
 	// have survived in memory.
@@ -320,7 +349,7 @@ func TestPiPromptWatchRetainsBusyIdleRaceUntilConfirmation(t *testing.T) {
 	if err := server.promptWatchStore.confirm(recovered.ID); err != nil {
 		t.Fatal(err)
 	}
-	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, recovered.OpencodeSessionID, recovered.RuntimeProjectPath, "idle", 4))
+	server.observePiStatusIndex(device.ID, piStatusIndexForWatch(t, recovered.OpencodeSessionID, recovered.RuntimeProjectPath, "idle", 7))
 	if got := watchNotificationCount(t, server, user.ID, recovered.SourceKey); got != 1 {
 		t.Fatalf("recovered confirmed Pi watch notifications = %d, want 1", got)
 	}
