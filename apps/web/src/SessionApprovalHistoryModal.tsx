@@ -142,7 +142,12 @@ function AgentApprovalHistoryCard({ item }: { item: PiApprovalHistoryItem }) {
         {(item.providerId || item.modelId || item.policy || item.reason || item.reviewerOutcome) && (
           <Stack gap={2}>
             {(item.providerId || item.modelId) && <Text size="xs">Automation: {[item.providerId, item.modelId].filter(Boolean).join(" / ")}</Text>}
-            {item.reviewerOutcome && <Text size="xs">Reviewer outcome: {item.reviewerOutcome}</Text>}
+            {item.reviewerOutcome && (
+              <Text size="xs">
+                Reviewer outcome: {item.reviewerOutcome}
+                {item.reviewerDurationMs !== undefined && ` · LLM duration: ${formatReviewerDuration(item.reviewerDurationMs)}`}
+              </Text>
+            )}
             {item.policy && <Text size="xs">Policy: {item.policy}</Text>}
             {item.reason && item.reviewerOutcome === "error"
               ? <Text c="orange" size="xs">Reviewer error: {reviewerErrorLabel(item.reason)}</Text>
@@ -206,6 +211,11 @@ function approvalStatusColor(status: PiApprovalHistoryItem["status"]): string {
   if (status === "pending" || status === "running") return "blue";
   if (status === "canceled" || status === "expired") return "orange";
   return "red";
+}
+
+export function formatReviewerDuration(durationMs: number): string {
+  if (durationMs < 1000) return `${durationMs} ms`;
+  return `${(durationMs / 1000).toFixed(2)} s`;
 }
 
 export function reviewerErrorLabel(code: string): string {

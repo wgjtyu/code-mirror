@@ -432,11 +432,13 @@ func (r *PiRuntime) authorizeAndExecuteTool(ctx context.Context, req piToolReque
 		reviewerFeedback := ""
 		reviewer := r.approvalReviewer()
 		if !allowed && reviewer.Enabled {
+			reviewStarted := time.Now()
 			outcome, reason, reviewErr := r.reviewToolApproval(ctx, req, target.target, reviewer)
+			reviewFinished := time.Now()
 			if reviewErr != nil {
 				outcome, reason = protocol.PiApprovalReviewError, piApprovalReviewErrorCode(reviewErr)
 			}
-			if err := store.RecordReview(r.config.DeviceID, req.ID, outcome, reviewer.ProviderID, reviewer.ModelID, piApprovalReviewPolicy, reason, time.Now().UTC()); err != nil {
+			if err := store.RecordReview(r.config.DeviceID, req.ID, outcome, reviewer.ProviderID, reviewer.ModelID, piApprovalReviewPolicy, reason, reviewFinished.Sub(reviewStarted).Milliseconds(), reviewFinished.UTC()); err != nil {
 				r.logger.Warn("pi approval review history failed", zap.String("requestID", req.ID), zap.Error(err))
 				return "", "tool_broker_unavailable"
 			}

@@ -371,6 +371,7 @@ func TestPiToolBrokerLLMReviewerAllowsOnceAndRecordsDecision(t *testing.T) {
 		t.Fatalf("review request = %s, %v", line, err)
 	}
 	body, _ := json.Marshal(piApprovalReviewResult{Decision: protocol.PiApprovalReviewAllow, Reason: "Command matches the requested output.", ProviderID: "review-provider", ModelID: "review-model", Policy: piApprovalReviewPolicy})
+	time.Sleep(5 * time.Millisecond)
 	rt.deliverPending(reviewRequest.ID, piFrame{Kind: "result", ID: reviewRequest.ID, Ok: true, Status: http.StatusOK, Body: body}, 1)
 	if result := nextPiToolResult(t, sink); !result.OK || result.Output != "reviewed" {
 		t.Fatalf("reviewed result = %#v", result)
@@ -390,7 +391,7 @@ func TestPiToolBrokerLLMReviewerAllowsOnceAndRecordsDecision(t *testing.T) {
 		t.Fatalf("history = %+v, %v", history, err)
 	}
 	item := history.Items[0]
-	if item.DecisionSource != protocol.PiApprovalSourceLLM || item.Decision != protocol.PiApprovalDecisionOnce || item.ReviewerOutcome != protocol.PiApprovalReviewAllow || item.ProviderID != "review-provider" || item.Status != protocol.PiApprovalStatusSucceeded {
+	if item.DecisionSource != protocol.PiApprovalSourceLLM || item.Decision != protocol.PiApprovalDecisionOnce || item.ReviewerOutcome != protocol.PiApprovalReviewAllow || item.ProviderID != "review-provider" || item.Status != protocol.PiApprovalStatusSucceeded || item.ReviewerDurationMs < 5 {
 		t.Fatalf("LLM approval history = %+v", item)
 	}
 }
@@ -525,7 +526,7 @@ func TestPiToolBrokerLLMReviewerUsesConfiguredTimeout(t *testing.T) {
 	if err != nil || len(history.Items) != 1 {
 		t.Fatalf("history = %+v, %v", history, err)
 	}
-	if item := history.Items[0]; item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_timed_out" {
+	if item := history.Items[0]; item.DecisionSource != protocol.PiApprovalSourceUser || item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_timed_out" || item.ReviewerDurationMs < 20 {
 		t.Fatalf("timed-out review history = %+v", item)
 	}
 }

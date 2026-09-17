@@ -788,7 +788,7 @@ func TestPiApprovalHistoryValidatesLLMReviewerOutcome(t *testing.T) {
 		ID: "pitr_review", SessionID: "native_1", Tool: PiApprovalToolBash, Command: "go test ./...",
 		Decision: PiApprovalDecisionOnce, DecisionSource: PiApprovalSourceLLM, Status: PiApprovalStatusSucceeded,
 		RequestedAt: "2026-01-01T00:00:00Z", DecidedAt: "2026-01-01T00:00:01Z", StartedAt: "2026-01-01T00:00:01Z", FinishedAt: "2026-01-01T00:00:02Z",
-		ProviderID: "anthropic", ModelID: "review-model", Policy: "balanced-v1", Reason: "Relevant command.", ReviewerOutcome: PiApprovalReviewAllow,
+		ProviderID: "anthropic", ModelID: "review-model", Policy: "balanced-v1", Reason: "Relevant command.", ReviewerOutcome: PiApprovalReviewAllow, ReviewerDurationMs: 1234,
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatalf("valid LLM review rejected: %v", err)
@@ -798,6 +798,10 @@ func TestPiApprovalHistoryValidatesLLMReviewerOutcome(t *testing.T) {
 		"reject mismatch":                func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = PiApprovalReviewReject },
 		"escalate as final LLM decision": func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = PiApprovalReviewEscalate },
 		"unknown outcome":                func(item *PiApprovalHistoryItem) { item.ReviewerOutcome = "maybe" },
+		"negative reviewer duration":     func(item *PiApprovalHistoryItem) { item.ReviewerDurationMs = -1 },
+		"duration without review": func(item *PiApprovalHistoryItem) {
+			item.DecisionSource, item.ReviewerOutcome, item.ReviewerDurationMs = PiApprovalSourceUser, "", 1234
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			item := base

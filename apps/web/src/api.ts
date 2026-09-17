@@ -1383,6 +1383,7 @@ export type PiApprovalHistoryItem = {
   policy?: string;
   reason?: string;
   reviewerOutcome?: 'allow' | 'reject' | 'escalate' | 'error';
+  reviewerDurationMs?: number;
 };
 export type PiApprovalHistory = { items: PiApprovalHistoryItem[]; offset: number; total: number };
 export type PiApprovalEvent = PiApprovalCursor & {
@@ -1585,7 +1586,7 @@ export async function listPiApprovalHistory(deviceId: string, sessionId: string,
 function parsePiApprovalHistoryItem(value: unknown, sessionId: string): PiApprovalHistoryItem | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const item = value as Record<string, unknown>;
-  const allowed = new Set(['id', 'sessionId', 'tool', 'path', 'command', 'decision', 'decisionSource', 'status', 'error', 'requestedAt', 'decidedAt', 'startedAt', 'finishedAt', 'durationMs', 'providerId', 'modelId', 'policy', 'reason', 'reviewerOutcome']);
+  const allowed = new Set(['id', 'sessionId', 'tool', 'path', 'command', 'decision', 'decisionSource', 'status', 'error', 'requestedAt', 'decidedAt', 'startedAt', 'finishedAt', 'durationMs', 'providerId', 'modelId', 'policy', 'reason', 'reviewerOutcome', 'reviewerDurationMs']);
   if (Object.keys(item).some((key) => !allowed.has(key)) || typeof item.id !== 'string' || !item.id.startsWith('pitr_') || item.sessionId !== sessionId) return null;
   if (!['read', 'write', 'edit', 'bash'].includes(String(item.tool)) || !['pending', 'running', 'succeeded', 'failed', 'canceled', 'timed_out', 'rejected', 'expired'].includes(String(item.status))) return null;
   if (typeof item.requestedAt !== 'string' || !Number.isFinite(Date.parse(item.requestedAt))) return null;
@@ -1599,6 +1600,7 @@ function parsePiApprovalHistoryItem(value: unknown, sessionId: string): PiApprov
     if (item[key] !== undefined && (typeof item[key] !== 'string' || !Number.isFinite(Date.parse(String(item[key]))))) return null;
   }
   if (item.durationMs !== undefined && (!Number.isSafeInteger(item.durationMs) || Number(item.durationMs) < 0)) return null;
+  if (item.reviewerDurationMs !== undefined && (!Number.isSafeInteger(item.reviewerDurationMs) || Number(item.reviewerDurationMs) < 0 || item.reviewerOutcome === undefined)) return null;
   for (const key of ['error', 'providerId', 'modelId', 'policy', 'reason'] as const) {
     if (item[key] !== undefined && typeof item[key] !== 'string') return null;
   }

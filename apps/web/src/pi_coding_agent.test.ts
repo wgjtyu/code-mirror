@@ -211,7 +211,8 @@ describe("piCodingAgent api", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       items: [{
         id: "pitr_1", sessionId: "pis_1", tool: "bash", command: "npm test",
-        decision: "session", decisionSource: "session_rule", status: "succeeded",
+        decision: "once", decisionSource: "llm", status: "succeeded",
+        reviewerOutcome: "allow", reviewerDurationMs: 875,
         requestedAt: "2026-01-02T00:00:00Z", decidedAt: "2026-01-02T00:00:00Z",
         startedAt: "2026-01-02T00:00:00Z", finishedAt: "2026-01-02T00:00:01Z", durationMs: 1000,
       }],
@@ -222,7 +223,7 @@ describe("piCodingAgent api", () => {
 
     const result = await listPiApprovalHistory("dev_1", "pis_1", 10, 10)
 
-    expect(result.items[0]).toMatchObject({ command: "npm test", decisionSource: "session_rule", status: "succeeded" })
+    expect(result.items[0]).toMatchObject({ command: "npm test", decisionSource: "llm", reviewerOutcome: "allow", reviewerDurationMs: 875, status: "succeeded" })
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit]
     expect(JSON.parse(String(call[1].body))).toEqual({ operation: "approval.history", sessionId: "pis_1", offset: 10, limit: 10 })
   })
