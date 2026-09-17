@@ -2,7 +2,7 @@ import type { PiApproval, PiApprovalCursor, PiApprovalList, PiApprovalEvent } fr
 import type { PendingPiApproval } from "./store";
 
 const cursorKeys = new Set(["epoch", "sequence"]);
-const approvalKeys = new Set(["id", "sessionId", "tool", "path", "command", "createdAt", "expiresAt"]);
+const approvalKeys = new Set(["id", "sessionId", "tool", "path", "command", "reviewerFeedback", "createdAt", "expiresAt"]);
 const listKeys = new Set(["approvals", "cursor"]);
 const eventKeys = new Set(["type", "sessionId", "epoch", "sequence", "approvals"]);
 const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -16,12 +16,18 @@ export function parsePiApproval(value: unknown): PiApproval | null {
   const createdAt = Date.parse(value.createdAt);
   const expiresAt = Date.parse(value.expiresAt);
   if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= createdAt) return null;
+  let reviewerFeedback: string | undefined;
+  if ("reviewerFeedback" in value) {
+    if (typeof value.reviewerFeedback !== "string" || value.reviewerFeedback.includes("\0") || utf8Bytes(value.reviewerFeedback) > 1024) return null;
+    reviewerFeedback = value.reviewerFeedback;
+  }
+  const feedback = reviewerFeedback === undefined ? {} : { reviewerFeedback };
   if (value.tool === "bash") {
     if ("path" in value || typeof value.command !== "string" || !value.command || value.command.includes("\0") || utf8Bytes(value.command) > 8192) return null;
-    return { id: value.id, sessionId: value.sessionId, tool: value.tool, command: value.command, createdAt: value.createdAt, expiresAt: value.expiresAt };
+    return { id: value.id, sessionId: value.sessionId, tool: value.tool, command: value.command, ...feedback, createdAt: value.createdAt, expiresAt: value.expiresAt };
   }
   if ("command" in value || typeof value.path !== "string" || !validAbsoluteWirePath(value.path) || utf8Bytes(value.path) > 4096) return null;
-  return { id: value.id, sessionId: value.sessionId, tool: value.tool, path: value.path, createdAt: value.createdAt, expiresAt: value.expiresAt };
+  return { id: value.id, sessionId: value.sessionId, tool: value.tool, path: value.path, ...feedback, createdAt: value.createdAt, expiresAt: value.expiresAt };
 }
 
 export function parsePiApprovalCursor(value: unknown): PiApprovalCursor | null {

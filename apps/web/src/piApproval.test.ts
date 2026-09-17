@@ -19,6 +19,21 @@ describe("Pi approval protocol parsing", () => {
     expect(parsePiApproval({ ...base, tool: "bash", command: "npm test" })).toMatchObject({ tool: "bash", command: "npm test" });
   });
 
+  it("accepts and preserves bounded reviewer escalation feedback", () => {
+    const reviewerFeedback = "r".repeat(1024);
+    const escalated = { ...approval, reviewerFeedback };
+    expect(parsePiApproval(escalated)).toEqual(escalated);
+    expect(parsePiApprovalList({ approvals: [escalated], cursor }, approval.sessionId)).toEqual({ approvals: [escalated], cursor });
+    expect(parsePiApprovalEvent(JSON.stringify({ body: { type: "approval.replaced", sessionId: approval.sessionId, ...cursor, approvals: [escalated] } })))
+      .toMatchObject({ type: "approval.replaced", approvals: [escalated] });
+  });
+
+  it("rejects invalid reviewer escalation feedback", () => {
+    expect(parsePiApproval({ ...approval, reviewerFeedback: "r".repeat(1025) })).toBeNull();
+    expect(parsePiApproval({ ...approval, reviewerFeedback: "unsafe\0feedback" })).toBeNull();
+    expect(parsePiApproval({ ...approval, reviewerFeedback: 42 })).toBeNull();
+  });
+
   it("rejects unknown, mixed-scope, relative, invalid-time, and duplicate payloads", () => {
     expect(parsePiApproval({ ...approval, extra: true })).toBeNull();
     expect(parsePiApproval({ ...approval, command: "rm -rf /" })).toBeNull();
