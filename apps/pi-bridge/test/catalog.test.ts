@@ -250,6 +250,8 @@ test('approvalReview uses the configured independent model and accepts only allo
   let reviewHeaders: Record<string, string | null> | undefined
   let reviewerMaxTokens: number | undefined
   let reviewerResponse = '{"decision":"allow","reason":"Matches the requested test run."}'
+  let reviewerError: unknown
+  let extensionError = false
   const manager = {
     getSessionId: () => 'native_review',
     getCwd: () => root,
@@ -260,6 +262,7 @@ test('approvalReview uses the configured independent model and accepts only allo
   const extensionRunner = {
     getModel: () => primary as unknown,
     async emitBeforeProviderHeaders(headers: Record<string, string | null>) {
+      if (extensionError) throw new Error('sensitive extension failure detail')
       const model = this.getModel() as { provider?: string }
       return model.provider === reviewer.provider
         ? { ...headers, 'x-opencode-session': manager.getSessionId() }
@@ -277,6 +280,7 @@ test('approvalReview uses the configured independent model and accepts only allo
         getAvailableSnapshot: () => [reviewer],
         completeSimple: async (model: unknown, context: unknown, options?: { maxTokens?: number; transformHeaders?: (headers: Record<string, string | null>) => Promise<Record<string, string | null>> }) => {
           assert.equal(model, reviewer)
+          if (reviewerError) throw reviewerError
           reviewContext = context
           reviewerMaxTokens = options?.maxTokens
           reviewHeaders = await options?.transformHeaders?.({ existing: 'header' })
@@ -335,10 +339,38 @@ test('approvalReview uses the configured independent model and accepts only allo
     assert.equal(legacyPolicy.status, 400)
     assert.equal(legacyPolicy.ok, false)
 
-    await assert.rejects(catalog.approvalReview({
+    const conflict = await bridge.handle('approval.review', {
       cwd: root, sessionId: 'native_review', providerId: 'main-provider', modelId: 'main-model',
       tool: 'bash', command: 'npm test -- focused', policy: 'balanced-v2',
-    }), /must differ from the active model/)
+    })
+    assert.deepEqual(conflict, { status: 502, ok: false, body: { error: 'reviewer_model_conflict' } })
+    assert.deepEqual(await bridge.handle('approval.review', {
+      cwd: root, sessionId: 'native_review', providerId: 'review-provider', modelId: 'missing-model',
+      tool: 'bash', command: 'npm test -- focused', policy: 'balanced-v2',
+    }), { status: 502, ok: false, body: { error: 'reviewer_model_unavailable' } })
+
+    reviewerResponse = '{"decision":"allow","reason":"safe"}'
+    for (const [error, code] of [
+      [Object.assign(new Error('private auth detail'), { status: 401 }), 'reviewer_auth_failed'],
+      [Object.assign(new Error('private quota detail'), { status: 429 }), 'reviewer_rate_limited'],
+      [Object.assign(new Error('private upstream detail'), { status: 503 }), 'reviewer_provider_unavailable'],
+      [Object.assign(new Error('private timeout detail'), { code: 'ETIMEDOUT' }), 'reviewer_provider_timed_out'],
+      [Object.assign(new Error('private DNS detail'), { code: 'ENOTFOUND' }), 'reviewer_network_failed'],
+      [new Error('private unclassified detail'), 'reviewer_provider_failed'],
+    ] as const) {
+      reviewerError = error
+      assert.deepEqual(await bridge.handle('approval.review', {
+        cwd: root, sessionId: 'native_review', providerId: 'review-provider', modelId: 'review-model',
+        tool: 'bash', command: 'npm test -- focused', policy: 'balanced-v2',
+      }), { status: 502, ok: false, body: { error: code } })
+    }
+
+    reviewerError = undefined
+    extensionError = true
+    assert.deepEqual(await bridge.handle('approval.review', {
+      cwd: root, sessionId: 'native_review', providerId: 'review-provider', modelId: 'review-model',
+      tool: 'bash', command: 'npm test -- focused', policy: 'balanced-v2',
+    }), { status: 502, ok: false, body: { error: 'reviewer_extension_failed' } })
   } finally {
     await catalog.disposeAll()
     rmSync(root, { recursive: true, force: true })

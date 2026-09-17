@@ -589,7 +589,7 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 		var failure struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(frame.Body, &failure) == nil && failure.Error == "reviewer_invalid_response" {
+		if json.Unmarshal(frame.Body, &failure) == nil && isPiApprovalReviewerErrorCode(failure.Error) {
 			return "", "", errors.New(failure.Error)
 		}
 		return "", "", errors.New("reviewer_failed")
@@ -617,6 +617,29 @@ func (r *PiRuntime) reviewToolApproval(ctx context.Context, req piToolRequest, t
 	return result.Decision, result.Reason, nil
 }
 
+var piApprovalReviewerErrorCodes = map[string]struct{}{
+	"reviewer_unavailable":          {}, // legacy sidecar
+	"reviewer_failed":               {}, // legacy sidecar / unknown failure
+	"reviewer_invalid_response":     {},
+	"reviewer_runtime_unavailable":  {},
+	"reviewer_model_unavailable":    {},
+	"reviewer_model_conflict":       {},
+	"reviewer_auth_failed":          {},
+	"reviewer_rate_limited":         {},
+	"reviewer_provider_unavailable": {},
+	"reviewer_provider_timed_out":   {},
+	"reviewer_network_failed":       {},
+	"reviewer_extension_failed":     {},
+	"reviewer_provider_failed":      {},
+	"reviewer_capacity_limited":     {},
+	"reviewer_transport_failed":     {},
+}
+
+func isPiApprovalReviewerErrorCode(code string) bool {
+	_, ok := piApprovalReviewerErrorCodes[code]
+	return ok
+}
+
 func piApprovalReviewErrorCode(err error) string {
 	if errors.Is(err, context.Canceled) {
 		return "reviewer_canceled"
@@ -625,12 +648,15 @@ func piApprovalReviewErrorCode(err error) string {
 		return "reviewer_timed_out"
 	}
 	message := err.Error()
-	for _, code := range []string{"reviewer_unavailable", "reviewer_failed", "reviewer_invalid_response"} {
+	for code := range piApprovalReviewerErrorCodes {
 		if strings.Contains(message, code) {
 			return code
 		}
 	}
-	return "reviewer_failed"
+	// A failure before a structured sidecar result is a local bridge transport
+	// failure. Keep the raw error out of audit history while distinguishing it
+	// from provider/model failures returned by a current sidecar.
+	return "reviewer_transport_failed"
 }
 
 func piApprovalAuditStatus(code string) string {

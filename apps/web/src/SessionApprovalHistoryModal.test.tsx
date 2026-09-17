@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { describe, expect, it, vi } from "vitest";
-import { SessionApprovalHistoryModal, sessionApprovalHistory } from "./SessionApprovalHistoryModal";
+import { reviewerErrorLabel, SessionApprovalHistoryModal, sessionApprovalHistory } from "./SessionApprovalHistoryModal";
 import type { InboxHistoryItem } from "./store";
 
 function permissionHistory(index: number, overrides: Partial<Extract<InboxHistoryItem, { kind: "permission" }>["item"]> = {}): Extract<InboxHistoryItem, { kind: "permission" }> {
@@ -23,6 +23,13 @@ function permissionHistory(index: number, overrides: Partial<Extract<InboxHistor
 }
 
 describe("SessionApprovalHistoryModal", () => {
+  it("describes stable reviewer failure categories for users", () => {
+    expect(reviewerErrorLabel("reviewer_auth_failed")).toBe("The reviewer provider rejected its credentials");
+    expect(reviewerErrorLabel("reviewer_rate_limited")).toBe("The reviewer provider rate-limited the request");
+    expect(reviewerErrorLabel("reviewer_transport_failed")).toBe("The Agent could not complete the Pi sidecar request");
+    expect(reviewerErrorLabel("future_code")).toBe("Unknown reviewer failure (future_code)");
+  });
+
   it("filters the selected device and session and sorts decisions newest first", () => {
     const question: InboxHistoryItem = {
       id: "question_1",
@@ -78,9 +85,15 @@ describe("SessionApprovalHistoryModal", () => {
         reviewerOutcome: "allow", providerId: "anthropic", modelId: "review-model", policy: "balanced-v1", reason: "Focused test command is relevant.",
         requestedAt: "2026-08-21T09:00:00Z", decidedAt: "2026-08-21T09:00:00Z",
         startedAt: "2026-08-21T09:00:00Z", finishedAt: "2026-08-21T09:00:02Z", durationMs: 2000,
+      }, {
+        id: "pitr_auth_error", sessionId: "pis_1", tool: "bash", command: "npm test",
+        decision: "once", decisionSource: "user", status: "succeeded",
+        reviewerOutcome: "error", providerId: "anthropic", modelId: "review-model", policy: "balanced-v2", reason: "reviewer_auth_failed",
+        requestedAt: "2026-08-21T09:01:00Z", decidedAt: "2026-08-21T09:01:01Z",
+        startedAt: "2026-08-21T09:01:01Z", finishedAt: "2026-08-21T09:01:02Z", durationMs: 2000,
       }],
       offset: 0,
-      total: 1,
+      total: 2,
     }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     render(
@@ -95,8 +108,9 @@ describe("SessionApprovalHistoryModal", () => {
     expect(within(modal).getByText("Third-party LLM")).toBeInTheDocument();
     expect(within(modal).getByText("Reviewer outcome: allow")).toBeInTheDocument();
     expect(within(modal).getByText("Reason: Focused test command is relevant.")).toBeInTheDocument();
-    expect(within(modal).getByText("succeeded")).toBeInTheDocument();
-    expect(within(modal).getByText("2000 ms")).toBeInTheDocument();
+    expect(within(modal).getByText("Reviewer error: The reviewer provider rejected its credentials")).toBeInTheDocument();
+    expect(within(modal).getAllByText("succeeded")).toHaveLength(2);
+    expect(within(modal).getAllByText("2000 ms")).toHaveLength(2);
     const call = fetchMock.mock.calls[0] as unknown as [RequestInfo, RequestInit];
     expect(JSON.parse(String(call[1].body))).toEqual({ operation: "approval.history", sessionId: "pis_1", offset: 0, limit: 10 });
   });

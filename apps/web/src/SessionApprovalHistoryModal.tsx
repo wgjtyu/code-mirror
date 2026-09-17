@@ -144,7 +144,9 @@ function AgentApprovalHistoryCard({ item }: { item: PiApprovalHistoryItem }) {
             {(item.providerId || item.modelId) && <Text size="xs">Automation: {[item.providerId, item.modelId].filter(Boolean).join(" / ")}</Text>}
             {item.reviewerOutcome && <Text size="xs">Reviewer outcome: {item.reviewerOutcome}</Text>}
             {item.policy && <Text size="xs">Policy: {item.policy}</Text>}
-            {item.reason && <Text size="xs">Reason: {item.reason}</Text>}
+            {item.reason && item.reviewerOutcome === "error"
+              ? <Text c="orange" size="xs">Reviewer error: {reviewerErrorLabel(item.reason)}</Text>
+              : item.reason && <Text size="xs">Reason: {item.reason}</Text>}
           </Stack>
         )}
         {item.error && <Text c="red" size="xs">Result: <Code>{item.error}</Code></Text>}
@@ -204,6 +206,29 @@ function approvalStatusColor(status: PiApprovalHistoryItem["status"]): string {
   if (status === "pending" || status === "running") return "blue";
   if (status === "canceled" || status === "expired") return "orange";
   return "red";
+}
+
+export function reviewerErrorLabel(code: string): string {
+  const labels: Record<string, string> = {
+    reviewer_timed_out: "The configured review timeout elapsed",
+    reviewer_canceled: "The review was canceled",
+    reviewer_unavailable: "The reviewer runtime was unavailable (legacy)",
+    reviewer_failed: "The reviewer failed for an unspecified reason (legacy)",
+    reviewer_invalid_response: "The model returned an invalid structured decision",
+    reviewer_runtime_unavailable: "The Pi reviewer runtime was not ready",
+    reviewer_model_unavailable: "The configured reviewer model was unavailable",
+    reviewer_model_conflict: "The reviewer model matched the active conversation model",
+    reviewer_auth_failed: "The reviewer provider rejected its credentials",
+    reviewer_rate_limited: "The reviewer provider rate-limited the request",
+    reviewer_provider_unavailable: "The reviewer provider was temporarily unavailable",
+    reviewer_provider_timed_out: "The provider request timed out before the Agent deadline",
+    reviewer_network_failed: "The reviewer provider could not be reached",
+    reviewer_extension_failed: "A reviewer request-header extension failed",
+    reviewer_provider_failed: "The reviewer provider failed for another reason",
+    reviewer_capacity_limited: "The Pi sidecar reviewer concurrency limit was reached",
+    reviewer_transport_failed: "The Agent could not complete the Pi sidecar request",
+  };
+  return labels[code] || `Unknown reviewer failure (${code})`;
 }
 
 function decisionSourceLabel(source: PiApprovalHistoryItem["decisionSource"]): string {

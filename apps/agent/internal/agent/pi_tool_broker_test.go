@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -464,6 +465,28 @@ func TestPiToolBrokerLLMReviewerInvalidResponseIsRecorded(t *testing.T) {
 	}
 	if item := history.Items[0]; item.ReviewerOutcome != protocol.PiApprovalReviewError || item.Reason != "reviewer_invalid_response" {
 		t.Fatalf("invalid reviewer history = %+v", item)
+	}
+}
+
+func TestPiApprovalReviewErrorCodePreservesSafeCategories(t *testing.T) {
+	for _, code := range []string{
+		"reviewer_invalid_response", "reviewer_runtime_unavailable", "reviewer_model_unavailable",
+		"reviewer_model_conflict", "reviewer_auth_failed", "reviewer_rate_limited",
+		"reviewer_provider_unavailable", "reviewer_provider_timed_out", "reviewer_network_failed",
+		"reviewer_extension_failed", "reviewer_provider_failed", "reviewer_capacity_limited",
+	} {
+		if !isPiApprovalReviewerErrorCode(code) {
+			t.Errorf("isPiApprovalReviewerErrorCode(%q) = false", code)
+		}
+		if got := piApprovalReviewErrorCode(errors.New(code)); got != code {
+			t.Errorf("piApprovalReviewErrorCode(%q) = %q", code, got)
+		}
+	}
+	if got := piApprovalReviewErrorCode(errors.New("private provider failure detail")); got != "reviewer_transport_failed" {
+		t.Fatalf("unknown error category = %q", got)
+	}
+	if got := piApprovalReviewErrorCode(context.DeadlineExceeded); got != "reviewer_timed_out" {
+		t.Fatalf("deadline category = %q", got)
 	}
 }
 
