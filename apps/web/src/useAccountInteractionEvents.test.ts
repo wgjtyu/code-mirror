@@ -7,7 +7,9 @@ import { accountInteractionCovers } from "./accountInteractionCoverage";
 import { subscribePiSessionActivity } from "./piSessionActivity";
 import { capturePiChatRequest, commitPiChatSnapshot } from "./piChatCache";
 import { beginPiPromptSubmission, endPiPromptSubmission } from "./piPromptTracking";
+import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
 
+vi.mock("./piApprovalDiagnostics", () => ({ logPiApprovalDiagnostic: vi.fn() }));
 vi.mock("./api", async (importOriginal) => {
     const actual = await importOriginal<typeof import("./api")>();
     return { ...actual, listPiApprovals: vi.fn() };
@@ -48,6 +50,7 @@ describe("useAccountInteractionEvents", () => {
         useWebStore.getState().resetWorkspaceState();
         useWebStore.setState({ currentUserId: "usr_1", selectedDeviceId: "dev_selected", selectedSessionId: "ses_selected" });
         vi.mocked(listPiApprovals).mockReset();
+        vi.mocked(logPiApprovalDiagnostic).mockReset();
         vi.stubGlobal("EventSource", TestEventSource);
     });
 
@@ -186,6 +189,17 @@ describe("useAccountInteractionEvents", () => {
         expect(notify).not.toHaveBeenCalled();
         expect(discovered).toHaveBeenCalledOnce();
         expect(discovered).toHaveBeenCalledWith(expect.objectContaining({ id: "pia_background" }));
+        expect(logPiApprovalDiagnostic).toHaveBeenCalledWith("snapshot_loaded", expect.objectContaining({
+            approvalIds: ["pia_background"],
+            deviceId: "dev_pi",
+            discover: false,
+            sessionId: "pis_background",
+        }));
+        expect(logPiApprovalDiagnostic).toHaveBeenCalledWith("approval_discovered", expect.objectContaining({
+            approvalId: "pia_background",
+            discoveryCallbackRegistered: true,
+            notified: false,
+        }));
     });
 
     it("loads exact Pi approval details after a replacement index retries a failed snapshot", async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { interactionEventsURL, isPiProjectWorkspaceKey, listPiApprovals, piProjectIdFromWorkspaceKey } from "./api";
 import { interactionCompositeKeyForItem, parseInteractionCompositeKey } from "./interactionIdentity";
+import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
 import { parseOpencodeEvent } from "./opencodeEventParser";
 import { parsePiApprovalEvent, pendingPiApproval } from "./piApproval";
 import { getSessionProjectInfo, sessionProjectIndexKey } from "./pending";
@@ -123,20 +124,62 @@ export function useAccountInteractionEvents({
                         ...pendingPiApproval(approval, target.deviceId, projectPath),
                         projectID: target.projectId || undefined,
                     }));
-                    if (!store.replacePendingPiApprovals(target.deviceId, target.sessionId, approvals, snapshot.cursor, expectedCursor)) return true;
+                    if (approvals.length > 0) {
+                        logPiApprovalDiagnostic("snapshot_loaded", {
+                            approvalCount: approvals.length,
+                            approvalIds: approvals.slice(0, 20).map((approval) => approval.id),
+                            deviceId: target.deviceId,
+                            discover,
+                            sessionId: target.sessionId,
+                        });
+                    }
+                    if (!store.replacePendingPiApprovals(target.deviceId, target.sessionId, approvals, snapshot.cursor, expectedCursor)) {
+                        if (approvals.length > 0) {
+                            logPiApprovalDiagnostic("snapshot_replace_skipped", {
+                                approvalIds: approvals.slice(0, 20).map((approval) => approval.id),
+                                deviceId: target.deviceId,
+                                discover,
+                                sessionId: target.sessionId,
+                            }, "warn");
+                        }
+                        return true;
+                    }
                     for (const approval of approvals) {
                         const identity = interactionCompositeKeyForItem("pi-approval", approval);
-                        if (known.has(identity)) continue;
+                        if (known.has(identity)) {
+                            logPiApprovalDiagnostic("approval_known", {
+                                approvalId: approval.id,
+                                deviceId: approval.deviceId,
+                                discover,
+                                sessionId: approval.sessionId,
+                            });
+                            continue;
+                        }
                         // A baseline snapshot must not replay desktop notifications,
                         // but every still-actionable approval must enter the in-app
                         // presentation queue. Otherwise the first approval observed
                         // after a page load or account-event reconnect remains only in
                         // the Inbox store and its decision modal never opens.
-                        if (discover) notifyRef.current(approval);
+                        const notified = discover;
+                        if (notified) notifyRef.current(approval);
+                        const discoveryCallbackRegistered = Boolean(discoveredRef.current);
+                        logPiApprovalDiagnostic("approval_discovered", {
+                            approvalId: approval.id,
+                            deviceId: approval.deviceId,
+                            discover,
+                            discoveryCallbackRegistered,
+                            notified,
+                            sessionId: approval.sessionId,
+                        });
                         discoveredRef.current?.(approval);
                     }
                     return true;
                 } catch {
+                    logPiApprovalDiagnostic("snapshot_failed", {
+                        deviceId: target.deviceId,
+                        discover,
+                        sessionId: target.sessionId,
+                    }, "warn");
                     return false;
                 } finally {
                     if (refreshes.get(key) === refresh) refreshes.delete(key);

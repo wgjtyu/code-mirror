@@ -1,17 +1,23 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { renderHook, act } from "@testing-library/react";
+import { vi } from "vitest";
 import { useWebStore } from "./store";
 import { useInboxPresentation } from "./useInboxPresentation";
 import { inboxInteractionKey, inboxInteractionKeyForItem, queueInteractions, sortInboxInteractions } from "./inboxPresentation";
+import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
+
+vi.mock("./piApprovalDiagnostics", () => ({ logPiApprovalDiagnostic: vi.fn() }));
 
 afterEach(() => {
   localStorage.clear();
   useWebStore.setState({
     pendingPermissions: [],
+    pendingPiApprovals: [],
     pendingQuestions: [],
     inboxHistory: [],
     deferredInboxKeys: [],
   });
+  vi.mocked(logPiApprovalDiagnostic).mockReset();
 });
 
 function makePermission(id: string, deviceId: string, createdAt: number) {
@@ -33,6 +39,19 @@ function makeQuestion(id: string, deviceId: string, createdAt: number) {
     sessionID: `ses_${id}`,
     questions: [{ question: "Q", header: "H", options: [{ label: "A", description: "" }] }],
     createdAt,
+  };
+}
+
+function makePiApproval(id: string, deviceId: string) {
+  return {
+    id,
+    deviceId,
+    projectPath: "/workspace/app",
+    sessionId: `pis_${id}`,
+    tool: "bash" as const,
+    command: "echo safe",
+    createdAt: "2026-09-17T06:48:20Z",
+    expiresAt: "2026-09-17T06:53:20Z",
   };
 }
 
@@ -135,6 +154,30 @@ describe("useInboxPresentation", () => {
 
     act(() => result.current.discover("permission", permission));
     expect(result.current.active?.item.deviceId).toBe("dev_remote");
+  });
+
+  it("logs why a discovered Pi approval is blocked from presentation", () => {
+    const approval = makePiApproval("blocked", "dev_viewer");
+    useWebStore.setState({ pendingPiApprovals: [approval] });
+    const { result } = renderHook(() => useInboxPresentation({
+      selectedDeviceId: "dev_selected",
+      devices: [{ id: "dev_viewer", accessRole: "viewer" } as any],
+      accessResourcesReady: true,
+    }));
+
+    act(() => result.current.discover("pi-approval", approval));
+
+    expect(result.current.active).toBeNull();
+    expect(logPiApprovalDiagnostic).toHaveBeenCalledWith("discovery_callback", expect.objectContaining({
+      approvalId: "blocked",
+      duplicate: false,
+    }));
+    expect(logPiApprovalDiagnostic).toHaveBeenCalledWith("presentation_evaluated", expect.objectContaining({
+      approvalId: "blocked",
+      deviceKnown: true,
+      outcome: "blocked_role",
+      role: "viewer",
+    }), "warn");
   });
 
   it("does not present viewer or pathless OpenCode interactions", () => {

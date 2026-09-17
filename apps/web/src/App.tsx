@@ -129,6 +129,7 @@ import { SessionDeletionModal } from "./SessionDeletionModal";
 import { useAccountInteractionEvents } from "./useAccountInteractionEvents";
 import { usePiRecentSessions } from "./usePiRecentSessions";
 import { usePiProjectSessionActivity } from "./usePiProjectSessionActivity";
+import { logPiApprovalDiagnostic } from "./piApprovalDiagnostics";
 
 export { messagePrintCSS, printDocumentHeaderHTML } from "./messagePrint";
 
@@ -1596,6 +1597,23 @@ export function App() {
     accessResourcesReady,
   });
   onInboxInteractionDiscoveredRef.current = inboxPresentation.discover;
+  const presentedPiApproval = inboxPresentation.active?.kind === "pi-approval"
+    ? inboxPresentation.active.item
+    : null;
+  useEffect(() => {
+    if (!presentedPiApproval) return;
+    const suppressedByInboxRoute = location.pathname === "/inbox" || location.pathname.startsWith("/inbox/");
+    logPiApprovalDiagnostic("desktop_modal_evaluated", {
+      approvalId: presentedPiApproval.id,
+      deviceId: presentedPiApproval.deviceId,
+      outcome: isMobileConsole
+        ? "mobile_route_navigation"
+        : suppressedByInboxRoute
+          ? "suppressed_inbox_route"
+          : "opened",
+      sessionId: presentedPiApproval.sessionId,
+    }, suppressedByInboxRoute ? "warn" : "info");
+  }, [isMobileConsole, location.pathname, presentedPiApproval?.deviceId, presentedPiApproval?.id, presentedPiApproval?.sessionId]);
   useEffect(() => {
     if (!isMobileConsole) return;
     if (location.pathname === inboxPath) return;
