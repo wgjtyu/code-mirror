@@ -10,29 +10,33 @@ export function ToolDetailContent({ input, output, status, tool, children }: {
     tool: string;
     children?: ReactNode;
 }) {
+    const failed = status === "failed" || status === "error";
     return (
         <Stack gap="sm">
             <Group gap="xs">
                 <Badge color="gray" variant="light">{tool}</Badge>
-                <Badge color={status === "failed" || status === "error" ? "red" : "green"} variant="light">{status}</Badge>
+                <Badge color={failed ? "red" : "green"} variant="light">{status}</Badge>
             </Group>
             {Object.keys(input).length > 0 && <ToolDetailText label="Input" text={formatJSON(input)} />}
-            {output && <ToolDetailText label="Output" text={output} />}
+            {output && <ToolDetailText label={failed ? "Error reason" : "Output"} text={output} />}
+            {failed && !output && <Text c="red" size="sm">No error reason was provided.</Text>}
             {children}
         </Stack>
     );
 }
 
-function ToolDetailText({ label, text }: { label: "Input" | "Output"; text: string }) {
+function ToolDetailText({ label, text }: { label: "Input" | "Output" | "Error reason"; text: string }) {
     const [expanded, setExpanded] = useState(false);
     const contentId = useId();
     const clipboard = useClipboard();
     const isLong = text.length > 12000;
+    const contentName = label.toLowerCase();
+    const receivedContentName = label === "Error reason" ? contentName : `received ${contentName}`;
 
     return (
         <Box style={{ minWidth: 0 }}>
             <Group justify="space-between" gap="xs" mb={6}>
-                <Text fw={700} size="sm">{label}</Text>
+                <Text fw={700} size="sm" c={label === "Error reason" ? "red" : undefined}>{label}</Text>
                 <Group gap="xs">
                     {isLong && (
                         <Button
@@ -43,10 +47,10 @@ function ToolDetailText({ label, text }: { label: "Input" | "Output"; text: stri
                             aria-controls={contentId}
                             onClick={() => setExpanded(!expanded)}
                         >
-                            {expanded ? `Collapse ${label.toLowerCase()}` : `Show full received ${label.toLowerCase()}`}
+                            {expanded ? `Collapse ${contentName}` : `Show full ${receivedContentName}`}
                         </Button>
                     )}
-                    {label === "Output" && (
+                    {label !== "Input" && (
                         <Button
                             size="xs"
                             variant="subtle"
@@ -56,12 +60,12 @@ function ToolDetailText({ label, text }: { label: "Input" | "Output"; text: stri
                                 clipboard.copy(text);
                             }}
                         >
-                            {clipboard.error ? "Copy failed, retry" : clipboard.copied ? "Copied" : "Copy full received output"}
+                            {clipboard.error ? "Copy failed, retry" : clipboard.copied ? "Copied" : `Copy full ${receivedContentName}`}
                         </Button>
                     )}
                 </Group>
             </Group>
-            {label === "Output" && clipboard.error && <Text role="alert" size="xs" c="red">Could not copy output. Please try again.</Text>}
+            {label !== "Input" && clipboard.error && <Text role="alert" size="xs" c="red">Could not copy {contentName}. Please try again.</Text>}
             <Code id={contentId} block>{expanded ? text : truncateText(text, 12000)}</Code>
         </Box>
     );

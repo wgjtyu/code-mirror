@@ -18,7 +18,7 @@ afterEach(() => {
     useWebStore.setState(initialStore, true);
 });
 
-async function renderDetails(mobile: boolean) {
+async function renderDetails(mobile: boolean, status = "completed", toolOutput = output) {
     const message = {
         info: { id: "msg_1", role: "assistant" },
         parts: [{
@@ -27,9 +27,9 @@ async function renderDetails(mobile: boolean) {
             tool: "bash",
             state: {
                 title: "Run command",
-                status: "completed",
+                status,
                 input,
-                output,
+                output: toolOutput,
                 metadata: { privateRawOutput: "NOT_RECEIVED_OUTPUT" },
             },
         }],
@@ -95,6 +95,15 @@ describe.each([false, true])("Tool details (mobile: %s)", (mobile) => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
+    it("labels failed tool output as the error reason", async () => {
+        await renderDetails(mobile, "error", "invalid tool string input");
+
+        expect(screen.getByText("Error reason", { exact: true })).toBeInTheDocument();
+        expect(screen.getByText("invalid tool string input", { exact: true })).toBeInTheDocument();
+        expect(screen.queryByText("Output", { exact: true })).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Copy full error reason" })).toBeInTheDocument();
+    });
+
     it("copies all received output while collapsed, without metadata or a preview truncation marker", async () => {
         const user = userEvent.setup();
         const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
@@ -135,9 +144,14 @@ describe("ToolDetailContent clipboard and boundaries", () => {
     it("does not report success when the clipboard API is unavailable", async () => {
         vi.stubGlobal("navigator", {});
         render(<MantineProvider><ToolDetailContent input={{}} output="received" status="error" tool="read" /></MantineProvider>);
-        await userEvent.click(screen.getByRole("button", { name: "Copy full received output" }));
-        await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not copy output"));
+        await userEvent.click(screen.getByRole("button", { name: "Copy full error reason" }));
+        await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Could not copy error reason"));
         expect(screen.queryByRole("button", { name: "Copied" })).not.toBeInTheDocument();
+    });
+
+    it("states when a failed tool did not provide an error reason", () => {
+        render(<MantineProvider><ToolDetailContent input={{}} output="" status="failed" tool="grep" /></MantineProvider>);
+        expect(screen.getByText("No error reason was provided.")).toBeInTheDocument();
     });
 
     it("does not offer expansion at the preview limit or controls for empty output", () => {
