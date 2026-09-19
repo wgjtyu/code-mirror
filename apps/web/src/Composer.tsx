@@ -1,4 +1,5 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, RefObject, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge, Box, Button, Group, SegmentedControl, Textarea, Tooltip } from "@mantine/core";
 import { IconPhotoPlus, IconSend2 } from "@tabler/icons-react";
 import {
@@ -47,6 +48,11 @@ export function Composer({
   sendShortcutLabel: (shortcut: SendShortcut) => string;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [draft, setDraft] = useState(prompt);
+
+  useEffect(() => {
+    setDraft(prompt);
+  }, [prompt]);
 
   function addAttachments(files: FileList | File[]) {
     if (attachmentsDisabled || busy) return;
@@ -78,10 +84,12 @@ export function Composer({
             aria-label="Message prompt"
           ref={promptInputRef}
           minRows={2}
-          value={prompt}
+          value={draft}
           onBlur={onPromptBlur}
           onChange={(event) => {
-            onPromptChange(event.currentTarget.value);
+            const value = event.currentTarget.value;
+            setDraft(value);
+            onPromptChange(value);
           }}
           onFocus={onPromptFocus}
           onKeyDown={onKeyDown}

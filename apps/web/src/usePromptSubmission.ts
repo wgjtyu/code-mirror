@@ -104,8 +104,18 @@ export function usePromptSubmission({
     ownedBusyActionRef.current = null;
   }, [currentUserId]);
 
+  const promptValueRef = useRef(prompt);
+  const promptPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const promptRevisionBySessionRef = useRef<Map<string, number>>(new Map());
   const lastPromptBySessionRef = useRef<Map<string, string>>(new Map());
+
+  useEffect(() => {
+    promptValueRef.current = prompt;
+  }, [prompt, selectedSessionId]);
+
+  useEffect(() => () => {
+    if (promptPersistTimerRef.current) clearTimeout(promptPersistTimerRef.current);
+  }, []);
 
   if (selectedSessionId) {
     const last = lastPromptBySessionRef.current.get(selectedSessionId);
@@ -125,10 +135,11 @@ export function usePromptSubmission({
   }
 
   async function submitPrompt() {
+    const currentPrompt = promptValueRef.current;
     const piSession = isValidPiSessionId(selectedSessionId);
     if (!piSession && !attachmentsReady) return;
     if (!selectedDeviceId || !selectedSessionId) return;
-    if (piSession ? !prompt.trim() : !prompt.trim() && promptAttachments.length === 0) return;
+    if (piSession ? !currentPrompt.trim() : !currentPrompt.trim() && promptAttachments.length === 0) return;
     if (selectedSessionViewOnly) return;
     if (piSession && piModelChangePending) return;
     if (piSession) {
@@ -141,9 +152,15 @@ export function usePromptSubmission({
     const requestSessionId = selectedSessionId;
     const requestDirectory = activeDirectory || projectPathInput.trim();
     const requestUserId = currentUserId;
-    const requestRawDraft = prompt;
+    if (promptPersistTimerRef.current) {
+      clearTimeout(promptPersistTimerRef.current);
+      promptPersistTimerRef.current = null;
+    }
+    setPromptDraft(requestSessionId, currentPrompt);
+    lastPromptBySessionRef.current.set(requestSessionId, currentPrompt);
+    const requestRawDraft = currentPrompt;
     const requestRevision = promptRevisionBySessionRef.current.get(requestSessionId) || 0;
-    const requestText = prompt.trim();
+    const requestText = currentPrompt.trim();
     const requestFiles = piSession ? [] : promptAttachments.slice();
     const requestAttachmentTarget: AttachmentTarget = {
       ownerUserId: requestUserId,
@@ -323,11 +340,17 @@ export function usePromptSubmission({
   }
 
   function handlePromptChange(value: string) {
-    if (!selectedSessionId) {
-      setPromptWithoutSession(value);
-      return;
-    }
-    setPromptDraft(selectedSessionId, value);
+    promptValueRef.current = value;
+    const sessionID = selectedSessionId;
+    if (promptPersistTimerRef.current) clearTimeout(promptPersistTimerRef.current);
+    promptPersistTimerRef.current = setTimeout(() => {
+      promptPersistTimerRef.current = null;
+      if (!sessionID) {
+        setPromptWithoutSession(value);
+        return;
+      }
+      setPromptDraft(sessionID, value);
+    }, 250);
   }
 
   return { handlePromptChange, handlePromptKeyDown, sendPrompt, submitPrompt };
