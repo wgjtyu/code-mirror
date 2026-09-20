@@ -1,4 +1,4 @@
-import { Badge, Button, Code, Group, Modal, Select, Slider, Stack, Switch, Tabs, Text, TextInput, Title } from "@mantine/core";
+import { Badge, Button, Code, Group, Modal, SegmentedControl, Select, Slider, Stack, Switch, Tabs, Text, TextInput, Title, useMantineColorScheme, type MantineColorScheme } from "@mantine/core";
 import { BrowserNotificationPermission } from "./useNotifications";
 import { PrintFontPreset, PrintLayout, SendShortcut } from "./store";
 import { buildInfo, formatBuildTime } from "./buildInfo";
@@ -81,6 +81,7 @@ export function SettingsModal({
   webPushStatus: WebPushStatus;
 }) {
   const { handleClose } = useMobileOverlay("settings", opened, onClose);
+  const { colorScheme, setColorScheme } = useMantineColorScheme();
   return (
     <Modal opened={opened} onClose={handleClose} title="Settings" centered size="lg" closeButtonProps={{ "aria-label": "Close settings" }}>
       <Tabs defaultValue="general" keepMounted={false}>
@@ -93,16 +94,33 @@ export function SettingsModal({
         </Tabs.List>
 
         <Tabs.Panel value="general">
-          <Stack gap="xs">
-            <Title order={3} size="h5">Composer</Title>
-            <Select
-              label="Send shortcut"
-              value={sendShortcut}
-              onChange={(value) => onSendShortcutChange((value || "shift-enter") as SendShortcut)}
-              data={sendShortcutOptions()}
-              allowDeselect={false}
-            />
-            <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
+          <Stack gap="lg">
+            <Stack gap="xs">
+              <Title order={3} size="h5">Appearance</Title>
+              <SegmentedControl
+                aria-label="Color scheme"
+                data={[
+                  { value: "auto", label: "Auto" },
+                  { value: "light", label: "Light" },
+                  { value: "dark", label: "Dark" },
+                ]}
+                fullWidth
+                onChange={(value) => setColorScheme(value as MantineColorScheme)}
+                value={colorScheme}
+              />
+              <Text size="xs" c="dimmed" data-testid="color-scheme-hint">{colorSchemeHint(colorScheme)}</Text>
+            </Stack>
+            <Stack gap="xs">
+              <Title order={3} size="h5">Composer</Title>
+              <Select
+                label="Send shortcut"
+                value={sendShortcut}
+                onChange={(value) => onSendShortcutChange((value || "shift-enter") as SendShortcut)}
+                data={sendShortcutOptions()}
+                allowDeselect={false}
+              />
+              <Text size="xs" c="dimmed">Current send shortcut: {sendShortcutLabel(sendShortcut)}</Text>
+            </Stack>
           </Stack>
         </Tabs.Panel>
 
@@ -368,4 +386,9 @@ function printFontOptions() {
 
 function sendShortcutLabel(shortcut: SendShortcut) {
   return shortcut === "meta-enter" ? "Cmd/Ctrl + Enter" : "Shift + Enter";
+}
+
+function colorSchemeHint(colorScheme: MantineColorScheme) {
+  if (colorScheme === "auto") return "Follows your system light or dark setting.";
+  return colorScheme === "dark" ? "Always uses the dark theme." : "Always uses the light theme.";
 }

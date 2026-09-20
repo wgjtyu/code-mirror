@@ -3,8 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#eef6ff" />
+    <script>
+      // Apply the stored color scheme before the first paint so a dark-mode
+      // reload never flashes the light theme. `auto` follows the OS setting;
+      // the value is kept in sync with Mantine's localStorageColorSchemeManager.
+      (function () {
+        var lightThemeColor = "#eef6ff";
+        var darkThemeColor = "#0d1320";
+        var stored = null;
+        try {
+          stored = localStorage.getItem("mantine-color-scheme-value");
+        } catch (error) {
+          stored = null;
+        }
+        var prefersDark = false;
+        try {
+          prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        } catch (error) {
+          prefersDark = false;
+        }
+        var scheme = stored === "light" || stored === "dark" ? stored : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-mantine-color-scheme", scheme);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute("content", scheme === "dark" ? darkThemeColor : lightThemeColor);
+        }
+      })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Code Mirror" />

@@ -370,7 +370,9 @@ function SubAgentTaskBlock({ deviceId, projectId, part, projectPath, registerSub
           <Text className="sub-agent-task-title" title={title}>{title}</Text>
           <Box className="sub-agent-status-row">
             <span className={`sub-agent-status-dot ${statusClass}`} aria-hidden="true" />
-            <StatusIcon size={12} stroke={2.2} style={{ color: failed ? "#dc2626" : completed ? "#16a34a" : "#2563eb" }} />
+            <span className={`sub-agent-status-icon ${statusClass}`} aria-hidden="true">
+              <StatusIcon size={12} stroke={2.2} />
+            </span>
             <span className={`sub-agent-status-text ${statusClass}`}>{statusLabel}</span>
           </Box>
         </Box>

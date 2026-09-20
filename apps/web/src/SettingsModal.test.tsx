@@ -45,6 +45,33 @@ const baseProps = {
 describe("SettingsModal", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
+    document.documentElement.removeAttribute("data-mantine-color-scheme");
+  });
+
+  it("applies the color scheme selected in Appearance", async () => {
+    render(
+      <MantineProvider defaultColorScheme="auto">
+        <SettingsModal {...baseProps} />
+      </MantineProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("tab", { name: "General" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Dark" }));
+
+    expect(window.localStorage.getItem("mantine-color-scheme-value")).toBe("dark");
+    expect(document.documentElement.getAttribute("data-mantine-color-scheme")).toBe("dark");
+    expect(screen.getByTestId("color-scheme-hint")).toHaveTextContent("Always uses the dark theme.");
+  });
+
+  it("describes the automatic color scheme as system-driven", async () => {
+    render(
+      <MantineProvider defaultColorScheme="auto">
+        <SettingsModal {...baseProps} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByTestId("color-scheme-hint")).toHaveTextContent("Follows your system light or dark setting.");
   });
 
   it("calls onClearMessageCache only after user confirms", async () => {

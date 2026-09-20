@@ -20,7 +20,7 @@ const theme = createTheme({
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <MantineProvider theme={theme} defaultColorScheme="light">
+    <MantineProvider theme={theme} defaultColorScheme="auto">
       <Notifications position="top-right" />
       <Root />
     </MantineProvider>

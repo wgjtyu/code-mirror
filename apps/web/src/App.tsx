@@ -45,6 +45,7 @@ import { useProjectSessions } from "./useProjectSessions";
 import { useNotifications } from "./useNotifications";
 import { useCloudNotifications } from "./useCloudNotifications";
 import { useWebPush } from "./useWebPush";
+import { useColorSchemeThemeColor } from "./useColorSchemeTheme";
 import { BusyAction } from "./appTypes";
 import { useAuthForms } from "./useAuthForms";
 import { SettingsModal } from "./SettingsModal";
@@ -181,6 +182,7 @@ export function App() {
     setPasswordModalOpen,
     setSettingsModalOpen,
   } = useConsoleUiState();
+  useColorSchemeThemeColor();
   useGlobalErrorLogging();
   const {
     activeDirectory,
