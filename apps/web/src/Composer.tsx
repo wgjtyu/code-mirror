@@ -1,5 +1,12 @@
-import { ClipboardEvent, FormEvent, KeyboardEvent, RefObject, useRef } from "react";
-import { useEffect, useRef, useState } from "react";
+import {
+  ClipboardEvent,
+  FormEvent,
+  KeyboardEvent,
+  RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Badge, Box, Button, Group, SegmentedControl, Textarea, Tooltip } from "@mantine/core";
 import { IconPhotoPlus, IconSend2 } from "@tabler/icons-react";
 import {
