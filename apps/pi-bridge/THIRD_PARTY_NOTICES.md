@@ -32,7 +32,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The Pi package's transitive dependency versions and declared licenses are
-recorded in `apps/pi-bridge/package-lock.json`. At the pinned lockfile
+recorded in `apps/pi-bridge/pnpm-lock.yaml`. At the pinned lockfile
 revision, the runtime dependency tree declares 72 MIT, 48 Apache-2.0, 13
 BSD-3-Clause, 5 BlueOak-1.0.0, 8 ISC, and 1 0BSD package licenses. Their
 package license files remain in the staged `node_modules` tree where supplied
@@ -53,7 +53,7 @@ Anthropic SDK, `chalk`, `cross-spawn`, `diff`, `glob`, `grok-mermaid`,
 `highlight.js`, `ignore`, `jiti`, `minimatch`, `proper-lockfile`, `semver`,
 `typebox`, `undici`, and `yaml`, plus their transitive dependencies. Exact
 versions, integrity hashes, and declared license identifiers are maintained in
-`apps/pi-bridge/package-lock.json`.
+`apps/pi-bridge/pnpm-lock.yaml`.
 
 This notice is informational and does not replace the license text or notice
 files shipped inside individual npm packages.

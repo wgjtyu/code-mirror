@@ -3,9 +3,9 @@
   "name": "Code Mirror Agent",
   "outputfilename": "code-mirror-agent",
   "frontend:dir": "frontend",
-  "frontend:install": "npm install",
-  "frontend:build": "npm run build",
-  "frontend:dev:watcher": "npm run dev",
+  "frontend:install": "pnpm install",
+  "frontend:build": "pnpm run build",
+  "frontend:dev:watcher": "pnpm run dev",
   "frontend:dev:serverUrl": "auto",
   "preBuildHooks": {
     "*/*": "bash -c 'ROOT_DIR=$(git rev-parse --show-toplevel) && bash \"$ROOT_DIR/scripts/ensure-pi-bridge-assets.sh\" \"$ROOT_DIR\"'"

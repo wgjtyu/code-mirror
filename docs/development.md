@@ -91,14 +91,14 @@ Persisted Agent state still uses the legacy SQLite column name `project_path`, b
 Install dependencies and build the Web UI:
 
 ```sh
-npm install --prefix apps/web
-npm run build --prefix apps/web
+pnpm --dir apps/web install --frozen-lockfile
+pnpm --dir apps/web run build
 ```
 
 ## Pi bridge runtime
 
 Production builds use the `prod` tag for production behavior but do not bundle
-Node.js or the Pi SDK. Install Node.js 22.19 or newer. Before a direct Go build
+Node.js or the Pi SDK. Install Node.js 22.19 or newer with pnpm available on `PATH`. Before a direct Go build
 or test, prepare the generated bridge assets with:
 
 ```sh
@@ -113,7 +113,7 @@ build an Agent from an older ignored `dist` or embedded asset directory. See
 
 The Agent embeds the bridge files and automatically finds Node.js on `PATH` and
 in standard macOS and Windows installation locations. On first Pi use it runs
-`npm ci --omit=dev --ignore-scripts` in a versioned cache directory to install
+`pnpm install --prod --frozen-lockfile --ignore-scripts` in a versioned cache directory to install
 the pinned SDK dependencies. No Pi path settings are required.
 
 The bridge must load `@earendil-works/pi-coding-agent@0.84.1` and speaks the
@@ -174,7 +174,7 @@ Run the current checks before committing:
 ```sh
 scripts/ensure-pi-bridge-assets.sh
 go test ./...
-npm test --prefix apps/pi-bridge
-npm run build --prefix apps/web
-npm run build --prefix apps/agent/frontend
+pnpm --dir apps/pi-bridge test
+pnpm --dir apps/web run build
+pnpm --dir apps/agent/frontend run build
 ```

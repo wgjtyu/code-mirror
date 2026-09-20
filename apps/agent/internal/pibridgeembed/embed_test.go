@@ -68,11 +68,11 @@ func TestEmbeddedBridgeMatchesCurrentSource(t *testing.T) {
 
 func TestMaterializeObservesSuccessAndCacheHit(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("shell npm fixture is Unix-only")
+		t.Skip("shell pnpm fixture is Unix-only")
 	}
 	home := t.TempDir()
 	bin := t.TempDir()
-	writeExecutable(t, filepath.Join(bin, "npm"), "#!/bin/sh\nexit 0\n")
+	writeExecutable(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\nexit 0\n")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 	t.Setenv("PATH", bin)
@@ -96,25 +96,25 @@ func TestMaterializeObservesSuccessAndCacheHit(t *testing.T) {
 
 func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("shell npm fixture is Unix-only")
+		t.Skip("shell pnpm fixture is Unix-only")
 	}
-	const sensitive = "SENSITIVE_NPM_OUTPUT"
+	const sensitive = "SENSITIVE_PNPM_OUTPUT"
 
-	t.Run("npm not found", func(t *testing.T) {
+	t.Run("pnpm not found", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 		t.Setenv("PATH", t.TempDir())
 		terminal := materializeTerminal(t)
-		if terminal.Category != CategoryNPMNotFound || terminal.Outcome != OutcomeFailed {
+		if terminal.Category != CategoryPNPMNotFound || terminal.Outcome != OutcomeFailed {
 			t.Fatalf("terminal observation = %#v", terminal)
 		}
 	})
 
-	t.Run("npm install failed", func(t *testing.T) {
+	t.Run("pnpm install failed", func(t *testing.T) {
 		home := t.TempDir()
 		bin := t.TempDir()
-		writeExecutable(t, filepath.Join(bin, "npm"), "#!/bin/sh\nprintf '"+sensitive+"' >&2\nexit 7\n")
+		writeExecutable(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\nprintf '"+sensitive+"' >&2\nexit 7\n")
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 		t.Setenv("PATH", bin)
@@ -137,14 +137,14 @@ func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 		if err := readStderr.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if terminal.Category != CategoryNPMInstallFailed || terminal.Outcome != OutcomeFailed {
+		if terminal.Category != CategoryPNPMInstallFailed || terminal.Outcome != OutcomeFailed {
 			t.Fatalf("terminal observation = %#v", terminal)
 		}
 		if strings.Contains(fmt.Sprintf("%#v", terminal), sensitive) {
-			t.Fatal("npm output appeared in observation")
+			t.Fatal("pnpm output appeared in observation")
 		}
 		if !strings.Contains(string(localOutput), sensitive) {
-			t.Fatal("npm output was not preserved on local stderr")
+			t.Fatal("pnpm output was not preserved on local stderr")
 		}
 	})
 
@@ -164,7 +164,7 @@ func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 	t.Run("canceled", func(t *testing.T) {
 		home := t.TempDir()
 		bin := t.TempDir()
-		writeExecutable(t, filepath.Join(bin, "npm"), "#!/bin/sh\nexit 0\n")
+		writeExecutable(t, filepath.Join(bin, "pnpm"), "#!/bin/sh\nexit 0\n")
 		t.Setenv("HOME", home)
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
 		t.Setenv("PATH", bin)
@@ -181,21 +181,21 @@ func TestMaterializeFailureCategoriesDoNotContainProcessOutput(t *testing.T) {
 	})
 }
 
-func TestClassifyNPMFailure(t *testing.T) {
+func TestClassifyPNPMFailure(t *testing.T) {
 	for name, test := range map[string]struct {
 		output   string
 		category string
 	}{
-		"dns":        {"npm ERR! code ENOTFOUND", CategoryNPMDNS},
-		"tls":        {"self signed certificate in certificate chain", CategoryNPMTLS},
-		"auth":       {"npm ERR! code E401 Unauthorized", CategoryNPMAuth},
-		"permission": {"npm ERR! code EPERM operation not permitted", CategoryPermission},
-		"integrity":  {"npm ERR! code EINTEGRITY", CategoryPackageIntegrity},
-		"unknown":    {"npm failed without a known signature", CategoryNPMInstallFailed},
+		"dns":        {"pnpm ERR! code ENOTFOUND", CategoryPNPMDNS},
+		"tls":        {"self signed certificate in certificate chain", CategoryPNPMTLS},
+		"auth":       {"pnpm ERR! code E401 Unauthorized", CategoryPNPMAuth},
+		"permission": {"pnpm ERR! code EPERM operation not permitted", CategoryPermission},
+		"integrity":  {"pnpm ERR! code EINTEGRITY", CategoryPackageIntegrity},
+		"unknown":    {"pnpm failed without a known signature", CategoryPNPMInstallFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := classifyNPMFailure(test.output); got != test.category {
-				t.Fatalf("classifyNPMFailure() = %q, want %q", got, test.category)
+			if got := classifyPNPMFailure(test.output); got != test.category {
+				t.Fatalf("classifyPNPMFailure() = %q, want %q", got, test.category)
 			}
 		})
 	}

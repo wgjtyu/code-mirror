@@ -7,7 +7,7 @@ use; they are not embedded in the Agent executable.
 The authoritative dependency inventory is:
 
 - `apps/pi-bridge/package.json` for direct dependencies.
-- `apps/pi-bridge/package-lock.json` for exact transitive versions, integrity
+- `apps/pi-bridge/pnpm-lock.yaml` for exact transitive versions, integrity
   hashes, and declared license identifiers.
 - `apps/pi-bridge/THIRD_PARTY_NOTICES.md` for the notices embedded with the
   bridge resources.

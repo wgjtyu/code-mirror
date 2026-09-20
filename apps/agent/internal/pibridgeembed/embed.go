@@ -34,25 +34,25 @@ const (
 	OutcomeFailed    = "failed"
 	OutcomeCanceled  = "canceled"
 
-	CategoryCacheIO          = "cache_io"
-	CategoryEmbeddedAssets   = "embedded_assets_unavailable"
-	CategoryNPMNotFound      = "npm_not_found"
-	CategoryNPMInstallFailed = "npm_install_failed"
-	CategoryNPMDNS           = "npm_dns"
-	CategoryNPMTLS           = "npm_tls"
-	CategoryNPMAuth          = "npm_auth"
-	CategoryPermission       = "permission"
-	CategoryPackageIntegrity = "package_integrity"
-	CategoryCanceled         = "canceled"
+	CategoryCacheIO           = "cache_io"
+	CategoryEmbeddedAssets    = "embedded_assets_unavailable"
+	CategoryPNPMNotFound      = "pnpm_not_found"
+	CategoryPNPMInstallFailed = "pnpm_install_failed"
+	CategoryPNPMDNS           = "pnpm_dns"
+	CategoryPNPMTLS           = "pnpm_tls"
+	CategoryPNPMAuth          = "pnpm_auth"
+	CategoryPermission        = "permission"
+	CategoryPackageIntegrity  = "package_integrity"
+	CategoryCanceled          = "canceled"
 )
 
-//go:embed assets/main.js assets/package.json assets/package-lock.json assets/THIRD_PARTY_NOTICES.md
+//go:embed assets/main.js assets/package.json assets/pnpm-lock.yaml assets/THIRD_PARTY_NOTICES.md
 var assets embed.FS
 
 const (
 	bridgeMain  = "assets/main.js"
 	packageJSON = "assets/package.json"
-	packageLock = "assets/package-lock.json"
+	packageLock = "assets/pnpm-lock.yaml"
 	notices     = "assets/THIRD_PARTY_NOTICES.md"
 )
 
@@ -109,17 +109,17 @@ func materialize(ctx context.Context, nodePath string, data map[string][]byte, o
 			return "", fmt.Errorf("write Pi bridge asset %s: %w", name, err)
 		}
 	}
-	marker := filepath.Join(root, ".npm-install-complete")
+	marker := filepath.Join(root, ".pnpm-install-complete")
 	if _, err := os.Stat(marker); err == nil {
 		emit(OutcomeCacheHit, "", true)
 		return filepath.Join(root, "main.js"), nil
 	}
-	npm, err := npmPath()
+	pnpm, err := pnpmPath()
 	if err != nil {
-		emit(OutcomeFailed, CategoryNPMNotFound, false)
+		emit(OutcomeFailed, CategoryPNPMNotFound, false)
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, npm, "ci", "--omit=dev", "--ignore-scripts")
+	cmd := exec.CommandContext(ctx, pnpm, "install", "--prod", "--frozen-lockfile", "--ignore-scripts")
 	cmd.Dir = root
 	var output boundedCapture
 	localOutput := io.MultiWriter(os.Stderr, &output)
@@ -129,9 +129,9 @@ func materialize(ctx context.Context, nodePath string, data map[string][]byte, o
 		if ctx.Err() != nil {
 			emit(OutcomeCanceled, CategoryCanceled, false)
 		} else {
-			emit(OutcomeFailed, classifyNPMFailure(output.String()), false)
+			emit(OutcomeFailed, classifyPNPMFailure(output.String()), false)
 		}
-		return "", fmt.Errorf("install Pi SDK dependencies with npm: %w", err)
+		return "", fmt.Errorf("install Pi SDK dependencies with pnpm: %w", err)
 	}
 	if err := os.WriteFile(marker, []byte(version+"\n"), 0o600); err != nil {
 		emit(OutcomeFailed, CategoryCacheIO, false)
@@ -141,7 +141,7 @@ func materialize(ctx context.Context, nodePath string, data map[string][]byte, o
 	return filepath.Join(root, "main.js"), nil
 }
 
-const maxClassifiedNPMOutputBytes = 64 << 10
+const maxClassifiedPNPMOutputBytes = 64 << 10
 
 type boundedCapture struct {
 	mu   sync.Mutex
@@ -151,7 +151,7 @@ type boundedCapture struct {
 func (w *boundedCapture) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	remaining := maxClassifiedNPMOutputBytes - len(w.data)
+	remaining := maxClassifiedPNPMOutputBytes - len(w.data)
 	if remaining > 0 {
 		w.data = append(w.data, p[:min(len(p), remaining)]...)
 	}
@@ -164,21 +164,21 @@ func (w *boundedCapture) String() string {
 	return string(w.data)
 }
 
-func classifyNPMFailure(output string) string {
+func classifyPNPMFailure(output string) string {
 	lower := strings.ToLower(output)
 	switch {
 	case strings.Contains(lower, "enotfound"), strings.Contains(lower, "eai_again"), strings.Contains(lower, "getaddrinfo"):
-		return CategoryNPMDNS
+		return CategoryPNPMDNS
 	case strings.Contains(lower, "certificate"), strings.Contains(lower, "self signed"), strings.Contains(lower, "unable to verify"), strings.Contains(lower, " tls"), strings.Contains(lower, "ssl"):
-		return CategoryNPMTLS
+		return CategoryPNPMTLS
 	case strings.Contains(lower, "e401"), strings.Contains(lower, "e403"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "forbidden"), strings.Contains(lower, "authentication"):
-		return CategoryNPMAuth
+		return CategoryPNPMAuth
 	case strings.Contains(lower, "eacces"), strings.Contains(lower, "eperm"), strings.Contains(lower, "permission denied"):
 		return CategoryPermission
 	case strings.Contains(lower, "eintegrity"), strings.Contains(lower, "integrity checksum"):
 		return CategoryPackageIntegrity
 	default:
-		return CategoryNPMInstallFailed
+		return CategoryPNPMInstallFailed
 	}
 }
 
@@ -194,15 +194,15 @@ func embeddedFiles() (map[string][]byte, error) {
 	return result, nil
 }
 
-func npmPath() (string, error) {
-	names := []string{"npm"}
+func pnpmPath() (string, error) {
+	names := []string{"pnpm"}
 	if runtime.GOOS == "windows" {
-		names = append([]string{"npm.cmd"}, names...)
+		names = append([]string{"pnpm.cmd"}, names...)
 	}
 	for _, name := range names {
 		if path, err := exec.LookPath(name); err == nil {
 			return path, nil
 		}
 	}
-	return "", fmt.Errorf("npm was not found; install npm with Node.js before using Pi")
+	return "", fmt.Errorf("pnpm was not found; install pnpm with Node.js before using Pi")
 }

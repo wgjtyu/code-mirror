@@ -14,7 +14,7 @@ fi
 STAGE_DIR="$(mktemp -d "$ASSET_DIR/.prepare.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
-for file in dist/main.js package.json package-lock.json THIRD_PARTY_NOTICES.md; do
+for file in dist/main.js package.json pnpm-lock.yaml THIRD_PARTY_NOTICES.md; do
   if [ ! -f "$BRIDGE_DIR/$file" ]; then
     echo "pi-bridge asset missing: $BRIDGE_DIR/$file" >&2
     exit 1
@@ -23,7 +23,7 @@ for file in dist/main.js package.json package-lock.json THIRD_PARTY_NOTICES.md; 
 done
 
 printf '%s\n' "$SOURCE_HASH" > "$STAGE_DIR/.source-hash"
-for file in main.js package.json package-lock.json THIRD_PARTY_NOTICES.md; do
+for file in main.js package.json pnpm-lock.yaml THIRD_PARTY_NOTICES.md; do
   mv "$STAGE_DIR/$file" "$ASSET_DIR/$file"
 done
 mv "$STAGE_DIR/.source-hash" "$ASSET_DIR/.source-hash"

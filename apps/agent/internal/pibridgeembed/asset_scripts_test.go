@@ -38,14 +38,14 @@ func TestEnsurePiBridgeAssetsTracksSourceAndSerializesBuilds(t *testing.T) {
 	}
 	for name, content := range map[string]string{
 		"package.json":           "{}\n",
-		"package-lock.json":      "{}\n",
+		"pnpm-lock.yaml":         "{}\n",
 		"tsconfig.json":          "{}\n",
 		"THIRD_PARTY_NOTICES.md": "notices\n",
 		"src/main.ts":            "first\n",
 	} {
 		writeTestFile(t, filepath.Join(root, "apps", "pi-bridge", name), content, 0o600)
 	}
-	countFile := filepath.Join(root, "npm-count")
+	countFile := filepath.Join(root, "pnpm-count")
 	lockAttemptsFile := filepath.Join(root, "lock-attempts")
 	writeTestFile(t, filepath.Join(root, "bin", "mkdir"), `#!/bin/sh
 set -eu
@@ -54,22 +54,25 @@ case "$*" in
 esac
 exec /bin/mkdir "$@"
 `, 0o700)
-	writeTestFile(t, filepath.Join(root, "bin", "npm"), `#!/bin/sh
+	writeTestFile(t, filepath.Join(root, "bin", "pnpm"), `#!/bin/sh
 set -eu
-operation="$1"
+operation=""
 prefix=""
 while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--prefix" ]; then
+    if [ "$1" = "--dir" ]; then
         prefix="$2"
         shift 2
+    elif [ -z "$operation" ]; then
+        operation="$1"
+        shift
     else
         shift
     fi
 done
-printf 'x\n' >> "$FAKE_NPM_COUNT"
-if [ -n "${FAKE_NPM_WAIT_FILE:-}" ]; then
-    : > "$FAKE_NPM_WAIT_FILE.started"
-    while [ ! -f "$FAKE_NPM_WAIT_FILE.release" ]; do
+printf 'x\n' >> "$FAKE_PNPM_COUNT"
+if [ -n "${FAKE_PNPM_WAIT_FILE:-}" ]; then
+    : > "$FAKE_PNPM_WAIT_FILE.started"
+    while [ ! -f "$FAKE_PNPM_WAIT_FILE.release" ]; do
         sleep 0.01
     done
 fi
@@ -77,7 +80,7 @@ if [ "$operation" = "run" ]; then
     mkdir -p "$prefix/dist"
     cp "$prefix/src/main.ts" "$prefix/dist/main.js"
 fi
-if [ "${FAIL_NPM_OPERATION:-}" = "$operation" ]; then
+if [ "${FAIL_PNPM_OPERATION:-}" = "$operation" ]; then
     exit 9
 fi
 `, 0o700)
@@ -102,7 +105,7 @@ fi
 	}
 
 	writeTestFile(t, filepath.Join(root, "apps", "pi-bridge", "src", "main.ts"), "failed\n", 0o600)
-	cmd := ensurePiBridgeAssetsCommand(root, append(environment, "FAIL_NPM_OPERATION=run"))
+	cmd := ensurePiBridgeAssetsCommand(root, append(environment, "FAIL_PNPM_OPERATION=run"))
 	if output, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("failed bridge build succeeded: %s", output)
 	}
@@ -112,9 +115,9 @@ fi
 	}
 
 	writeTestFile(t, filepath.Join(root, "apps", "pi-bridge", "src", "main.ts"), "concurrent\n", 0o600)
-	waitFile := filepath.Join(root, "npm-wait")
+	waitFile := filepath.Join(root, "pnpm-wait")
 	writeTestFile(t, lockAttemptsFile, "", 0o600)
-	concurrentEnvironment := append(environment, "FAKE_NPM_WAIT_FILE="+waitFile)
+	concurrentEnvironment := append(environment, "FAKE_PNPM_WAIT_FILE="+waitFile)
 	first := ensurePiBridgeAssetsCommand(root, concurrentEnvironment, "--rebuild")
 	second := ensurePiBridgeAssetsCommand(root, concurrentEnvironment)
 	var firstOutput, secondOutput bytes.Buffer
@@ -142,11 +145,11 @@ fi
 func piBridgeScriptTestEnvironment(root, countFile, lockAttemptsFile string) []string {
 	environment := make([]string, 0, len(os.Environ())+3)
 	for _, item := range os.Environ() {
-		if !strings.HasPrefix(item, "PATH=") && !strings.HasPrefix(item, "FAKE_LOCK_ATTEMPTS=") && !strings.HasPrefix(item, "FAKE_NPM_COUNT=") && !strings.HasPrefix(item, "FAIL_NPM_OPERATION=") && !strings.HasPrefix(item, "FAKE_NPM_WAIT_FILE=") {
+		if !strings.HasPrefix(item, "PATH=") && !strings.HasPrefix(item, "FAKE_LOCK_ATTEMPTS=") && !strings.HasPrefix(item, "FAKE_PNPM_COUNT=") && !strings.HasPrefix(item, "FAIL_PNPM_OPERATION=") && !strings.HasPrefix(item, "FAKE_PNPM_WAIT_FILE=") {
 			environment = append(environment, item)
 		}
 	}
-	return append(environment, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_LOCK_ATTEMPTS="+lockAttemptsFile, "FAKE_NPM_COUNT="+countFile)
+	return append(environment, "PATH="+filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_LOCK_ATTEMPTS="+lockAttemptsFile, "FAKE_PNPM_COUNT="+countFile)
 }
 
 func ensurePiBridgeAssetsCommand(root string, environment []string, arguments ...string) *exec.Cmd {
@@ -186,15 +189,15 @@ func runEnsurePiBridgeAssets(t *testing.T, root string, environment []string) {
 	}
 }
 
-func assertPiBridgeScriptState(t *testing.T, root, expectedAsset string, expectedNPMCalls int) {
+func assertPiBridgeScriptState(t *testing.T, root, expectedAsset string, expectedPNPMCalls int) {
 	t.Helper()
 	asset := readTestFile(t, filepath.Join(root, "apps", "agent", "internal", "pibridgeembed", "assets", "main.js"))
 	if asset != expectedAsset {
 		t.Fatalf("embedded asset = %q, want %q", asset, expectedAsset)
 	}
-	count := strings.Count(readTestFile(t, filepath.Join(root, "npm-count")), "\n")
-	if count != expectedNPMCalls {
-		t.Fatalf("npm calls = %d, want %d", count, expectedNPMCalls)
+	count := strings.Count(readTestFile(t, filepath.Join(root, "pnpm-count")), "\n")
+	if count != expectedPNPMCalls {
+		t.Fatalf("pnpm calls = %d, want %d", count, expectedPNPMCalls)
 	}
 }
 

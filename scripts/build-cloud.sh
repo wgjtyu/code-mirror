@@ -11,10 +11,10 @@ CGO_ENABLED="${CGO_ENABLED:-0}"
 
 mkdir -p "$OUT_DIR"
 
-npm install --prefix "$ROOT_DIR/apps/web"
+pnpm --dir "$ROOT_DIR/apps/web" install --frozen-lockfile
 VITE_CODE_MIRROR_COMMIT="$VERSION" \
 VITE_CODE_MIRROR_BUILD_TIME="$BUILD_TIME" \
-  npm run build --prefix "$ROOT_DIR/apps/web"
+  pnpm --dir "$ROOT_DIR/apps/web" run build
 
 rm -rf "$ROOT_DIR/apps/cloud/internal/cloud/web/dist"
 mkdir -p "$ROOT_DIR/apps/cloud/internal/cloud/web/dist"
