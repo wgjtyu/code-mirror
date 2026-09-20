@@ -194,6 +194,7 @@ describe("ChatPanel delete action", () => {
     selectedModelKey?: string;
     piTextOnly?: boolean;
     approvalHistory?: import("./store").InboxHistoryItem[];
+    isMobileConsole?: boolean;
   } = {}) {
     const hasSelectedSession = overrides.hasSelectedSession ?? true;
     const selectedSession = hasSelectedSession
@@ -254,6 +255,7 @@ describe("ChatPanel delete action", () => {
           stopSessionBusy={false}
           stopSessionDisabled={overrides.stopSessionDisabled ?? false}
           todos={[]}
+          isMobileConsole={overrides.isMobileConsole ?? false}
           onDeleteSession={onDeleteSession}
           deletePendingSessionIds={overrides.deletePendingSessionIds ?? new Set()}
         />
@@ -385,5 +387,11 @@ describe("ChatPanel delete action", () => {
     expect(
       screen.queryByRole("button", { name: /Delete session/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it("hides the composer send button in the mobile console", () => {
+    renderPanel({ isMobileConsole: true });
+    expect(screen.queryByRole("button", { name: "Send prompt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Message prompt" })).toHaveAttribute("enterKeyHint", "send");
   });
 });

@@ -18,6 +18,7 @@ export type UsePromptSubmissionOptions = {
   clearPromptDraft: (sessionID: string) => void;
   clearPromptAttachments?: (target: AttachmentTarget) => Promise<boolean>;
   currentPromptAgent: PromptAgent;
+  isMobileConsole: boolean;
   projectPathInput: string;
   prompt: string;
   promptAttachments: File[];
@@ -50,6 +51,7 @@ export function usePromptSubmission({
   clearPromptDraft,
   clearPromptAttachments,
   currentPromptAgent,
+  isMobileConsole,
   projectPathInput,
   prompt,
   promptAttachments,
@@ -332,7 +334,10 @@ export function usePromptSubmission({
   }
 
   function handlePromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (!isSendShortcutEvent(event, sendShortcut)) return;
+    // Mobile keyboards submit with a plain Enter (enterKeyHint="send") and
+    // have no configured modifier keys, so mobile always uses Enter to send.
+    const shortcut = isMobileConsole ? "enter" : sendShortcut;
+    if (!isSendShortcutEvent(event, shortcut)) return;
     event.preventDefault();
     if (selectedSessionViewOnly) return;
     if (!isValidPiSessionId(selectedSessionId) && !attachmentsReady) return;

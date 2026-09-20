@@ -252,6 +252,7 @@ export function ChatPanel({
         busy={busy}
         attachmentsDisabled={attachmentsDisabled}
         disabled={disabled}
+        isMobile={isMobileConsole}
         onAgentChange={onAgentChange}
         onAttachmentsChange={onAttachmentsChange}
         onAttachmentError={onAttachmentError}

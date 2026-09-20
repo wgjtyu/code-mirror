@@ -44,6 +44,30 @@ describe("Composer", () => {
     expect(screen.getByText("Build")).toBeInTheDocument();
   });
 
+  it("hides the send button on mobile and keeps the keyboard send hint", () => {
+    render(
+      <MantineProvider>
+        <Composer {...defaultProps} isMobile={true} />
+      </MantineProvider>,
+    );
+
+    expect(screen.getByPlaceholderText("Ask opencode to work in the selected project...")).toHaveAttribute("enterKeyHint", "send");
+    expect(screen.queryByLabelText("Send prompt")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Attach image")).toBeInTheDocument();
+  });
+
+  it("hides the Pi side controls on mobile", () => {
+    const { container } = render(
+      <MantineProvider>
+        <Composer {...defaultProps} isMobile={true} piTextOnly={true} />
+      </MantineProvider>,
+    );
+
+    expect(screen.queryByLabelText("Send prompt")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Attach image")).not.toBeInTheDocument();
+    expect(container.querySelector(".composer-side-controls")).toBeNull();
+  });
+
   it("renders a text-only Pi composer", () => {
     render(
       <MantineProvider>

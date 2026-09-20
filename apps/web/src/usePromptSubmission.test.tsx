@@ -24,6 +24,7 @@ const defaultOptions: UsePromptSubmissionOptions = {
   clearPromptDraft: vi.fn(),
   clearPromptAttachments: undefined,
   currentPromptAgent: "plan",
+  isMobileConsole: false,
   projectPathInput: "/project/a",
   prompt: "hello",
   promptAttachments: [],
@@ -106,6 +107,39 @@ describe("usePromptSubmission catalog refresh", () => {
     await act(async () => { response.resolve({}); await submission!; });
     await act(async () => { vi.advanceTimersByTime(500); });
     expect(refresh).not.toHaveBeenCalled();
+    hook.unmount();
+  });
+});
+
+describe("usePromptSubmission mobile send key", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => { vi.useRealTimers(); vi.mocked(opencode).mockReset(); });
+
+  function plainEnterEvent() {
+    return {
+      key: "Enter",
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    } as never;
+  }
+
+  it("sends on plain Enter in the mobile console even with the shift-enter shortcut", async () => {
+    const hook = setup({ isMobileConsole: true, sendShortcut: "shift-enter" });
+    await act(async () => { hook.result.current.handlePromptKeyDown(plainEnterEvent()); });
+
+    expect(opencode).toHaveBeenCalledTimes(1);
+    hook.unmount();
+  });
+
+  it("keeps the configured shortcut on desktop", async () => {
+    const hook = setup({ isMobileConsole: false, sendShortcut: "shift-enter" });
+    await act(async () => { hook.result.current.handlePromptKeyDown(plainEnterEvent()); });
+
+    expect(opencode).not.toHaveBeenCalled();
     hook.unmount();
   });
 });

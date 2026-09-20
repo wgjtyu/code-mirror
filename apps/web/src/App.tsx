@@ -1413,6 +1413,7 @@ export function App() {
       clearPromptDraft,
       clearPromptAttachments: clearAttachmentsAfterSend,
       currentPromptAgent,
+      isMobileConsole: Boolean(isMobileConsole),
       projectPathInput,
       prompt,
       promptAttachments: composerAttachments,

@@ -19,6 +19,7 @@ export function Composer({
   attachmentsDisabled,
   busy,
   disabled,
+  isMobile = false,
   onAgentChange,
   onAttachmentsChange,
   onAttachmentError,
@@ -38,6 +39,7 @@ export function Composer({
   attachmentsDisabled: boolean;
   busy: boolean;
   disabled: boolean;
+  isMobile?: boolean;
   onAgentChange: (value: PromptAgent) => void;
   onAttachmentsChange: (files: File[]) => void;
   onAttachmentError?: (message: string) => void;
@@ -84,6 +86,8 @@ export function Composer({
       addAttachments(event.clipboardData.files);
   }
 
+  const hasSideControls = !piTextOnly || !isMobile;
+
   return (
     <form onSubmit={onSubmit} className="composer">
       <Box className="composer-main">
@@ -118,40 +122,44 @@ export function Composer({
           </Group>
         )}
       </Box>
-      <div className="composer-side-controls">
-        {!piTextOnly && (
-          <Box className="composer-mode" data-mode={promptAgent}>
-            <SegmentedControl
-              size="xs"
-              value={promptAgent}
-              onChange={(value) => onAgentChange(value as PromptAgent)}
-              data={[
-                { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
-                { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
-              ]}
-            />
-          </Box>
-        )}
-        <div className="composer-bottom-row">
+      {hasSideControls && (
+        <div className="composer-side-controls">
           {!piTextOnly && (
-            <>
-              <input ref={fileInputRef} type="file" accept={ALLOWED_ATTACHMENT_MIME_TYPES.join(",")} multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
-              <Tooltip label="Attach image" withArrow>
-                <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
-                  <IconPhotoPlus className="composer-action-icon" size={20} stroke={2.2} />
-                </Button>
-              </Tooltip>
-            </>
+            <Box className="composer-mode" data-mode={promptAgent}>
+              <SegmentedControl
+                size="xs"
+                value={promptAgent}
+                onChange={(value) => onAgentChange(value as PromptAgent)}
+                data={[
+                  { label: <Tooltip label="Ctrl+J" withArrow><span>Plan</span></Tooltip>, value: "plan" },
+                  { label: <Tooltip label="Ctrl+K" withArrow><span>Build</span></Tooltip>, value: "build" },
+                ]}
+              />
+            </Box>
           )}
-          <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
-            <span>
-              <Button className="composer-send" type="submit" disabled={disabled} loading={busy} aria-label="Send prompt">
-                <IconSend2 className="composer-action-icon" size={20} stroke={2.2} />
-              </Button>
-            </span>
-          </Tooltip>
+          <div className="composer-bottom-row">
+            {!piTextOnly && (
+              <>
+                <input ref={fileInputRef} type="file" accept={ALLOWED_ATTACHMENT_MIME_TYPES.join(",")} multiple hidden onChange={(event) => { if (event.currentTarget.files) addAttachments(event.currentTarget.files); event.currentTarget.value = ""; }} />
+                <Tooltip label="Attach image" withArrow>
+                  <Button className="composer-image-button" type="button" variant="light" disabled={busy || attachmentsDisabled} onClick={() => fileInputRef.current?.click()} aria-label="Attach image">
+                    <IconPhotoPlus className="composer-action-icon" size={20} stroke={2.2} />
+                  </Button>
+                </Tooltip>
+              </>
+            )}
+            {!isMobile && (
+              <Tooltip label={`Send: ${sendShortcutLabel(sendShortcut)}`} withArrow>
+                <span>
+                  <Button className="composer-send" type="submit" disabled={disabled} loading={busy} aria-label="Send prompt">
+                    <IconSend2 className="composer-action-icon" size={20} stroke={2.2} />
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </form>
   );
 }
