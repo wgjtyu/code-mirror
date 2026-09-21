@@ -11,11 +11,21 @@ export type ContextUsage = {
   cost?: number;
 };
 
-export function ContextUsageBadge({ usage, unavailableReason }: { usage?: ContextUsage | null; unavailableReason?: string }) {
+export function ContextUsageBadge({
+  usage,
+  contextWindow,
+  unavailableReason,
+}: {
+  usage?: ContextUsage | null;
+  contextWindow?: number;
+  unavailableReason?: string;
+}) {
   const color = usage?.percent === undefined ? "blue" : usage.percent >= 90 ? "red" : usage.percent >= 70 ? "orange" : "blue";
   const percent = usage?.percent ?? 0;
   const summary = !usage
-    ? unavailableReason || "Context usage unavailable"
+    ? contextWindow
+      ? `Context window ${formatTokenCount(contextWindow)} tokens${unavailableReason ? `. ${unavailableReason}` : ""}`
+      : unavailableReason || "Context usage unavailable"
     : usage.percent === undefined
     ? `${formatTokenCount(usage.used)} tokens`
     : `${formatTokenCount(usage.used)} / ${formatTokenCount(usage.limit || 0)} · ${usage.percent}% used`;
@@ -36,8 +46,8 @@ export function ContextUsageBadge({ usage, unavailableReason }: { usage?: Contex
         </Stack>
       )}
     >
-        <span className="context-usage-ring" tabIndex={0} aria-label={unavailableReason && !usage ? unavailableReason : `Context ${usage ? summary : "unavailable"}`}>
-            <RingProgress size={32} thickness={3} roundCaps sections={[{ value: percent, color }]} label={!usage ? <Text size="xs" ta="center" aria-hidden="true">?</Text> : undefined} />
+        <span className="context-usage-ring" tabIndex={0} aria-label={`Context ${usage || contextWindow ? summary : "unavailable"}`}>
+            <RingProgress size={32} thickness={3} roundCaps sections={[{ value: percent, color }]} label={!usage ? <Text size="xs" ta="center" aria-hidden="true">{contextWindow ? formatTokenCount(contextWindow) : "?"}</Text> : undefined} />
       </span>
     </Tooltip>
   );

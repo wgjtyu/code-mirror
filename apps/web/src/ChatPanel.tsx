@@ -154,7 +154,11 @@ export function ChatPanel({
     </Tooltip>
   );
   const contextUsageBadge = (
-    <ContextUsageBadge usage={contextUsage} unavailableReason={piTextOnly ? "Pi does not provide context usage" : undefined} />
+    <ContextUsageBadge
+      usage={contextUsage}
+      contextWindow={piTextOnly ? selectedModel?.context : undefined}
+      unavailableReason={piTextOnly ? "Pi does not provide context usage" : undefined}
+    />
   );
 
   return (

@@ -320,11 +320,17 @@ describe("ChatPanel delete action", () => {
     ).not.toBeInTheDocument();
   });
 
-    it("explains unavailable Pi context and bounded history without showing fake usage", async () => {
-        renderPanel({ piTextOnly: true });
-        const context = screen.getByLabelText("Pi does not provide context usage");
-        expect(context).toHaveTextContent("?");
+    it("shows the Pi model context window without inventing usage", async () => {
+        renderPanel({
+          piTextOnly: true,
+          selectedModelKey: "anthropic/claude-sonnet",
+          models: [{ key: "anthropic/claude-sonnet", providerID: "anthropic", modelID: "claude-sonnet", context: 200_000 }],
+        });
+        const context = screen.getByLabelText("Context Context window 200K tokens. Pi does not provide context usage");
+        expect(context).toHaveTextContent("200K");
         expect(context).toHaveAttribute("tabindex", "0");
+        fireEvent.focus(context);
+        expect(await screen.findByText("Context window 200K tokens. Pi does not provide context usage")).toBeInTheDocument();
         expect(screen.getByRole("textbox", { name: "Message prompt" })).toBeInTheDocument();
         const count = screen.getByLabelText("0 message records loaded");
         fireEvent.focus(count);
